@@ -3121,6 +3121,35 @@ authorization lifecycle and actual MCP integration remain open. The
 new denial message is not localized yet. Verify the follow-up through
 the same mandatory quality gates before merging.
 
+## Broker transport outcome audit (2026-11-28)
+
+PR #9 was merged as c11f911 after hosted Quality gates run 46193864461
+passed formatting, Linux authentication, model/tool contracts, workspace
+tests, strict Clippy, release build and Windows authentication on head
+289e943. Optional live SFTP and headless UI snapshot jobs were skipped.
+The authorization invalidation limitations above remain applicable.
+
+This follow-up extends the existing broker audit rather than introducing
+a new log format. Every admitted transport call records its authorization
+decision before dispatch and a correlated result event after the transport
+returns. The result event uses operation `tool-result:<tool>`, the same
+request ID, origin, destination and authorization verdict as the decision,
+and the stable outcome code `transport-returned` or
+`transport-error-effect-unknown` in the note. The verdict still describes
+authorization, not whether the tool succeeded. A transport error cannot
+prove that an external effect did not happen; a successful response cannot
+prove the claimed effect was independently verified. Denied or waiting
+calls do not acquire a result event. Raw arguments, returned payloads and
+transport error text are not copied into the new event.
+
+Regression assertions cover correlated success/error records, absence of
+result events for non-dispatched requests, log chain integrity and
+synthetic secrets in arguments/results/errors. Tests were authored first
+but not executed locally. CI is required on this new revision. This is
+not yet a durable transaction ledger: the GUI audit channel, process
+crashes, audit persistence failures, actual effect verification, atomic
+authorization/admission and opaque external activity remain open.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)
