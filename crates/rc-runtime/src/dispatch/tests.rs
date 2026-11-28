@@ -172,16 +172,11 @@ fn an_admitted_request_is_reserved_charged_and_reported_with_its_provenance() {
     let mut ledger = ledger(&dir, &catalog);
     let backend = FakeBackend::answering(300, 120);
     let outcome = Dispatcher::new(backend).dispatch(&catalog, &mut ledger, &request("tiny"), NOON);
-    let DispatchOutcome::Answered {
-        content,
-        reply_model,
-        receipt,
-    } = outcome
-    else {
+    let DispatchOutcome::Answered { reply, receipt } = outcome else {
         panic!("an admitted local request answers, got {outcome:?}");
     };
-    assert_eq!(content, "answer");
-    assert_eq!(reply_model, "tiny:1b");
+    assert_eq!(reply.content, "answer");
+    assert_eq!(reply.model, "tiny:1b");
     assert_eq!(receipt.model_id, "tiny");
     assert_eq!(receipt.connection_id, "default");
     assert_eq!(receipt.provider_model, "tiny:1b");
@@ -206,6 +201,37 @@ fn an_admitted_request_is_reserved_charged_and_reported_with_its_provenance() {
         "the reservation was reconciled"
     );
     assert_eq!(reopened.charges("pool").len(), 1);
+}
+
+#[test]
+fn dispatch_preserves_a_structured_tool_reply_and_accounts_for_it() {
+    let catalog = catalog(true, 1_000);
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = ledger(&dir, &catalog);
+    let reply = ChatReply {
+        content: String::new(),
+        model: "provider-label".into(),
+        done_reason: Some("tool_calls".into()),
+        prompt_tokens: Some(10),
+        answer_tokens: Some(5),
+        tool_calls: vec![rc_llm::ToolCall::new(
+            "notes__read_note",
+            serde_json::json!({"id": [1, 2]}),
+        )],
+    };
+    let backend = FakeBackend::with(Ok(reply.clone()));
+    let outcome = Dispatcher::new(backend).dispatch(&catalog, &mut ledger, &request("tiny"), NOON);
+    let DispatchOutcome::Answered {
+        reply: carried,
+        receipt,
+    } = outcome
+    else {
+        panic!("expected a tool reply, got {outcome:?}");
+    };
+    assert_eq!(carried, reply);
+    assert_eq!(receipt.provider_model, "tiny:1b");
+    assert_eq!(receipt.connection_id, "default");
+    assert_eq!(receipt.charged, Some(15));
 }
 
 #[test]
@@ -461,13 +487,10 @@ fn a_streamed_answer_is_forwarded_in_order_and_charged_once() {
     );
     assert_eq!(seen, vec!["an".to_string(), "swer".to_string()]);
     assert_eq!(chunks, 2, "each piece reaches the caller as it arrives");
-    let DispatchOutcome::Answered {
-        content, receipt, ..
-    } = outcome
-    else {
+    let DispatchOutcome::Answered { reply, receipt } = outcome else {
         panic!("a streamed answer still answers, got {outcome:?}");
     };
-    assert_eq!(content, "answer");
+    assert_eq!(reply.content, "answer");
     assert_eq!(receipt.charged, Some(420));
     assert_eq!(remaining(&reopened(&dir, &catalog)), 580);
 }

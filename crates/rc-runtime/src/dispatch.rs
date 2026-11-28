@@ -119,11 +119,7 @@ impl Receipt {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DispatchOutcome {
     /// The model answered. `receipt` says what it cost and which connection produced it.
-    Answered {
-        content: String,
-        reply_model: String,
-        receipt: Receipt,
-    },
+    Answered { reply: ChatReply, receipt: Receipt },
     /// Admission refused, so nothing was reserved and no backend was called.
     Refused { refusal: Refusal },
     /// The catalogue model could not be turned into a dialable connection.
@@ -157,7 +153,7 @@ impl DispatchOutcome {
     /// The answer text, when there is one.
     pub fn content(&self) -> Option<&str> {
         match self {
-            DispatchOutcome::Answered { content, .. } => Some(content),
+            DispatchOutcome::Answered { reply, .. } => Some(&reply.content),
             _ => None,
         }
     }
@@ -393,11 +389,7 @@ impl<B: Backend> Dispatcher<B> {
                     _ => None,
                 };
                 settle_and_save(ledger, &request.request_id, reported, &mut receipt);
-                DispatchOutcome::Answered {
-                    content: reply.content,
-                    reply_model: reply.model,
-                    receipt,
-                }
+                DispatchOutcome::Answered { reply, receipt }
             }
             Err(error) => {
                 // A rate limit is an answer, not usage: the provider generated nothing, so the

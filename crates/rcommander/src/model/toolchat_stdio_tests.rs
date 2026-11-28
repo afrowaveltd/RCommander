@@ -44,12 +44,12 @@ fn definition() -> Value {
     })
 }
 
-struct Peer {
+pub(in crate::model) struct Peer {
     dir: tempfile::TempDir,
 }
 
 impl Peer {
-    fn start() -> (Self, Model) {
+    pub(in crate::model) fn start() -> (Self, Model) {
         let peer = Self {
             dir: tempfile::tempdir().unwrap(),
         };
@@ -91,7 +91,7 @@ impl Peer {
         self.write_response(json!({"jsonrpc":"2.0", "id":2, "result":{"tools":definitions}}));
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(in crate::model) fn requests(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.path().join("requests"))
             .unwrap()
             .lines()

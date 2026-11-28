@@ -3406,6 +3406,89 @@ revocation during preparation. The two ignored tests were
   expiry prevents subsequent admission, while initialization or listing
   already underway may finish. Audit persistence remains best-effort.
 
+## Stage B — Routed MCP execution and audit attribution (2026-11-29)
+
+PR #11 head `0debc2bcdbe14f78d6231df239819100ce9ef6d6` was reviewed with
+merge candidate `7373d6242d7061ba99ecd106ae26efe2a64a4ba0`. The Linux
+workspace, Windows authentication, and both wallet jobs passed. The live
+SFTP and UI snapshot jobs were skipped. PR #11 merged as
+`5d58bbcd8f5d5f8659e5dd723443f19ad51f5e30`. Local `main` was synchronized
+by fast-forward, and `AGENTS.md` matched its version on `5564d59`
+byte-for-byte. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46199110695),
+[wallet checks](https://github.com/afrowaveltd/RCommander/actions/runs/46199110705)
+
+The routed slice starts on branch `fix/routed-mcp-attribution` at source
+`bb88ede372c272592482498c4a62567b5cf6de38`. The dispatcher carries the full
+`ChatReply` alongside its receipt. Routed replies go through the shared tool
+loop and MCP broker. The broker checks live configuration and tool
+definitions, validates arguments, and applies policy and dispatch admission.
+An explicit refusal records a correlated denial without invoking the tool.
+
+The approval dialog and broker use the resolved provider model and connection
+ID from the dispatch receipt. A routed audit origin uses the two quoted
+components, for example `agent:"routed:2"@"fixture-connection"`. The model
+label in the provider response has no role in authorization or attribution.
+Decision and result events share the existing tool request ID. Legacy chat
+uses its existing `agent:<model>` format.
+
+Each provider round estimates tokens from its current message history and
+settles the charge through the same dispatcher and ledger. The ledger lock
+is released during MCP verification, tool execution, and approval waits.
+Stopping a turn blocks subsequent provider rounds and tool admission.
+Tool status lines leave the next model response available for streaming.
+
+### Test-first evidence
+
+| Command | Observed before the fix |
+| --- | --- |
+| `cargo test --locked -p rc-runtime dispatch_preserves_a_structured_tool_reply_and_accounts_for_it` | 1 failed. The charge was present and the structured tool call was lost. |
+| `cargo test --locked -p rcommander --lib routed_tools_use_the_broker_and_the_resolved_provider_identity` | 1 failed. The backend was called once instead of completing a two-round turn. |
+| Same routed test after preserving the structured reply | 1 failed. The tool decision lacked the resolved provider connection. |
+
+The green routed fixture uses a scripted provider and an isolated MCP
+subprocess. The authorized turn sends one `tools/call`, returns the result
+as data to the next model round, charges both rounds, and finishes in the
+transcript. The denied turn records the refusal, sends zero `tools/call`
+requests, and returns the refusal to the model. Stopping while the approval
+is open sends zero tool calls and skips the next provider round. The
+fixture reports a different model label in its reply to verify that
+provenance comes from the dispatcher's receipt.
+
+### Local verification
+
+Linux `x86_64-unknown-linux-gnu`, rustc and Cargo `1.97.1`, source
+`bb88ede372c272592482498c4a62567b5cf6de38`. The test profile was set by
+`export RCOMMANDER_CONFIG_DIR="$(mktemp -d "$PWD/target/routed-mcp-logs/verified.XXXXXX")"`.
+Red and verification logs are in `target/routed-mcp-logs/`.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Passed |
+| `cargo test --locked -p rc-core auth_guard` | 6 passed |
+| `cargo test --locked -p rc-llm` | 28 passed |
+| `cargo test --locked -p rc-runtime` | 31 passed |
+| `cargo test --locked -p rcommander --lib model::chat::tests` | 16 passed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 34 passed |
+| `cargo test --locked -p rcommander --lib model::mcpservers` | 7 passed |
+| `cargo test --locked -p rc-help` | 70 passed |
+| `cargo test --locked --workspace --all-targets` | 1894 passed, 0 failed, 2 ignored |
+| `cargo test --locked --workspace` | 1916 passed, 0 failed, 2 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Passed |
+
+Both workspace runs ignored the existing `sftp_against_a_real_server` and
+`render_snapshots` opt-ins.
+
+### Remaining limits
+
+The routed round trip uses a deterministic model backend and a real local
+stdio MCP fixture. The shared history uses assistant descriptions and tool
+data messages. Provider-specific call IDs and live model endpoint compatibility
+remain open. Prompt estimates use message text and omit tool-schema overhead.
+An admitted remote effect can still finish after cancellation, and audit
+persistence remains best-effort. The routed slice has local Linux evidence
+from one implementation reviewer. The hosted check results above apply to
+PR #11.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)

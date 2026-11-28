@@ -257,6 +257,7 @@ pub(crate) enum ChatEvent {
         offered: super::toolchat::OfferedTool,
         arguments: serde_json::Value,
         question: String,
+        origin: String,
         reply: super::toolchat::ToolApprovalReply,
     },
     ToolDefinitionStale(super::toolchat::OfferedTool),
@@ -621,17 +622,13 @@ impl Model {
                 .into_iter()
                 .collect(),
             allow_remote,
-            tools: round.tools.iter().map(|tool| tool.spec()).collect(),
+            tools: Vec::new(),
         };
         let worker_control = control.clone();
         let worker_sender = sender.clone();
         let history = dispatch_request.messages.clone();
         std::thread::spawn(move || {
             let dispatcher = Dispatcher::new(backend);
-            let mut guard = match ledger.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
             let mut history = history;
             let mut rounds = 0u64;
             let emit_sender = worker_sender.clone();
@@ -643,48 +640,52 @@ impl Model {
                 &mut history,
                 &worker_control,
                 &mut emit,
-                &mut |messages: &[Message], _tools: &[rc_llm::ToolSpec]| {
+                &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
                     // Every round is a separate metered request: the ledger reserves, charges and
                     // records its own receipt for the tokens this round actually used.
                     rounds += 1;
                     let mut one = dispatch_request.clone();
                     one.request_id = format!("{}-r{rounds}", dispatch_request.request_id);
                     one.messages = messages.to_vec();
-                    let now = chrono::Local::now().timestamp();
+                    one.prompt_tokens = estimate_prompt_tokens(messages);
+                    one.tools = tools.to_vec();
                     let stream_sender = worker_sender.clone();
-                    let outcome = dispatcher.dispatch_stream(
-                        &catalogue,
-                        &mut guard,
-                        &one,
-                        &worker_control,
-                        &mut |event| {
-                            let event = match event {
-                                StreamEvent::Activity => ChatEvent::Activity,
-                                StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
-                                StreamEvent::LoadDuration(duration) => {
-                                    ChatEvent::LoadDuration(duration)
-                                }
-                            };
-                            let _ = stream_sender.send(event);
-                        },
-                        now,
-                    );
+                    let (outcome, now) = {
+                        // The ledger protects provider accounting. Release it before the broker
+                        // waits for approval or calls an MCP tool.
+                        let mut guard = ledger.lock().unwrap_or_else(|error| error.into_inner());
+                        if worker_control.is_cancelled() {
+                            return Err(super::toolchat::RoundError::Message(
+                                "request cancelled".into(),
+                            ));
+                        }
+                        let now = chrono::Local::now().timestamp();
+                        let outcome = dispatcher.dispatch_stream(
+                            &catalogue,
+                            &mut guard,
+                            &one,
+                            &worker_control,
+                            &mut |event| {
+                                let event = match event {
+                                    StreamEvent::Activity => ChatEvent::Activity,
+                                    StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
+                                    StreamEvent::LoadDuration(duration) => {
+                                        ChatEvent::LoadDuration(duration)
+                                    }
+                                };
+                                let _ = stream_sender.send(event);
+                            },
+                            now,
+                        );
+                        (outcome, now)
+                    };
                     match outcome {
-                        DispatchOutcome::Answered {
-                            content,
-                            reply_model,
-                            receipt,
-                        } => {
-                            let _ = worker_sender.send(ChatEvent::Receipt(Box::new(receipt)));
-                            Ok(ChatReply {
-                                content,
-                                model: reply_model,
-                                // The streamed text already reached the transcript; the final
-                                // reply carries what the model asked for.
-                                done_reason: None,
-                                prompt_tokens: None,
-                                answer_tokens: None,
-                                tool_calls: Vec::new(),
+                        DispatchOutcome::Answered { reply, receipt } => {
+                            let _ =
+                                worker_sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
+                            Ok(super::toolchat::RoundReply {
+                                reply,
+                                receipt: Some(receipt),
                             })
                         }
                         other => {
@@ -694,7 +695,6 @@ impl Model {
                     }
                 },
             );
-            drop(guard);
             match outcome {
                 Ok(reply) => {
                     let _ = worker_sender.send(ChatEvent::Done(Box::new(reply)));
@@ -902,17 +902,28 @@ impl Model {
                 }
                 Ok(ChatEvent::Tool(note)) => {
                     // A tool round says what happened in the transcript, named by its server.
+                    if let Some(line) = self.chat_session.lines.last_mut()
+                        && line.streaming
+                    {
+                        if line.text.is_empty() {
+                            self.chat_session.lines.pop();
+                        } else {
+                            line.streaming = false;
+                        }
+                    }
                     let text = self.tool_note_message(&note);
                     self.chat_session.push(Speaker::System, text);
+                    self.chat_session.push_streaming();
                     changed = true;
                 }
                 Ok(ChatEvent::ToolQuestion {
                     offered,
                     arguments,
                     question,
+                    origin,
                     reply,
                 }) => {
-                    changed |= self.ask_tool_question(offered, arguments, question, reply);
+                    changed |= self.ask_tool_question(offered, arguments, question, origin, reply);
                 }
                 Ok(ChatEvent::ToolDefinitionStale(offered)) => {
                     self.invalidate_mcp_tool_definition(&offered);
@@ -1472,6 +1483,163 @@ mod tests {
             580,
             "the pool lost exactly the answer's cost"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn routed_tools_use_the_broker_and_the_resolved_provider_identity() {
+        use super::*;
+        use crate::model::{Dialog, toolchat::stdio_tests::Peer};
+        use rc_core::audit::Verdict;
+        use rc_core::mcptools::ToolTrust;
+        use rc_llm::{Role, ToolCall};
+
+        struct ToolBackend(Arc<Mutex<Vec<ChatRequest>>>);
+        impl rc_runtime::Backend for ToolBackend {
+            fn chat(
+                &self,
+                resolved: &rc_core::providers::ResolvedModel,
+                request: &ChatRequest,
+            ) -> Result<ChatReply, LlmError> {
+                assert_eq!(resolved.connection_id, "fixture-connection");
+                assert_eq!(request.model, "routed:2");
+                assert!(
+                    request
+                        .tools
+                        .iter()
+                        .any(|tool| tool.name == "notes__read_note")
+                );
+                let mut calls = self.0.lock().unwrap();
+                let first = calls.is_empty();
+                calls.push(request.clone());
+                Ok(ChatReply {
+                    content: if first {
+                        ""
+                    } else {
+                        "routed tool turn finished"
+                    }
+                    .into(),
+                    model: "untrusted-reply-label".into(),
+                    done_reason: None,
+                    prompt_tokens: Some(10),
+                    answer_tokens: Some(5),
+                    tool_calls: if first {
+                        vec![ToolCall::new(
+                            "notes__read_note",
+                            serde_json::json!({"id": 1}),
+                        )]
+                    } else {
+                        Vec::new()
+                    },
+                })
+            }
+        }
+
+        let expected_origin = r#"agent:"routed:2"@"fixture-connection""#;
+        for action in ["allow", "deny", "stop"] {
+            let (peer, mcp) = Peer::start();
+            let (mut model, _calls, dir) = routed_model(true, 1_000);
+            model.settings.agent.clients = mcp.settings.agent.clients;
+            model.settings.agent.mcp_servers = mcp.settings.agent.mcp_servers;
+            model.audit = rc_core::audit::AuditLog::new(dir.path().join("audit.log"), true);
+            let catalog = &mut model.settings.agent.model_catalog;
+            catalog.connections[0].id = "fixture-connection".into();
+            catalog.models[0].connection_id = "fixture-connection".into();
+            catalog.models[0].model_id = "routed:2".into();
+            if action != "allow" {
+                model
+                    .set_mcp_tool_trust("notes", "read_note", ToolTrust::Ask, "")
+                    .unwrap();
+            }
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            model.ai_backend = Some(Arc::new(ToolBackend(requests.clone())));
+            model.chat_session.input = "read one note".into();
+            assert!(matches!(model.chat_send(), CommandOutcome::Ok));
+            if action != "allow" {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline && model.chat_is_running() && !model.has_dialog() {
+                    model.poll_chat();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let Some(Dialog::AgentApproval(state)) = model.top_dialog() else {
+                    panic!("the routed tool should ask the owner");
+                };
+                assert_eq!(state.pending.origin, expected_origin);
+                if action == "stop" {
+                    model.chat_stop();
+                } else {
+                    model.refuse_pending();
+                }
+            }
+            settle(&mut model);
+            assert!(!model.chat_is_running());
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls.len(), if action == "stop" { 1 } else { 2 });
+            assert_eq!(
+                peer.requests()
+                    .iter()
+                    .filter(|method| method.as_str() == "tools/call")
+                    .count(),
+                usize::from(action == "allow")
+            );
+            assert_eq!(booked(&model), if action == "stop" { 985 } else { 970 });
+            let audit = model.audit().read();
+            let decisions: Vec<_> = audit
+                .iter()
+                .filter(|event| event.operation == "tool:read_note")
+                .collect();
+            assert!(!decisions.is_empty());
+            assert!(
+                decisions
+                    .iter()
+                    .all(|event| event.origin == expected_origin)
+            );
+            let results: Vec<_> = audit
+                .iter()
+                .filter(|event| event.operation == "tool-result:read_note")
+                .collect();
+            if action == "allow" {
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].origin, expected_origin);
+                assert_eq!(results[0].target, decisions[0].target);
+                assert_eq!(results[0].destination, "mcp:notes");
+            } else {
+                assert!(results.is_empty());
+                assert!(
+                    !decisions
+                        .iter()
+                        .any(|event| event.verdict == Verdict::Approved)
+                );
+                if action == "deny" {
+                    assert!(
+                        decisions
+                            .iter()
+                            .any(|event| event.verdict == Verdict::Denied)
+                    );
+                }
+            }
+            if action != "stop" {
+                let result = calls[1].messages.last().unwrap();
+                assert_eq!(result.role, Role::Tool);
+                assert!(result.content.contains("notes/read_note"));
+                assert!(result.content.contains(if action == "allow" {
+                    "ok"
+                } else {
+                    "the owner declined"
+                }));
+                let receipt = model.chat_session.last_receipt.as_ref().unwrap();
+                assert!(receipt.request_id.ends_with("-r2"));
+                assert_eq!(
+                    receipt.reserved,
+                    estimate_prompt_tokens(&calls[1].messages) + 256
+                );
+                assert!(model.chat_session.lines.iter().any(|line| {
+                    line.speaker == Speaker::Model
+                        && !line.streaming
+                        && line.text == "routed tool turn finished"
+                }));
+            }
+        }
     }
 
     #[test]
