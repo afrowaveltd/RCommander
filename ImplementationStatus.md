@@ -2993,6 +2993,12 @@ judged that way ("its name contains “delete”"), which is the plan's honest
 description of a tool nobody recognised. Two more locale keys per pack in all
 three packs.
 
+CI at `221ce89`: Quality gates
+[46182797757](https://github.com/afrowaveltd/RCommander/actions/runs/46182797757)
+and Linux UI regressions
+[46182797752](https://github.com/afrowaveltd/RCommander/actions/runs/46182797752)
+both completed successfully.
+
 Still open in 16.31: tools nobody recognised still carry the engine's English
 reason rather than a localized sentence, and 16.35's zone postures are
 unstarted. Eleven new locale keys per pack, in all three
