@@ -2283,6 +2283,118 @@ provider disclosure or publication. Verify the beginner game example
 with an original fixture and real supported acceptance evidence before
 claiming it works. No implementation or live game creation claimed.
 
+##### Interactive development and adjustable execution autonomy (owner direction, 2026-11-28)
+
+Keep conversation with the primary assistant available throughout project
+execution, not only during onboarding or after the final report. The
+assistant translates the owner's evolving ideas into proposed, versioned
+requirements, acceptance criteria and task-plan changes, and relays actual
+progress, evidence, questions and blockers from the workshop. The owner
+can also inspect the Project Blackboard and individual authorized office
+reports directly, communicate with the relevant office and review artifacts
+without depending on the assistant's summary. Both routes use the same
+durable records and permissions. The assistant may be detached/replaced
+without stopping an otherwise authorized project or losing its history.
+
+Distinguish **execution autonomy** from team formation (Manual, Assisted,
+Adaptive or experimental Collective), security posture and audit detail.
+Choosing a team organization does not determine how much execution the
+human delegates. Provide three understandable execution presets, with
+per-project and narrower task-level controls:
+
+- **Automatic:** within the approved plan, resource envelope and
+  authorization gates, schedule ready tasks, coordinate dependencies,
+  verify results and continue without routine human approval at every
+  step. Report progress and ask on material exceptions, changed scope,
+  required decisions or authorization. The user may inspect or intervene
+  at any time; Automatic is not unlimited permission or publication.
+- **Interactive / semi-automatic:** maintain a live conversation between
+  the owner and primary assistant while authorized work proceeds. The
+  assistant reports meaningful progress, completed slices and decisions,
+  proposes refinements and receives new instructions during execution.
+  Agreed requirements and milestone changes reach affected offices through
+  the shared Project Blackboard and targeted durable notifications.
+  Existing authorized work may continue when unaffected; only materially
+  impacted work waits, drains or replans. This is the reference workflow
+  used by the owner and assistants during RCommander development.
+- **Step-by-step:** prepare the next task/step, discuss its specification
+  and acceptance criteria with the owner, execute only the explicitly
+  released step or bounded selection, report and verify the result, then
+  wait for the next release. The owner may say "perform steps 5 and 6;
+  we will refine step 7 later." Resolve displayed step numbers to stable
+  task IDs and a plan revision, show the chosen scope and dependencies,
+  and do not start step 7 or unrelated ready work. Missing prerequisites
+  must be proposed, not silently included. Release of a step is separate
+  from permission to perform privileged effects, and completion/review
+  is separate from release of the next step.
+
+Allow the owner to reduce automation, pause it entirely, resume it or
+increase it within explicitly approved scope at any time. The selected
+preset and effective per-task restrictions are visible and persisted.
+A stricter mode immediately closes admission of newly prohibited work,
+then drains or safely cancels already admitted units according to their
+effect and recovery contracts; display which units are still settling.
+Changing to a more autonomous mode requires explicit user action and
+does not create capability grants, increase budgets or waive verification.
+Pausing project dispatch does not disable chat, inspection, reporting
+or emergency stop. Use existing scheduler, task ledger and SessionStore
+(25/32), not one scheduler per preset.
+
+Live change control: preserve the original request and approved plan
+revisions. A conversational idea is a proposal until the authorized
+owner confirms a material requirement/contract change, or a previously
+approved decision envelope explicitly covers it. Record the change,
+author, reason, affected task IDs, dependencies, contract revisions,
+cost/schedule impact if known and required validation. Publish the
+accepted revision to the Project Blackboard, shared by authorized project
+members (not a public Internet service), with targeted notifications and
+acknowledgements from affected offices. The board is not an execution
+authorization channel. Resolve concurrent edits through version checks;
+never mutate a worker's active contract silently.
+
+At the scheduling/admission boundary, compare the task's bound plan,
+requirements, dependency and acceptance revisions with current approved
+state. For affected queued tasks, invalidate obsolete assignments and
+replan. For affected running tasks, request a checkpoint, safe drain or
+cancellation, reconcile actual and uncertain effects, and reassign a
+new attempt against the changed contract. Do not claim an already
+started external operation can be instantly revoked or rolled back.
+Preserve earlier attempts and evidence. Reassess completed tasks only
+where changed requirements/dependencies invalidate their evidence;
+leave independent completed/active work intact when verified unaffected.
+An affected office must acknowledge the current revision before a new
+attempt is admitted. Unreachable participants are visible as pending
+acknowledgement, not assumed updated. Approval bound to a superseded
+target or task cannot be reused automatically.
+
+Progress and reporting: use typed, durable task events and receipts to
+provide both the primary assistant's conversational summaries and the
+owner's direct live status view. Show current goal, task/office,
+plan revision, status (queued/running/waiting/blocked/verifying/complete/
+cancelled/uncertain), evidence, changes, budget and next decision.
+Expose per-task and per-office progress without fabricating percentages
+for an evolving plan. Support meaningful milestone reports, on-demand
+detail, direct notification of material blockers/security incidents and
+final Markdown/JSON reports. Coalesce routine notifications; do not
+require all internal messages in the assistant's context or keep a
+provider session open simply to watch a board. Users can ask questions
+or change direction while work continues. Historical summaries retain
+their revision and evidence references.
+
+Acceptance: deterministic mock teams demonstrate Automatic continuation,
+Interactive work alongside user conversation, and Step-by-step releasing
+only tasks 5/6 while 7 stays unreleased, including dependency refusal.
+Switch Automatic to Interactive to Step-by-step mid-run, pause and
+resume, restart with persisted restrictions, and prove no new disallowed
+task is admitted after the transition boundary. Exercise accepted live
+contract changes while independent work continues, stale queued claims,
+affected active units, uncertain external effects, obsolete approvals,
+concurrent edits, offline offices and selective invalidation of prior
+test evidence. Compare conversational reports with direct owner views
+and actual receipts; test assistant replacement, scoped board access,
+notification deduplication and no unapproved execution or scope expansion.
+These are design requirements, not a claim of implemented live orchestration.
+
 ##### Proactive task improvement and reusable deterministic outcomes (owner direction, 2026-11-28)
 
 The ordinary assistant and RCHarness Manager should consider the user's
