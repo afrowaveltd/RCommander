@@ -866,11 +866,16 @@ fn host_of(url: &str) -> &str {
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/support/git_profile.rs"]
+mod git_profile;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
+    use rc_git::config::Identity;
 
     fn model_in(dir: &std::path::Path) -> Model {
         let mut model = Model::for_test(
@@ -884,23 +889,29 @@ mod tests {
 
     #[test]
     fn the_question_is_asked_until_it_is_answered() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut model = model_in(dir.path());
-        assert_eq!(model.git_config_gate(), GitConfigGate::Undecided);
-        assert!(model.git_config().is_none());
+        git_profile::with_git_profile(
+            "model::git::tests::the_question_is_asked_until_it_is_answered",
+            "[init]\n  defaultBranch = fixture\n",
+            "",
+            |dir| {
+                let mut model = model_in(dir);
+                assert_eq!(model.git_config_gate(), GitConfigGate::Undecided);
+                assert!(model.git_config().is_none());
 
-        let outcome = model.request_git_config();
-        assert_eq!(outcome, CommandOutcome::Ok);
-        match model.top_dialog() {
-            Some(crate::model::Dialog::GitConfig(state)) => {
-                assert!(state.is_asking(), "the first visit asks");
-                assert!(
-                    state.remember,
-                    "the checkbox starts ticked, so one click is enough to stop the question"
-                );
-            }
-            other => panic!("expected the git configuration dialog, got {other:?}"),
-        }
+                let outcome = model.request_git_config();
+                assert_eq!(outcome, CommandOutcome::Ok);
+                match model.top_dialog() {
+                    Some(crate::model::Dialog::GitConfig(state)) => {
+                        assert!(state.is_asking(), "the first visit asks");
+                        assert!(
+                            state.remember,
+                            "the checkbox starts ticked, so one click is enough to stop the question"
+                        );
+                    }
+                    other => panic!("expected the git configuration dialog, got {other:?}"),
+                }
+            },
+        );
     }
 
     #[test]
@@ -921,7 +932,8 @@ mod tests {
     fn accepting_keeps_the_configuration_for_the_session() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_in(dir.path());
-        let config = rc_git::GitConfig::load(None);
+        let mut config = GitConfig::default();
+        config.summary.sources = vec![dir.path().join(".gitconfig").display().to_string()];
         let summary = config.summary.clone();
         model.accept_git_config(config, false);
         assert_eq!(model.git_config_gate(), GitConfigGate::Allowed);
@@ -935,36 +947,98 @@ mod tests {
         );
         // Accepting with "remember" writes the setting.
         let mut model = model_in(dir.path());
-        model.accept_git_config(rc_git::GitConfig::load(None), true);
+        model.accept_git_config(GitConfig::default(), true);
         assert!(model.settings.git.config_allowed());
     }
 
     #[test]
     fn credentials_are_only_available_after_approval() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut model = model_in(dir.path());
-        // No configuration loaded: nothing to leak.
-        assert!(model.git_credential_for("https", "github.com").is_none());
-        assert!(model.git_rewrite_url("gh:owner/repo").is_none());
-        assert!(model.git_identity().is_none());
+        git_profile::with_git_profile(
+            "model::git::tests::credentials_are_only_available_after_approval",
+            "[credential]\n  helper = store\n[url \"https://forge.example/\"]\n  insteadOf = forge:\n",
+            "https://fixture:synthetic-token@forge.example\n",
+            |dir| {
+                let mut model = model_in(dir);
+                assert!(model.git_credential_for("https", "forge.example").is_none());
+                assert!(model.git_rewrite_url("forge:owner/repo").is_none());
+                assert!(model.git_identity().is_none());
 
-        // A hand-built configuration stands in for what `GitConfig::load` finds.
-        let config = rc_git::GitConfig::load(None);
-        model.accept_git_config(config, false);
-        // The machine used for testing may have no credentials; what matters is that
-        // nothing is returned unless the configuration was accepted.
-        let _ = model.git_credential_for("https", "github.com");
+                model.accept_git_config(GitConfig::load(None), false);
+                let credential = model.git_credential_for("https", "forge.example").unwrap();
+                assert_eq!(credential.username, "fixture");
+                assert!(credential.password == "synthetic-token");
+                assert_eq!(
+                    model.git_rewrite_url("forge:owner/repo").as_deref(),
+                    Some("https://forge.example/owner/repo")
+                );
+                assert!(model.git_identity().is_none());
+
+                model.forget_git_config();
+                assert!(model.git_credential_for("https", "forge.example").is_none());
+                assert!(model.git_rewrite_url("forge:owner/repo").is_none());
+            },
+        );
     }
 
     #[test]
     fn the_identity_can_be_switched_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut model = model_in(dir.path());
-        model.accept_git_config(rc_git::GitConfig::load(None), false);
-        let with_identity = model.git_identity().cloned();
-        model.settings.git.use_identity = false;
-        assert!(model.git_identity().is_none());
-        assert_eq!(with_identity.is_none(), model.git_config().is_none());
+        git_profile::with_git_profile(
+            "model::git::tests::the_identity_can_be_switched_off",
+            "[user]\n  name = Fixture Author\n  email = fixture@example.invalid\n",
+            "",
+            |dir| {
+                let mut model = model_in(dir);
+                let identity = Identity {
+                    name: "Fixture Author".into(),
+                    email: "fixture@example.invalid".into(),
+                };
+                assert!(model.git_identity().is_none());
+                let config = GitConfig::load(None);
+                assert_eq!(config.summary.identity.as_ref(), Some(&identity));
+
+                model.settings.git.use_identity = false;
+                model.accept_git_config(config, false);
+                assert_eq!(model.git_config_gate(), GitConfigGate::Allowed);
+                assert!(model.git_identity().is_none());
+                assert_eq!(
+                    model.git_config().unwrap().summary.identity.as_ref(),
+                    Some(&identity)
+                );
+
+                model.settings.git.use_identity = true;
+                assert_eq!(model.git_identity(), Some(&identity));
+                model.settings.git.use_identity = false;
+                assert!(model.git_identity().is_none());
+                assert_eq!(model.git_config_gate(), GitConfigGate::Allowed);
+                model.settings.git.use_identity = true;
+                model.deny_git_config(true);
+                assert_eq!(model.git_config_gate(), GitConfigGate::Denied);
+                assert!(model.git_identity().is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn approved_configuration_can_have_no_identity() {
+        git_profile::with_git_profile(
+            "model::git::tests::approved_configuration_can_have_no_identity",
+            "[init]\n  defaultBranch = fixture\n",
+            "",
+            |dir| {
+                let mut model = model_in(dir);
+                let config = GitConfig::load(None);
+                assert_eq!(config.summary.default_branch.as_deref(), Some("fixture"));
+                assert!(config.summary.identity.is_none());
+                model.accept_git_config(config, false);
+
+                assert!(model.settings.git.use_identity);
+                assert_eq!(model.git_config_gate(), GitConfigGate::Allowed);
+                assert!(model.git_identity().is_none());
+                model.settings.git.use_identity = false;
+                assert!(model.git_identity().is_none());
+                assert_eq!(model.git_config_gate(), GitConfigGate::Allowed);
+            },
+        );
     }
 }
 

@@ -382,6 +382,10 @@ fn percent_decode(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/git_profile.rs"]
+mod git_profile;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -495,34 +499,52 @@ not a credential line
     }
 
     #[test]
-    fn loading_the_real_configuration_does_not_panic() {
-        // The machine may or may not have a git configuration; either way the call
-        // has to return something usable and never panic.
-        let config = GitConfig::load(None);
-        let _ = config.summary.describe();
-        // A repository that does not exist is not an error either.
-        let other = GitConfig::load(Some(Path::new("/nonexistent/path/for/rc-git")));
-        assert!(other.summary.problems.is_empty());
+    fn loading_an_empty_configuration_or_missing_repository_is_valid() {
+        git_profile::with_git_profile(
+            "config::tests::loading_an_empty_configuration_or_missing_repository_is_valid",
+            "",
+            "",
+            |profile| {
+                for repository in [None, Some(profile.join("missing").as_path())] {
+                    let summary = GitConfig::load(repository).summary;
+                    assert!(summary.problems.is_empty());
+                    assert!(summary.identity.is_none());
+                    assert_eq!(summary.describe(), "nothing found");
+                }
+            },
+        );
     }
 
     #[test]
     fn the_credential_store_in_a_fixture_is_found_only_with_the_store_helper() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        std::fs::write(
-            home.join(".git-credentials"),
-            "https://alice:topsecret@example.com\n",
-        )
-        .unwrap();
-        // Parsing the file directly keeps the test independent of the machine.
-        let text = std::fs::read_to_string(home.join(".git-credentials")).unwrap();
-        let credentials = parse_credential_store(&text);
-        assert_eq!(credentials.len(), 1);
-        assert_eq!(credentials[0].password, "topsecret");
-        assert!(
-            parse_credential_store("https://x:y@z\n")[0]
-                .describe()
-                .contains("x@z")
+        git_profile::with_git_profile(
+            "config::tests::the_credential_store_in_a_fixture_is_found_only_with_the_store_helper",
+            "[credential]\n  helper = cache\n",
+            "https://fixture:synthetic-token@forge.example\n",
+            |profile| {
+                let without_store = GitConfig::load(None);
+                assert_eq!(
+                    without_store.summary.credential_helper.as_deref(),
+                    Some("cache")
+                );
+                assert!(!without_store.has_credentials());
+                assert!(without_store.summary.credential_hosts.is_empty());
+
+                std::fs::write(
+                    profile.join(".gitconfig"),
+                    "[credential]\n  helper = store\n",
+                )
+                .unwrap();
+                let with_store = GitConfig::load(None);
+                let credential = with_store.credential_for("https", "forge.example").unwrap();
+                assert_eq!(credential.username, "fixture");
+                assert!(credential.password == "synthetic-token");
+                assert_eq!(
+                    with_store.summary.credential_hosts,
+                    ["https://fixture@forge.example"]
+                );
+                assert!(!with_store.summary.describe().contains("synthetic-token"));
+            },
         );
     }
 }

@@ -525,20 +525,13 @@ mod tests {
         assert!(notable_argument(&odd).contains("colour"));
     }
 
-    fn temp_endpoint(name: &str) -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("rc-bridge-{}-{name}", std::process::id()))
-            .join("approval.json")
-    }
-
     #[test]
     fn a_window_answers_the_question() {
-        let path = temp_endpoint("answer");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("approval.json");
         let (queue, requests) = std::sync::mpsc::channel();
-        let Some(server) = ApprovalServer::start_at(path.clone(), queue) else {
-            // No loopback socket in this environment; the terminal confirmer would be used.
-            return;
-        };
+        let server = ApprovalServer::start_at(path.clone(), queue)
+            .expect("this bridge test requires a loopback listener");
         let endpoint = server.endpoint().clone();
         let worker = std::thread::spawn(move || {
             let request = requests
@@ -568,11 +561,11 @@ mod tests {
 
     #[test]
     fn a_wrong_token_gets_no_answer() {
-        let path = temp_endpoint("token");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("approval.json");
         let (queue, _requests) = std::sync::mpsc::channel();
-        let Some(server) = ApprovalServer::start_at(path, queue) else {
-            return;
-        };
+        let server = ApprovalServer::start_at(path, queue)
+            .expect("this bridge test requires a loopback listener");
         let endpoint = server.endpoint().clone();
         let mut stream = TcpStream::connect(("127.0.0.1", endpoint.port)).unwrap();
         let body = serde_json::json!({ "token": "not-the-token", "tool": "delete" }).to_string();
@@ -587,11 +580,11 @@ mod tests {
 
     #[test]
     fn the_client_honours_a_session_answer_without_asking_again() {
-        let path = temp_endpoint("session");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("approval.json");
         let (queue, requests) = std::sync::mpsc::channel();
-        let Some(server) = ApprovalServer::start_at(path, queue) else {
-            return;
-        };
+        let server = ApprovalServer::start_at(path, queue)
+            .expect("this bridge test requires a loopback listener");
         let endpoint = server.endpoint().clone();
         std::thread::spawn(move || {
             if let Ok(request) = requests.recv_timeout(Duration::from_secs(5)) {

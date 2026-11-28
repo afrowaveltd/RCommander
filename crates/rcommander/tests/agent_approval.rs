@@ -198,9 +198,8 @@ impl BridgedWindow {
 #[test]
 fn a_running_window_answers_a_client_and_the_client_obeys() {
     let dir = fixture();
-    let Some(mut window) = BridgedWindow::start(dir.path()) else {
-        return; // no loopback socket in this sandbox
-    };
+    let mut window =
+        BridgedWindow::start(dir.path()).expect("this bridge test requires a loopback listener");
     let endpoint = window.server.endpoint().clone();
     let path = window.path.clone();
 
@@ -239,9 +238,8 @@ fn a_running_window_answers_a_client_and_the_client_obeys() {
 #[test]
 fn a_refusal_in_the_window_is_a_refusal_for_the_client() {
     let dir = fixture();
-    let Some(mut window) = BridgedWindow::start(dir.path()) else {
-        return;
-    };
+    let mut window =
+        BridgedWindow::start(dir.path()).expect("this bridge test requires a loopback listener");
     let endpoint = window.server.endpoint().clone();
     let window_thread = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

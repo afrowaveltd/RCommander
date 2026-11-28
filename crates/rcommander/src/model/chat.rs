@@ -1139,16 +1139,17 @@ mod tests {
         }
     }
 
-    fn chat_model(pieces: Vec<&str>, fail: Option<&str>) -> (Model, Arc<Mutex<Vec<ChatRequest>>>) {
-        let dir =
-            std::env::temp_dir().join(format!("rc-chat-{}-{}", std::process::id(), pieces.len()));
-        let _ = std::fs::create_dir_all(&dir);
+    fn chat_model(
+        pieces: Vec<&str>,
+        fail: Option<&str>,
+    ) -> (tempfile::TempDir, Model, Arc<Mutex<Vec<ChatRequest>>>) {
+        let dir = tempfile::tempdir().unwrap();
         let mut model = Model::for_test(
             Settings::default(),
-            Location::local(&dir),
-            Location::local(&dir),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
         );
-        model.config_dir_override = Some(dir);
+        model.config_dir_override = Some(dir.path().to_path_buf());
         let seen = Arc::new(Mutex::new(Vec::new()));
         model.set_ai_provider(Some(Arc::new(StreamingProvider {
             pieces: pieces.into_iter().map(|piece| piece.to_string()).collect(),
@@ -1156,7 +1157,7 @@ mod tests {
             seen: seen.clone(),
         })));
         model.settings.agent.model = "stub:1b".to_string();
-        (model, seen)
+        (dir, model, seen)
     }
 
     /// A backend for the routed path that records every request it is given.
@@ -1464,7 +1465,7 @@ mod tests {
     #[test]
     fn wait_question_repeats_after_another_interval() {
         use super::*;
-        let (mut model, _) = chat_model(vec!["answer"], None);
+        let (_profile, mut model, _) = chat_model(vec!["answer"], None);
         let (_sender, receiver) = std::sync::mpsc::channel();
         let now = Instant::now();
         model.chat_session.job = Some(ChatJob {
@@ -1492,7 +1493,7 @@ mod tests {
 
     #[test]
     fn a_message_is_streamed_into_the_transcript() {
-        let (mut model, seen) = chat_model(vec!["Hel", "lo there"], None);
+        let (_profile, mut model, seen) = chat_model(vec!["Hel", "lo there"], None);
         model.chat().input = "Hi".to_string();
         assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
         settle(&mut model);
@@ -1516,7 +1517,7 @@ mod tests {
 
     #[test]
     fn the_second_message_carries_the_history() {
-        let (mut model, seen) = chat_model(vec!["first answer"], None);
+        let (_profile, mut model, seen) = chat_model(vec!["first answer"], None);
         model.chat().input = "one".to_string();
         model.chat_send();
         settle(&mut model);
@@ -1538,12 +1539,12 @@ mod tests {
 
     #[test]
     fn an_empty_input_sends_nothing_and_a_failure_is_reported() {
-        let (mut model, seen) = chat_model(vec![], None);
+        let (_profile, mut model, seen) = chat_model(vec![], None);
         model.chat().input = "   ".to_string();
         assert_eq!(model.chat_send(), crate::model::CommandOutcome::None);
         assert!(seen.lock().unwrap().is_empty());
 
-        let (mut failing, _) = chat_model(vec![], Some("the model is not loaded"));
+        let (_profile, mut failing, _) = chat_model(vec![], Some("the model is not loaded"));
         failing.chat().input = "hi".to_string();
         failing.chat_send();
         settle(&mut failing);
@@ -1558,7 +1559,7 @@ mod tests {
 
     #[test]
     fn stopping_keeps_what_arrived() {
-        let (mut model, _) = chat_model(vec!["partial answer"], None);
+        let (_profile, mut model, _) = chat_model(vec!["partial answer"], None);
         model.chat().input = "go".to_string();
         model.chat_send();
         // Stop before polling: the worker may already be done, so accept both outcomes.
@@ -1573,8 +1574,15 @@ mod tests {
     }
 
     #[test]
+    fn chat_fixtures_with_equal_length_responses_have_private_profiles() {
+        let (_first_profile, first, _) = chat_model(vec!["one"], None);
+        let (_second_profile, second, _) = chat_model(vec!["two"], None);
+        assert_ne!(first.config_dir(), second.config_dir());
+    }
+
+    #[test]
     fn clearing_empties_the_transcript() {
-        let (mut model, _) = chat_model(vec!["x"], None);
+        let (_profile, mut model, _) = chat_model(vec!["x"], None);
         model.chat().input = "hi".to_string();
         model.chat_send();
         settle(&mut model);
@@ -1584,14 +1592,13 @@ mod tests {
 
     #[test]
     fn a_chat_without_a_model_explains_itself() {
-        let dir = std::env::temp_dir().join(format!("rc-chat-nomodel-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
         let mut model = Model::for_test(
             Settings::default(),
-            Location::local(&dir),
-            Location::local(&dir),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
         );
-        model.config_dir_override = Some(dir);
+        model.config_dir_override = Some(dir.path().to_path_buf());
         model.set_ai_provider(Some(Arc::new(StreamingProvider {
             pieces: vec!["x".to_string()],
             fail: None,
