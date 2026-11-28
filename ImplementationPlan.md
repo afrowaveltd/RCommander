@@ -1459,6 +1459,112 @@ usable. Measure actual context usage on reference workloads, separately
 from provider-reported cost. Live integrations and production acceptance
 remain unverified until executed.
 
+#### RCHarness — project offices, communication fabric and environment readiness (owner direction, 2026-11-28)
+
+Give every project its own durable, isolated logical data space in the existing
+SQLite SessionStore (16.34/25), with stable project, office, agent, task and
+attempt IDs. A separate database per project may be supported if useful for
+portability, but is not a second persistence architecture; choose physical
+partitioning after transaction, migration, backup and isolation tests. Scope
+all reads/writes and queries at the runtime API, not merely in model prompts
+or UI filters. An agent's assignment can move to another qualified model or
+runtime without losing its office records. Keep private working notes
+separate from shared project knowledge and authoritative operational evidence.
+
+Provide durable communication channels over the existing Meeting Rooms,
+Blackboard and event ledger (25.6/25.10): addressed office/agent inboxes,
+task-specific threads, project announcements, shared decisions and contracts,
+handoff requests/results and an escalation channel to the human. Typed
+messages carry sender, recipient/scope, project/task/revision, correlation ID,
+kind, references and delivery/acknowledgement state. Use transactional
+outbox/inbox or equivalent durable delivery; deduplicate retries and prevent
+double task claims. Distinguish an informational message from a delegation,
+approval or executable request. A message is never authority. Support targeted
+retrieval, unread/pending work, bounded context summaries, search and
+human-visible transcripts; do not broadcast every token or duplicate every
+artifact into each worker context. Permit independent review and private
+office organization within the approved envelope; do not require the Manager
+to read or approve every internal exchange. All external-provider disclosure
+and broker permissions still apply. A durable event can wake a qualified
+worker without keeping a model session open indefinitely.
+
+Project lifecycle: active, safely suspended, completed/closed, archived,
+restored or explicitly purged. Provide a previewable project-only export
+with a versioned manifest, decisions, task graph, messages, evidence,
+artifact hashes/references and optional explicitly selected files. Export
+a consistent database snapshot including committed WAL state through a
+supported backup mechanism, not an unsafe copy of an active database file.
+Offer an inspectable human-readable report alongside a restorable archive.
+Exclude vault secrets, reusable grants and unrelated projects by default.
+Respect retention, sensitivity and external-runtime ownership; disclose
+missing/nonportable references. Import into an isolated inactive workspace
+with validated paths, hashes, versions and ID remapping, never automatically
+execute imported actions or reinstate permissions. Purge only after an
+explicit user decision, safe drain and resolution of outstanding effects;
+preserve required recovery/audit evidence according to the declared policy.
+Delete only the selected project's records and owned artifacts, not source
+repositories or shared tools/models. Explain what remains in backups,
+external provider histories or storage; do not promise forensic erasure.
+A project can finish without losing reusable validated procedures that the
+user separately approves for the cross-project knowledge library (31).
+
+Introduce an environment readiness/setup wizard over the existing Phase
+16 model catalogue, 18 plugins, 19 connections, 25 workspaces, 26 runtimes
+and 27 Discovery/Workshop. A user configures the environment once, reviews
+detected capabilities and approved resource/destination boundaries, and can
+then launch new tasks with minimal repetitive setup. Maintain a local
+capability inventory with stable identities, provenance, versions, actual
+schemas, platform/host, location/endpoint, activation method, permissions,
+resource requirements, cost/availability and last verified state:
+- Native RC operations, installed applications and runtimes, toolchains,
+  local models, external agent adapters, enabled plugins and configured
+  private/local/public MCP servers.
+- Distinguish detected, configured, available, verified, authorized,
+  disabled, stale and unavailable; installation or public accessibility
+  is not proof of tool support, safety or consent to transmit data.
+- Manual registration and approved discovery recipes, explicit online
+  registry lookup when permitted, selective health checks and refresh
+  on relevant configuration/version changes. No indiscriminate network
+  probing, secret collection or process launch during inventory.
+- The Manager and assigned offices receive scoped capability queries
+  (search/describe/check/activate through existing brokers), not the
+  entire machine inventory or every schema in every prompt. Use live
+  checks for critical assumptions; show what a task lacks and why.
+- If an approved capability is absent, first consider an existing tool,
+  deterministic script or reviewed adapter, then a new MCP server/plugin
+  through Workshop (27.3–4). Agents may design, implement and test their
+  own additions in isolated workspaces. Separate build/test from review,
+  installation, activation and scoped authorization; no self-approval
+  or self-expansion of rights. Approved reusable additions become
+  discoverable in subsequent projects. No automatic public publication.
+
+Reference experience: after the initial setup, the user asks for a
+multi-part application or another supported creative task. The Manager
+finds appropriate local models, toolchains and MCP capabilities, assigns
+offices and records the plan. An office discovers a missing export
+capability, proposes and tests a small adapter, obtains required review
+and authorization, then continues using the versioned capability. A model
+or provider can be replaced mid-project at a safe handoff without losing
+messages, contracts or evidence. The human sees progress and exceptions
+rather than repeatedly configuring the same tools. Broad task coverage
+is a goal, not a promise that every task is feasible or authorized.
+
+Acceptance extensions (16.27–34/25.1–10/26/27/31/32): two projects with
+similar IDs remain isolated; routed messages survive restart and are
+deduplicated, acknowledged handoffs survive model replacement; one agent
+cannot read another office's private notes or create grants by posting a
+message; a denied provider disclosure stays denied. Archive and restore
+a completed project with a consistent ledger, verify hashes, reject
+hostile imports and stale permissions, and purge one project without
+affecting another or unresolved operational evidence. Mock inventory
+detects installed-but-stopped apps, stale tools, unavailable MCP endpoints,
+duplicate names and missing dependencies; no launch or outbound traffic
+without authorization. Exercise missing-capability Workshop creation,
+independent test/review and explicit activation using a synthetic MCP
+server, then reuse it in another approved project. Verify real adapters
+separately before claiming end-to-end readiness. Reuse existing runtime,
+registry, permission and storage interfaces throughout.
+
 #### RCHarness — test-driven delivery and independent evidence (owner decision, 2026-11-28)
 
 Make test-driven development (TDD) the default software-development workflow
