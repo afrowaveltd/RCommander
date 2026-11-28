@@ -2781,9 +2781,36 @@ store entry. Both had loopback access.
 | `python3 .github/scripts/test-local-sftp.py` | Exit 0. 1 passed, 0 failed, 0 ignored. OpenSSH logged the existing PAM MOTD permission warning; the synthetic loopback round trip completed. |
 | `cargo test --locked -p rcommander --test ui_smoke -- --ignored --exact render_snapshots` | Exit 0 with Vulkan and private profile/runtime dirs. 1 passed, 0 failed, 0 ignored, 0 measured, 94 filtered out. |
 
-The updated native Windows result and hosted Linux result are tracked by
-the PR's automatic check run. Native Windows execution was unavailable
-locally. No workflow dispatch, merge or release publication was made.
+[Hosted run 46165591532](https://github.com/afrowaveltd/RCommander/actions/runs/46165591532)
+on `dd7f8df15592c1a8ea33dc59c70471dad2630afc` passed the updated
+Linux workspace tests and the native Windows guard. Linux strict
+Clippy failed on a literal-only `format!` in the sound plan, and the
+hosted release step was skipped. The runner had Rust 1.100.1, ahead of
+the original local 1.97.1. A matching temporary toolchain exposed two
+more lint patterns locally (constant-sized byte chunks and copying a
+fully drained clipboard buffer) and Cargo reported two unused manifest
+dependencies. The cleanup preserves decoding of complete units and
+handling of trailing bytes, preserves clipboard text and order, and
+removes only the unused direct dependency edges. No lint suppressions
+or toolchain pinning were added.
+
+Final re-verification of source commit
+`33a69fde67d185ecd386da76e68dec3e50f6bf59` used Rust/Cargo 1.100.1
+and Clippy 0.1.100 on the same Debian host.
+
+| Command | Result |
+| --- | --- |
+| `actionlint .github/workflows/*.yml` and `cargo fmt --all --check` | Both exited 0. |
+| `cargo test --locked -p rc-core auth_guard` | Exit 0. 6 passed, 0 failed, 0 ignored, 0 measured. 459 unit tests and 1 integration test filtered out. |
+| `cargo test --locked --workspace` with each synthetic Git profile | Both exited 0. Each run had 1,838 passed, 0 failed, 2 ignored, 0 measured, 0 filtered out across 34 targets. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. Zero warnings. |
+| `cargo build --locked --workspace --release` | Exit 0. Zero warnings. Used the separate `/tmp/rc-ci-rust100-release` target directory. |
+
+The Windows GNU check and test link also passed without warnings after the
+manifest cleanup, using the locally available 1.97.1 cross-toolchain.
+Native Windows execution was unavailable locally. The final hosted check
+result is tracked on PR #7. No workflow dispatch, merge or release
+publication was made.
 
 ## Next steps (dependency-ordered)
 
