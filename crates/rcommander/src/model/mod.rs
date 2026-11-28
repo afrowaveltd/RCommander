@@ -562,6 +562,8 @@ pub struct Model {
     pub quota_ledger: Option<std::sync::Arc<std::sync::Mutex<rc_core::quota::QuotaLedger>>>,
     /// Why the ledger could not be loaded, so a broken profile is reported instead of ignored.
     pub quota_ledger_error: Option<String>,
+    /// Connector override for MCP discovery (tests); the real one is the MCP client.
+    pub mcp_connector_override: Option<std::sync::Arc<dyn crate::model::mcpservers::McpConnector>>,
     /// Transport override for tool calls (tests); the real one is the MCP client.
     pub chat_tool_transport: Option<std::sync::Arc<dyn rc_runtime::ToolTransport>>,
     /// Tool questions waiting for the owner's answer, by id.
@@ -783,6 +785,7 @@ impl Model {
             ai_backend: None,
             quota_ledger: None,
             quota_ledger_error: None,
+            mcp_connector_override: None,
             chat_tool_transport: None,
             tool_questions: std::collections::BTreeMap::new(),
             chat_audit: {

@@ -92,6 +92,45 @@ impl McpSession for rc_agent::McpClient {
     }
 }
 
+/// Opens a session to one configured server.
+///
+/// The page's Discover button needs a connection; a test needs to not need one. Everything else
+/// about discovery is the same code either way.
+pub trait McpConnector: Send + Sync {
+    fn connect(&self, server: &str) -> Result<Box<dyn McpSession>, String>;
+}
+
+/// The real connector: the MCP client for one configured server.
+///
+/// It carries the configurations rather than the settings, so the connect happens on whatever
+/// thread calls it and the model is not borrowed for the duration of a process spawn.
+#[derive(Debug, Default)]
+pub struct ClientConnector {
+    configs: Vec<rc_agent::McpClientConfig>,
+}
+
+impl ClientConnector {
+    /// The connector for the servers in `settings`.
+    pub fn from_settings(settings: &rc_core::config::Settings) -> ClientConnector {
+        ClientConnector {
+            configs: crate::ui::agent_panel::configs_from_settings(settings),
+        }
+    }
+}
+
+impl McpConnector for ClientConnector {
+    fn connect(&self, server: &str) -> Result<Box<dyn McpSession>, String> {
+        let config = self
+            .configs
+            .iter()
+            .find(|config| config.name == server)
+            .ok_or_else(|| format!("“{server}” is not a configured MCP server"))?;
+        rc_agent::McpClient::connect(config)
+            .map(|client| Box::new(client) as Box<dyn McpSession>)
+            .map_err(|error| error.to_string())
+    }
+}
+
 impl Model {
     /// Every remembered server, in name order, for the page.
     pub fn mcp_servers(&self) -> Vec<&ServerRecord> {
@@ -106,7 +145,11 @@ impl Model {
     /// danger is unchanged; resources and prompts are replaced wholesale, because they are pure
     /// description. A failed `resources/list` or `prompts/list` is *not* a failed server: both
     /// capabilities are optional in MCP, so the lack of them is recorded as "publishes none".
-    pub fn remember_discovery<S: McpSession>(&mut self, server: &str, session: &mut S) -> usize {
+    pub fn remember_discovery<S: McpSession + ?Sized>(
+        &mut self,
+        server: &str,
+        session: &mut S,
+    ) -> usize {
         let tools = session.tools();
         let count = tools.len();
         let resources = session.resources().unwrap_or_default();
@@ -133,6 +176,43 @@ impl Model {
         self.settings.agent.mcp_servers.push(record);
         self.settings_dirty = true;
         count
+    }
+
+    /// The connector discovery uses: the injected one in tests, the real client otherwise.
+    pub fn mcp_connector(&self) -> std::sync::Arc<dyn McpConnector> {
+        match &self.mcp_connector_override {
+            Some(connector) => connector.clone(),
+            None => std::sync::Arc::new(ClientConnector::from_settings(&self.settings)),
+        }
+    }
+
+    /// Ask one configured server what it publishes, and remember the answer.
+    ///
+    /// A server that does not answer keeps whatever was remembered and gains the reason it could
+    /// not be reached; a server that answers has its catalogue refreshed and the reason cleared.
+    /// Nothing is enabled by this: a new tool starts at the server's trust level, and a tool whose
+    /// danger changed has to be answered again.
+    pub fn discover_mcp_server(&mut self, server: &str) -> CommandOutcome {
+        let connector = self.mcp_connector();
+        let mut session = match connector.connect(server) {
+            Ok(session) => session,
+            Err(error) => {
+                self.remember_discovery_failure(server, &error);
+                let message = self.tf(
+                    "mcp.discover_failed",
+                    &[("server", server), ("reason", &error)],
+                );
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let tools = self.remember_discovery(server, &mut *session);
+        let message = self.tf(
+            "mcp.discovered",
+            &[("server", server), ("tools", &tools.to_string())],
+        );
+        self.report(message);
+        CommandOutcome::Ok
     }
 
     /// Record that a server could not be reached, keeping whatever was remembered before.
@@ -410,6 +490,82 @@ mod tests {
             events
                 .iter()
                 .any(|event| event.target.starts_with("trust:"))
+        );
+    }
+
+    /// A connector that answers with a fake session, or refuses.
+    struct FakeConnector {
+        tools: Vec<String>,
+        error: Option<String>,
+    }
+
+    impl McpConnector for FakeConnector {
+        fn connect(&self, _server: &str) -> Result<Box<dyn McpSession>, String> {
+            match &self.error {
+                Some(error) => Err(error.clone()),
+                None => {
+                    let mut session = FakeSession::new(&[]);
+                    session.tools = self
+                        .tools
+                        .iter()
+                        .map(|name| (name.clone(), String::new(), "{}".to_string()))
+                        .collect();
+                    Ok(Box::new(session))
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn discovering_a_server_refreshes_its_catalogue() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        model.mcp_connector_override = Some(std::sync::Arc::new(FakeConnector {
+            tools: vec!["get_photo".into(), "create_icon".into()],
+            error: None,
+        }));
+        assert!(matches!(
+            model.discover_mcp_server("photo-craft"),
+            CommandOutcome::Ok
+        ));
+        let record = model.mcp_servers()[0];
+        assert_eq!(record.tools.len(), 2);
+        assert_eq!(record.error, None);
+        assert!(
+            model.status.contains("2"),
+            "the status line reports what was found: {}",
+            model.status
+        );
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_reached_keeps_what_was_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        model.mcp_connector_override = Some(std::sync::Arc::new(FakeConnector {
+            tools: vec!["get_photo".into()],
+            error: None,
+        }));
+        model.discover_mcp_server("photo-craft");
+        // Now the server is gone.
+        model.mcp_connector_override = Some(std::sync::Arc::new(FakeConnector {
+            tools: Vec::new(),
+            error: Some("connection refused".into()),
+        }));
+        assert!(matches!(
+            model.discover_mcp_server("photo-craft"),
+            CommandOutcome::Failed(_)
+        ));
+        let record = model.mcp_servers()[0];
+        assert_eq!(record.tools.len(), 1, "what it published last time is kept");
+        assert_eq!(record.error.as_deref(), Some("connection refused"));
+        assert!(
+            model
+                .last_error
+                .clone()
+                .unwrap_or_default()
+                .contains("connection refused"),
+            "the reason reaches the status line"
         );
     }
 

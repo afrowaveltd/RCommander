@@ -3789,6 +3789,14 @@ fn the_mcp_page_lists_a_server_with_its_trust_level() {
             "the {key} level is offered"
         );
     }
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("ai.route.discover")
+            .count()
+            > 0,
+        "the server can be discovered again from the page"
+    );
     // A new server starts at `ask`: nothing is trusted by a connection alone.
     assert_eq!(
         harness.state().model.settings.agent.mcp_servers[0].trust,

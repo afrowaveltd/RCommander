@@ -1421,10 +1421,11 @@ a test fake), `set_mcp_server_trust` audits the change, and a new options page
 ("MCP servers") shows each server's level, a plain-language summary
 ("{read} read-only · {write} writing · {destroy} destructive · {unknown}
 unrecognised · {resources} resources · {prompts} prompts"), its tools with their
-danger and three-way trust, and what it publishes. Remaining for 16.31: the
-Discover button wired to a live connection (the page reads the remembered
-catalogue today), plain-language descriptions for tools nobody recognised, and
-the zone postures of 16.35.
+danger and three-way trust, and what it publishes. The page's Discover button opens a live
+connection through an `McpConnector` (real client in the app, a fake in tests),
+and a tool that needs a confirmation shows why it was judged that way. Remaining
+for 16.31: those reasons are still the engine's English sentences rather than
+localized text, and the zone postures of 16.35.
 
 | 16.31 | Capability discovery and trust per server | a registry of connected MCP servers with what each one publishes — tools with their schemas, resource types, prompts — shown in plain language, with a per-server **trust level**: `read-only`, `ask` (default), `trusted`. Unknown tools are described honestly as "a tool called X" instead of being hidden | tests: a fake server exposing several tools is discovered completely; an unknown tool is listed, not guessed at; a server that fails discovery is shown with its error and cannot be used; the trust level defaults to `ask` for a newly added server |
 **Delivered (2026-11-30, the loop):** the conversation itself.

@@ -2984,10 +2984,18 @@ and Linux UI regressions
 [46181609605](https://github.com/afrowaveltd/RCommander/actions/runs/46181609605)
 both completed successfully.
 
-Still open in 16.31: the page reads the remembered catalogue — the Discover
-button that opens a live connection is not wired into it yet; tools nobody
-recognised are listed by name without a plain-language sentence; and 16.35's
-zone postures are unstarted. Eleven new locale keys per pack, in all three
+Follow-up in the same revision: the page's **Discover** button now opens a live
+connection through an `McpConnector` (the real `rc_agent::McpClient`, or a fake
+in tests), refreshes the catalogue and says what was found — and a server that
+does not answer keeps what it published last time and gains the reason it could
+not be reached. A tool whose danger needs a confirmation now shows **why** it was
+judged that way ("its name contains “delete”"), which is the plan's honest
+description of a tool nobody recognised. Two more locale keys per pack in all
+three packs.
+
+Still open in 16.31: tools nobody recognised still carry the engine's English
+reason rather than a localized sentence, and 16.35's zone postures are
+unstarted. Eleven new locale keys per pack, in all three
 packs and both copies.
 
 ## Next steps (dependency-ordered)

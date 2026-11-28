@@ -2279,6 +2279,7 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             let typed = model.tf("mcp.level.confirm.word", &[("word", "yes")]);
             let mut change: Option<(String, rc_core::mcptools::TrustLevel)> = None;
             let mut tool_change: Option<(String, String, rc_core::mcptools::ToolTrust)> = None;
+            let mut discover: Option<String> = None;
             let servers: Vec<rc_core::mcptools::ServerRecord> =
                 model.mcp_servers().into_iter().cloned().collect();
             for server in servers {
@@ -2296,6 +2297,9 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                             change = Some((server.server.clone(), *level));
                         }
                     }
+                    if ui.button(model.t("ai.route.discover")).clicked() {
+                        discover = Some(server.server.clone());
+                    }
                 });
                 ui.label(
                     egui::RichText::new(model.mcp_server_summary(&server))
@@ -2310,6 +2314,15 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                                 .small()
                                 .color(palette.hidden),
                         );
+                        // Why the estimate came out the way it did, so an unrecognised tool is
+                        // described honestly instead of being presented as harmless.
+                        if tool.danger.needs_confirmation() && !tool.reason.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("({})", tool.reason))
+                                    .small()
+                                    .color(palette.warning),
+                            );
+                        }
                         for (trust, label) in [
                             (
                                 rc_core::mcptools::ToolTrust::Allow,
@@ -2358,6 +2371,15 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                         .color(palette.hidden),
                     );
                 }
+            }
+            if let Some(server) = discover {
+                // A live connection, made on this thread; the result is the catalogue or the
+                // reason it could not be read.
+                let outcome = model.discover_mcp_server(&server);
+                state.routing_status = match outcome {
+                    crate::model::CommandOutcome::Ok => String::new(),
+                    _ => model.last_error.clone().unwrap_or_default(),
+                };
             }
             if let Some((server, level)) = change {
                 // Trusting a peer needs the typed word; the page shows why instead of failing
