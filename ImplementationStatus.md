@@ -3064,6 +3064,21 @@ been verified; actual delivery/expiry/cancellation race handling still
 requires a stronger shared authorization lifecycle. New status messages
 need localization.
 
+Hosted Quality gates run 46190987922 for 19658dd again passed Windows
+authentication but stopped Linux at rustfmt in the expired-dialog test;
+the remaining Linux steps were skipped. Commit f1c7af8 applies the
+reported formatting fix. No functional success is inferred from that run.
+
+Follow-up name resolution uses one resolver for the model-facing lookup
+and actual chat dispatch, requiring exactly one match across qualified
+and bare names. Two regression fixtures cover a separator collision
+between qualified names and a qualified name matching another tool's
+bare name. The ambiguous dispatch fixture uses a recording transport
+and asserts zero calls. These changes do not yet allocate collision-free
+advertised IDs, remove duplicate advertised specifications or validate
+live schemas; they fail closed at resolution. Test execution remains
+pending on the updated PR revision.
+
 Remaining security gates, not resolved in this slice: current-policy and
 current-tool-grant revalidation immediately before dispatch (the worker
 still owns a snapshot), a genuine non-persistent chat-tool session grant
