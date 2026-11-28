@@ -56,6 +56,10 @@ nastavení serveru, porovná aktuální definici nástroje s katalogem a ověř�
 argumenty. Při změně definice nebo po přechodu ze starší verze zvolte na stránce
 **MCP servery** v nastavení tlačítko **Vyhledat nástroje**. Viz *MCP agenti*.
 
+Při směrování má každé kolo modelu vlastní rezervaci tokenů. Další kolo dostane
+výsledek nástroje jako data a odhad tokenů vychází z doplněného rozhovoru. Audit
+u rozhodnutí a výsledků nástrojů uvádí použitý model a připojení k poskytovateli.
+
 Tlačítko *Zastavit* ponechá dosud přijatý text a zablokuje přijímání dalších
 volání k odeslání. Dříve přijaté volání může ještě doběhnout a provést změny.
 

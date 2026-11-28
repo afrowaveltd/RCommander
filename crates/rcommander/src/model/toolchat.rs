@@ -451,6 +451,7 @@ impl Model {
         offered: OfferedTool,
         arguments: serde_json::Value,
         question: String,
+        origin: String,
         reply: ToolApprovalReply,
     ) -> bool {
         if reply.is_expired() {
@@ -462,7 +463,7 @@ impl Model {
             operation: rc_core::policy::Operation::Execute,
             target: offered.label(),
             destination: String::new(),
-            origin: format!("agent:{}", self.chat_session.model),
+            origin,
             explanation: format!("{question}\n{}", arguments),
             irreversible: matches!(offered.danger, Some(Danger::Destructive | Danger::Unknown)),
         };
@@ -681,10 +682,14 @@ pub fn tool_message(offered: &OfferedTool, result: &Value) -> Message {
 }
 
 /// A stale snapshot must not authorize another tool dispatch.
-fn check_chat_authorization(round: &ToolRound, audit: &mut AuditForward) -> Result<(), RoundError> {
+fn check_chat_authorization(
+    round: &ToolRound,
+    audit: &mut AuditForward,
+    origin: &str,
+) -> Result<(), RoundError> {
     if round.authorization_invalidated.load(Ordering::Acquire) {
         audit.record(
-            &format!("agent:{}", round.model),
+            origin,
             "tool:authorization",
             "chat",
             "",
@@ -696,13 +701,28 @@ fn check_chat_authorization(round: &ToolRound, audit: &mut AuditForward) -> Resu
     Ok(())
 }
 
+/// A provider reply and the dispatcher's evidence for the provider that was contacted.
+pub(crate) struct RoundReply {
+    pub reply: ChatReply,
+    pub receipt: Option<rc_runtime::Receipt>,
+}
+
+impl From<ChatReply> for RoundReply {
+    fn from(reply: ChatReply) -> Self {
+        Self {
+            reply,
+            receipt: None,
+        }
+    }
+}
+
 /// Run one answer, including the tool rounds it needs.
 ///
 /// `call_once` performs one provider round: it receives the conversation so far and the offered
 /// tool specs, and returns what the model said. Everything else — brokering, asking, quoting,
 /// bounding — is here, so both the legacy single-provider path and the routed, metered one get the
 /// same behaviour.
-pub(crate) fn run_tool_loop<F>(
+pub(crate) fn run_tool_loop<F, R>(
     round: &ToolRound,
     messages: &mut Vec<Message>,
     control: &StreamControl,
@@ -710,7 +730,8 @@ pub(crate) fn run_tool_loop<F>(
     mut call_once: F,
 ) -> Result<ChatReply, RoundError>
 where
-    F: FnMut(&[Message], &[ToolSpec]) -> Result<ChatReply, RoundError>,
+    F: FnMut(&[Message], &[ToolSpec]) -> Result<R, RoundError>,
+    R: Into<RoundReply>,
 {
     let specs: Vec<ToolSpec> = round.tools.iter().map(OfferedTool::spec).collect();
     let broker = ToolBroker::new(round.transport.clone());
@@ -725,10 +746,25 @@ where
     };
     let mut audit = round.audit.clone();
     let mut rounds = 0;
+    let mut origin = rc_runtime::broker::agent_origin(&round.model, None);
     loop {
-        check_chat_authorization(round, &mut audit)?;
-        let reply = call_once(messages, &specs)?;
-        check_chat_authorization(round, &mut audit)?;
+        check_chat_authorization(round, &mut audit, &origin)?;
+        if control.is_cancelled() {
+            return Err(RoundError::Message("request cancelled".to_string()));
+        }
+        let RoundReply { reply, receipt } = call_once(messages, &specs)?.into();
+        let (model, connection) = match &receipt {
+            Some(receipt) => (
+                receipt.provider_model.as_str(),
+                Some(receipt.connection_id.as_str()),
+            ),
+            None => (round.model.as_str(), None),
+        };
+        origin = rc_runtime::broker::agent_origin(model, connection);
+        check_chat_authorization(round, &mut audit, &origin)?;
+        if control.is_cancelled() {
+            return Err(RoundError::Message("request cancelled".to_string()));
+        }
         if !reply.wants_tools() {
             return Ok(reply);
         }
@@ -757,7 +793,8 @@ where
                 danger: offered.danger,
                 reaches_network: offered.reaches_network,
                 trust: offered.trust,
-                model: round.model.clone(),
+                model: model.to_string(),
+                connection_id: connection.map(str::to_string),
                 ..ToolCallRequest::new(
                     format!(
                         "chat-{}-{}-{}",
@@ -770,7 +807,7 @@ where
                     call.arguments.clone(),
                 )
             };
-            check_chat_authorization(round, &mut audit)?;
+            check_chat_authorization(round, &mut audit, &origin)?;
             let mut outcome = call_tool(&mut audit, &request);
             let mut permanent_confirmation = None;
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
@@ -781,10 +818,11 @@ where
                     offered: offered.clone(),
                     arguments: call.arguments.clone(),
                     question: question.clone(),
+                    origin: origin.clone(),
                     reply: ToolApprovalReply { sender, deadline },
                 });
                 let answer = wait_for_answer(&receiver, control, deadline, emit);
-                check_chat_authorization(round, &mut audit)?;
+                check_chat_authorization(round, &mut audit, &origin)?;
                 match answer {
                     Some(answer) if answer.approves() => {
                         if control.is_cancelled() {
@@ -797,6 +835,8 @@ where
                         }
                     }
                     Some(_) => {
+                        request.trust = ToolTrust::Deny;
+                        call_tool(&mut audit, &request);
                         let note = ToolNote::Refused {
                             label: offered.label(),
                             reason: "the owner declined".to_string(),
@@ -1072,6 +1112,7 @@ mod tests {
             offered,
             json!({}),
             "question".into(),
+            "agent:fixture".into(),
             ToolApprovalReply {
                 sender,
                 deadline: Instant::now() + TOOL_APPROVAL_TIMEOUT,
@@ -1712,4 +1753,4 @@ mod tests {
 
 #[cfg(all(test, unix))]
 #[path = "toolchat_stdio_tests.rs"]
-mod stdio_tests;
+pub(super) mod stdio_tests;

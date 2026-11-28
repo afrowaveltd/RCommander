@@ -56,6 +56,11 @@ server, compares the live tool definition with the catalogue, and validates
 the arguments. Use **Discover tools** on the **MCP servers** options page to refresh
 a changed definition or a catalogue saved by an older version. See *MCP agents*.
 
+In routed chat, each model round has its own token reservation. The follow-up
+round includes the tool result as data and uses the updated conversation to
+estimate tokens. Tool decisions and results record the resolved model and its
+provider connection in the audit log.
+
 *Stop* keeps the text already received and blocks further tool admission. A
 tool call admitted before *Stop* may still complete and produce effects.
 

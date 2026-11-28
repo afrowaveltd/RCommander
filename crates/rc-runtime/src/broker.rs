@@ -41,9 +41,10 @@ pub struct ToolCallRequest {
     pub reaches_network: bool,
     /// The owner's standing answer for this tool, including the implicit "ask" of an unknown one.
     pub trust: ToolTrust,
-    /// Which model proposed the call. It is what the policy request says the origin is
-    /// (`agent:<model>`, as Phase 16.32 specifies), so the audit log can answer who asked.
+    /// Which model proposed the call.
     pub model: String,
+    /// Provider connection resolved by the dispatcher, when the call came from routed chat.
+    pub connection_id: Option<String>,
 }
 
 impl ToolCallRequest {
@@ -63,12 +64,29 @@ impl ToolCallRequest {
             reaches_network: false,
             trust: ToolTrust::Ask,
             model: "model".to_string(),
+            connection_id: None,
         }
     }
 
     /// How this call appears in the audit log and in a refusal message.
     pub fn label(&self) -> String {
         format!("{}/{}", self.server, self.tool)
+    }
+
+    pub fn origin(&self) -> String {
+        agent_origin(&self.model, self.connection_id.as_deref())
+    }
+}
+
+/// Quote each routed identity component so names containing `@` remain distinguishable.
+pub fn agent_origin(model: &str, connection_id: Option<&str>) -> String {
+    match connection_id {
+        Some(connection) => format!(
+            "agent:{}@{}",
+            serde_json::json!(model),
+            serde_json::json!(connection)
+        ),
+        None => format!("agent:{model}"),
     }
 }
 
@@ -164,6 +182,7 @@ pub struct ToolReceipt {
     pub tool: String,
     /// The model that proposed the call.
     pub model: String,
+    pub connection_id: Option<String>,
     /// The operations the broker checked, in the order it checked them.
     pub checked: Vec<Operation>,
     /// The grant that allowed the call, when a grant did (an owner's tool permission is not one).
@@ -293,6 +312,7 @@ impl<T: ToolTransport> ToolBroker<T> {
             server: request.server.clone(),
             tool: request.tool.clone(),
             model: request.model.clone(),
+            connection_id: request.connection_id.clone(),
             checked: operations.clone(),
             grant: None,
             verdict: Verdict::Denied,
@@ -329,8 +349,9 @@ impl<T: ToolTransport> ToolBroker<T> {
         };
         if request.trust == ToolTrust::Ask {
             let question = format!(
-                "May agent:{} run “{label}” on “{}”?",
-                request.model, request.server
+                "May {} run “{label}” on “{}”?",
+                request.origin(),
+                request.server
             );
             receipt.verdict = Verdict::NeedsApproval;
             Self::record(
@@ -394,8 +415,8 @@ impl<T: ToolTransport> ToolBroker<T> {
                 return Err(Denial {
                     reason: rc_core::policy::DenialReason::ProfileTooLow,
                     message: format!(
-                        "agent:{} cannot run “{label}”: the {} profile does not offer {}",
-                        request.model,
+                        "{} cannot run “{label}”: the {} profile does not offer {}",
+                        request.origin(),
                         profile_label(policy.profile),
                         operation.key()
                     ),
@@ -405,7 +426,7 @@ impl<T: ToolTransport> ToolBroker<T> {
                 operation,
                 resource: Some(std::path::PathBuf::from(label)),
                 destination: None,
-                origin: format!("agent:{}", request.model),
+                origin: request.origin(),
             };
             grant = Some(match policy.check(&policy_request, now) {
                 PolicyDecision::Allow { grant } => grant,
@@ -425,7 +446,7 @@ impl<T: ToolTransport> ToolBroker<T> {
         note: &str,
     ) {
         audit.record(
-            &format!("agent:{}", request.model),
+            &request.origin(),
             &format!("{operation}:{}", request.tool),
             &request.request_id,
             &format!("mcp:{}", request.server),
