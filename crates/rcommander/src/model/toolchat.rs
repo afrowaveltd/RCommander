@@ -215,6 +215,20 @@ fn configured_server_reaches_network(configs: &[rc_agent::McpClientConfig], serv
     ) || candidates.next().is_some()
 }
 
+/// Resolve both qualified and bare names through one fail-closed path.
+/// Exact matches must not conceal another matching tool or a duplicate name.
+fn resolve_offered_tool<'a>(tools: &'a [OfferedTool], name: &str) -> Option<&'a OfferedTool> {
+    let name = name.trim();
+    let mut matches = tools
+        .iter()
+        .filter(|tool| tool.offered_name == name || tool.tool == name);
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
 impl Model {
     /// The tools the model may be offered, in a stable order.
     ///
@@ -266,20 +280,7 @@ impl Model {
         tools: &'a [OfferedTool],
         name: &str,
     ) -> Option<&'a OfferedTool> {
-        let name = name.trim();
-        tools
-            .iter()
-            .find(|tool| tool.offered_name == name)
-            .or_else(|| {
-                // A model may drop the server prefix (or add a namespace); accept an unambiguous
-                // bare tool name, and refuse an ambiguous one.
-                let mut matches = tools.iter().filter(|tool| tool.tool == name);
-                let first = matches.next()?;
-                if matches.next().is_some() {
-                    return None;
-                }
-                Some(first)
-            })
+        resolve_offered_tool(tools, name)
     }
 
     /// The transport tool calls use: the injected one in tests, the MCP client otherwise.
@@ -503,23 +504,7 @@ where
             if control.is_cancelled() {
                 return Err(RoundError::Message("request cancelled".to_string()));
             }
-            let Some(offered) = round
-                .tools
-                .iter()
-                .find(|tool| tool.offered_name == call.name.trim())
-                .or_else(|| {
-                    let mut matches = round
-                        .tools
-                        .iter()
-                        .filter(|tool| tool.tool == call.name.trim());
-                    let first = matches.next()?;
-                    if matches.next().is_some() {
-                        return None;
-                    }
-                    Some(first)
-                })
-                .cloned()
-            else {
+            let Some(offered) = resolve_offered_tool(&round.tools, &call.name).cloned() else {
                 let note = ToolNote::Unknown {
                     name: call.name.clone(),
                 };
@@ -1240,6 +1225,60 @@ mod tests {
         .expect("the turn finishes");
         assert_eq!(unknown, 1);
         assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn colliding_offered_names_never_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let mut round = round(&model, transport.clone());
+        let mut second = round.tools[0].clone();
+        round.tools[0].server = "notes".into();
+        round.tools[0].tool = "create__note".into();
+        round.tools[0].offered_name = "notes__create__note".into();
+        second.server = "notes__create".into();
+        second.tool = "note".into();
+        second.offered_name = "notes__create__note".into();
+        round.tools.push(second);
+        assert!(
+            model
+                .offered_tool(&round.tools, "notes__create__note")
+                .is_none()
+        );
+
+        let mut messages = vec![Message::user("make a note")];
+        let mut rounds = 0;
+        run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
+                rounds += 1;
+                Ok(if rounds == 1 {
+                    ask("notes__create__note")
+                } else {
+                    answer()
+                })
+            },
+        )
+        .expect("the turn finishes without an ambiguous dispatch");
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn an_offered_name_that_is_also_another_bare_name_is_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let mut tools = model.chat_tools();
+        let mut second = tools[0].clone();
+        second.server = "other".into();
+        second.tool = tools[0].offered_name.clone();
+        second.offered_name = format!("other__{}", second.tool);
+        tools.push(second);
+        assert!(model.offered_tool(&tools, "notes__create_note").is_none());
+        assert!(model.offered_tool(&tools, "other__notes__create_note").is_some());
     }
 
     #[test]
