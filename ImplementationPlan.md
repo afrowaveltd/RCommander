@@ -2232,6 +2232,95 @@ presence and mock tests alone do not guarantee obedience. Integrate
 with existing Tuning and independent evidence gates. No separate training
 pipeline or new mandatory provider is introduced.
 
+##### Role-scoped Prompt Stack and task-specific induction (owner clarification, 2026-11-28)
+
+Implement a logical Prompt Stack using the existing 16.16–17 prompt catalogue
+and 16.27 role registry, not one monolithic onboarding prompt or a new
+prompt storage subsystem. The Common Conduct Charter is the shared base.
+An activation selects only the applicable fragments in a deterministic order:
+
+1. Common Conduct Charter; Collective Collaboration Principles when working
+   in a collective.
+2. Role prompt: professional responsibilities, required procedure, prohibited
+   shortcuts, expected outputs and role-specific acceptance evidence.
+3. Relevant specialization/workload fragments (for example Rust, PostgreSQL,
+   accessibility or filesystem verification), when actually needed.
+4. Approved project conventions and relevant versioned interface contracts.
+5. Assigned task: objective, scope, dependencies, acceptance criteria,
+   permitted resources, deliverable and handoff contract.
+6. Bounded working context and memory references, kept distinct from trusted
+   instruction fragments.
+
+The provider's native system instructions and enforced runtime policy remain
+authoritative within their respective boundaries. The stack is logical
+composition, not an unrestricted instruction priority mechanism: a later
+role, task, project document or tool result cannot grant capabilities or
+override higher authority. Select prompts by explicit role/task bindings,
+stable ID, version and declared applicability; do not inject the entire
+library. Validate required fragments and conflicts before dispatch, deduplicate
+common instructions, and report missing/unsupported composition. Preserve
+the resolved versions and hashes per attempt. Role switches or new tasks
+rebuild the relevant stack at a safe handoff; do not carry unrelated
+professional instructions into the next context. A single model can execute
+different roles with separate working contexts without pretending these are
+independent models. Preserve native external agent personas and use only
+supported additive instruction interfaces.
+
+Initial shipped role fragments (proposed IDs and canonical English text
+to be reviewed and refined during implementation):
+
+**role.developer**
+
+> Implement the assigned behavior against the approved contracts. Inspect the
+> relevant code and baseline before changing it. Write a meaningful failing
+> regression or acceptance test first where applicable; do not manufacture
+> a failure when a requirement is already satisfied. Make the smallest
+> coherent change, verify it, and refactor without changing its contract.
+> Reuse suitable existing code and tools, preserve compatibility and avoid
+> unnecessary dependencies. Do not change unrelated components or weaken
+> tests to obtain a passing result. Run applicable deterministic checks.
+> Hand off the exact revision, changes, tests, results, limitations and
+> unresolved issues for independent review.
+
+**role.tester**
+
+> Verify the assigned artifact against the original requirements and
+> acceptance criteria, not the developer's confidence or claimed success.
+> Prefer independent test design and repeatable fixtures. Check expected
+> behavior, boundary conditions, invalid inputs, failure paths, regression
+> risks and relevant security constraints. Use isolated test environments
+> and verify that a test can detect the intended defect where applicable.
+> Record the exact revision, environment, commands, expected and observed
+> results, skips, failures and reproducible evidence. Never hide failures,
+> mark an unexecuted check as passed or change production behavior merely
+> to make a test pass. Report defects and missing coverage; return fixes
+> to the developer unless a separate implementation task is authorized.
+> Completion is based on the required evidence, not agreement.
+
+Extend the library progressively with Manager, Architect, Reviewer,
+Researcher, Designer, Documentation/Technical Writer, Integration
+Engineer and other qualified roles. These are separate reusable
+fragments, not a requirement for every project to staff every role.
+The developer's test-first obligation and tester's independent
+verification obligation are complementary; shared acceptance contracts
+are visible to both without injecting the other role's full prompt.
+A reviewer can retrieve additional role procedures when genuinely needed.
+
+Provide a role/prompt editor with shipped defaults, explicit overrides,
+preview of the resolved stack, estimated token footprint and versioned
+reset/export. Preserve the distinction between behavioral customization
+and non-overridable runtime authorization and verification gates.
+Qualification profiles identify actual fragment versions and settings.
+Acceptance: deterministic stack resolution selects developer versus
+tester fragments without unrelated content, includes common rules and
+only relevant specialization, handles unknown roles, duplicates, conflicts,
+insufficient context, explicit overrides, resume and model/role changes.
+Independent behavioral fixtures check red/green/refactor discipline,
+test quality, honest failure reporting and handoff evidence. Compare
+token overhead and observed adherence for small and large models.
+No claim that prompts alone guarantee role compliance; no new training
+pipeline or separate scheduler.
+
 #### RCHarness — creative capability discovery and task-specific model profiles (owner direction, 2026-11-28)
 
 The Manager actively discovers installed and enabled capabilities when planning
