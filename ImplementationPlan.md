@@ -1696,6 +1696,74 @@ server, then reuse it in another approved project. Verify real adapters
 separately before claiming end-to-end readiness. Reuse existing runtime,
 registry, permission and storage interfaces throughout.
 
+#### RCHarness — distributed human and agent collectives (owner direction, 2026-11-28)
+
+Extend the shared PostgreSQL SessionStore, project offices, Meeting Rooms,
+Blackboard and existing headless runtime contracts to support contributors
+on independent installations and machines. The reference scenario is a
+hypothetical AfNASOS426 Linux-based system with an original AS426 filesystem
+built around AJIS: contributors in Czechia, Lagos, South Africa and Kigali
+may offer different local models, hosted providers, toolchains and test VMs.
+Project specifications, repository configuration, task contracts, artifacts
+and verified evidence are shared under explicit project permissions. The
+scenario is a future acceptance target, not an implementation or feasibility
+claim about the operating system or filesystem.
+
+A project owner creates a versioned invitation/profile with project identity,
+trusted coordination endpoint, approved repository references, required
+runtime protocol versions, membership/role policy and disclosure rules.
+Invitations are scoped, revocable and expire; authenticate each person,
+installation, worker and agent attempt independently. No embedded API
+keys, database-owner passwords, bearer tokens in exported profiles, or
+shared personal accounts. Each contributor binds their own approved models,
+runtime adapters, local resources and budgets. A local worker advertises
+only the capabilities and capacity the contributor elects to offer, not
+their entire machine inventory or credentials. A contributor may withdraw,
+pause or limit their resources without ending the project. Do not charge
+another person's account or activate their hardware without their consent.
+
+Prefer an authenticated, versioned coordination API in front of the shared
+store for independent installations, using the existing runtime boundary
+and zone policies; direct database access is for explicitly managed trusted
+deployments with constrained roles, not a requirement for every remote
+contributor. PostgreSQL remains the shared transactional source of truth;
+no public database listener is required. Use authorized project/office
+channels, durable task claims, leases with fencing, idempotent message
+delivery, heartbeats and reconnect cursors. Support asynchronous participation
+across time zones and intermittent links. Do not silently assume an
+unreachable worker has failed or duplicate an uncertain external effect.
+Recover or reassign work at a verified checkpoint with explicit ownership
+transfer. Offline drafts may be kept locally, but no divergent authoritative
+ledger or offline grant escalation. A global Manager is not the owner of
+everyone's computer; role/task coordination does not grant access to remote
+files, devices, credentials, or unrestricted execution.
+
+Use Git repositories/branches or isolated working copies for source code,
+the database for scoped coordination and context references, and approved
+artifact storage for large disk images/builds/logs. Record source revision,
+toolchain, host/VM identity and actual test provenance. Treat contributions
+and model-generated outputs as untrusted until independently checked.
+Use existing TDD, review and CI gates, and the virtual laboratory (28) for
+isolated boot/filesystem tests; no automatic deployment or privileged
+host changes. Share exact contracts and evidence across model providers
+only within approved egress policy. Project-wide knowledge is visible to
+authorized members, not necessarily to the public or to every office.
+Membership revocation prevents further access but cannot recall copies
+already lawfully received; make this limitation explicit.
+
+Acceptance extension (16.27–36/25/26/28/32): start with two isolated test
+installations and synthetic provider identities, one shared PostgreSQL store
+and one task graph. Demonstrate invitations, scoped capability registration,
+cross-host messages, a durable handoff between different model runtimes,
+one task claim under a race, disconnect/reconnect, revoked membership,
+stale lease fencing, independent test receipts and provider/budget isolation.
+Check that participant-supplied IDs cannot impersonate another contributor
+and that no API keys are exchanged. Extend to multiple humans and an
+opt-in real VM build/test workflow only after coordination, authorization,
+durability and recovery gates are verified. Reuse the existing scheduler,
+store, policy, Git and lab contracts rather than a parallel distributed
+runtime. SQLite remains the standalone default.
+
 #### RCHarness — test-driven delivery and independent evidence (owner decision, 2026-11-28)
 
 Make test-driven development (TDD) the default software-development workflow
