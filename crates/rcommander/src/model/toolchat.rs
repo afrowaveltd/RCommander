@@ -351,8 +351,7 @@ impl Model {
         let Some(sender) = self.tool_questions.remove(&id) else {
             return false;
         };
-        let _ = sender.send(decision);
-        true
+        sender.send(decision).is_ok()
     }
 
     /// Forget every waiting tool question (a stopped answer leaves nothing dangling).
@@ -364,25 +363,22 @@ impl Model {
 
     /// Remember a tool decision the owner gave in the chat dialog.
     ///
-    /// `Session` and `Always` both become a standing permission for that one tool; a dangerous tool
-    /// needs the typed confirmation word either way, exactly as in the panel, so a click alone can
-    /// never make that decision.
+    /// Only a confirmed permanent decision may update the persistent tool catalogue.
+    /// Session-scoped tool grants are not implemented yet; never turn one into permanent trust.
     pub fn remember_chat_tool(
         &mut self,
         offered: &OfferedTool,
         decision: ApprovalDecision,
+        typed: &str,
     ) -> bool {
-        if decision == ApprovalDecision::Once {
-            return true;
+        match decision {
+            ApprovalDecision::Once | ApprovalDecision::Denied => true,
+            ApprovalDecision::Session => false,
+            ApprovalDecision::Always if crate::model::policy::confirms_always(typed) => self
+                .set_mcp_tool_trust(&offered.server, &offered.tool, ToolTrust::Allow, typed)
+                .is_ok(),
+            ApprovalDecision::Always => false,
         }
-        let dangerous = matches!(offered.danger, Some(Danger::Destructive | Danger::Unknown));
-        let typed = if dangerous || decision == ApprovalDecision::Always {
-            crate::model::policy::CONFIRM_WORD
-        } else {
-            ""
-        };
-        self.set_mcp_tool_trust(&offered.server, &offered.tool, ToolTrust::Allow, typed)
-            .is_ok()
     }
 
     /// Drain audit lines a worker thread produced, into the real log.
@@ -794,7 +790,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
         let offered = model.chat_tools().remove(0);
-        model.remember_chat_tool(&offered, ApprovalDecision::Denied);
+        model.remember_chat_tool(&offered, ApprovalDecision::Denied, "");
         assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
     }
 
@@ -803,7 +799,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
         let offered = model.chat_tools().remove(0);
-        model.remember_chat_tool(&offered, ApprovalDecision::Session);
+        model.remember_chat_tool(&offered, ApprovalDecision::Session, "");
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn permanent_chat_tool_trust_requires_the_actual_confirmation_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        assert!(!model.remember_chat_tool(&offered, ApprovalDecision::Always, ""));
         assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
     }
 
