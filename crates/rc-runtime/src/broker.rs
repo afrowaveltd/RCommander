@@ -344,9 +344,35 @@ impl<T: ToolTransport> ToolBroker<T> {
             .transport
             .call(&request.server, &request.tool, &request.arguments)
         {
-            Ok(result) => ToolOutcome::Ran { result, receipt },
-            Err(error) => ToolOutcome::Failed { error, receipt },
+            Ok(result) => {
+                self.record_result(audit, request, verdict, "transport-returned");
+                ToolOutcome::Ran { result, receipt }
+            }
+            Err(error) => {
+                self.record_result(audit, request, verdict, "transport-error-effect-unknown");
+                ToolOutcome::Failed { error, receipt }
+            }
         }
+    }
+
+    // Keep the existing decision verdict and log format. The distinct operation and
+    // fixed outcome code describe what the transport reported, not verified effects.
+    // Never copy a server's result, arguments or error text into this audit event.
+    fn record_result(
+        &self,
+        audit: &mut dyn AuditSink,
+        request: &ToolCallRequest,
+        verdict: Verdict,
+        outcome: &str,
+    ) {
+        audit.record(
+            &format!("agent:{}", request.model),
+            &format!("tool-result:{}", request.tool),
+            &request.request_id,
+            &format!("mcp:{}", request.server),
+            verdict,
+            outcome,
+        );
     }
 
     fn record(
