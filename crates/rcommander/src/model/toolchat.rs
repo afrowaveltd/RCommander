@@ -1169,6 +1169,49 @@ mod tests {
     }
 
     #[test]
+    fn revoking_grants_invalidates_an_existing_tool_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        model.revoke_agent_grants();
+        let outcome = run_tool_loop(
+            &round,
+            &mut vec![Message::user("make a note")],
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| Ok(ask("notes__create_note")),
+        );
+        assert!(outcome.is_err());
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn revocation_while_waiting_for_approval_prevents_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut asked = false;
+        let outcome = run_tool_loop(
+            &round,
+            &mut vec![Message::user("make a note")],
+            &StreamControl::default(),
+            &mut |event| {
+                if let ChatEvent::ToolQuestion { reply, .. } = event {
+                    asked = true;
+                    model.revoke_agent_grants();
+                    let _ = reply.send(ApprovalDecision::Once);
+                }
+            },
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| Ok(ask("notes__create_note")),
+        );
+        assert!(asked);
+        assert!(outcome.is_err());
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
     fn a_cancelled_answer_stops_before_the_next_call() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Allow);
