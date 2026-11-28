@@ -3044,10 +3044,30 @@ were authored first but Red/Green execution is not claimed. Run
 `cargo build --locked --workspace --release` on the PR. Do not merge
 known failures. Record exact CI results and source revision.
 
+Hosted Quality gates run 46184756296 for the initial PR revision
+d1179fd: Windows authentication guard passed; Linux stopped at rustfmt
+with one formatting difference in the remote-tool regression test.
+Linux functional tests, Clippy and release build were skipped. Commit
+65c8217 applies the reported formatting correction.
+
+Follow-up approval hardening adds five regression tests for denied and
+session decisions not becoming persistent grants, closed reply channels,
+expired dialogs and the actual permanent confirmation word. Closed
+channels now return failure; the dialog does not save a grant when the
+reply cannot be delivered. Permanent catalogue updates require the actual
+confirmation word, not a synthesized one. Chat-tool session approval is
+temporarily unavailable (hidden in its dialog and refused by the model)
+until a revocable session-scoped grant store is implemented; ordinary
+operation approvals are unchanged. This deliberately reduces capability
+rather than persisting temporary trust. The follow-up tests have not yet
+been verified; actual delivery/expiry/cancellation race handling still
+requires a stronger shared authorization lifecycle. New status messages
+need localization.
+
 Remaining security gates, not resolved in this slice: current-policy and
 current-tool-grant revalidation immediately before dispatch (the worker
-still owns a snapshot), non-persistent session approvals and rejection of
-late/closed approval answers, checking the live tool schema/identity
+still owns a snapshot), a genuine non-persistent chat-tool session grant
+store and atomic approval lifecycle, checking the live tool schema/identity
 against the approved version, real schema validation and unambiguous
 model-visible tool IDs, scoped argument/resource/destination checks,
 actual routed provider identity and durable audit completion receipts,
