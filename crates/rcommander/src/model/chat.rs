@@ -542,6 +542,7 @@ impl Model {
                         done_reason: None,
                         prompt_tokens: None,
                         answer_tokens: None,
+                        tool_calls: Vec::new(),
                     };
                     let _ = worker_sender.send(ChatEvent::Done(Box::new(reply)));
                 }
@@ -1115,6 +1116,7 @@ mod tests {
                 done_reason: Some("stop".into()),
                 prompt_tokens: None,
                 answer_tokens: None,
+                tool_calls: Vec::new(),
             })
         }
         fn chat_stream(
@@ -1135,6 +1137,7 @@ mod tests {
                 done_reason: Some("stop".into()),
                 prompt_tokens: Some(4),
                 answer_tokens: Some(2),
+                tool_calls: Vec::new(),
             })
         }
     }
@@ -1185,6 +1188,7 @@ mod tests {
                 done_reason: Some("stop".into()),
                 prompt_tokens: Some(300),
                 answer_tokens: Some(120),
+                tool_calls: Vec::new(),
             })
         }
     }

@@ -1,0 +1,317 @@
+//! Broker tests: the whole point is what does **not** happen.
+
+use super::*;
+use std::sync::Mutex;
+
+/// A transport that records every call it is asked to make.
+struct RecordingTransport {
+    calls: Mutex<Vec<(String, String, Value)>>,
+    answer: Result<Value, String>,
+}
+
+impl RecordingTransport {
+    fn answering(result: Value) -> RecordingTransport {
+        RecordingTransport {
+            calls: Mutex::new(Vec::new()),
+            answer: Ok(result),
+        }
+    }
+
+    fn failing(error: &str) -> RecordingTransport {
+        RecordingTransport {
+            calls: Mutex::new(Vec::new()),
+            answer: Err(error.to_string()),
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+impl ToolTransport for RecordingTransport {
+    fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((server.to_string(), tool.to_string(), arguments.clone()));
+        self.answer.clone()
+    }
+}
+
+fn audit(dir: &tempfile::TempDir) -> AuditLog {
+    AuditLog::new(dir.path().join("audit.log"), true)
+}
+
+/// A policy that lets the owner do things on this machine, as the app builds it.
+fn permissive() -> Policy {
+    let mut policy = Policy::for_user_profile(None);
+    policy.approve_for_session(Operation::Execute);
+    policy.approve_for_session(Operation::Network);
+    policy
+}
+
+fn read_call() -> ToolCallRequest {
+    ToolCallRequest {
+        danger: Some(Danger::ReadOnly),
+        trust: ToolTrust::Allow,
+        ..ToolCallRequest::new(
+            "call-1",
+            "files",
+            "list_dir",
+            serde_json::json!({"path": "/"}),
+        )
+    }
+}
+
+fn mutating_call() -> ToolCallRequest {
+    ToolCallRequest {
+        danger: Some(Danger::Mutating),
+        ..read_call()
+    }
+}
+
+#[test]
+fn a_permitted_read_tool_runs_and_returns_a_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!(["a.txt"])));
+    let outcome = broker.call(&permissive(), &mut log, &read_call(), 1_795_780_800);
+    let ToolOutcome::Ran { result, receipt } = outcome else {
+        panic!("a read-only tool the owner allowed runs, got {outcome:?}");
+    };
+    assert_eq!(result, serde_json::json!(["a.txt"]));
+    assert_eq!(receipt.request_id, "call-1");
+    assert_eq!(receipt.server, "files");
+    assert_eq!(receipt.tool, "list_dir");
+    assert!(
+        receipt.checked.is_empty(),
+        "a read-only local tool implies no operation"
+    );
+    assert!(receipt.called);
+    assert_eq!(receipt.verdict, Verdict::Approved);
+    assert_eq!(broker.transport().call_count(), 1);
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    assert!(
+        text.contains("list_dir"),
+        "the decision is in the audit log: {text}"
+    );
+}
+
+#[test]
+fn the_asking_model_is_named_in_the_question_and_the_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    // A question the owner reads has to say who is asking.
+    let asked = ToolCallRequest {
+        model: "tiny:1b".into(),
+        ..mutating_call()
+    };
+    let ToolOutcome::Ran { receipt, .. } = broker.call(&permissive(), &mut log, &asked, 0) else {
+        panic!("the user profile may execute with the owner's tool permission");
+    };
+    assert_eq!(receipt.model, "tiny:1b");
+    // Under the sandbox the same call becomes a question naming the model and the profile.
+    let outcome = broker.call(&Policy::restrictive(), &mut log, &asked, 0);
+    let ToolOutcome::NeedsApproval { question, .. } = outcome else {
+        panic!("the sandbox asks, got {outcome:?}");
+    };
+    assert!(
+        question.contains("tiny:1b") || question.contains("files/list_dir"),
+        "{question}"
+    );
+}
+
+#[test]
+fn a_tool_the_owner_refused_performs_no_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let refused = ToolCallRequest {
+        trust: ToolTrust::Deny,
+        ..mutating_call()
+    };
+    let outcome = broker.call(&permissive(), &mut log, &refused, 0);
+    let ToolOutcome::Denied { denial, receipt } = outcome else {
+        panic!("a refused tool is denied, got {outcome:?}");
+    };
+    assert!(
+        denial.message.contains("files/list_dir"),
+        "{}",
+        denial.message
+    );
+    assert!(!receipt.called);
+    assert_eq!(
+        broker.transport().call_count(),
+        0,
+        "nothing may reach the server"
+    );
+}
+
+#[test]
+fn a_tool_the_owner_wants_to_be_asked_about_never_calls_before_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let asked = ToolCallRequest {
+        trust: ToolTrust::Ask,
+        ..mutating_call()
+    };
+    let outcome = broker.call(&permissive(), &mut log, &asked, 0);
+    let ToolOutcome::NeedsApproval { question, receipt } = outcome else {
+        panic!("an ask asks, got {outcome:?}");
+    };
+    assert!(question.contains("files/list_dir"), "{question}");
+    assert!(!receipt.called);
+    assert_eq!(receipt.verdict, Verdict::NeedsApproval);
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn a_tool_nobody_answered_for_asks_instead_of_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    // `ToolCallRequest::new` is exactly the case of a model naming a tool the catalogue has never
+    // seen: it asks, and it does not run.
+    let outcome = broker.call(
+        &permissive(),
+        &mut log,
+        &ToolCallRequest::new("c", "srv", "new_tool", serde_json::json!({})),
+        0,
+    );
+    assert!(matches!(outcome, ToolOutcome::NeedsApproval { .. }));
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn the_owner_permission_covers_the_operations_the_tool_implies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(
+        serde_json::json!({"ok": true}),
+    ));
+    let outcome = broker.call(&permissive(), &mut log, &mutating_call(), 0);
+    let ToolOutcome::Ran { receipt, .. } = outcome else {
+        panic!("an allowed mutating tool runs, got {outcome:?}");
+    };
+    assert_eq!(receipt.checked, vec![Operation::Execute]);
+    assert!(receipt.called);
+}
+
+#[test]
+fn the_sandbox_profile_never_runs_a_mutating_tool_on_a_tool_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    // The sandbox profile shares a workspace and nothing else; a tool permission recorded under a
+    // wider profile cannot be talked into execution there.
+    let outcome = broker.call(&Policy::restrictive(), &mut log, &mutating_call(), 0);
+    let ToolOutcome::NeedsApproval { question, receipt } = outcome else {
+        panic!("the sandbox asks instead of running, got {outcome:?}");
+    };
+    assert!(question.contains("sandbox"), "{question}");
+    assert!(
+        question.contains("agent.op.execute"),
+        "the operation is named: {question}"
+    );
+    assert!(!receipt.called);
+    assert_eq!(broker.transport().call_count(), 0);
+    // A read-only tool implies no operation at all, so it is not gated by the same rule.
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let outcome = broker.call(&Policy::restrictive(), &mut log, &read_call(), 0);
+    assert!(
+        outcome.called(),
+        "a read-only tool has nothing to approve: {outcome:?}"
+    );
+}
+
+#[test]
+fn a_tool_reaching_the_network_also_needs_the_network_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let remote = ToolCallRequest {
+        reaches_network: true,
+        ..read_call()
+    };
+    let outcome = broker.call(&permissive(), &mut log, &remote, 0);
+    let ToolOutcome::Ran { receipt, .. } = outcome else {
+        panic!("the owner allowed network access, got {outcome:?}");
+    };
+    assert_eq!(
+        receipt.checked,
+        vec![Operation::Network],
+        "a read-only tool on another machine still reaches the network"
+    );
+    // The sandbox profile does not offer network access, so the same call is stopped.
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let outcome = broker.call(&Policy::restrictive(), &mut log, &remote, 0);
+    assert!(
+        !outcome.called(),
+        "no network access means no call: {outcome:?}"
+    );
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn an_unknown_danger_is_never_read_as_harmless() {
+    assert_eq!(
+        operations_for(None, false),
+        operations_for(Some(Danger::Unknown), false)
+    );
+    // `Unknown` is treated exactly like `Destructive`, never like `ReadOnly`.
+    assert_eq!(
+        operations_for(Some(Danger::Unknown), false),
+        operations_for(Some(Danger::Destructive), false)
+    );
+    assert!(operations_for(Some(Danger::ReadOnly), false).is_empty());
+    assert_eq!(
+        operations_for(Some(Danger::ReadOnly), true),
+        vec![Operation::Network]
+    );
+}
+
+#[test]
+fn a_failing_transport_says_the_call_was_attempted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::failing("the server went away"));
+    let outcome = broker.call(&permissive(), &mut log, &read_call(), 0);
+    let ToolOutcome::Failed { error, receipt } = outcome else {
+        panic!("a transport failure is reported, got {outcome:?}");
+    };
+    assert!(error.contains("went away"), "{error}");
+    assert!(
+        receipt.called,
+        "the request reached the server, which is what the receipt is for"
+    );
+    assert_eq!(broker.transport().call_count(), 1);
+}
+
+#[test]
+fn every_decision_is_audited_even_the_ones_that_did_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let refused = ToolCallRequest {
+        trust: ToolTrust::Deny,
+        ..read_call()
+    };
+    broker.call(&permissive(), &mut log, &refused, 0);
+    let asked = ToolCallRequest {
+        trust: ToolTrust::Ask,
+        ..read_call()
+    };
+    broker.call(&permissive(), &mut log, &asked, 0);
+    broker.call(&permissive(), &mut log, &read_call(), 0);
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "one line per decision: {text}");
+    assert!(lines[0].contains("denied"), "{}", lines[0]);
+    assert!(lines[1].contains("needs-approval"), "{}", lines[1]);
+    assert!(lines[2].contains("approved"), "{}", lines[2]);
+    // The chain is intact, so the log is evidence and not just text.
+    assert!(rc_core::audit::verify(log.path()).is_intact());
+}

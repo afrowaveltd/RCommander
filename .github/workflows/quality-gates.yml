@@ -49,6 +49,10 @@ jobs:
           sudo apt-get install -y pkg-config libssl-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libudev-dev
       - name: Test the authentication guard
         run: cargo test --locked -p rc-core auth_guard
+      - name: Test the model and tool contracts
+        run: |
+          cargo test --locked -p rc-llm
+          cargo test --locked -p rc-runtime
       - name: Test the workspace
         run: |
           RCOMMANDER_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/rcommander-profile.XXXXXX")"

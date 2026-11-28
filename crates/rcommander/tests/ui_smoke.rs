@@ -2174,6 +2174,7 @@ impl rc_llm::Provider for StubProvider {
             done_reason: Some("stop".into()),
             prompt_tokens: Some(3),
             answer_tokens: Some(2),
+            tool_calls: Vec::new(),
         })
     }
 }
@@ -2258,6 +2259,7 @@ impl rc_llm::Provider for ChatStub {
             done_reason: Some("stop".into()),
             prompt_tokens: None,
             answer_tokens: None,
+            tool_calls: Vec::new(),
         })
     }
     fn chat_stream(
@@ -2274,6 +2276,7 @@ impl rc_llm::Provider for ChatStub {
             done_reason: Some("stop".into()),
             prompt_tokens: Some(3),
             answer_tokens: Some(2),
+            tool_calls: Vec::new(),
         })
     }
 }

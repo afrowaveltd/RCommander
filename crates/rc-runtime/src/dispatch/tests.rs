@@ -33,6 +33,7 @@ impl FakeBackend {
             done_reason: Some("stop".into()),
             prompt_tokens: Some(prompt_tokens),
             answer_tokens: Some(answer_tokens),
+            tool_calls: Vec::new(),
         }))
     }
 
@@ -44,6 +45,7 @@ impl FakeBackend {
             done_reason: Some("stop".into()),
             prompt_tokens: None,
             answer_tokens: None,
+            tool_calls: Vec::new(),
         }))
     }
 

@@ -3327,6 +3327,7 @@ version = "0.1.0"
 dependencies = [
  "rc-core",
  "rc-llm",
+ "serde_json",
  "tempfile",
 ]
 

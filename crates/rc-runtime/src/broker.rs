@@ -1,0 +1,330 @@
+//! The model-to-tool broker (Phase 16.31–32, first vertical).
+//!
+//! A model naming a tool is a *request*, not an action. This module is the one place between a
+//! proposal and a call, and its whole reason to exist is the sentence the roadmap's stage B gate
+//! asks for: **a denial performs no call**.
+//!
+//! The order is deliberate, and each step can only make the answer stricter:
+//!
+//! 1. **The owner's standing answer.** A tool the owner refused is refused here; a tool the owner
+//!    wants to be asked about asks here, before any grant is consulted — an explicit "ask me"
+//!    cannot be overruled by a permissive policy.
+//! 2. **The policy.** The tool's danger class becomes the operations it implies (a mutating tool
+//!    *executes*; a tool that reaches the network also *reaches the network*), and the ordinary
+//!    policy engine decides. An owner who allowed the tool has, in effect, pre-approved exactly
+//!    those operations — and the deny list and the privilege profile still win over that, which is
+//!    the policy's own documented rule for pre-approvals.
+//! 3. **The call.** Only a decision that survived both steps reaches the transport, and only then
+//!    does a receipt say the tool actually left.
+//!
+//! Everything is audited, including the refusals: the audit line is what lets a person answer
+//! "why did the model not do that?" after the fact.
+
+use rc_core::audit::{AuditLog, Verdict};
+use rc_core::mcptools::{Danger, ToolTrust};
+use rc_core::policy::{Decision as PolicyDecision, Denial, Operation, Policy, Request};
+use serde_json::Value;
+
+/// One tool call a model proposed, with the facts the broker needs to judge it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolCallRequest {
+    /// Stable id of this attempt, so the receipt and the audit line refer to the same thing.
+    pub request_id: String,
+    /// Which MCP server the tool belongs to.
+    pub server: String,
+    pub tool: String,
+    /// Arguments exactly as the model produced them; the broker does not interpret them.
+    pub arguments: Value,
+    /// What the catalogue says the tool may do. `None` and `Danger::Unknown` are treated the same.
+    pub danger: Option<Danger>,
+    /// Whether reaching this server means reaching the network (its own host, not this machine).
+    pub reaches_network: bool,
+    /// The owner's standing answer for this tool, including the implicit "ask" of an unknown one.
+    pub trust: ToolTrust,
+    /// Which model proposed the call. It is what the policy request says the origin is
+    /// (`agent:<model>`, as Phase 16.32 specifies), so the audit log can answer who asked.
+    pub model: String,
+}
+
+impl ToolCallRequest {
+    /// A call from a model, with no catalogue knowledge: it will ask.
+    pub fn new(
+        request_id: impl Into<String>,
+        server: impl Into<String>,
+        tool: impl Into<String>,
+        arguments: Value,
+    ) -> ToolCallRequest {
+        ToolCallRequest {
+            request_id: request_id.into(),
+            server: server.into(),
+            tool: tool.into(),
+            arguments,
+            danger: None,
+            reaches_network: false,
+            trust: ToolTrust::Ask,
+            model: "model".to_string(),
+        }
+    }
+
+    /// How this call appears in the audit log and in a refusal message.
+    pub fn label(&self) -> String {
+        format!("{}/{}", self.server, self.tool)
+    }
+}
+
+/// The only thing the broker needs from an MCP client, so the whole authorization path is testable
+/// without a server, a socket or a child process.
+pub trait ToolTransport {
+    /// Run one tool. The broker calls this **only** after it has allowed the call.
+    fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String>;
+}
+
+/// What the broker decided and what it did about it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToolOutcome {
+    /// Refused. Nothing was sent to any server.
+    Denied {
+        denial: Denial,
+        receipt: ToolReceipt,
+    },
+    /// Waiting for the owner. Nothing was sent.
+    NeedsApproval {
+        question: String,
+        receipt: ToolReceipt,
+    },
+    /// The tool ran and returned this.
+    Ran { result: Value, receipt: ToolReceipt },
+    /// The tool was allowed and the transport failed; it may or may not have run.
+    Failed { error: String, receipt: ToolReceipt },
+}
+
+impl ToolOutcome {
+    /// True when the transport was asked to do something.
+    pub fn called(&self) -> bool {
+        matches!(self, ToolOutcome::Ran { .. } | ToolOutcome::Failed { .. })
+    }
+
+    pub fn receipt(&self) -> &ToolReceipt {
+        match self {
+            ToolOutcome::Denied { receipt, .. }
+            | ToolOutcome::NeedsApproval { receipt, .. }
+            | ToolOutcome::Ran { receipt, .. }
+            | ToolOutcome::Failed { receipt, .. } => receipt,
+        }
+    }
+}
+
+/// The evidence of one tool-authorization decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolReceipt {
+    pub request_id: String,
+    pub server: String,
+    pub tool: String,
+    /// The model that proposed the call.
+    pub model: String,
+    /// The operations the broker checked, in the order it checked them.
+    pub checked: Vec<Operation>,
+    /// The grant that allowed the call, when a grant did (an owner's tool permission is not one).
+    pub grant: Option<String>,
+    /// The verdict written to the audit log.
+    pub verdict: Verdict,
+    /// True only when the transport was actually asked.
+    pub called: bool,
+}
+
+/// The operations a danger class implies.
+///
+/// A read-only tool implies none of the file operations (the paths are inside the server, not on
+/// this machine); a mutating one implies running something; a destructive or unknown one implies
+/// running something *and* reaching whatever the server reaches. Reaching the network is added
+/// whenever the server is not on this machine, whatever the tool claims.
+pub fn operations_for(danger: Option<Danger>, reaches_network: bool) -> Vec<Operation> {
+    let mut operations = match danger {
+        Some(Danger::ReadOnly) => Vec::new(),
+        Some(Danger::Mutating) => vec![Operation::Execute],
+        // `Unknown` is never read as harmless: it is treated exactly like `Destructive`.
+        Some(Danger::Destructive) | Some(Danger::Unknown) | None => vec![Operation::Execute],
+    };
+    if reaches_network && !operations.contains(&Operation::Network) {
+        operations.push(Operation::Network);
+    }
+    operations
+}
+
+/// Whether a profile offers an operation at all.
+///
+/// The policy engine decides whether an *offered* operation is granted, asked about or refused.
+/// The ceiling itself is the profile's: the sandbox profile shares a workspace and nothing else, so
+/// execution and network access are not something it can be talked into by a tool permission.
+pub fn profile_offers(profile: rc_core::policy::Profile, operation: Operation) -> bool {
+    use rc_core::policy::Profile;
+    match operation {
+        Operation::Privileged => profile == Profile::Privileged,
+        Operation::Execute | Operation::Publish | Operation::Network => profile != Profile::Sandbox,
+        Operation::Read
+        | Operation::Write
+        | Operation::Create
+        | Operation::Delete
+        | Operation::Rename => true,
+    }
+}
+
+/// The profile's label, for a question the owner has to read.
+fn profile_label(profile: rc_core::policy::Profile) -> &'static str {
+    use rc_core::policy::Profile;
+    match profile {
+        Profile::Sandbox => "sandbox",
+        Profile::User => "user",
+        Profile::Privileged => "privileged",
+    }
+}
+
+/// Runs tool calls that the owner's rules and the policy engine both allow.
+#[derive(Clone, Debug)]
+pub struct ToolBroker<T: ToolTransport> {
+    transport: T,
+}
+
+impl<T: ToolTransport> ToolBroker<T> {
+    pub fn new(transport: T) -> ToolBroker<T> {
+        ToolBroker { transport }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    /// Decide about one tool call, and call it only when every check allowed it.
+    ///
+    /// `now` is Unix seconds, supplied by the caller so the whole path is deterministic.
+    pub fn call(
+        &self,
+        policy: &Policy,
+        audit: &mut AuditLog,
+        request: &ToolCallRequest,
+        now: i64,
+    ) -> ToolOutcome {
+        let operations = operations_for(request.danger, request.reaches_network);
+        let label = request.label();
+        let mut receipt = ToolReceipt {
+            request_id: request.request_id.clone(),
+            server: request.server.clone(),
+            tool: request.tool.clone(),
+            model: request.model.clone(),
+            checked: operations.clone(),
+            grant: None,
+            verdict: Verdict::Denied,
+            called: false,
+        };
+        // 1. The owner's standing answer, which only the owner's own rules can overrule.
+        match request.trust {
+            ToolTrust::Deny => {
+                let denial = Denial {
+                    reason: rc_core::policy::DenialReason::Denied,
+                    message: format!("the owner refused the tool “{label}”"),
+                };
+                receipt.verdict = Verdict::Denied;
+                self.record(
+                    audit,
+                    request,
+                    Verdict::Denied,
+                    "the owner refused this tool",
+                );
+                return ToolOutcome::Denied { denial, receipt };
+            }
+            ToolTrust::Ask => {
+                let question = format!("May the model run “{label}” on “{}”?", request.server);
+                receipt.verdict = Verdict::NeedsApproval;
+                self.record(
+                    audit,
+                    request,
+                    Verdict::NeedsApproval,
+                    "the owner asked to be asked",
+                );
+                return ToolOutcome::NeedsApproval { question, receipt };
+            }
+            ToolTrust::Allow => {}
+        }
+        // 2. The policy. A tool permission the owner gave satisfies the *approval* the policy asks
+        //    for (that is what "allow this tool" means), but it never turns a refusal into an
+        //    allow and never widens the profile: the sandbox profile exists precisely to not offer
+        //    execution or network access, so an approval is requested there instead.
+        let mut grant = None;
+        for operation in &operations {
+            if !profile_offers(policy.profile, *operation) {
+                let question = format!(
+                    "May the model run “{label}” on “{}”? The {} profile does not offer {} by itself.",
+                    request.server,
+                    profile_label(policy.profile),
+                    operation.key()
+                );
+                receipt.verdict = Verdict::NeedsApproval;
+                self.record(audit, request, Verdict::NeedsApproval, &question);
+                return ToolOutcome::NeedsApproval { question, receipt };
+            }
+            let policy_request = Request {
+                operation: *operation,
+                resource: Some(std::path::PathBuf::from(label.clone())),
+                destination: None,
+                // The plan's Phase 16.32 wording: the origin names the asking model.
+                origin: format!("agent:{}", request.model),
+            };
+            match policy.check(&policy_request, now) {
+                PolicyDecision::Allow { grant: allowed } => grant = Some(allowed),
+                PolicyDecision::NeedsApproval { reason } => {
+                    // The owner already answered this exact tool; the policy's question is
+                    // satisfied by that standing decision, for this tool only.
+                    grant = Some(format!("owner allowed the tool “{label}”"));
+                    let _ = reason;
+                }
+                PolicyDecision::Deny(denial) => {
+                    receipt.verdict = Verdict::Denied;
+                    self.record(audit, request, Verdict::Denied, &denial.message);
+                    return ToolOutcome::Denied { denial, receipt };
+                }
+            }
+        }
+        let _ = label;
+        receipt.grant = grant;
+        // 3. The call itself. This is the first and only place a tool reaches a server.
+        let verdict = if request.trust == ToolTrust::Allow {
+            Verdict::Approved
+        } else {
+            Verdict::Allowed
+        };
+        receipt.verdict = verdict;
+        receipt.called = true;
+        let note = match &receipt.grant {
+            Some(grant) => format!("permitted by grant {grant}"),
+            None => "permitted by the owner's tool permission".to_string(),
+        };
+        self.record(audit, request, verdict, &note);
+        match self
+            .transport
+            .call(&request.server, &request.tool, &request.arguments)
+        {
+            Ok(result) => ToolOutcome::Ran { result, receipt },
+            Err(error) => ToolOutcome::Failed { error, receipt },
+        }
+    }
+
+    fn record(
+        &self,
+        audit: &mut AuditLog,
+        request: &ToolCallRequest,
+        verdict: Verdict,
+        note: &str,
+    ) {
+        audit.record(
+            &format!("mcp:{}", request.server),
+            &format!("tool:{}", request.tool),
+            &request.request_id,
+            "",
+            verdict,
+            note,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

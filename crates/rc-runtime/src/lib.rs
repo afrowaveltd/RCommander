@@ -22,6 +22,10 @@
 //!    announced is recorded, so the next request waits instead of retrying into the wall;
 //! 6. if the intent cannot be persisted, the request is not sent at all.
 
+pub mod broker;
 pub mod dispatch;
 
+pub use broker::{
+    ToolBroker, ToolCallRequest, ToolOutcome, ToolReceipt, ToolTransport, operations_for,
+};
 pub use dispatch::{Backend, DispatchOutcome, DispatchRequest, Dispatcher, LlmBackend, Receipt};

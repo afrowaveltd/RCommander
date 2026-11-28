@@ -226,6 +226,59 @@ impl Message {
     }
 }
 
+/// One tool the model may ask us to run, in the shape a provider expects.
+///
+/// The schema comes from the tool catalogue; nothing here decides whether the tool may run. A
+/// model naming a tool is a *request*, and the broker in the caller decides what happens to it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the arguments, passed through unchanged.
+    pub parameters: serde_json::Value,
+}
+
+impl ToolSpec {
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        parameters: serde_json::Value,
+    ) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            parameters,
+        }
+    }
+}
+
+/// A tool call the model proposed. Untrusted: it names a tool and supplies arguments.
+///
+/// Nothing in this type implies permission: an argument can say `"recursive": true` and it means
+/// only that the model asked for it. The caller validates, authorizes and audits before running
+/// anything.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolCall {
+    pub name: String,
+    /// Arguments as JSON. A provider that sends them as a string has them parsed here, and text
+    /// that is not JSON is kept as a string rather than silently dropped.
+    pub arguments: serde_json::Value,
+}
+
+impl ToolCall {
+    pub fn new(name: impl Into<String>, arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            name: name.into(),
+            arguments,
+        }
+    }
+
+    /// The argument map, when the call has one.
+    pub fn arguments_object(&self) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        self.arguments.as_object()
+    }
+}
+
 /// What to ask the model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRequest {
@@ -235,6 +288,8 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     /// Requested generation ceiling; None preserves legacy unbudgeted chat.
     pub max_output_tokens: Option<u64>,
+    /// Tools the model may ask for. Empty keeps the request exactly as it was before tools.
+    pub tools: Vec<ToolSpec>,
 }
 
 impl ChatRequest {
@@ -244,7 +299,14 @@ impl ChatRequest {
             messages,
             temperature: None,
             max_output_tokens: None,
+            tools: Vec::new(),
         }
+    }
+
+    /// Offer the model a tool catalogue.
+    pub fn tools(mut self, tools: Vec<ToolSpec>) -> Self {
+        self.tools = tools;
+        self
     }
 
     pub fn max_output_tokens(mut self, value: u64) -> Self {
@@ -259,7 +321,7 @@ impl ChatRequest {
 }
 
 /// What the model answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChatReply {
     pub content: String,
     pub model: String,
@@ -268,6 +330,17 @@ pub struct ChatReply {
     /// Tokens the provider counted, when it reports them.
     pub prompt_tokens: Option<u64>,
     pub answer_tokens: Option<u64>,
+    /// Tool calls the model proposed, in the order it proposed them.
+    ///
+    /// A reply carrying tool calls is not an answer yet: the caller still has to decide what runs.
+    pub tool_calls: Vec<ToolCall>,
+}
+
+impl ChatReply {
+    /// True when the model asked for a tool instead of answering.
+    pub fn wants_tools(&self) -> bool {
+        !self.tool_calls.is_empty()
+    }
 }
 
 /// What a streaming answer reports while it happens.
@@ -425,10 +498,28 @@ struct ChatResponse {
     error: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct ChatMessageBody {
     #[serde(default)]
     content: String,
+    #[serde(default)]
+    tool_calls: Vec<RawToolCall>,
+}
+
+/// One `message.tool_calls` entry as a provider sends it.
+#[derive(Debug, Deserialize)]
+struct RawToolCall {
+    #[serde(default)]
+    function: RawFunction,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawFunction {
+    #[serde(default)]
+    name: String,
+    /// A map in Ollama's own answers; some providers send a JSON string instead.
+    #[serde(default)]
+    arguments: serde_json::Value,
 }
 
 /// Parse the bodies separately, so the parsing is testable without a server.
@@ -455,16 +546,18 @@ pub fn parse_chat(body: &str) -> Result<ChatReply, LlmError> {
     if let Some(error) = response.error {
         return Err(LlmError::new(error));
     }
-    let content = response
-        .message
-        .map(|message| message.content)
-        .unwrap_or_default();
+    let message = response.message.unwrap_or_default();
     Ok(ChatReply {
-        content,
+        content: message.content,
         model: response.model,
         done_reason: response.done_reason,
         prompt_tokens: response.prompt_eval_count,
         answer_tokens: response.eval_count,
+        tool_calls: message
+            .tool_calls
+            .into_iter()
+            .filter_map(parse_tool_call)
+            .collect(),
     })
 }
 
@@ -491,7 +584,42 @@ pub fn chat_body(request: &ChatRequest) -> String {
     if let Some(limit) = request.max_output_tokens {
         body["options"]["num_predict"] = serde_json::json!(limit);
     }
+    if !request.tools.is_empty() {
+        let tools: Vec<serde_json::Value> = request
+            .tools
+            .iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    },
+                })
+            })
+            .collect();
+        body["tools"] = serde_json::Value::Array(tools);
+    }
     body.to_string()
+}
+
+/// Turn one provider tool call into a [`ToolCall`], or `None` when it names no tool.
+///
+/// Arguments may arrive as a JSON object (Ollama's own shape) or as a string containing JSON
+/// (several other providers). Text that does not parse is kept as a string: the broker reports it
+/// rather than the transport quietly dropping what the model asked for.
+fn parse_tool_call(raw: RawToolCall) -> Option<ToolCall> {
+    let name = raw.function.name.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let arguments = match raw.function.arguments {
+        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(&text)
+            .unwrap_or(serde_json::Value::String(text)),
+        other => other,
+    };
+    Some(ToolCall { name, arguments })
 }
 
 // Ollama's num_predict is a positive signed integer. In particular, do not let
@@ -602,6 +730,7 @@ impl OllamaProvider {
             done_reason: None,
             prompt_tokens: None,
             answer_tokens: None,
+            tool_calls: Vec::new(),
         };
         let mut failure = None;
         let mut complete = false;
@@ -620,6 +749,7 @@ impl OllamaProvider {
                     }
                     if let Some(chunk) = chunk {
                         reply.content.push_str(&chunk.text);
+                        reply.tool_calls.extend(chunk.tool_calls.iter().cloned());
                         if let Some(model) = chunk.model {
                             reply.model = model;
                         }
@@ -667,13 +797,15 @@ impl OllamaProvider {
 }
 
 /// One piece of a streamed answer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamChunk {
     pub text: String,
     pub model: Option<String>,
     pub done_reason: Option<String>,
     pub prompt_tokens: Option<u64>,
     pub answer_tokens: Option<u64>,
+    /// Tool calls announced in this line; a streamed answer may carry them without text.
+    pub tool_calls: Vec<ToolCall>,
 }
 
 /// Parse one NDJSON line of a `/api/chat` stream.
@@ -696,6 +828,21 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
         .and_then(|content| content.as_str())
         .unwrap_or_default()
         .to_string();
+    let tool_calls: Vec<ToolCall> = value
+        .get("message")
+        .and_then(|message| message.get("tool_calls"))
+        .and_then(|calls| calls.as_array())
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|call| {
+                    serde_json::from_value::<RawToolCall>(call.clone())
+                        .ok()
+                        .and_then(parse_tool_call)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let chunk = StreamChunk {
         text,
         model: value
@@ -710,8 +857,9 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
             .get("prompt_eval_count")
             .and_then(|count| count.as_u64()),
         answer_tokens: value.get("eval_count").and_then(|count| count.as_u64()),
+        tool_calls,
     };
-    if chunk.text.is_empty() && chunk.done_reason.is_none() {
+    if chunk.text.is_empty() && chunk.done_reason.is_none() && chunk.tool_calls.is_empty() {
         return Ok(None);
     }
     Ok(Some(chunk))

@@ -33,7 +33,7 @@ cargo test --workspace
 | 13 | Secure remote access (SFTP/SSH, sessions, credentials) | **partial** — 13.1 (host keys), 13.2 (key file / agent / password), 13.4 (encrypted store, migration) and 13.3 (saved session profiles with `ssh_config` import), 13.5 (SFTP in the panel, verified against a real OpenSSH server) and 13.7 (the confirmed factory-reset page that makes a lost passphrase recoverable) are done; focused saved-session password prompt, existing-wallet unlock and interactive authentication retry implemented; verification and live acceptance remain |
 | 14 | Colour themes and surface controls | **partial** — base themes/editor, fonts/chrome and surface-aware F-key row recorded; modifier row implemented, menu audit and advanced effects remain |
 | 15 | Git repositories as panels | **partial** — repository panels, revision copy-out, clone, branch switching, staging/committing, fetch/pull/push/merge have recorded implementation; remaining credential and live-integration coverage needs review |
-| 16 | Interactive AI workspace | **partial** — chat/streaming, panel, providers, prompt catalogue/editor/pins, copy/review/hunks/backup, policy engine and MCP catalogue recorded; model catalogue, durable token ledger, admission control, provider connections/discovery provenance (`model_catalog`, `quota`, `admission`, `providers`), the **deterministic router** (`routing`), the headless dispatch vertical (`rc-runtime`), routed chat with a metered receipt, and a **routing wizard** (connections, discovery, model classification, quotas, ordered routes with a live preview) recorded; model-to-MCP calls, per-route fallback budgets, provider counters, checklist, workload/runtime, durable sessions and teams/Commons and typed resolution/custodian delegation (16.0f–h) open |
+| 16 | Interactive AI workspace | **partial** — chat/streaming, panel, providers, prompt catalogue/editor/pins, copy/review/hunks/backup, policy engine and MCP catalogue recorded; model catalogue, durable token ledger, admission control, provider connections/discovery provenance (`model_catalog`, `quota`, `admission`, `providers`), the **deterministic router** (`routing`), the headless dispatch vertical and **model-to-tool broker** (`rc-runtime`), tool schemas and `tool_calls` parsing in `rc-llm`, routed chat with a metered receipt, and a **routing wizard** (connections, discovery, model classification, quotas, ordered routes with a live preview) recorded; model-to-MCP calls, per-route fallback budgets, provider counters, checklist, workload/runtime, durable sessions and teams/Commons and typed resolution/custodian delegation (16.0f–h) open |
 | 17.0 | Shared Markdown, syntax highlighting and annotations | **partial** — shared rendering/highlighter and language extensions recorded; annotations, remaining consumer migration and TUI coverage need verification |
 | 17 | Rich document previewer | **partial** — Markdown/code/hex views; annotations, PDF/Office, binary inspection and viewer integration pending |
 | 18 | Plugin architecture | **partial** — location/registry, table capabilities, TOML command/MCP sources and on/off manager implemented; manifest verbs, renderers, isolation, installer, agent catalogue/calls and Workshop pending |
@@ -2811,6 +2811,58 @@ manifest cleanup, using the locally available 1.97.1 cross-toolchain.
 Native Windows execution was unavailable locally. The final hosted check
 result is tracked on PR #7. No workflow dispatch, merge or release
 publication was made.
+
+## Handoff — the model-to-tool broker (2026-11-29)
+
+Stage B's exit gate asks for "local model calls permitted MCP tool, denial performs no call".
+The transport half and the authorization half of that sentence are now in place;
+the conversation loop that uses them is the next step.
+
+- **`rc-llm` speaks tools.** `ToolSpec` (name, description, JSON Schema) is sent
+  as an Ollama-style `tools` array, and `ChatReply::tool_calls` carries what the
+  model asked for — parsed from a whole answer and from a streamed line, with
+  arguments kept verbatim, a JSON *string* of arguments parsed (several
+  providers do that), text that is not JSON kept as text, and nameless calls
+  dropped. A reply without tools is byte-identical to what it was before.
+- **`rc_runtime::broker::ToolBroker` decides, in an order where every step can
+  only make the answer stricter.** The owner's standing answer comes first (a
+  refused tool is refused, a tool marked "ask" asks before any grant is
+  consulted); then the ordinary policy engine, with the tool's danger class as
+  the operation it implies (read-only implies none, mutating *executes*, and a
+  server that is not on this machine also *reaches the network*, whatever the
+  tool claims; unknown danger is treated exactly like destructive). The
+  transport is asked only when both allowed it — a denial, a question and a cap
+  all perform no call, which the tests assert by counting calls on a recording
+  transport.
+- **The ceiling stays the profile's.** A tool permission the owner gave satisfies
+  the *approval* the policy asks for, but it never turns a refusal into an allow
+  and never widens the profile: the sandbox profile is refused execution and
+  network access by name rather than talked into them by a stored permission.
+  That rule is written where it is enforced (`broker::profile_offers`) instead of
+  being implied.
+- **Receipts and the audit chain.** Every decision is written to the audit log,
+  including the ones that did nothing, with the asking model as the origin
+  (`agent:<model>`, the wording Phase 16.32 specifies). The receipt names the
+  operations checked, the grant that allowed the call and whether the tool
+  actually left the machine, so "the model did nothing" and "the model asked and
+  was refused" are distinguishable afterwards.
+
+Evidence, Linux 2026-11-29 at this revision:
+
+```bash
+cargo test --workspace --all-targets                          # 1830 passed, 0 failed, 2 ignored (23 targets)
+cargo test --locked -p rc-runtime                              # 24 passed (12 dispatch + 12 broker)
+cargo test --locked -p rc-llm                                  # 28 passed
+cargo clippy --workspace --all-targets -- -D warnings          # clean
+cargo fmt --all --check                                        # clean
+```
+
+Still open, deliberately: the chat does not offer tools yet, so nothing in the
+app calls the broker — the conversation loop (tool catalogue from the remembered
+MCP servers, per-call brokering on the worker thread, the approval question in
+the existing dialog, the result fed back as *data*, and the timeout/cancellation
+coverage 16.32's DoD asks for) is the next slice. 16.31's discovery/trust page,
+zones and the two postures remain planned.
 
 ## Next steps (dependency-ordered)
 

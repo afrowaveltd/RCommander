@@ -411,3 +411,95 @@ fn invalid_generation_limits_do_not_contact_the_provider() {
         );
     }
 }
+
+#[test]
+fn a_request_with_tools_carries_their_schemas() {
+    let tools = vec![
+        ToolSpec::new(
+            "read_file",
+            "Read one file",
+            serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        ),
+        ToolSpec::new("list_dir", "List a directory", serde_json::json!({})),
+    ];
+    let request = ChatRequest::new("example", vec![Message::user("hi")]).tools(tools);
+    let parsed: serde_json::Value = serde_json::from_str(&chat_body(&request)).unwrap();
+    let sent = parsed["tools"].as_array().expect("tools are sent");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["type"], "function");
+    assert_eq!(sent[0]["function"]["name"], "read_file");
+    assert_eq!(
+        sent[0]["function"]["parameters"]["properties"]["path"]["type"], "string",
+        "the schema is passed through unchanged"
+    );
+    // Without tools the body is exactly what it was before tool support existed.
+    let plain = ChatRequest::new("example", vec![Message::user("hi")]);
+    let parsed: serde_json::Value = serde_json::from_str(&chat_body(&plain)).unwrap();
+    assert!(parsed.get("tools").is_none());
+}
+
+#[test]
+fn a_reply_with_tool_calls_keeps_them_untrusted() {
+    let body = r#"{
+        "model": "tiny:1b",
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"function": {"name": "read_file", "arguments": {"path": "/etc/passwd"}}},
+                {"function": {"name": "shell", "arguments": "{\"command\":\"rm -rf /\"}"}},
+                {"function": {"name": "  ", "arguments": {}}}
+            ]
+        },
+        "done_reason": "stop"
+    }"#;
+    let reply = parse_chat(body).unwrap();
+    assert!(reply.wants_tools());
+    assert_eq!(reply.content, "");
+    assert_eq!(reply.tool_calls.len(), 2, "a nameless call is dropped");
+    assert_eq!(reply.tool_calls[0].name, "read_file");
+    assert_eq!(
+        reply.tool_calls[0].arguments_object().unwrap()["path"],
+        "/etc/passwd",
+        "arguments are kept verbatim, and grant nothing"
+    );
+    assert_eq!(
+        reply.tool_calls[1].arguments_object().unwrap()["command"],
+        "rm -rf /",
+        "a JSON string of arguments is parsed, not executed"
+    );
+    // Text that is not JSON stays text rather than disappearing.
+    let odd = r#"{"message": {"content": "", "tool_calls": [{"function": {"name": "x", "arguments": "not json"}}]}}"#;
+    let reply = parse_chat(odd).unwrap();
+    assert_eq!(
+        reply.tool_calls[0].arguments,
+        serde_json::Value::String("not json".into())
+    );
+}
+
+#[test]
+fn a_reply_without_tool_calls_is_unchanged() {
+    let body = r#"{"model":"tiny:1b","message":{"role":"assistant","content":"hello"},"done_reason":"stop","prompt_eval_count":3,"eval_count":2}"#;
+    let reply = parse_chat(body).unwrap();
+    assert!(!reply.wants_tools());
+    assert_eq!(reply.content, "hello");
+    assert_eq!(reply.prompt_tokens, Some(3));
+    assert_eq!(reply.answer_tokens, Some(2));
+}
+
+#[test]
+fn a_streamed_tool_call_reaches_the_reply() {
+    let line = r#"{"model":"tiny:1b","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read_file","arguments":{"path":"a.txt"}}}]},"done":false}"#;
+    let chunk = parse_stream_line(line)
+        .unwrap()
+        .expect("a tool line is worth keeping");
+    assert!(chunk.text.is_empty());
+    assert_eq!(chunk.tool_calls.len(), 1);
+    assert_eq!(chunk.tool_calls[0].name, "read_file");
+    // A line with neither text, a reason nor a tool call is still skipped.
+    assert!(
+        parse_stream_line(r#"{"model":"tiny:1b","done":false}"#)
+            .unwrap()
+            .is_none()
+    );
+}
