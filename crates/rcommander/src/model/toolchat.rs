@@ -478,10 +478,7 @@ pub fn tool_message(offered: &OfferedTool, result: &Value) -> Message {
 }
 
 /// A stale snapshot must not authorize another tool dispatch.
-fn check_chat_authorization(
-    round: &ToolRound,
-    audit: &mut AuditForward,
-) -> Result<(), RoundError> {
+fn check_chat_authorization(round: &ToolRound, audit: &mut AuditForward) -> Result<(), RoundError> {
     if round
         .authorization_invalidated
         .load(std::sync::atomic::Ordering::Acquire)
@@ -1247,6 +1244,36 @@ mod tests {
         );
         assert!(asked);
         assert!(outcome.is_err());
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn denying_a_tool_invalidates_existing_rounds_but_not_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let old_round = round(&model, transport.clone());
+        model
+            .set_mcp_tool_trust("notes", "create_note", ToolTrust::Deny, "")
+            .unwrap();
+        let outcome = run_tool_loop(
+            &old_round,
+            &mut vec![Message::user("make a note")],
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| Ok(ask("notes__create_note")),
+        );
+        assert!(outcome.is_err());
+        let new_round = round(&model, transport.clone());
+        assert!(new_round.tools.is_empty());
+        let outcome = run_tool_loop(
+            &new_round,
+            &mut vec![Message::user("hello")],
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| Ok(answer()),
+        );
+        assert!(outcome.is_ok());
         assert_eq!(transport.call_count(), 0);
     }
 
