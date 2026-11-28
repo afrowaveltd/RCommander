@@ -151,6 +151,7 @@ impl AuditSink for AuditForward {
 pub struct ToolRound {
     pub tools: Vec<OfferedTool>,
     pub policy: rc_core::policy::Policy,
+    authorization_invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub model: String,
     /// Where audit decisions go: the log belongs to the UI thread, so the worker forwards.
     pub audit: AuditForward,
@@ -296,11 +297,21 @@ impl Model {
         ToolRound {
             tools: self.chat_tools(),
             policy: self.policy.clone(),
+            authorization_invalidated: self.chat_authorization_invalidated.clone(),
             model: self.chat_session.model.clone(),
             audit: AuditForward::new(self.chat_audit.0.clone()),
             approval_timeout: TOOL_APPROVAL_TIMEOUT,
             transport: self.chat_tool_transport(),
         }
+    }
+
+    /// Invalidate existing worker snapshots without authorizing any new operation.
+    pub(crate) fn invalidate_chat_authorization(&mut self) {
+        self.chat_authorization_invalidated
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.chat_authorization_invalidated = Default::default();
+        self.chat_stop();
+        self.drop_tool_questions();
     }
 
     /// Show the owner a tool question and keep the worker's answer channel open.
@@ -466,6 +477,29 @@ pub fn tool_message(offered: &OfferedTool, result: &Value) -> Message {
     ))
 }
 
+/// A stale snapshot must not authorize another tool dispatch.
+fn check_chat_authorization(
+    round: &ToolRound,
+    audit: &mut AuditForward,
+) -> Result<(), RoundError> {
+    if round
+        .authorization_invalidated
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        let reason = "chat authorization changed; restart the request";
+        audit.record(
+            &format!("agent:{}", round.model),
+            "tool:authorization",
+            "chat",
+            "",
+            Verdict::Denied,
+            reason,
+        );
+        return Err(RoundError::Message(reason.to_string()));
+    }
+    Ok(())
+}
+
 /// Run one answer, including the tool rounds it needs.
 ///
 /// `call_once` performs one provider round: it receives the conversation so far and the offered
@@ -487,7 +521,9 @@ where
     let mut audit = round.audit.clone();
     let mut rounds = 0;
     loop {
+        check_chat_authorization(round, &mut audit)?;
         let reply = call_once(messages, &specs)?;
+        check_chat_authorization(round, &mut audit)?;
         if !reply.wants_tools() {
             return Ok(reply);
         }
@@ -529,6 +565,7 @@ where
                     call.arguments.clone(),
                 )
             };
+            check_chat_authorization(round, &mut audit)?;
             let mut outcome = broker.call(
                 &round.policy,
                 &mut audit,
@@ -546,12 +583,14 @@ where
                     reply: sender,
                 });
                 let answer = wait_for_answer(&receiver, control, round.approval_timeout, emit);
+                check_chat_authorization(round, &mut audit)?;
                 match answer {
                     Some(decision) if decision != ApprovalDecision::Denied => {
                         if control.is_cancelled() {
                             return Err(RoundError::Message("request cancelled".to_string()));
                         }
                         request.trust = ToolTrust::Allow;
+                        check_chat_authorization(round, &mut audit)?;
                         outcome = broker.call(
                             &round.policy,
                             &mut audit,
