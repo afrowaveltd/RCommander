@@ -1791,6 +1791,129 @@ Extend to multiple humans and an opt-in real VM workflow after these gates.
 Reuse existing runtime, store, policy and tool contracts rather than a
 parallel distributed system.
 
+##### Collaborative session provisioning, invitations and scheduling (owner direction, 2026-11-28)
+
+Make distributed collaboration approachable without requiring participants
+to administer PostgreSQL manually. Add Create collaborative session,
+Invite participant, Join collaborative session and membership management
+to the existing workspace/team UI. A collaborative session is a durable
+shared project, not a transient chat or model context. Reuse the Phase
+23 PostgreSQL connection provider, local vault, SessionStore migrations,
+project roles, Blackboard and runtime; no mandatory coordination web
+service. The same project remains usable when the inviting installation
+is offline, as long as the database is reachable.
+
+Create: the owner selects an explicitly authorized PostgreSQL provisioning
+connection, project name/description and initial scope. Preview database
+name, group roles and requested privileges before performing administrative
+effects. Create a dedicated database, initialize the supported schema and
+project identity, provision project group roles and a restricted owner/
+coordinator runtime login, and verify the result. Keep administrative
+connection credentials separate from runtime credentials and inaccessible
+to agents. PostgreSQL database creation cannot be part of the same atomic
+transaction as all subsequent database-local schema operations: record
+provisioning steps, validate ownership, recover or clean up an incomplete
+new database safely, and never overwrite/drop an existing unrelated
+database on collision or retry. No implicit superuser requirement for
+ordinary project use; an administrator may alternatively pre-provision
+the database and provide an appropriately scoped connection.
+
+Invite: an authorized human selects recipient, project role, optional
+display name/message and expiration (provisional default 48 hours).
+Provision a unique, revocable enrollment credential and participant
+identity with no greater rights than the inviter may assign. Use an
+opaque, cryptographically random, high-entropy one-time enrollment
+secret, not a short guessable PIN or a reusable database password.
+A versioned invitation file or copyable encoded code contains the minimal
+routing information needed to find the PostgreSQL host/port, database,
+project ID, supported enrollment version and bootstrap identity/secret.
+Treat the complete invitation as a credential; encoding is not encryption.
+No admin credentials, provider keys, Git credentials or full project
+contents. Never put the secret in logs, agent context or calendar
+metadata. Show the intended destination and recipient before sending.
+
+Join directly through PostgreSQL: no extra redemption service is required.
+Prototype a restricted per-invitation bootstrap login that can connect
+only for enrollment and cannot read project data or execute general
+project operations. A narrowly scoped, audited server-side SQL function
+may atomically validate session identity, invitation secret, expiry,
+revocation, intended role and one-time state, then activate a separate
+pre-provisioned restricted participant login with a fresh client-generated
+credential and consume the invitation. Disable the bootstrap login and
+reject subsequent redemption, including from existing bootstrap sessions.
+Reconnect using the new participant credential and store it only in the
+local vault. Implement and test the actual PostgreSQL role/permission
+semantics on supported versions; isolate privileged function ownership,
+fixed safe search path, explicit EXECUTE grants, no arbitrary SQL or role
+names from the caller, and no password/token leakage through database
+logging or error messages. Prefer SCRAM verifiers where supported.
+An invitation is a bearer credential, not proof of the recipient's real
+identity: warn about forwarding/interception, offer confirmation by the
+inviter for sensitive projects, and support immediate revoke/reissue.
+Use verified TLS server identity or an explicitly trusted protected
+network configuration, never disable identity checks merely to join.
+
+After redemption, create a local workspace referencing the shared project,
+read and validate its identity/schema, then display project specifications,
+roles, Blackboard, messages, task board and relevant memory directory.
+Let the participant choose their own local checkout location, Git
+credentials, models, runtimes, tools and budget. Joining must not execute
+imported commands, clone repositories without consent, activate plugins,
+upload machine inventory, or start an agent automatically. User confirms
+local bindings and starts work. The inviter sees invited, redeemed,
+expired, revoked and delivery-failed status without confusing SMTP
+acceptance with human receipt or participation. Revoking membership also
+revokes effective database access, including existing sessions as needed;
+already downloaded information cannot be recalled. Expired invitations
+and unused bootstrap identities can be cleaned up without deleting
+project data. Handle lost responses after redemption without creating
+duplicate members or extending old credentials; provide an explicit
+secure recovery/reissue path.
+
+Delivery is a replaceable capability, not part of the enrollment protocol.
+Provide a standard SMTP sender (authenticated TLS, selected sender profile,
+vault secrets, recipient/content preview and explicit send) and manual
+copy/export of an invitation. Reuse an existing mail integration where
+available (MailKit through a compatible optional helper/adapter if useful);
+do not make MailKit, a .NET runtime, a particular email provider or an
+external mailbox mandatory. Optional plugins may deliver the same
+invitation through supported messaging systems. Keep delivery receipts
+and redacted status in the project ledger, not the raw enrollment token.
+Do not automatically resend uncertain SMTP deliveries: let the owner
+review status or explicitly reissue/revoke. Automated tests must use a
+fake/local SMTP service and synthetic recipients, never send real mail.
+
+Extend the shared task scheduler and Meeting Rooms with project calendar
+events: planned kickoff, deadlines, review windows and meetings, participant
+RSVP/availability and optional reminders. Store timestamps with explicit
+time-zone semantics; distinguish a scheduled event from actual resource
+availability, an accepted invitation from permission to execute, and a
+calendar notification from a durable task dispatch. Initially support
+local calendar views and optional iCalendar (.ics) export/import with
+stable event IDs and updates/cancellation; calendar services, CalDAV,
+mail and messenger adapters can be plugins. External publication and
+reminders require appropriate approval; never embed enrollment secrets in
+shared calendars or third-party notifications. Keep calendar/RSVP
+records in the same project store, avoid a second scheduler and support
+asynchronous work without requiring attendance at a meeting.
+
+Acceptance extensions (16.27–36/23/25/26/27/32): provision a synthetic
+project on a disposable PostgreSQL instance, test partial creation and
+safe retry, issue/revoke/expire invitations, redeem one invitation from
+another isolated RC instance, race two redemption attempts (exactly one
+succeeds), deny bootstrap access to project content, reject tampered
+routing/project identity and incompatible schemas, enforce role ceiling,
+verify credential rotation and revocation including live sessions.
+Test a lost redemption response, redacted logs, no admin/provider/Git
+secret disclosure, failed/uncertain mail delivery, manual invitation
+import, inviter offline, local-binding confirmation and no automatic
+execution. Verify two participants can collaborate on the existing board
+using separate identities. Test calendar time zones/DST, event changes,
+duplicate notifications and declined attendance without altering execution
+authority. Document supported PostgreSQL configurations and test actual
+integration before marking ready; this is a design, not a delivered
+feature.
+
 #### RCHarness — test-driven delivery and independent evidence (owner decision, 2026-11-28)
 
 Make test-driven development (TDD) the default software-development workflow
