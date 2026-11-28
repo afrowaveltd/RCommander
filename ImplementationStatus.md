@@ -3092,6 +3092,35 @@ Do not interpret transport classification or heuristic danger labels as
 OS-level containment of an untrusted MCP server. Keep zone postures
 (16.35) and typed resolution/custodian contracts as explicit next gates.
 
+## Chat authorization invalidation follow-up (2026-11-28)
+
+PR #8 merged as 97880cd after hosted Quality gates run 46193180572
+passed formatting, Linux authentication, model/tool contracts, workspace
+tests, strict Clippy, release build and Windows authentication. Optional
+live SFTP and headless UI snapshots were skipped. The tested PR head was
+28f3ed8; this follow-up is a different, not yet verified revision.
+
+The chat previously retained a policy/catalogue snapshot for the whole
+worker turn. A shared invalidation token now lets restrictive changes
+invalidate existing rounds and stop the active chat/drop pending tool
+questions. A new round receives a fresh token and current snapshot.
+Policy reload, session grant revocation, permanent preapproval removal,
+per-tool Ask/Deny and server trust changes trigger invalidation. Checks
+before and after provider calls, before dispatch and after approval fail
+closed on an observed stale token and emit a denial audit event. The
+three new regression fixtures cover grant revocation before dispatch,
+revocation while waiting for approval, and tool denial with fresh-round
+recovery. Tests are authored, not yet executed on this follow-up.
+
+This is conservative cancellation, not full live policy evaluation or
+atomic dispatch authorization. A concurrent revocation after the last
+check can race admission; already admitted/in-flight external effects
+cannot be undone by cancelling a chat. Other catalogue/transport mutation
+paths, durable audit completion, live schema validation, complete
+authorization lifecycle and actual MCP integration remain open. The
+new denial message is not localized yet. Verify the follow-up through
+the same mandatory quality gates before merging.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)

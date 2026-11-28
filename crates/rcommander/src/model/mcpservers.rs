@@ -257,6 +257,9 @@ impl Model {
             return Err(self.t("mcp.unknown_server").to_string());
         };
         let previous = self.settings.agent.mcp_servers[index].set_server_trust(level, typed)?;
+        if previous != level {
+            self.invalidate_chat_authorization();
+        }
         self.settings_dirty = true;
         self.audit.record(
             &format!("mcp:{server}"),
