@@ -2096,6 +2096,128 @@ required evidence. Use RCommander PR #5 (auth regression, isolated UI
 fixtures, actual loopback SFTP, strict Clippy and release build) as a
 documented reference example, not proof that RCHarness is implemented.
 
+
+#### RCHarness — completion reports and operational audit (owner direction, 2026-11-28)
+
+Make a comprehensive completion report a required deliverable for every
+RCHarness task, office assignment and project, including failed, cancelled,
+blocked and partially completed outcomes. The human receives a readable
+Markdown report (.md); provide a versioned structured JSON companion for
+machine processing, using the same typed source records rather than two
+independently generated narratives. Markdown alone is not the authoritative
+machine format. Use stable project/task/attempt/office/agent IDs, UTC event
+timestamps and explicit schema/report versions. Generate deterministic
+sections from the SessionStore and actual receipts; an optional agent
+summary may explain the work but must be clearly distinguished from
+recorded evidence and cannot override it. Support nested reports and
+references instead of copying all subordinate logs into every summary.
+
+Include original user goal, approved scope and acceptance criteria,
+actual deliverables/locations and source revisions, decisions and changes
+with reasons, participating offices/agents/model identities where known,
+handoffs, task chronology, verification commands and results (including
+failures, skips, blocked or unexecuted checks), remaining risks, limitations,
+cost/resource totals where measured and the final disposition. Distinguish
+verified completion, unverified handoff, failure and cancellation. Link to
+specific evidence IDs and hashes; no claimed rollback, test or action
+without its actual receipt. Use the user's selected report language
+independently of internal prompt language. Allow a concise outcome view
+and drill-down without losing the full report. Retain a consistent cutoff/
+snapshot of the evidence; later corrections create a versioned report.
+
+Offer a separately selectable audit bundle of the Project Blackboard and
+all authorized Office Blackboards, including addressed messages and
+Meeting Room records where permitted. Preserve message authorship, scope,
+timestamps, revisions, edits/deletions as audit events, acknowledgements,
+delegation/handoffs, decisions and artifact references. Keep each board
+distinct, with a human-readable Markdown export and structured JSON/JSONL
+records, manifest and stable correlation IDs. Do not require every
+participant to receive other offices' restricted content: full project
+audit export requires the explicitly authorized auditor/owner scope,
+enforced by store roles. Private agent notes and raw model transcripts
+are separate optional sources subject to explicit disclosure policy;
+do not require hidden reasoning or chain-of-thought. The report must
+identify inaccessible, unavailable or redacted evidence and its coverage.
+
+Maintain a second, independent operational audit trail emitted by
+RCommander/runtime/tool broker and resource custodians, not authored by
+the acting agent. Reuse 16.0/16.11/16.36, 25.6–8 and 32 receipts; no
+parallel logging architecture. Record at least attempted, permitted,
+denied, cancelled, failed, uncertain and completed material operations,
+including connections (protocol, destination/host, port, zone, outcome),
+file/directory create/write/delete/move/copy (scoped paths, operation,
+outcome), commands/process launches, Git/repository mutations, SQL writes,
+external transfers, tool/plugin calls, approval/grant/revocation changes,
+delegation and relevant policy violations. Link request and result,
+authenticated actor/installation, task/attempt/office, tool/provider
+identity where available, resource target, timestamps, policy decision,
+correlation ID and receipt/effect evidence. Record actual observed effects
+separately from intended actions and tool-reported claims. Use metadata
+and redacted arguments by default, not full file contents, SQL values,
+network payloads, raw command secrets, passwords, API keys or unrestricted
+personal data. Exact targets remain available to authorized auditors
+where policy permits; mark redaction explicitly. Audit is not telemetry
+and must not be silently sent to an external provider.
+
+Provide Normal and Monitored audit profiles independently of Protected/
+Workshop authorization posture. Normal retains a non-optional baseline
+of security decisions, material effects, failures and recovery receipts.
+Monitored adds comprehensive observable agent/office lifecycle events,
+board history, read/access and connection metadata, tool invocations,
+policy denials and correlation across local and shared operations. It
+does not authorize more actions, record every token, or weaken privacy.
+The owner chooses monitoring before a run; changes are themselves audited
+and cannot retroactively create missing evidence. Detect and flag repeated
+denials, attempted out-of-scope access, abnormal connection patterns,
+unexpected tool use, mismatched receipts, missing audit intervals or
+other evidence of attempted policy circumvention. These are indicators
+for human investigation, not automatic proof of malicious intent.
+An agent or office must not be able to disable, edit or erase its own
+audit history. Provide append-only semantics for ordinary runtime roles,
+separate auditor/retention authority, sequence/checkpoint integrity,
+manifest hashes and explicit retention/export rules; optionally support
+independent signed checkpoints or protected off-host copies for stronger
+tamper evidence. Do not claim immutability against a database/host
+administrator. Audit failure or loss of required monitoring must visibly
+pause/block affected monitored operations instead of silently proceeding;
+recover uncertain effects using existing receipt/reconciliation rules.
+
+For distributed projects, each RC installation records actual local
+operations and publishes the authorized redacted audit records to the
+shared project database with installation identity and durable sequence/
+correlation references. No new required central server; use the existing
+PostgreSQL project store and scoped local spooling/reconciliation when
+appropriate. Do not confuse a self-reported remote receipt with independently
+verified host evidence. Show per-installation coverage, missing sequences,
+offline/unreported intervals, clock uncertainty, external runtime/tool
+visibility and the source/trust level of receipts. The owner cannot
+observe arbitrary actions performed outside RC, inside opaque MCP servers,
+external agents or other participants' machines without supported
+instrumentation. Monitored assignments requiring complete observation
+must use brokered/instrumented capabilities with verified coverage, or
+remain blocked/unverified; no covert surveillance or assertion of
+complete host activity. Participants must know the monitoring scope and
+approve appropriate disclosure. Administrative revocation and retention
+do not imply recall of previously exported copies.
+
+Acceptance (16.0/16.11/16.34–37/25/26/32/36): generate reports from synthetic
+successful, failed, cancelled and interrupted tasks; verify Markdown/JSON
+consistency, nested office report references, source revision/evidence
+links and redaction. Export a consistent authorized snapshot of project
+and office boards, including edits/deletion history; deny unauthorized
+cross-office audit reads. Inject a denied tool request, successful file
+creation, failed deletion, permitted remote connection, fabricated agent
+success, attempted log deletion and missing external receipt; independently
+generated records must distinguish all outcomes and surface gaps. Verify
+monitored-mode scope and audit failure handling, offline/reconnect duplicate
+and sequence detection, revocation, retention and export integrity. Test
+that secrets do not appear in exported logs or reports, and that no
+ordinary agent can alter audit records. Exercise a synthetic two-host
+PostgreSQL project and an opaque external adapter to demonstrate honest
+coverage limitations. No implementation or actual monitoring coverage
+is claimed until these checks pass.
+
+
 #### RCHarness — conversational discovery and beginner-first project launch (owner direction, 2026-11-28)
 
 Make the ordinary chat agent a natural entry point to optional project
