@@ -35,6 +35,7 @@ pub mod workspacereview;
 use sources::{SourceAction, SourceMenuAction};
 pub use surfaces::{FnKey, Surface};
 pub mod themes;
+pub mod toolchat;
 
 use crate::i18n::{Direction, Strings};
 use crate::ops_runner::OpHandle;
@@ -560,6 +561,18 @@ pub struct Model {
     pub quota_ledger: Option<std::sync::Arc<std::sync::Mutex<rc_core::quota::QuotaLedger>>>,
     /// Why the ledger could not be loaded, so a broken profile is reported instead of ignored.
     pub quota_ledger_error: Option<String>,
+    /// Transport override for tool calls (tests); the real one is the MCP client.
+    pub chat_tool_transport: Option<std::sync::Arc<dyn rc_runtime::ToolTransport>>,
+    /// Tool questions waiting for the owner's answer, by id.
+    pub tool_questions: std::collections::BTreeMap<
+        u64,
+        std::sync::mpsc::Sender<crate::model::policy::ApprovalDecision>,
+    >,
+    /// Audit lines from a chat worker thread, drained into the real log by the UI thread.
+    pub chat_audit: (
+        std::sync::mpsc::Sender<crate::model::toolchat::AuditLine>,
+        Option<std::sync::mpsc::Receiver<crate::model::toolchat::AuditLine>>,
+    ),
     /// The last answer of a model test, so the dialog can show it.
     pub last_ai_reply: Option<ai::AiTestResult>,
     /// A model test running on a worker thread.
@@ -769,6 +782,12 @@ impl Model {
             ai_backend: None,
             quota_ledger: None,
             quota_ledger_error: None,
+            chat_tool_transport: None,
+            tool_questions: std::collections::BTreeMap::new(),
+            chat_audit: {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                (sender, Some(receiver))
+            },
             git_config: None,
             ai_models: ai::AiModelCache::default(),
             ai_provider: None,

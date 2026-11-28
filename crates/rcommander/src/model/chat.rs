@@ -116,6 +116,63 @@ impl std::fmt::Debug for ChatSession {
     }
 }
 
+/// Report a routed round that produced no answer, as events the window already knows.
+///
+/// The sentences come from the UI thread (that is where the translator is), so the worker reports
+/// the typed reason and never tries to phrase one itself.
+fn report_dispatch_outcome(
+    sender: &std::sync::mpsc::Sender<ChatEvent>,
+    outcome: &DispatchOutcome,
+    now: i64,
+) {
+    match outcome {
+        DispatchOutcome::Answered { .. } => {}
+        DispatchOutcome::RateLimited {
+            until,
+            notice,
+            receipt,
+            ..
+        } => {
+            let _ = sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
+            let announced = notice
+                .retry_after_seconds
+                .and_then(|seconds| i64::try_from(seconds).ok())
+                .unwrap_or(0);
+            let wait = ChatRoutingFailure::RateLimited {
+                until: *until,
+                now: now + announced,
+            };
+            let _ = sender.send(ChatEvent::RoutingFailed(Box::new(wait)));
+        }
+        DispatchOutcome::Refused { refusal } => {
+            let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
+                ChatRoutingFailure::Refused(refusal.clone()),
+            )));
+        }
+        DispatchOutcome::Unresolvable { error } => {
+            let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
+                ChatRoutingFailure::Unresolvable(error.clone()),
+            )));
+        }
+        DispatchOutcome::NotReserved { error } => {
+            let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
+                ChatRoutingFailure::NotReserved(error.clone()),
+            )));
+        }
+        DispatchOutcome::NotPersisted { error } => {
+            let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
+                ChatRoutingFailure::NotPersisted(error.clone()),
+            )));
+        }
+        DispatchOutcome::Failed { error, receipt, .. } => {
+            let _ = sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
+            let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
+                ChatRoutingFailure::Failed(error.clone()),
+            )));
+        }
+    }
+}
+
 // A per-process counter for routed request ids, so a receipt names one attempt. The id ends up in
 // the ledger, so it has to be unique without a random source.
 thread_local! {
@@ -188,11 +245,22 @@ pub enum ChatRoutingFailure {
 }
 
 /// What the worker sends back.
-enum ChatEvent {
+pub(crate) enum ChatEvent {
     Probe(Option<bool>),
     Activity,
     LoadDuration(Duration),
     Chunk(String),
+    /// A tool round produced something worth telling the transcript about.
+    Tool(super::toolchat::ToolNote),
+    /// The model asked for a tool the owner has to answer for. The worker waits for `reply`.
+    ToolQuestion {
+        offered: super::toolchat::OfferedTool,
+        arguments: serde_json::Value,
+        question: String,
+        reply: std::sync::mpsc::Sender<crate::model::policy::ApprovalDecision>,
+    },
+    /// A heartbeat while waiting for an answer, so a closed window is noticed.
+    Tick,
     /// What the routed request cost, before the answer itself completes.
     Receipt(Box<Receipt>),
     /// A routed request that was stopped before it could answer.
@@ -316,9 +384,10 @@ impl Model {
                 self.abort_chat_request(&provider_message);
                 return CommandOutcome::Failed(provider_message);
             };
-            let request = ChatRequest::new(model.clone(), messages);
+            let request_model = model.clone();
+            let round = self.tool_round();
             std::thread::spawn(move || {
-                let initial = provider.model_loaded(&model).ok().flatten();
+                let initial = provider.model_loaded(&request_model).ok().flatten();
                 let _ = sender.send(ChatEvent::Probe(initial));
                 if worker_control.is_cancelled() {
                     return;
@@ -330,6 +399,7 @@ impl Model {
                     let probe_provider = provider.clone();
                     let probe_control = worker_control.clone();
                     let probe_sender = sender.clone();
+                    let probe_model = request_model.clone();
                     std::thread::spawn(move || {
                         // A budget, so a server that stops answering cannot leave a thread polling
                         // forever: five minutes of five-second probes covers any load worth waiting
@@ -339,27 +409,54 @@ impl Model {
                             if probe_control.is_cancelled() {
                                 break;
                             }
-                            let loaded = probe_provider.model_loaded(&model).ok().flatten();
+                            let loaded = probe_provider.model_loaded(&probe_model).ok().flatten();
                             if probe_sender.send(ChatEvent::Probe(loaded)).is_err() {
                                 break;
                             }
                         }
                     });
                 }
-                let result =
-                    provider.chat_stream_controlled(&request, &worker_control, &mut |event| {
-                        let event = match event {
-                            StreamEvent::Activity => ChatEvent::Activity,
-                            StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
-                            StreamEvent::LoadDuration(duration) => {
-                                ChatEvent::LoadDuration(duration)
-                            }
-                        };
-                        let _ = sender.send(event);
-                    });
+                // The same tool loop as the routed path: offering tools, brokering each call and
+                // quoting the result is not a feature of metering, so both paths get it.
+                let mut history = messages;
+                let mut emit = |event: ChatEvent| {
+                    let _ = sender.send(event);
+                };
+                let stream_sender = sender.clone();
+                let result = super::toolchat::run_tool_loop(
+                    &round,
+                    &mut history,
+                    &worker_control,
+                    &mut emit,
+                    &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
+                        let mut request =
+                            ChatRequest::new(request_model.clone(), messages.to_vec());
+                        if !tools.is_empty() {
+                            request = request.tools(tools.to_vec());
+                        }
+                        let stream_sender = stream_sender.clone();
+                        provider
+                            .chat_stream_controlled(&request, &worker_control, &mut |event| {
+                                let event = match event {
+                                    StreamEvent::Activity => ChatEvent::Activity,
+                                    StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
+                                    StreamEvent::LoadDuration(duration) => {
+                                        ChatEvent::LoadDuration(duration)
+                                    }
+                                };
+                                let _ = stream_sender.send(event);
+                            })
+                            .map_err(|error| {
+                                super::toolchat::RoundError::Message(error.to_string())
+                            })
+                    },
+                );
                 let _ = match result {
                     Ok(reply) => sender.send(ChatEvent::Done(Box::new(reply))),
-                    Err(error) => sender.send(ChatEvent::Failed(error.to_string())),
+                    Err(super::toolchat::RoundError::Reported) => Ok(()),
+                    Err(super::toolchat::RoundError::Message(message)) => {
+                        sender.send(ChatEvent::Failed(message))
+                    }
                 };
                 worker_control.cancel();
             });
@@ -385,6 +482,21 @@ impl Model {
             estimate,
         });
         CommandOutcome::Ok
+    }
+
+    /// A localized sentence for what one tool round did.
+    fn tool_note_message(&self, note: &super::toolchat::ToolNote) -> String {
+        use super::toolchat::ToolNote;
+        match note {
+            ToolNote::Ran { label, .. } => self.tf("ai.tool.ran", &[("label", label)]),
+            ToolNote::Refused { label, reason } => {
+                self.tf("ai.tool.refused", &[("label", label), ("reason", reason)])
+            }
+            ToolNote::Unknown { name } => self.tf("ai.tool.unknown", &[("name", name)]),
+            ToolNote::Failed { label, error } => {
+                self.tf("ai.tool.failed", &[("label", label), ("error", error)])
+            }
+        }
     }
 
     /// Mark the pending answer line as stopped and report why nothing will arrive.
@@ -491,6 +603,7 @@ impl Model {
                 value
             })
         );
+        let round = self.tool_round();
         let dispatch_request = DispatchRequest {
             request_id,
             model_id: entry.id.clone(),
@@ -503,91 +616,87 @@ impl Model {
                 .into_iter()
                 .collect(),
             allow_remote,
+            tools: round.tools.iter().map(|tool| tool.spec()).collect(),
         };
         let worker_control = control.clone();
         let worker_sender = sender.clone();
+        let history = dispatch_request.messages.clone();
         std::thread::spawn(move || {
             let dispatcher = Dispatcher::new(backend);
             let mut guard = match ledger.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let now = chrono::Local::now().timestamp();
-            let outcome = dispatcher.dispatch_stream(
-                &catalogue,
-                &mut guard,
-                &dispatch_request,
+            let mut history = history;
+            let mut rounds = 0u64;
+            let emit_sender = worker_sender.clone();
+            let mut emit = move |event: ChatEvent| {
+                let _ = emit_sender.send(event);
+            };
+            let outcome = super::toolchat::run_tool_loop(
+                &round,
+                &mut history,
                 &worker_control,
-                &mut |event| {
-                    let event = match event {
-                        StreamEvent::Activity => ChatEvent::Activity,
-                        StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
-                        StreamEvent::LoadDuration(duration) => ChatEvent::LoadDuration(duration),
-                    };
-                    let _ = worker_sender.send(event);
+                &mut emit,
+                &mut |messages: &[Message], _tools: &[rc_llm::ToolSpec]| {
+                    // Every round is a separate metered request: the ledger reserves, charges and
+                    // records its own receipt for the tokens this round actually used.
+                    rounds += 1;
+                    let mut one = dispatch_request.clone();
+                    one.request_id = format!("{}-r{rounds}", dispatch_request.request_id);
+                    one.messages = messages.to_vec();
+                    let now = chrono::Local::now().timestamp();
+                    let stream_sender = worker_sender.clone();
+                    let outcome = dispatcher.dispatch_stream(
+                        &catalogue,
+                        &mut guard,
+                        &one,
+                        &worker_control,
+                        &mut |event| {
+                            let event = match event {
+                                StreamEvent::Activity => ChatEvent::Activity,
+                                StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
+                                StreamEvent::LoadDuration(duration) => {
+                                    ChatEvent::LoadDuration(duration)
+                                }
+                            };
+                            let _ = stream_sender.send(event);
+                        },
+                        now,
+                    );
+                    match outcome {
+                        DispatchOutcome::Answered {
+                            content,
+                            reply_model,
+                            receipt,
+                        } => {
+                            let _ = worker_sender.send(ChatEvent::Receipt(Box::new(receipt)));
+                            Ok(ChatReply {
+                                content,
+                                model: reply_model,
+                                // The streamed text already reached the transcript; the final
+                                // reply carries what the model asked for.
+                                done_reason: None,
+                                prompt_tokens: None,
+                                answer_tokens: None,
+                                tool_calls: Vec::new(),
+                            })
+                        }
+                        other => {
+                            report_dispatch_outcome(&worker_sender, &other, now);
+                            Err(super::toolchat::RoundError::Reported)
+                        }
+                    }
                 },
-                now,
             );
             drop(guard);
             match outcome {
-                DispatchOutcome::Answered {
-                    content,
-                    reply_model,
-                    receipt,
-                } => {
-                    let _ = worker_sender.send(ChatEvent::Receipt(Box::new(receipt)));
-                    let reply = ChatReply {
-                        content,
-                        model: reply_model,
-                        done_reason: None,
-                        prompt_tokens: None,
-                        answer_tokens: None,
-                        tool_calls: Vec::new(),
-                    };
+                Ok(reply) => {
                     let _ = worker_sender.send(ChatEvent::Done(Box::new(reply)));
                 }
-                DispatchOutcome::RateLimited {
-                    until,
-                    notice,
-                    receipt,
-                    ..
-                } => {
-                    let _ = worker_sender.send(ChatEvent::Receipt(Box::new(receipt)));
-                    let announced = notice
-                        .retry_after_seconds
-                        .and_then(|seconds| i64::try_from(seconds).ok())
-                        .unwrap_or(0);
-                    let wait = ChatRoutingFailure::RateLimited {
-                        until,
-                        now: now + announced,
-                    };
-                    let _ = worker_sender.send(ChatEvent::RoutingFailed(Box::new(wait)));
-                }
-                DispatchOutcome::Refused { refusal } => {
-                    let _ = worker_sender.send(ChatEvent::RoutingFailed(Box::new(
-                        ChatRoutingFailure::Refused(refusal),
-                    )));
-                }
-                DispatchOutcome::Unresolvable { error } => {
-                    let _ = worker_sender.send(ChatEvent::RoutingFailed(Box::new(
-                        ChatRoutingFailure::Unresolvable(error),
-                    )));
-                }
-                DispatchOutcome::NotReserved { error } => {
-                    let _ = worker_sender.send(ChatEvent::RoutingFailed(Box::new(
-                        ChatRoutingFailure::NotReserved(error),
-                    )));
-                }
-                DispatchOutcome::NotPersisted { error } => {
-                    let _ = worker_sender.send(ChatEvent::RoutingFailed(Box::new(
-                        ChatRoutingFailure::NotPersisted(error),
-                    )));
-                }
-                DispatchOutcome::Failed { error, receipt, .. } => {
-                    let _ = worker_sender.send(ChatEvent::Receipt(Box::new(receipt)));
-                    let _ = worker_sender.send(ChatEvent::RoutingFailed(Box::new(
-                        ChatRoutingFailure::Failed(error),
-                    )));
+                Err(super::toolchat::RoundError::Reported) => {}
+                Err(super::toolchat::RoundError::Message(message)) => {
+                    let _ = worker_sender.send(ChatEvent::Failed(message));
                 }
             }
             worker_control.cancel();
@@ -727,6 +836,8 @@ impl Model {
 
     /// Take whatever the model has produced so far; returns true when the transcript changed.
     pub fn poll_chat(&mut self) -> bool {
+        // Tool decisions taken on the worker thread belong in the one audit log, which lives here.
+        self.drain_chat_audit();
         // The job is moved out for the duration of the poll so the transcript and the
         // status line can be written without borrowing the session twice.
         let Some(mut job) = self.chat_session.job.take() else {
@@ -784,6 +895,22 @@ impl Model {
                     finished = true;
                     done = true;
                 }
+                Ok(ChatEvent::Tool(note)) => {
+                    // A tool round says what happened in the transcript, named by its server.
+                    let text = self.tool_note_message(&note);
+                    self.chat_session.push(Speaker::System, text);
+                    changed = true;
+                }
+                Ok(ChatEvent::ToolQuestion {
+                    offered,
+                    arguments,
+                    question,
+                    reply,
+                }) => {
+                    self.ask_tool_question(offered, arguments, question, reply);
+                    changed = true;
+                }
+                Ok(ChatEvent::Tick) => {}
                 Ok(ChatEvent::Receipt(receipt)) => {
                     self.chat_session.last_receipt = Some(*receipt);
                 }
@@ -844,6 +971,16 @@ impl Model {
         if self.chat_session.job.take().is_none() {
             return CommandOutcome::None;
         }
+        // A worker may be waiting for a tool answer; dropping the channel stops it from running
+        // anything, and closing the dialog it opened means the owner is not asked about an answer
+        // that will never be used.
+        self.drop_tool_questions();
+        if matches!(
+            self.top_dialog(),
+            Some(super::Dialog::AgentApproval(state)) if state.chat_tool.is_some()
+        ) {
+            self.close_dialogs();
+        }
         let note = self.t("ai.stopped");
         if let Some(line) = self.chat_session.lines.last_mut()
             && line.streaming
@@ -863,6 +1000,7 @@ impl Model {
     pub fn chat_clear(&mut self) -> CommandOutcome {
         self.chat_session.lines.clear();
         self.chat_session.job = None;
+        self.drop_tool_questions();
         CommandOutcome::Ok
     }
 

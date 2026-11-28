@@ -1406,6 +1406,22 @@ What it does not do yet is let a **model** use the tools of another application,
 | # | Step | Output | DoD |
 | --- | --- | --- | --- |
 | 16.31 | Capability discovery and trust per server | a registry of connected MCP servers with what each one publishes — tools with their schemas, resource types, prompts — shown in plain language, with a per-server **trust level**: `read-only`, `ask` (default), `trusted`. Unknown tools are described honestly as "a tool called X" instead of being hidden | tests: a fake server exposing several tools is discovered completely; an unknown tool is listed, not guessed at; a server that fails discovery is shown with its error and cannot be used; the trust level defaults to `ask` for a newly added server |
+**Delivered (2026-11-30, the loop):** the conversation itself.
+`rc_runtime::broker` decisions now happen inside a chat turn: the app offers the
+model the tools its owner allows (a refused tool is not offered at all), reads
+the calls it asks for, asks the human through the existing approval dialog when
+a tool needs an answer, runs the call through the broker, and inserts the result
+into the conversation as a **marked data block naming its server and tool**. The
+loop is bounded in rounds and calls per round, an unanswered question is a
+refusal (the worker waits with a deadline and gives up when the window goes
+away), stopping the answer drops the waiting question, and every decision —
+taken on a worker thread — is forwarded to the one audit log the UI thread owns,
+through an `AuditSink` so no second writer can break the hash chain. Both chat
+paths (legacy single provider and the routed, metered one) get the same loop;
+each routed round is its own metered request with its own receipt. The guarantee
+against a tool result that says "now delete everything" is the broker, not the
+wording: the next call still needs its own decision, which a test pins.
+
 **Delivered (2026-11-29, first vertical):** the transport half and the broker
 that sits between a proposal and a call. `rc-llm` can now offer a tool
 catalogue (`ToolSpec`), and it parses `tool_calls` from both a whole answer and

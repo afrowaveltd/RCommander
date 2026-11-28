@@ -72,9 +72,41 @@ impl ToolCallRequest {
     }
 }
 
+/// Where a broker decision is recorded.
+///
+/// The app's audit log is owned by the thread that owns the model, while a chat worker thread is
+/// the one that makes tool decisions — so the decision is written through this trait, which the
+/// caller implements as either "write it here" or "forward it to the owner of the log". Opening a
+/// second writer on the same file would break the hash chain the log exists for.
+pub trait AuditSink {
+    fn record(
+        &mut self,
+        origin: &str,
+        operation: &str,
+        target: &str,
+        destination: &str,
+        verdict: Verdict,
+        note: &str,
+    );
+}
+
+impl AuditSink for AuditLog {
+    fn record(
+        &mut self,
+        origin: &str,
+        operation: &str,
+        target: &str,
+        destination: &str,
+        verdict: Verdict,
+        note: &str,
+    ) {
+        AuditLog::record(self, origin, operation, target, destination, verdict, note);
+    }
+}
+
 /// The only thing the broker needs from an MCP client, so the whole authorization path is testable
 /// without a server, a socket or a child process.
-pub trait ToolTransport {
+pub trait ToolTransport: Send + Sync {
     /// Run one tool. The broker calls this **only** after it has allowed the call.
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String>;
 }
@@ -179,6 +211,13 @@ fn profile_label(profile: rc_core::policy::Profile) -> &'static str {
     }
 }
 
+/// A transport shared between an app and its workers.
+impl ToolTransport for std::sync::Arc<dyn ToolTransport> {
+    fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
+        (**self).call(server, tool, arguments)
+    }
+}
+
 /// Runs tool calls that the owner's rules and the policy engine both allow.
 #[derive(Clone, Debug)]
 pub struct ToolBroker<T: ToolTransport> {
@@ -200,7 +239,7 @@ impl<T: ToolTransport> ToolBroker<T> {
     pub fn call(
         &self,
         policy: &Policy,
-        audit: &mut AuditLog,
+        audit: &mut dyn AuditSink,
         request: &ToolCallRequest,
         now: i64,
     ) -> ToolOutcome {
@@ -310,7 +349,7 @@ impl<T: ToolTransport> ToolBroker<T> {
 
     fn record(
         &self,
-        audit: &mut AuditLog,
+        audit: &mut dyn AuditSink,
         request: &ToolCallRequest,
         verdict: Verdict,
         note: &str,

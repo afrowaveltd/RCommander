@@ -25,6 +25,9 @@ pub enum ApprovalDecision {
     Session,
     /// Never ask again for this operation — requires typing the confirmation word.
     Always,
+    /// Do not run it. The approval dialog reaches this through `refuse_pending`; a chat tool
+    /// question sends it down the same channel so "no" is a first-class answer, not a silence.
+    Denied,
 }
 
 /// The word the user has to type before "allow always" is accepted.
@@ -120,6 +123,7 @@ impl Model {
             ApprovalDecision::Once => rc_agent::bridge::BridgeDecision::Once,
             ApprovalDecision::Session => rc_agent::bridge::BridgeDecision::Session,
             ApprovalDecision::Always => rc_agent::bridge::BridgeDecision::Always,
+            ApprovalDecision::Denied => rc_agent::bridge::BridgeDecision::Deny,
         }
     }
 
@@ -255,6 +259,8 @@ impl Model {
                 typed: String::new(),
                 status: String::new(),
                 bridge_id: Some(id),
+                chat_tool: None,
+                chat_tool_offered: None,
             },
         ));
     }
@@ -313,6 +319,8 @@ impl Model {
                         typed: String::new(),
                         status: String::new(),
                         bridge_id: None,
+                        chat_tool: None,
+                        chat_tool_offered: None,
                     },
                 ));
                 CommandOutcome::Ok
@@ -350,12 +358,32 @@ impl Model {
             }
             return CommandOutcome::Failed(message);
         }
+        // A chat tool question is answered by resuming the worker that asked it. The tool's
+        // permission is per tool and the broker already checked the policy, so no operation grant
+        // is written here — "allow this tool" is recorded in the tool catalogue instead.
+        if let Some(state) = self.approval_state()
+            && let Some(id) = state.chat_tool
+        {
+            let offered = state.chat_tool_offered.clone();
+            self.close_dialogs();
+            self.answer_tool_question(id, decision);
+            if let Some(offered) = offered {
+                let remembered = self.remember_chat_tool(&offered, decision);
+                if !remembered && decision != ApprovalDecision::Once {
+                    // The permanent answer needs the typed word; the tool ran this once.
+                    let message = self.tf("agent.always.need_word", &[("word", CONFIRM_WORD)]);
+                    self.report(message);
+                }
+            }
+            return CommandOutcome::Ok;
+        }
         // The dialog is about to close, so remember who is waiting *before* that.
         let bridge_id = self.approval_state().and_then(|state| state.bridge_id);
         let outcome = match decision {
             ApprovalDecision::Once => self.approve_pending(false),
             ApprovalDecision::Session => self.approve_pending(true),
             ApprovalDecision::Always => self.approve_pending_always(),
+            ApprovalDecision::Denied => self.refuse_pending(),
         };
         // A request from a running mcp client is waiting for exactly this answer.
         if matches!(outcome, CommandOutcome::Ok) {
@@ -519,6 +547,14 @@ impl Model {
         let Some(state) = self.approval_state() else {
             return CommandOutcome::None;
         };
+        // Closing a tool question is a refusal: the worker must stop waiting for an answer that
+        // will never come, and nothing may be sent to a server.
+        if let Some(id) = state.chat_tool {
+            self.close_dialogs();
+            self.answer_tool_question(id, ApprovalDecision::Denied);
+            self.report(self.t("agent.refused"));
+            return CommandOutcome::Ok;
+        }
         let request = state.request.clone();
         let bridge_id = state.bridge_id;
         self.audit.record(

@@ -26,6 +26,7 @@ pub mod broker;
 pub mod dispatch;
 
 pub use broker::{
-    ToolBroker, ToolCallRequest, ToolOutcome, ToolReceipt, ToolTransport, operations_for,
+    AuditSink, ToolBroker, ToolCallRequest, ToolOutcome, ToolReceipt, ToolTransport,
+    operations_for, profile_offers,
 };
 pub use dispatch::{Backend, DispatchOutcome, DispatchRequest, Dispatcher, LlmBackend, Receipt};

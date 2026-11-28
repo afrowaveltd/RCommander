@@ -39,6 +39,9 @@ pub struct DispatchRequest {
     pub requires: BTreeSet<Capability>,
     /// Whether this request's data may be sent to a provider the device does not host.
     pub allow_remote: bool,
+    /// Tools the model may ask for. Offered to every round of one answer, so a tool result can be
+    /// followed by another call.
+    pub tools: Vec<rc_llm::ToolSpec>,
 }
 
 impl DispatchRequest {
@@ -60,6 +63,7 @@ impl DispatchRequest {
             task: "default".into(),
             requires: [Capability::Text].into_iter().collect(),
             allow_remote: false,
+            tools: Vec::new(),
         }
     }
 
@@ -377,6 +381,9 @@ impl<B: Backend> Dispatcher<B> {
             .max_output_tokens(request.max_output_tokens);
         if let Some(temperature) = request.temperature {
             chat = chat.temperature(temperature);
+        }
+        if !request.tools.is_empty() {
+            chat = chat.tools(request.tools.clone());
         }
         match call(&resolved, &chat) {
             Ok(reply) => {

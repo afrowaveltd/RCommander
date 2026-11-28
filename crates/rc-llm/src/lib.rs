@@ -184,6 +184,9 @@ pub enum Role {
     System,
     User,
     Assistant,
+    /// The answer of a tool the model called. It is data: the conversation carries it so the model
+    /// can continue, and nothing here makes it an instruction.
+    Tool,
 }
 
 impl Role {
@@ -192,6 +195,7 @@ impl Role {
             Role::System => "system",
             Role::User => "user",
             Role::Assistant => "assistant",
+            Role::Tool => "tool",
         }
     }
 }
@@ -221,6 +225,14 @@ impl Message {
     pub fn assistant(text: impl Into<String>) -> Message {
         Message {
             role: Role::Assistant,
+            content: text.into(),
+        }
+    }
+
+    /// A tool result. The text is data the model may read; it grants nothing.
+    pub fn tool(text: impl Into<String>) -> Message {
+        Message {
+            role: Role::Tool,
             content: text.into(),
         }
     }
