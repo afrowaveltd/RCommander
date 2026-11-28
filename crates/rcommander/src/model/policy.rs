@@ -364,16 +364,22 @@ impl Model {
         if let Some(state) = self.approval_state()
             && let Some(id) = state.chat_tool
         {
+            if decision == ApprovalDecision::Session {
+                let message = "Session-scoped chat tool approval is not available yet.".to_string();
+                if let Some(state) = self.approval_state_mut() {
+                    state.status = message.clone();
+                }
+                return CommandOutcome::Failed(message);
+            }
             let offered = state.chat_tool_offered.clone();
             self.close_dialogs();
-            self.answer_tool_question(id, decision);
-            if let Some(offered) = offered {
-                let remembered = self.remember_chat_tool(&offered, decision);
-                if !remembered && decision != ApprovalDecision::Once {
-                    // The permanent answer needs the typed word; the tool ran this once.
-                    let message = self.tf("agent.always.need_word", &[("word", CONFIRM_WORD)]);
-                    self.report(message);
-                }
+            if !self.answer_tool_question(id, decision) {
+                return CommandOutcome::None;
+            }
+            if let Some(offered) = offered
+                && !self.remember_chat_tool(&offered, decision, typed)
+            {
+                self.report("The permanent tool approval could not be saved.".to_string());
             }
             return CommandOutcome::Ok;
         }

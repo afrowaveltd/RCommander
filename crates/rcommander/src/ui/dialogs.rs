@@ -4467,7 +4467,9 @@ fn agent_approval(
             model.approve_pending_with(crate::model::policy::ApprovalDecision::Once, "");
             action = DialogAction::Close;
         }
-        if ui.button(model.t("agent.approval.allow_session")).clicked() {
+        // Chat tools do not yet have a revocable session-scoped grant store.
+        if state.chat_tool.is_none() && ui.button(model.t("agent.approval.allow_session")).clicked()
+        {
             model.approve_pending_with(crate::model::policy::ApprovalDecision::Session, "");
             action = DialogAction::Close;
         }

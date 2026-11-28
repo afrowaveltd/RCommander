@@ -32,6 +32,8 @@ use std::sync::mpsc::Sender;
 
 /// Ids for tool questions, unique within the process.
 static NEXT_QUESTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Distinguish individual calls, including repeated calls to the same tool.
+static NEXT_TOOL_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// How many tool rounds one answer may take before the turn stops.
 pub const MAX_TOOL_ROUNDS: usize = 4;
@@ -64,6 +66,8 @@ pub struct OfferedTool {
     pub tool: String,
     pub trust: ToolTrust,
     pub danger: Option<Danger>,
+    /// HTTP and unknown or ambiguous configured transports require network permission.
+    pub reaches_network: bool,
 }
 
 impl OfferedTool {
@@ -175,11 +179,13 @@ impl McpToolTransport {
 
 impl ToolTransport for McpToolTransport {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
-        let config = self
-            .configs
-            .iter()
-            .find(|config| config.name == server)
+        let mut candidates = self.configs.iter().filter(|config| config.name == server);
+        let config = candidates
+            .next()
             .ok_or_else(|| format!("the MCP server “{server}” is not configured"))?;
+        if candidates.next().is_some() {
+            return Err(format!("the MCP server name “{server}” is ambiguous"));
+        }
         let mut client = rc_agent::McpClient::connect(config)
             .map_err(|error| format!("cannot reach the MCP server “{server}”: {error}"))?;
         let result = client
@@ -197,6 +203,32 @@ impl ToolTransport for McpToolTransport {
     }
 }
 
+/// Only a uniquely configured stdio transport is classified as local. HTTP (including
+/// loopback), missing configurations and ambiguous names are treated conservatively
+/// until the zone resolver can establish a more specific posture. This classifies the
+/// client connection, not the behavior of the external process itself.
+fn configured_server_reaches_network(configs: &[rc_agent::McpClientConfig], server: &str) -> bool {
+    let mut candidates = configs.iter().filter(|config| config.name == server);
+    !matches!(
+        candidates.next().map(|config| &config.transport),
+        Some(rc_agent::Transport::Stdio { .. })
+    ) || candidates.next().is_some()
+}
+
+/// Resolve both qualified and bare names through one fail-closed path.
+/// Exact matches must not conceal another matching tool or a duplicate name.
+fn resolve_offered_tool<'a>(tools: &'a [OfferedTool], name: &str) -> Option<&'a OfferedTool> {
+    let name = name.trim();
+    let mut matches = tools
+        .iter()
+        .filter(|tool| tool.offered_name == name || tool.tool == name);
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first)
+}
+
 impl Model {
     /// The tools the model may be offered, in a stable order.
     ///
@@ -204,6 +236,7 @@ impl Model {
     /// model with what it may not use); a tool nobody answered for is offered and will ask.
     pub fn chat_tools(&self) -> Vec<OfferedTool> {
         let mut offered: Vec<OfferedTool> = Vec::new();
+        let configs = crate::ui::agent_panel::configs_from_settings(&self.settings);
         let mut servers: Vec<&rc_core::mcptools::ServerRecord> = self
             .settings
             .agent
@@ -234,6 +267,7 @@ impl Model {
                     tool: tool.name.clone(),
                     trust: tool.trust,
                     danger: Some(tool.danger),
+                    reaches_network: configured_server_reaches_network(&configs, &record.server),
                 });
             }
         }
@@ -246,20 +280,7 @@ impl Model {
         tools: &'a [OfferedTool],
         name: &str,
     ) -> Option<&'a OfferedTool> {
-        let name = name.trim();
-        tools
-            .iter()
-            .find(|tool| tool.offered_name == name)
-            .or_else(|| {
-                // A model may drop the server prefix (or add a namespace); accept an unambiguous
-                // bare tool name, and refuse an ambiguous one.
-                let mut matches = tools.iter().filter(|tool| tool.tool == name);
-                let first = matches.next()?;
-                if matches.next().is_some() {
-                    return None;
-                }
-                Some(first)
-            })
+        resolve_offered_tool(tools, name)
     }
 
     /// The transport tool calls use: the injected one in tests, the MCP client otherwise.
@@ -331,8 +352,7 @@ impl Model {
         let Some(sender) = self.tool_questions.remove(&id) else {
             return false;
         };
-        let _ = sender.send(decision);
-        true
+        sender.send(decision).is_ok()
     }
 
     /// Forget every waiting tool question (a stopped answer leaves nothing dangling).
@@ -344,25 +364,22 @@ impl Model {
 
     /// Remember a tool decision the owner gave in the chat dialog.
     ///
-    /// `Session` and `Always` both become a standing permission for that one tool; a dangerous tool
-    /// needs the typed confirmation word either way, exactly as in the panel, so a click alone can
-    /// never make that decision.
+    /// Only a confirmed permanent decision may update the persistent tool catalogue.
+    /// Session-scoped tool grants are not implemented yet; never turn one into permanent trust.
     pub fn remember_chat_tool(
         &mut self,
         offered: &OfferedTool,
         decision: ApprovalDecision,
+        typed: &str,
     ) -> bool {
-        if decision == ApprovalDecision::Once {
-            return true;
+        match decision {
+            ApprovalDecision::Once | ApprovalDecision::Denied => true,
+            ApprovalDecision::Session => false,
+            ApprovalDecision::Always if crate::model::policy::confirms_always(typed) => self
+                .set_mcp_tool_trust(&offered.server, &offered.tool, ToolTrust::Allow, typed)
+                .is_ok(),
+            ApprovalDecision::Always => false,
         }
-        let dangerous = matches!(offered.danger, Some(Danger::Destructive | Danger::Unknown));
-        let typed = if dangerous || decision == ApprovalDecision::Always {
-            crate::model::policy::CONFIRM_WORD
-        } else {
-            ""
-        };
-        self.set_mcp_tool_trust(&offered.server, &offered.tool, ToolTrust::Allow, typed)
-            .is_ok()
     }
 
     /// Drain audit lines a worker thread produced, into the real log.
@@ -487,23 +504,7 @@ where
             if control.is_cancelled() {
                 return Err(RoundError::Message("request cancelled".to_string()));
             }
-            let Some(offered) = round
-                .tools
-                .iter()
-                .find(|tool| tool.offered_name == call.name.trim())
-                .or_else(|| {
-                    let mut matches = round
-                        .tools
-                        .iter()
-                        .filter(|tool| tool.tool == call.name.trim());
-                    let first = matches.next()?;
-                    if matches.next().is_some() {
-                        return None;
-                    }
-                    Some(first)
-                })
-                .cloned()
-            else {
+            let Some(offered) = resolve_offered_tool(&round.tools, &call.name).cloned() else {
                 let note = ToolNote::Unknown {
                     name: call.name.clone(),
                 };
@@ -513,16 +514,27 @@ where
             };
             let mut request = ToolCallRequest {
                 danger: offered.danger,
+                reaches_network: offered.reaches_network,
                 trust: offered.trust,
                 model: round.model.clone(),
                 ..ToolCallRequest::new(
-                    format!("{}-{}", round.model, offered.offered_name),
+                    format!(
+                        "chat-{}-{}-{}",
+                        std::process::id(),
+                        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+                        NEXT_TOOL_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    ),
                     offered.server.clone(),
                     offered.tool.clone(),
                     call.arguments.clone(),
                 )
             };
-            let mut outcome = broker.call(&round.policy, &mut audit, &request, 0);
+            let mut outcome = broker.call(
+                &round.policy,
+                &mut audit,
+                &request,
+                chrono::Utc::now().timestamp(),
+            );
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
                 // The human is asked, and the answer is the permission for this call. A session or
                 // permanent answer is remembered as the owner's standing answer for the tool.
@@ -536,8 +548,16 @@ where
                 let answer = wait_for_answer(&receiver, control, round.approval_timeout, emit);
                 match answer {
                     Some(decision) if decision != ApprovalDecision::Denied => {
+                        if control.is_cancelled() {
+                            return Err(RoundError::Message("request cancelled".to_string()));
+                        }
                         request.trust = ToolTrust::Allow;
-                        outcome = broker.call(&round.policy, &mut audit, &request, 0);
+                        outcome = broker.call(
+                            &round.policy,
+                            &mut audit,
+                            &request,
+                            chrono::Utc::now().timestamp(),
+                        );
                     }
                     Some(_) => {
                         let note = ToolNote::Refused {
@@ -751,6 +771,56 @@ mod tests {
     }
 
     #[test]
+    fn a_denied_chat_tool_decision_never_grants_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        model.remember_chat_tool(&offered, ApprovalDecision::Denied, "");
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn a_session_chat_tool_decision_never_persists_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        model.remember_chat_tool(&offered, ApprovalDecision::Session, "");
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn permanent_chat_tool_trust_requires_the_actual_confirmation_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        assert!(!model.remember_chat_tool(&offered, ApprovalDecision::Always, ""));
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn answering_a_closed_tool_channel_is_not_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        model.tool_questions.insert(42, sender);
+        drop(receiver);
+        assert!(!model.answer_tool_question(42, ApprovalDecision::Always));
+        assert!(!model.tool_questions.contains_key(&42));
+    }
+
+    #[test]
+    fn an_expired_chat_dialog_cannot_remember_an_always_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        model.ask_tool_question(offered, json!({}), "question".into(), sender);
+        drop(receiver);
+        model.approve_pending_with(ApprovalDecision::Always, crate::model::policy::CONFIRM_WORD);
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
     fn a_permitted_tool_runs_and_its_result_comes_back_as_data() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Allow);
@@ -803,6 +873,109 @@ mod tests {
         assert!(tool_message.content.contains("ok"), "{tool_message:?}");
         assert_eq!(events.len(), 1);
         assert!(events[0].contains("notes/create_note"), "{events:?}");
+    }
+
+    #[test]
+    fn a_remote_read_tool_cannot_bypass_the_sandbox_network_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Allow);
+        model.policy = rc_core::policy::Policy::restrictive();
+        model.settings.agent.mcp_servers[0].tools[0].danger = Danger::ReadOnly;
+        model
+            .settings
+            .agent
+            .clients
+            .push(rc_core::config::McpServerConfig {
+                name: "notes".into(),
+                transport: "http".into(),
+                url: "http://192.0.2.1/mcp".into(),
+                ..Default::default()
+            });
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut rounds = 0;
+        run_tool_loop(
+            &round,
+            &mut vec![Message::user("read a note")],
+            &StreamControl::default(),
+            &mut |event| {
+                if let ChatEvent::ToolQuestion { reply, .. } = event {
+                    let _ = reply.send(ApprovalDecision::Once);
+                }
+            },
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
+                rounds += 1;
+                Ok(if rounds == 1 {
+                    ask("notes__create_note")
+                } else {
+                    answer()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn an_expired_execution_grant_cannot_authorize_a_chat_tool() {
+        use rc_core::policy::{Grant, Operation, Policy};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Allow);
+        model.policy = Policy::for_user_profile(None);
+        model.policy.grant(
+            Grant::new("old", "expired", &[Operation::Execute])
+                .any_root()
+                .until(1),
+        );
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut rounds = 0;
+        run_tool_loop(
+            &round,
+            &mut vec![Message::user("write a note")],
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
+                rounds += 1;
+                Ok(if rounds == 1 {
+                    ask("notes__create_note")
+                } else {
+                    answer()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn ambiguous_server_names_are_refused_before_connecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nonexistent-mcp-server");
+        let transport = McpToolTransport {
+            configs: vec![
+                rc_agent::McpClientConfig::stdio("duplicate", missing.to_string_lossy()),
+                rc_agent::McpClientConfig::stdio("duplicate", missing.to_string_lossy()),
+            ],
+        };
+        let error = transport.call("duplicate", "read", &json!({})).unwrap_err();
+        assert!(error.contains("ambiguous"), "{error}");
+    }
+
+    #[test]
+    fn transport_classification_is_conservative() {
+        let configs = vec![
+            rc_agent::McpClientConfig::stdio("local", "fixture"),
+            rc_agent::McpClientConfig::http("remote", "http://192.0.2.1/mcp"),
+            rc_agent::McpClientConfig::http("loopback", "http://127.0.0.1/mcp"),
+            rc_agent::McpClientConfig::stdio("duplicate", "fixture"),
+            rc_agent::McpClientConfig::stdio("duplicate", "other"),
+        ];
+        assert!(!configured_server_reaches_network(&configs, "local"));
+        for name in ["remote", "loopback", "duplicate", "missing"] {
+            assert!(configured_server_reaches_network(&configs, name));
+        }
     }
 
     #[test]
@@ -1052,6 +1225,61 @@ mod tests {
         .expect("the turn finishes");
         assert_eq!(unknown, 1);
         assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn colliding_offered_names_never_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let mut round = round(&model, transport.clone());
+        let mut second = round.tools[0].clone();
+        round.tools[0].server = "notes".into();
+        round.tools[0].tool = "create__note".into();
+        round.tools[0].offered_name = "notes__create__note".into();
+        second.server = "notes__create".into();
+        second.tool = "note".into();
+        second.offered_name = "notes__create__note".into();
+        round.tools.push(second);
+        let resolved = model.offered_tool(&round.tools, "notes__create__note");
+        assert!(resolved.is_none());
+
+        let mut messages = vec![Message::user("make a note")];
+        let mut rounds = 0;
+        run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
+                rounds += 1;
+                Ok(if rounds == 1 {
+                    ask("notes__create__note")
+                } else {
+                    answer()
+                })
+            },
+        )
+        .expect("the turn finishes without an ambiguous dispatch");
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn an_offered_name_that_is_also_another_bare_name_is_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let mut tools = model.chat_tools();
+        let mut second = tools[0].clone();
+        second.server = "other".into();
+        second.tool = tools[0].offered_name.clone();
+        second.offered_name = format!("other__{}", second.tool);
+        tools.push(second);
+        assert!(model.offered_tool(&tools, "notes__create_note").is_none());
+        assert!(
+            model
+                .offered_tool(&tools, "other__notes__create_note")
+                .is_some()
+        );
     }
 
     #[test]

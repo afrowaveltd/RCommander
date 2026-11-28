@@ -7,8 +7,8 @@
 //! The order is deliberate, and each step can only make the answer stricter:
 //!
 //! 1. **The owner's standing answer.** A tool the owner refused is refused here; a tool the owner
-//!    wants to be asked about asks here, before any grant is consulted — an explicit "ask me"
-//!    cannot be overruled by a permissive policy.
+//!    wants to be asked about cannot run without an answer. Hard policy denials are checked
+//!    before asking, so a dialog cannot imply an impossible approval.
 //! 2. **The policy.** The tool's danger class becomes the operations it implies (a mutating tool
 //!    *executes*; a tool that reaches the network also *reaches the network*), and the ordinary
 //!    policy engine decides. An owner who allowed the tool has, in effect, pre-approved exactly
@@ -271,35 +271,24 @@ impl<T: ToolTransport> ToolBroker<T> {
                 );
                 return ToolOutcome::Denied { denial, receipt };
             }
-            ToolTrust::Ask => {
-                let question = format!("May the model run “{label}” on “{}”?", request.server);
-                receipt.verdict = Verdict::NeedsApproval;
-                self.record(
-                    audit,
-                    request,
-                    Verdict::NeedsApproval,
-                    "the owner asked to be asked",
-                );
-                return ToolOutcome::NeedsApproval { question, receipt };
-            }
-            ToolTrust::Allow => {}
+            ToolTrust::Ask | ToolTrust::Allow => {}
         }
-        // 2. The policy. A tool permission the owner gave satisfies the *approval* the policy asks
-        //    for (that is what "allow this tool" means), but it never turns a refusal into an
-        //    allow and never widens the profile: the sandbox profile exists precisely to not offer
-        //    execution or network access, so an approval is requested there instead.
+        // 2. The profile ceiling and hard policy denials cannot be overridden by
+        // a tool answer. Check them before offering any approval dialog.
         let mut grant = None;
         for operation in &operations {
             if !profile_offers(policy.profile, *operation) {
-                let question = format!(
-                    "May the model run “{label}” on “{}”? The {} profile does not offer {} by itself.",
-                    request.server,
-                    profile_label(policy.profile),
-                    operation.key()
-                );
-                receipt.verdict = Verdict::NeedsApproval;
-                self.record(audit, request, Verdict::NeedsApproval, &question);
-                return ToolOutcome::NeedsApproval { question, receipt };
+                let denial = Denial {
+                    reason: rc_core::policy::DenialReason::ProfileTooLow,
+                    message: format!(
+                        "agent:{} cannot run “{label}”: the {} profile does not offer {}",
+                        request.model,
+                        profile_label(policy.profile),
+                        operation.key()
+                    ),
+                };
+                self.record(audit, request, Verdict::Denied, &denial.message);
+                return ToolOutcome::Denied { denial, receipt };
             }
             let policy_request = Request {
                 operation: *operation,
@@ -323,7 +312,20 @@ impl<T: ToolTransport> ToolBroker<T> {
                 }
             }
         }
-        let _ = label;
+        if request.trust == ToolTrust::Ask {
+            let question = format!(
+                "May agent:{} run “{label}” on “{}”?",
+                request.model, request.server
+            );
+            receipt.verdict = Verdict::NeedsApproval;
+            self.record(
+                audit,
+                request,
+                Verdict::NeedsApproval,
+                "the owner asked to be asked",
+            );
+            return ToolOutcome::NeedsApproval { question, receipt };
+        }
         receipt.grant = grant;
         // 3. The call itself. This is the first and only place a tool reaches a server.
         let verdict = if request.trust == ToolTrust::Allow {
@@ -355,10 +357,10 @@ impl<T: ToolTransport> ToolBroker<T> {
         note: &str,
     ) {
         audit.record(
-            &format!("mcp:{}", request.server),
+            &format!("agent:{}", request.model),
             &format!("tool:{}", request.tool),
             &request.request_id,
-            "",
+            &format!("mcp:{}", request.server),
             verdict,
             note,
         );

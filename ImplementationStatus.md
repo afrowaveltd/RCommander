@@ -3004,6 +3004,94 @@ reason rather than a localized sentence, and 16.35's zone postures are
 unstarted. Eleven new locale keys per pack, in all three
 packs and both copies.
 
+## Broker dispatch guard review (2026-11-28)
+
+Independent source review of the tool-chat and MCP registry handoffs found
+that the chat constructed every request with the default false network
+flag, used Unix time zero for the policy check and repeated that time
+after approval. The hard profile ceiling returned a question that could
+never authorize execution. Audit origin used the server rather than the
+asking model, and repeated calls shared a request ID.
+
+This review branch adds regression tests before the corresponding fixes
+and then wires configured transport classification into the chat request.
+HTTP (including loopback), missing and ambiguous configurations are
+conservatively classified as network access until the zone resolver
+exists. Only uniquely configured stdio is treated as a local connection;
+this is not a guarantee that an arbitrary local process cannot access
+the network or other resources. Duplicate configured server names are
+refused before connecting. Check current Unix seconds at both broker
+calls, recheck cancellation after a human answer, and refuse hard
+profile/policy denials before prompting. Keep an explicit tool Ask
+effective even when the underlying operation is permitted. Attribute the
+audit to the requesting model label, record the MCP server as the
+destination and distinguish call attempts with process/time/counter IDs.
+
+Regression coverage includes remote read tools under a sandbox profile,
+expired execution grants, classification of local/remote/unknown/
+ambiguous transport configurations, ambiguous dispatch targets, hard
+profile ceilings before an Ask and model-attributed audit. Tests use
+synthetic fixtures and a recording transport except for the ambiguous
+target test, which must refuse before attempting to start a process.
+
+Verification pending: this reviewing environment has neither Cargo nor
+rustc; direct git access failed DNS resolution. The regression tests
+were authored first but Red/Green execution is not claimed. Run
+`cargo fmt --all --check`, `cargo test --locked -p rc-runtime`,
+`cargo test --locked -p rcommander --lib model::toolchat`,
+`cargo test --locked --workspace`,
+`cargo clippy --locked --workspace --all-targets -- -D warnings` and
+`cargo build --locked --workspace --release` on the PR. Do not merge
+known failures. Record exact CI results and source revision.
+
+Hosted Quality gates run 46184756296 for the initial PR revision
+d1179fd: Windows authentication guard passed; Linux stopped at rustfmt
+with one formatting difference in the remote-tool regression test.
+Linux functional tests, Clippy and release build were skipped. Commit
+65c8217 applies the reported formatting correction.
+
+Follow-up approval hardening adds five regression tests for denied and
+session decisions not becoming persistent grants, closed reply channels,
+expired dialogs and the actual permanent confirmation word. Closed
+channels now return failure; the dialog does not save a grant when the
+reply cannot be delivered. Permanent catalogue updates require the actual
+confirmation word, not a synthesized one. Chat-tool session approval is
+temporarily unavailable (hidden in its dialog and refused by the model)
+until a revocable session-scoped grant store is implemented; ordinary
+operation approvals are unchanged. This deliberately reduces capability
+rather than persisting temporary trust. The follow-up tests have not yet
+been verified; actual delivery/expiry/cancellation race handling still
+requires a stronger shared authorization lifecycle. New status messages
+need localization.
+
+Hosted Quality gates run 46190987922 for 19658dd again passed Windows
+authentication but stopped Linux at rustfmt in the expired-dialog test;
+the remaining Linux steps were skipped. Commit f1c7af8 applies the
+reported formatting fix. No functional success is inferred from that run.
+
+Follow-up name resolution uses one resolver for the model-facing lookup
+and actual chat dispatch, requiring exactly one match across qualified
+and bare names. Two regression fixtures cover a separator collision
+between qualified names and a qualified name matching another tool's
+bare name. The ambiguous dispatch fixture uses a recording transport
+and asserts zero calls. These changes do not yet allocate collision-free
+advertised IDs, remove duplicate advertised specifications or validate
+live schemas; they fail closed at resolution. Test execution remains
+pending on the updated PR revision.
+
+Remaining security gates, not resolved in this slice: current-policy and
+current-tool-grant revalidation immediately before dispatch (the worker
+still owns a snapshot), a genuine non-persistent chat-tool session grant
+store and atomic approval lifecycle, checking the live tool schema/identity
+against the approved version, real schema validation and unambiguous
+model-visible tool IDs, scoped argument/resource/destination checks,
+actual routed provider identity and durable audit completion receipts,
+timeout/cancellation of an in-flight MCP effect, and live MCP acceptance.
+Discovery still needs background execution and localized reasons.
+Do not interpret transport classification or heuristic danger labels as
+OS-level containment of an untrusted MCP server. Keep zone postures
+(16.35) and typed resolution/custodian contracts as explicit next gates.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)
@@ -3020,10 +3108,11 @@ commands, revision and platform evidence after each accepted slice.
    model-to-tool broker and the early headless runtime/ledger boundary. The
    token ledger, admission, provider registry with discovery provenance,
    dispatch-time enforcement, the deterministic router, the routing wizard and
-   the broker's authorization path are delivered; what is next here is the
-   conversation loop that offers tools to a model (16.32), 16.31's
-   discovery/trust page, typed resolution/custodian contracts (16.0f–h) and the
-   transport gap.
+   the broker's initial authorization path are delivered. The chat tool
+   loop (16.32) and discovery/trust page (16.31) have initial implementations;
+   hardening and live acceptance remain open. Next: current-policy and tool
+   identity validation, zone postures (16.35), typed resolution/custodian
+   contracts (16.0f–h) and the transport gap.
 3. C: early read-only research/GitHub/Learn/search and safe downloads.
 4. D: SessionStore, durable native runtime/to-do ledger, safe-unit hibernation, verified effect recovery, background clients and workflow checkpoints.
 5. E: reference plugins, Discovery and visual foundations.
