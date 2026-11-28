@@ -790,6 +790,50 @@ mod tests {
     }
 
     #[test]
+    fn a_denied_chat_tool_decision_never_grants_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        model.remember_chat_tool(&offered, ApprovalDecision::Denied);
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn a_session_chat_tool_decision_never_persists_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        model.remember_chat_tool(&offered, ApprovalDecision::Session);
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn answering_a_closed_tool_channel_is_not_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        model.tool_questions.insert(42, sender);
+        drop(receiver);
+        assert!(!model.answer_tool_question(42, ApprovalDecision::Always));
+        assert!(!model.tool_questions.contains_key(&42));
+    }
+
+    #[test]
+    fn an_expired_chat_dialog_cannot_remember_an_always_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        model.ask_tool_question(offered, json!({}), "question".into(), sender);
+        drop(receiver);
+        model.approve_pending_with(
+            ApprovalDecision::Always,
+            crate::model::policy::CONFIRM_WORD,
+        );
+        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
     fn a_permitted_tool_runs_and_its_result_comes_back_as_data() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Allow);
