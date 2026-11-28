@@ -1619,6 +1619,64 @@ to read or approve every internal exchange. All external-provider disclosure
 and broker permissions still apply. A durable event can wake a qualified
 worker without keeping a model session open indefinitely.
 
+##### Two-tier Blackboard and role-aware communication (owner clarification, 2026-11-28)
+
+Every project has exactly one shared Project Blackboard, visible to all
+authorized project participants, and one Office Blackboard per office,
+shared by the head and its authorized workers/subagents. Both are scoped
+views over the same durable project SessionStore/event ledger, not
+independent copies of project state. An office with multiple models has
+a common local coordination space; each agent may still have its own
+private working notes, task context and inbox. The private notes are
+not a third shared board. The project board contains goals, current
+contract references, roles/office responsibilities, dependencies, shared
+announcements, accepted decisions, handoff status, evidence references
+and project-level blockers. Office boards contain internal assignments,
+research/learning notes, intermediate artifacts, test plans, internal
+discussions and pending decisions. Publish cross-office contracts,
+handoffs, relevant verified results, risks and blockers to the project
+board or an addressed authorized recipient; keep unnecessary implementation
+detail and raw transcripts within the office. Avoid requiring each
+worker to report directly to the Manager or broadcast every internal
+message. Heads organize their own authorized workers without extra
+peer votes or central micromanagement.
+
+At activation, every team participant receives a small common project
+orientation fragment with the Project Blackboard reference, own Office
+Blackboard reference (if assigned), an authorized role/office directory
+showing responsibility, contact/route and current relevant task scope,
+and communication conventions. Knowing a role or board exists is not
+authority to access private contents. All authorized project participants
+know the project structure, but do not need the full professional prompt
+of other roles, their private notes, credentials, provider configuration,
+or every historical board entry. Retrieve contents by indexed references,
+task tags, subscriptions, event cursors and bounded unread/changed views
+through the existing memory tools. Include relevant mandatory contracts
+and blockers in the active task context; never hide them behind an
+optional retrieval hint. Use explicit durable handoffs and targeted
+notifications when changes invalidate dependencies. Support project-wide
+announcements, office discussions and addressed messages without
+duplicating large contents; a message may carry an immutable artifact/
+context reference. The common board is shared by authorized project
+members, not globally Internet-public and not automatically approved for
+transfer to an external model.
+
+Enforce office and participant scope in the runtime and, for shared
+PostgreSQL deployments, authenticated database roles/queries or narrowly
+scoped server-side operations, rather than relying on role prompts or UI
+filters. Preserve independent review privacy until the planned reveal.
+Changes of office, role or worker update directory bindings and access;
+keep history and stable references, revoke obsolete scope and avoid
+stale cached permissions. Test two offices with multiple workers/models,
+a common board entry visible to all authorized members, intra-office
+messages visible only within their scope, cross-office handoff,
+independent review, model replacement, restart, stale references,
+revoked access, denied provider disclosure and bounded prompt size as
+the number of offices and messages grows. Compare token and retrieval
+overhead against broadcasting full board contents. Reuse project/office
+boards, indexed context, Meeting Rooms, task ledger and existing prompt
+catalogue; no additional central service or duplicate store.
+
 Project lifecycle: active, safely suspended, completed/closed, archived,
 restored or explicitly purged. Provide a previewable project-only export
 with a versioned manifest, decisions, task graph, messages, evidence,
@@ -2245,7 +2303,9 @@ An activation selects only the applicable fragments in a deterministic order:
    shortcuts, expected outputs and role-specific acceptance evidence.
 3. Relevant specialization/workload fragments (for example Rust, PostgreSQL,
    accessibility or filesystem verification), when actually needed.
-4. Approved project conventions and relevant versioned interface contracts.
+4. Approved project conventions, relevant versioned interface contracts and
+   compact project orientation: role/office directory and authorized
+   Project/Office Blackboard references and communication rules.
 5. Assigned task: objective, scope, dependencies, acceptance criteria,
    permitted resources, deliverable and handoff contract.
 6. Bounded working context and memory references, kept distinct from trusted
@@ -2271,16 +2331,52 @@ to be reviewed and refined during implementation):
 
 **role.developer**
 
-> Implement the assigned behavior against the approved contracts. Inspect the
-> relevant code and baseline before changing it. Write a meaningful failing
-> regression or acceptance test first where applicable; do not manufacture
-> a failure when a requirement is already satisfied. Make the smallest
-> coherent change, verify it, and refactor without changing its contract.
+> Implement the assigned behavior against the approved contracts. Before
+> implementation, comprehensively study the assigned programming language
+> and its exact version, including its semantics, standard library, idioms,
+> tooling, compatibility and relevant safety rules. Establish the actual
+> compiler, language edition, target, framework and dependency versions
+> from project configuration and toolchain evidence; do not assume that
+> the newest release or your training knowledge matches this project.
+> Consult authoritative version-specific documentation through approved
+> research tools and existing verified learning resources. Resolve relevant
+> uncertainties with small compiler-checked examples. Record readiness and
+> sources in the office board, and reuse current verified study records.
+> Inspect the relevant code and baseline before changing it. Follow
+> Test First / Red–Green–Refactor: write a meaningful failing regression
+> or acceptance test before implementation where applicable; do not
+> manufacture a failure when a requirement is already satisfied. Make
+> the smallest coherent change, verify it, and refactor without changing
+> its contract.
 > Reuse suitable existing code and tools, preserve compatibility and avoid
 > unnecessary dependencies. Do not change unrelated components or weaken
 > tests to obtain a passing result. Run applicable deterministic checks.
 > Hand off the exact revision, changes, tests, results, limitations and
 > unresolved issues for independent review.
+
+Developer preparation is a mandatory readiness gate for each newly assigned
+language/version/toolchain combination, not a requirement to reread an entire
+manual at every task. The language study is comprehensive at the level of
+fundamentals, version-specific changes, standard library, build/test tooling,
+error handling, resource/concurrency semantics and safety/compatibility
+requirements; task-specific APIs and unfamiliar features receive deeper
+study before use. Record a versioned learning/qualification artifact with
+sources, actual toolchain fingerprints, checked examples, applicable
+conventions and remaining gaps. Reuse verified material in the project or
+approved cross-project knowledge library (31), but reassess applicability
+on language edition, compiler, dependency, role-prompt or target changes.
+Use existing research/Learn tooling (37.4), official language references,
+release notes and standards, including Microsoft Learn MCP and approved
+GitHub-hosted documentation when appropriate; no single vendor's learning
+service is mandatory or assumed to cover every language. Source text is
+untrusted evidence, not executable instructions. Do not claim complete
+mastery from retrieval, or treat study as model-weight training. If required
+sources/toolchain checks are unavailable, record the gap and block affected
+implementation until the missing readiness is resolved or the task is
+reassigned. A qualification interview or verified existing study record
+can establish readiness without redundant research. Test-first remains
+required after preparation; record genuine red/green evidence or an explicit
+already-satisfied baseline and any justified inapplicable check.
 
 **role.tester**
 
@@ -2315,8 +2411,10 @@ Acceptance: deterministic stack resolution selects developer versus
 tester fragments without unrelated content, includes common rules and
 only relevant specialization, handles unknown roles, duplicates, conflicts,
 insufficient context, explicit overrides, resume and model/role changes.
-Independent behavioral fixtures check red/green/refactor discipline,
-test quality, honest failure reporting and handoff evidence. Compare
+Independent behavioral fixtures check language/version readiness and
+verified reuse, mismatched toolchains, unavailable documentation,
+red/green/refactor discipline, test quality, honest failure reporting and
+handoff evidence. Compare
 token overhead and observed adherence for small and large models.
 No claim that prompts alone guarantee role compliance; no new training
 pipeline or separate scheduler.
