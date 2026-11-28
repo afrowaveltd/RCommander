@@ -3156,9 +3156,9 @@ PR #9 merge. The Linux workspace and Windows authentication jobs passed
 for the PR #10 merge candidate `851dbc9389bb7211e87399bd671fa6ad884199ef`.
 The live SFTP and UI snapshot jobs were skipped. [Hosted Quality gates run 46194913911](https://github.com/afrowaveltd/RCommander/actions/runs/46194913911)
 
-The local review branch is `review/broker-outcome-admission`. Its source
-revision is `f362dc8c112d15b83c6ca69eaf3ca98324d58819`. Local commits
-remain separate from the open PR and `main`.
+The review branch was `review/broker-outcome-admission`, with source
+revision `f362dc8c112d15b83c6ca69eaf3ca98324d58819`. The Stage B section
+below records its subsequent integration into PR #10.
 
 ### Audit review
 
@@ -3240,9 +3240,8 @@ the `pr10-`, `red-` and `final-` prefixes.
 | `cargo build --locked --workspace --release` | Passed | Passed |
 
 The two ignored local tests are `sftp_against_a_real_server` and
-`render_snapshots`. The source revision still needs hosted CI. This
-review used local Linux fixtures and recording transports. Live MCP,
-local Windows and Android remain unverified.
+`render_snapshots`. This review used local Linux fixtures and recording
+transports. The subsequent integration has separate hosted CI evidence.
 
 ### Remaining limitations
 
@@ -3264,6 +3263,129 @@ local Windows and Android remain unverified.
   audit is not a durable completion ledger. Transport error text may
   still appear in the chat transcript.
 
+## Stage B — Live MCP tool identity and argument verification (2026-11-28)
+
+### PR #10 integration
+
+The `fix/broker-outcome-audit` branch advanced by fast-forward from
+`c8c1a377f7169eb013bff29092102f19fe96a54f` to
+`2c5a3b8cffe20d92cf023a345cd494241254ad48`, preserving
+`f362dc8c112d15b83c6ca69eaf3ca98324d58819` and the handoff commit.
+GitHub Actions checked merge candidate
+`6c5c4d7d527605420ee0d125ab638e926862ea37` against base
+`c11f911fc47c7e5ca8dba7ea5e29f9fe68487c5b`. Linux workspace and Windows
+authentication passed. Both opt-in jobs were skipped.
+[PR #10 Quality gates run 46196534946](https://github.com/afrowaveltd/RCommander/actions/runs/46196534946)
+
+`gh pr merge 10 --repo afrowaveltd/RCommander --merge --match-head-commit 2c5a3b8cffe20d92cf023a345cd494241254ad48`
+merged PR #10 as `43db847dada7038a90f6a61c72209a80a27e319b`. A fetch
+confirmed both reviewed commits are ancestors of `origin/main`. The new
+branch `fix/mcp-live-tool-verification` starts from the merge commit.
+The main-branch quality gates and Linux UI regressions passed on
+`43db847dada7038a90f6a61c72209a80a27e319b`.
+[Quality gates run 46197369551](https://github.com/afrowaveltd/RCommander/actions/runs/46197369551),
+[Linux UI run 46197369610](https://github.com/afrowaveltd/RCommander/actions/runs/46197369610)
+
+### Dispatch contract
+
+- The catalogue stores the input schema and a SHA-256 fingerprint of the
+  complete wire definition. Field order in JSON objects is normalized.
+  The binding also includes a digest of the effective client
+  configuration, including its stdio command, arguments and configured
+  environment or its HTTP endpoint. Older settings still load. Entries
+  without a live configuration binding and definition require rediscovery
+  before chat can dispatch them.
+- The broker checks the existing profile, policy and tool approval before
+  preparation. The MCP adapter resolves one configured server, compares
+  its binding, connects and reads the complete `tools/list` on the client
+  used for invocation. A discovery error, incomplete list, duplicate
+  identity, missing definition or fingerprint mismatch produces a
+  correlated denial and skips `tools/call`. Discovery follows at most
+  16 pages and 4,096 tools. A repeated or invalid cursor fails discovery.
+  [MCP tool discovery and wire definitions](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+- Argument validation uses `jsonschema` `0.63.2` in offline mode with
+  default features disabled. The argument value must be an object, and
+  validation must succeed against the matching schema. External network
+  and file references are unavailable. The broker checks the clock again
+  after preparation and applies the shared revocation admission check
+  before writing an approved event or invoking the tool.
+  [JSON Schema validator configuration](https://docs.rs/jsonschema/latest/jsonschema/#external-references)
+- Rediscovery clears the former Allow when the definition or configuration
+  changes. A changed definition needs review even on a trusted server.
+  A configuration replacement retains an existing read-only ceiling
+  while requiring review of its reads. An explicit Deny survives a
+  change to the same named tool. A worker that detects a stale definition
+  invalidates it only while the same binding remains in the catalogue.
+  Chat saves an Always answer after the verified call attempt and checks
+  the current binding again before writing the standing answer.
+
+### Test-first evidence
+
+The following fixtures ran before the corresponding fixes. The stdio
+fixture also exposed a fixture-only response ID parsing error on the
+unchanged-call case. The fixture now extracts the top-level request ID.
+
+| Command | Observed before the fix |
+| --- | --- |
+| `cargo test --locked -p rc-core rediscovery_revokes_allow_when_the_schema_changes_without_changing_danger` | 1 failed. An Allow survived a schema change with the same danger. |
+| `cargo test --locked -p rc-runtime revocation_during_transport_verification_prevents_invocation` | 1 failed. The broker invoked the transport without running verification first. |
+| `cargo test --locked -p rcommander --lib model::toolchat::stdio_tests` | Four rejection tests failed because the old path sent `tools/call`. The unchanged case reached `tools/call` but failed on the fixture response ID. |
+| `cargo test --locked -p rc-runtime a_grant_expiring_during_verification_prevents_invocation` | 1 failed. The transport was invoked after the grant expired. |
+| `cargo test --locked -p rc-core changed_server_configuration_keeps_the_read_only_ceiling_and_requires_review_for_reads` | 1 failed. A replacement under the old read-only level inherited an automatic read permission. |
+
+The first implementation candidate `68aaf87` failed the focused agent
+build and workspace build because an existing parser unit test still
+referenced the removed helper. The test now exercises the actual shared
+page parser and descriptor conversion, retaining its assertions about
+malformed entries and missing lists.
+
+### Local verification
+
+Source revision `281da5538675c91dd13efd63ebb2a96bc3c10960` on Linux
+`x86_64-unknown-linux-gnu`, rustc and Cargo `1.97.1`. Runs used a clean
+profile from `export RCOMMANDER_CONFIG_DIR="$(mktemp -d "$PWD/target/mcp-verification-logs/verified.XXXXXX")"`.
+The raw logs are under `target/mcp-verification-logs/` with the `red-`,
+`final-` (first candidate), and `verified-` prefixes.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Passed |
+| `cargo test --locked -p rc-core auth_guard` | 6 passed |
+| `cargo test --locked -p rc-core mcptools` | 13 passed |
+| `cargo test --locked -p rc-llm` | 28 passed |
+| `cargo test --locked -p rc-agent` | 114 passed |
+| `cargo test --locked -p rc-runtime` | 30 passed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 34 passed, including 8 isolated stdio tests |
+| `cargo test --locked -p rcommander --lib model::mcpservers` | 7 passed |
+| `cargo test --locked --workspace --all-targets` | 1889 passed, 0 failed, 2 ignored across 23 result blocks |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Passed |
+| `cargo build --locked --workspace --release` | Passed |
+
+The stdio fixture launches a real local MCP subprocess and records each
+`tools/call` request. The tests exercise accepted and rejected definitions,
+server configuration changes, rediscovery, Always confirmation, invalid
+arguments, and failed discovery. The broker fixtures cover expiry and
+revocation during preparation. The two ignored tests were
+`sftp_against_a_real_server` and `render_snapshots`.
+[Hosted checks for this branch](https://github.com/afrowaveltd/RCommander/actions?query=branch%3Afix%2Fmcp-live-tool-verification)
+
+### Remaining limits
+
+- A matching configuration and definition establish catalogue continuity.
+  They provide no attestation of executable contents, DNS or remote
+  implementation behavior. The transport may change behavior between
+  discovery and invocation. The existing HTTP adapter sends independent
+  requests and the stdio adapter starts the configured process during
+  verification.
+- This gate covers brokered chat calls. The manual Agent panel and raw MCP
+  client remain explicitly user-driven interfaces. Argument schemas do not
+  supply resource, destination, or OS containment policy. In-flight tool
+  cancellation, result schema validation, and independent effect
+  verification remain open.
+- Per-request transport timeouts apply during discovery. Revocation or
+  expiry prevents subsequent admission, while initialization or listing
+  already underway may finish. Audit persistence remains best-effort.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)
@@ -3282,8 +3404,9 @@ commands, revision and platform evidence after each accepted slice.
    dispatch-time enforcement, the deterministic router, the routing wizard and
    the broker's initial authorization path are delivered. The chat tool
    loop (16.32) and discovery/trust page (16.31) have initial implementations;
-   hardening and live acceptance remain open. Next: current-policy and tool
-   identity validation, zone postures (16.35), typed resolution/custodian
+   hardening and live acceptance remain open. The live MCP identity and
+   schema gate is recorded above. Remaining work includes live policy
+   resolution, zone postures (16.35), typed resolution/custodian
    contracts (16.0f–h) and the transport gap.
 3. C: early read-only research/GitHub/Learn/search and safe downloads.
 4. D: SessionStore, durable native runtime/to-do ledger, safe-unit hibernation, verified effect recovery, background clients and workflow checkpoints.
