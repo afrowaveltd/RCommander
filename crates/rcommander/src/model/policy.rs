@@ -134,6 +134,7 @@ impl Model {
 
     /// Rebuild the policy from the settings (called at boot and after the options change).
     pub fn refresh_policy(&mut self) {
+        self.invalidate_chat_authorization();
         let fallback = self
             .panel(self.focus.other())
             .location()
@@ -476,6 +477,7 @@ impl Model {
             .retain(|entry| entry.operation != key);
         let removed_settings = self.settings.agent.preapproved.len() != before;
         if removed_policy || removed_settings {
+            self.invalidate_chat_authorization();
             self.settings_dirty = true;
             if let Some(path) = self.writable_settings_path()
                 && let Err(error) = self.settings.save(&path)
@@ -599,6 +601,7 @@ impl Model {
 
     /// Revoke every session grant (the "stop everything" control).
     pub fn revoke_agent_grants(&mut self) -> usize {
+        self.invalidate_chat_authorization();
         let ids: Vec<String> = self
             .policy
             .grants
