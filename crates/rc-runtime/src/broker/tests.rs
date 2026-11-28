@@ -112,15 +112,16 @@ fn the_asking_model_is_named_in_the_question_and_the_receipt() {
         panic!("the user profile may execute with the owner's tool permission");
     };
     assert_eq!(receipt.model, "tiny:1b");
-    // Under the sandbox the same call becomes a question naming the model and the profile.
+    // Under the sandbox the same call is denied: asking would imply approval could widen it.
     let outcome = broker.call(&Policy::restrictive(), &mut log, &asked, 0);
-    let ToolOutcome::NeedsApproval { question, .. } = outcome else {
-        panic!("the sandbox asks, got {outcome:?}");
+    let ToolOutcome::Denied { denial, .. } = outcome else {
+        panic!("the sandbox refuses, got {outcome:?}");
     };
-    assert!(
-        question.contains("tiny:1b") || question.contains("files/list_dir"),
-        "{question}"
-    );
+    assert!(denial.message.contains("tiny:1b"), "{denial:?}");
+    assert!(denial.message.contains("files/list_dir"), "{denial:?}");
+    let events = log.read();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| event.origin == "agent:tiny:1b"));
 }
 
 #[test]
@@ -208,13 +209,14 @@ fn the_sandbox_profile_never_runs_a_mutating_tool_on_a_tool_permission() {
     // The sandbox profile shares a workspace and nothing else; a tool permission recorded under a
     // wider profile cannot be talked into execution there.
     let outcome = broker.call(&Policy::restrictive(), &mut log, &mutating_call(), 0);
-    let ToolOutcome::NeedsApproval { question, receipt } = outcome else {
-        panic!("the sandbox asks instead of running, got {outcome:?}");
+    let ToolOutcome::Denied { denial, receipt } = outcome else {
+        panic!("the sandbox denies instead of asking, got {outcome:?}");
     };
-    assert!(question.contains("sandbox"), "{question}");
+    assert_eq!(denial.reason, rc_core::policy::DenialReason::ProfileTooLow);
+    assert!(denial.message.contains("sandbox"), "{denial:?}");
     assert!(
-        question.contains("agent.op.execute"),
-        "the operation is named: {question}"
+        denial.message.contains("agent.op.execute"),
+        "the operation is named: {denial:?}"
     );
     assert!(!receipt.called);
     assert_eq!(broker.transport().call_count(), 0);
@@ -225,6 +227,21 @@ fn the_sandbox_profile_never_runs_a_mutating_tool_on_a_tool_permission() {
         outcome.called(),
         "a read-only tool has nothing to approve: {outcome:?}"
     );
+}
+
+#[test]
+fn a_profile_ceiling_denies_even_before_a_tool_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let remote = ToolCallRequest {
+        reaches_network: true,
+        trust: ToolTrust::Ask,
+        ..read_call()
+    };
+    let outcome = broker.call(&Policy::restrictive(), &mut log, &remote, 0);
+    assert!(matches!(outcome, ToolOutcome::Denied { .. }));
+    assert_eq!(broker.transport().call_count(), 0);
 }
 
 #[test]
