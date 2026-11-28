@@ -2857,6 +2857,15 @@ cargo clippy --workspace --all-targets -- -D warnings          # clean
 cargo fmt --all --check                                        # clean
 ```
 
+CI at `44f6602`: Quality gates
+[46177139915](https://github.com/afrowaveltd/RCommander/actions/runs/46177139915)
+(Linux workspace: format, auth guard, the two contract suites, the whole
+workspace, strict Clippy and the release build), Linux UI regressions
+[46177140050](https://github.com/afrowaveltd/RCommander/actions/runs/46177140050)
+and Wallet regressions
+[46177139984](https://github.com/afrowaveltd/RCommander/actions/runs/46177139984)
+all completed successfully.
+
 Still open, deliberately: the chat does not offer tools yet, so nothing in the
 app calls the broker — the conversation loop (tool catalogue from the remembered
 MCP servers, per-call brokering on the worker thread, the approval question in
@@ -2877,10 +2886,13 @@ commands, revision and platform evidence after each accepted slice.
    real SFTP password/key/agent smoke tests and a retry after rejected
    authentication, Windows and Android checks, and the release ZIP.
 2. B: common authorization, typed resolution/custodian contracts,
-   model-to-tool broker, early headless runtime/ledger boundary (the token
-   ledger and admission *contracts* are delivered; a provider registry,
-   discovery provenance, dispatch-time enforcement and the router are next),
-   transport.
+   model-to-tool broker and the early headless runtime/ledger boundary. The
+   token ledger, admission, provider registry with discovery provenance,
+   dispatch-time enforcement, the deterministic router, the routing wizard and
+   the broker's authorization path are delivered; what is next here is the
+   conversation loop that offers tools to a model (16.32), 16.31's
+   discovery/trust page, typed resolution/custodian contracts (16.0f–h) and the
+   transport gap.
 3. C: early read-only research/GitHub/Learn/search and safe downloads.
 4. D: SessionStore, durable native runtime/to-do ledger, safe-unit hibernation, verified effect recovery, background clients and workflow checkpoints.
 5. E: reference plugins, Discovery and visual foundations.
