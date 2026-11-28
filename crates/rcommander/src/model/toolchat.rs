@@ -1241,11 +1241,8 @@ mod tests {
         second.tool = "note".into();
         second.offered_name = "notes__create__note".into();
         round.tools.push(second);
-        assert!(
-            model
-                .offered_tool(&round.tools, "notes__create__note")
-                .is_none()
-        );
+        let resolved = model.offered_tool(&round.tools, "notes__create__note");
+        assert!(resolved.is_none());
 
         let mut messages = vec![Message::user("make a note")];
         let mut rounds = 0;
