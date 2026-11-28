@@ -1531,6 +1531,65 @@ visible. Do not claim a performance or token-saving improvement before
 measuring it. Integrate in existing 16.34/25/31/32 and RCHarness acceptance,
 not a separate database or second scheduler.
 
+##### Scalable context segments and shared SQL memory (owner proposal, 2026-11-28)
+
+Use a configurable nominal 128K-token logical segment (131,072 reference
+tokens as a provisional sizing convention), not a minimum model requirement,
+fixed database row size, or indivisible retrieval unit. A segment is a
+versioned directory of smaller structured pages/ranges. Start experiments
+with approximately 2–8K reference-token pages, allow smaller reads and
+larger batches, and split at meaningful boundaries where possible. A large
+context may be exported as an ordered series of segments (e.g. ten roughly
+100K-token segments for a 1M-token history); segments need not be full.
+Preserve order, exact content, message roles, provenance and immutable
+references across the series. Store canonical content independently of
+tokenizer; reference-token counts are sizing estimates, not portable offsets.
+Use byte/structured record boundaries for stable references and verify
+actual provider-specific token counts before composing a request.
+
+The effective context limit is the lesser of model support, runtime
+configuration and available resource/admission limits. Subtract mandatory
+instructions, map, tool schemas, working history, output and result reserves
+before deciding page size or batch count. Ollama's documented context
+allocation is hardware-dependent (https://docs.ollama.com/context-length);
+128K must not exclude low-VRAM users or smaller-context models. Allow a
+small model to fetch a fraction of a page/segment and a large model to
+fetch several segments if the remaining budget permits. Keep the same
+logical addresses regardless of model or context size; do not require
+repartitioning the store when switching models. A model can read an entire
+history sequentially, but cannot reason jointly over unloaded pages.
+
+Keep bundled SQLite as the standalone default and plan a real PostgreSQL
+SessionStore backend for explicitly configured multi-host shared project
+memory, in accordance with the existing store/provider contracts (16.34,
+23, 25, 31). Full SQL support remains a separate general-purpose tool
+capability: do not give agents unrestricted SQL or database-owner
+credentials to the internal ledger. Use typed memory operations, indexed
+parameterized queries, transactions, version checks, least-privilege
+database roles and server-side scope enforcement; consider PostgreSQL
+row-level security as defense in depth
+(https://www.postgresql.org/docs/18/ddl-rowsecurity.html). Ensure runtime
+roles cannot bypass policies or impersonate another project/office.
+Migrations, backup and runtime ownership are distinct administrative roles.
+Shared access means authorized project/team visibility, not Internet-public
+data or automatic cross-project disclosure. Publish reusable knowledge
+only through explicit review and disclosure policy.
+
+Multiple RC instances may attach to one authorized shared project; preserve
+one logical authority for task claims, durable receipts and effect recovery
+using existing runtime leases/fencing and transactional constraints. Remote
+DB configuration requires authenticated encrypted connections, vault
+references, explicit destination consent and verified durability. Do not
+silently fall back to a divergent writable local copy on loss of the
+database. Test concurrency, interrupted connections/commits, conflicting
+versions, stale leases, cross-project isolation, backup/restore and export
+between supported backends; distinguish local SQLite and PostgreSQL
+durability and latency. Keep model-independent IDs stable when migrating.
+Measure retrieval cost and correctness at 4K/8K/16K/32K/64K/128K and
+larger effective windows where available, including a million-token
+synthetic archive and repeated model/runtime switches. These sizes are
+prototype parameters, not measured optimal defaults or a delivery claim.
+
 #### RCHarness — project offices, communication fabric and environment readiness (owner direction, 2026-11-28)
 
 Give every project its own durable, isolated logical data space in the existing
