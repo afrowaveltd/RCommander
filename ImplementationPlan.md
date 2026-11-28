@@ -1883,6 +1883,66 @@ Do not automatically resend uncertain SMTP deliveries: let the owner
 review status or explicitly reissue/revoke. Automated tests must use a
 fake/local SMTP service and synthetic recipients, never send real mail.
 
+##### Application deep links and invitation file association (owner direction, 2026-11-28)
+
+Register an optional operating-system URI scheme, proposed `rcommander://`,
+and a versioned invitation file association (proposed `.rcinvite`).
+Installed Windows and Linux builds should support opening an invitation from
+a browser, email client or file manager via the normal OS application
+chooser/confirmation. Windows installer registers a safely quoted protocol
+handler; Linux packaging registers an x-scheme-handler/rcommander desktop
+entry using a single URL argument. Verify actual platform/browser behavior,
+including upgrade and uninstall; do not promise that every mail client
+allows custom schemes. Portable mode offers explicit registration and
+removal only, with no silent persistent OS changes. Other platforms,
+including Android, require their own verified handler integration.
+
+Start with one narrow action, e.g. `rcommander://join?v=1&invite=...`,
+where the payload is the already-defined versioned invitation envelope.
+Use the same parser and Join collaborative session preview for URI,
+manual paste and invitation files. If RC is already running, route the
+request to the existing authorized local instance through the existing
+OS-local runtime IPC where available, without starting duplicate runtime
+ownership; otherwise open RC and present the preview. Do not silently
+switch an active project or interrupt existing work. The browser's
+"Open RCommander" confirmation is not consent to redeem an invitation.
+Show project, claimed inviter, destination/database, proposed role and
+expiration as unverified metadata until checked. Require explicit local
+confirmation before connecting/redeeming; validate server identity, schema,
+expiry, revocation and project identity in the established PostgreSQL
+enrollment path. No automatic execution, plugin installation, Git action,
+model launch, generic shell command, file mutation or permission elevation
+through a link. Reject unsupported actions and versions, malformed or
+oversized payloads, ambiguous/duplicate fields, invalid encodings and
+unexpected destinations; never use a URI as shell syntax or SQL.
+
+Invitation envelopes are bearer credentials. Custom URI invocation can
+expose arguments to OS process inspection, browser/mail history, crash
+reports, link scanners or telemetry. Do not claim secrecy simply because
+a URI is encoded. Use short-lived, single-use, narrowly scoped enrollment
+credentials; avoid persistent raw links in application history, logs,
+IPC diagnostics or clipboard history where controllable. Prefer a protected
+invitation file/manual import where the local threat model requires it.
+Provide revoke/reissue and optional inviter confirmation. Do not put
+reusable passwords or API keys in deep links. If an HTTPS invitation
+landing page is optionally offered for mail/browser compatibility, it
+must not be a required central service, redeem on GET, track secrets,
+or send them to third parties. Provide plain code/file import as the
+universal fallback, and clear instructions when RC is not installed.
+The only required collaboration backend remains PostgreSQL.
+
+Acceptance: installed Windows/Linux handler launches the correct
+application and passes a single safely parsed invitation; test closed and
+already-running RC, multiple workspaces, cancel before any connection,
+expired/replayed/revoked links, hostile arguments and encoding, unknown
+actions, duplicate deliveries, IPC identity and permissions, upgrade/
+uninstall and portable opt-in cleanup. Exercise synthetic invitations in
+supported browsers/mail clients and fallback import; no real invitations
+or credentials in fixtures. Confirm that opening or scanning a link
+alone never enrolls a member or executes work. Reuse the same enrollment
+authorization and project lifecycle checks. This is planned, not yet
+implemented or verified.
+
 Extend the shared task scheduler and Meeting Rooms with project calendar
 events: planned kickoff, deadlines, review windows and meetings, participant
 RSVP/availability and optional reminders. Store timestamps with explicit
