@@ -3489,6 +3489,33 @@ persistence remains best-effort. The routed slice has local Linux evidence
 from one implementation reviewer. The hosted check results above apply to
 PR #11.
 
+### Integration and repository reconciliation (2026-11-29)
+
+- PR #6 was merged as `d376ab164056a540a8a0bc053f2ed0ffc62afb56`.
+  The conflict was resolved by inserting all 2,168 roadmap lines at five
+  unchanged anchors in the current ImplementationPlan.md. A round-trip check
+  reproduced the pre-merge main file exactly when the insertions were removed;
+  the Git comparison confirmed zero deletions and no other changed files.
+  All 34 documentation commits were retained as ancestors.
+- PR #12 head `44acb4de009cf053b93d2620ca143d223d8b1cf1` was merged as
+  `d8a392e1f2e2fb3de0031f965159ead5fa52e6ac`. Both PRs are closed and their
+  heads are ancestors of main. The merged plan blob was rechecked unchanged.
+- Integration used the owner's documented exception for unavailable local
+  verification: the reviewing environment had no Rust toolchain or direct
+  Git network access. Codex's local source evidence above records 1,916
+  passing workspace tests, 2 opt-in skips and strict Clippy success. The
+  independent source review confirmed the dispatcher preserves ChatReply,
+  receipt-based attribution and brokered execution; it was not a new test run.
+- [PR #12 Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46202561511):
+  Windows authentication, Linux formatting, authentication guard and model/tool
+  contract steps passed when checked. Full Linux workspace, strict Clippy and
+  release-build hosted results were still pending. SFTP and UI snapshots were
+  skipped. **Verification pending; no claim of final green CI or release readiness.**
+  Review the completed hosted run and main-branch checks before release or
+  further dependent implementation. Live provider tool-call protocol and
+  independent effect verification remain open as described above.
+
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)
