@@ -1275,7 +1275,11 @@ mod tests {
         second.offered_name = format!("other__{}", second.tool);
         tools.push(second);
         assert!(model.offered_tool(&tools, "notes__create_note").is_none());
-        assert!(model.offered_tool(&tools, "other__notes__create_note").is_some());
+        assert!(
+            model
+                .offered_tool(&tools, "other__notes__create_note")
+                .is_some()
+        );
     }
 
     #[test]
