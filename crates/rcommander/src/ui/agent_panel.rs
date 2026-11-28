@@ -22,12 +22,15 @@ pub fn configs_from_settings(settings: &Settings) -> Vec<rc_agent::McpClientConf
 }
 
 /// One saved entry → one client configuration.
-pub fn config_from_entry(entry: &McpServerConfig) -> Option<rc_agent::McpClientConfig> {
-    let name = if entry.name.trim().is_empty() {
-        entry.command.clone()
+pub(crate) fn configured_name(entry: &McpServerConfig) -> &str {
+    if entry.name.trim().is_empty() {
+        &entry.command
     } else {
-        entry.name.clone()
-    };
+        &entry.name
+    }
+}
+
+pub fn config_from_entry(entry: &McpServerConfig) -> Option<rc_agent::McpClientConfig> {
     let transport = match entry.transport.trim().to_ascii_lowercase().as_str() {
         "stdio" | "" if !entry.command.trim().is_empty() => rc_agent::Transport::Stdio {
             command: entry.command.trim().to_string(),
@@ -41,7 +44,7 @@ pub fn config_from_entry(entry: &McpServerConfig) -> Option<rc_agent::McpClientC
         _ => return None,
     };
     Some(rc_agent::McpClientConfig {
-        name,
+        name: configured_name(entry).to_string(),
         transport,
         ..Default::default()
     })

@@ -100,6 +100,15 @@ impl Default for McpClientConfig {
 }
 
 impl McpClientConfig {
+    /// Identity of the configured connection, including its transport arguments and environment.
+    /// Only the digest is stored with catalogue approvals.
+    pub fn fingerprint(&self) -> String {
+        let mut value =
+            serde_json::to_value(self).expect("client configuration serializes to JSON");
+        value.sort_all_objects();
+        rc_core::transaction::hash_bytes(value.to_string().as_bytes())
+    }
+
     /// Configuration for a server started as a child process.
     pub fn stdio(name: impl Into<String>, command: impl Into<String>) -> Self {
         McpClientConfig {
@@ -231,7 +240,7 @@ pub struct McpClient {
     channel: Channel,
     next_id: u64,
     server_info: Option<ServerInfo>,
-    tools: Vec<ToolDescriptor>,
+    published_tools: Result<Vec<Value>, String>,
     closed: bool,
 }
 
@@ -241,7 +250,7 @@ impl std::fmt::Debug for McpClient {
             .field("name", &self.config.name)
             .field("transport", &transport_kind(&self.config.transport))
             .field("server_info", &self.server_info)
-            .field("tools", &self.tools.len())
+            .field("tools", &self.published_tools.as_ref().map(Vec::len).ok())
             .field("closed", &self.closed)
             .finish_non_exhaustive()
     }
@@ -301,7 +310,7 @@ impl McpClient {
             channel,
             next_id: 1,
             server_info: None,
-            tools: Vec::new(),
+            published_tools: Ok(Vec::new()),
             closed: false,
         };
         client.handshake()?;
@@ -324,10 +333,48 @@ impl McpClient {
             .map_err(|error| error.with_context("while completing the MCP handshake"))?;
         // A server may legitimately publish no tools; a failing tools/list must
         // not invalidate the handshake that just succeeded.
-        if let Ok(list) = self.rpc("tools/list", None) {
-            self.tools = parse_tool_list(&list);
-        }
+        self.published_tools = self.fetch_tool_list().map_err(|error| error.to_string());
         Ok(())
+    }
+
+    fn fetch_tool_list(&mut self) -> Result<Vec<Value>, McpError> {
+        const MAX_PAGES: usize = 16;
+        const MAX_TOOLS: usize = 4096;
+        let mut tools = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut params = None;
+        for _ in 0..MAX_PAGES {
+            let result = self.rpc("tools/list", params)?;
+            let page = tool_list_page(&result)?;
+            if tools.len() + page.len() > MAX_TOOLS {
+                break;
+            }
+            tools.extend_from_slice(page);
+            match result.get("nextCursor") {
+                None => return Ok(tools),
+                Some(Value::String(cursor)) if seen.insert(cursor.clone()) => {
+                    params = Some(json!({ "cursor": cursor }));
+                }
+                _ => {
+                    return Err(McpError::Protocol(
+                        "invalid or repeated `tools/list` cursor".into(),
+                    ));
+                }
+            }
+        }
+        Err(McpError::Protocol(
+            "`tools/list` exceeded its discovery limit".into(),
+        ))
+    }
+
+    /// The exact configured connection used to discover and invoke tools.
+    pub fn configuration(&self) -> &McpClientConfig {
+        &self.config
+    }
+
+    /// Complete wire definitions, with discovery errors distinguished from an empty list.
+    pub fn published_tools(&self) -> Result<&[Value], &str> {
+        self.published_tools.as_deref().map_err(String::as_str)
     }
 
     /// What the server said about itself during `initialize`.
@@ -337,7 +384,7 @@ impl McpClient {
 
     /// The tools reported by the server's `tools/list`.
     pub fn tools(&self) -> Vec<ToolDescriptor> {
-        self.tools.clone()
+        tool_descriptors(self.published_tools().unwrap_or_default())
     }
 
     /// Whether [`McpClient::close`] was already called.
@@ -468,13 +515,16 @@ fn parse_server_info(result: &Value) -> Option<ServerInfo> {
     })
 }
 
-/// Extract the tool descriptors of a `tools/list` result.
-fn parse_tool_list(result: &Value) -> Vec<ToolDescriptor> {
+fn tool_list_page(result: &Value) -> Result<&[Value], McpError> {
     result
         .get("tools")
         .and_then(Value::as_array)
-        .map(|tools| tools.iter().filter_map(ToolDescriptor::from_json).collect())
-        .unwrap_or_default()
+        .map(Vec::as_slice)
+        .ok_or_else(|| McpError::Protocol("`tools/list` returned no `tools` array".into()))
+}
+
+fn tool_descriptors(items: &[Value]) -> Vec<ToolDescriptor> {
+    items.iter().filter_map(ToolDescriptor::from_json).collect()
 }
 
 /// Decode a `tools/call` result into [`ToolResult`].
@@ -1172,18 +1222,19 @@ mod tests {
 
     #[test]
     fn tool_lists_ignore_entries_without_a_name() {
-        let tools = parse_tool_list(&json!({
+        let result = json!({
             "tools": [
                 { "name": "a", "inputSchema": { "type": "object" } },
                 { "title": "nameless" },
                 "nonsense",
             ],
-        }));
+        });
+        let tools = tool_descriptors(tool_list_page(&result).unwrap());
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "a");
         assert_eq!(tools[0].title, "a");
         assert_eq!(tools[0].input_schema, json!({ "type": "object" }));
-        assert!(parse_tool_list(&json!({})).is_empty());
+        assert!(tool_list_page(&json!({})).is_err());
     }
 
     #[test]

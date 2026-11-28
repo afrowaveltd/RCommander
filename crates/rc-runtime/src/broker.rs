@@ -109,7 +109,17 @@ impl AuditSink for AuditLog {
 pub trait ToolTransport: Send + Sync {
     /// Run one tool. The broker calls this **only** after it has allowed the call.
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String>;
+
+    /// Verify and prepare a call after policy allows it, without invoking the tool. The
+    /// returned operation can own the same connection used for verification.
+    fn prepare<'a>(&'a self, request: &'a ToolCallRequest) -> Result<PreparedToolCall<'a>, Denial> {
+        Ok(Box::new(|| {
+            self.call(&request.server, &request.tool, &request.arguments)
+        }))
+    }
 }
+
+pub type PreparedToolCall<'a> = Box<dyn FnOnce() -> Result<Value, String> + 'a>;
 
 /// What the broker decided and what it did about it.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,6 +226,10 @@ impl ToolTransport for std::sync::Arc<dyn ToolTransport> {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
         (**self).call(server, tool, arguments)
     }
+
+    fn prepare<'a>(&'a self, request: &'a ToolCallRequest) -> Result<PreparedToolCall<'a>, Denial> {
+        (**self).prepare(request)
+    }
 }
 
 /// Runs tool calls that the owner's rules and the policy engine both allow.
@@ -258,6 +272,20 @@ impl<T: ToolTransport> ToolBroker<T> {
         now: i64,
         admit: impl FnOnce() -> Result<(), Denial>,
     ) -> ToolOutcome {
+        self.call_with_clock(policy, audit, request, || now, admit)
+    }
+
+    /// Use a live clock when transport verification can take time. Policy is evaluated again
+    /// at admission if the clock advanced while preparing the call.
+    pub fn call_with_clock(
+        &self,
+        policy: &Policy,
+        audit: &mut dyn AuditSink,
+        request: &ToolCallRequest,
+        clock: impl Fn() -> i64,
+        admit: impl FnOnce() -> Result<(), Denial>,
+    ) -> ToolOutcome {
+        let now = clock();
         let operations = operations_for(request.danger, request.reaches_network);
         let label = request.label();
         let mut receipt = ToolReceipt {
@@ -291,43 +319,14 @@ impl<T: ToolTransport> ToolBroker<T> {
         }
         // 2. The profile ceiling and hard policy denials cannot be overridden by
         // a tool answer. Check them before offering any approval dialog.
-        let mut grant = None;
-        for operation in &operations {
-            if !profile_offers(policy.profile, *operation) {
-                let denial = Denial {
-                    reason: rc_core::policy::DenialReason::ProfileTooLow,
-                    message: format!(
-                        "agent:{} cannot run “{label}”: the {} profile does not offer {}",
-                        request.model,
-                        profile_label(policy.profile),
-                        operation.key()
-                    ),
-                };
+        let check_policy = |now| Self::check_policy(policy, request, &label, &operations, now);
+        let grant = match check_policy(now) {
+            Ok(grant) => grant,
+            Err(denial) => {
                 Self::record(audit, request, "tool", Verdict::Denied, &denial.message);
                 return ToolOutcome::Denied { denial, receipt };
             }
-            let policy_request = Request {
-                operation: *operation,
-                resource: Some(std::path::PathBuf::from(label.clone())),
-                destination: None,
-                // The plan's Phase 16.32 wording: the origin names the asking model.
-                origin: format!("agent:{}", request.model),
-            };
-            match policy.check(&policy_request, now) {
-                PolicyDecision::Allow { grant: allowed } => grant = Some(allowed),
-                PolicyDecision::NeedsApproval { reason } => {
-                    // The owner already answered this exact tool; the policy's question is
-                    // satisfied by that standing decision, for this tool only.
-                    grant = Some(format!("owner allowed the tool “{label}”"));
-                    let _ = reason;
-                }
-                PolicyDecision::Deny(denial) => {
-                    receipt.verdict = Verdict::Denied;
-                    Self::record(audit, request, "tool", Verdict::Denied, &denial.message);
-                    return ToolOutcome::Denied { denial, receipt };
-                }
-            }
-        }
+        };
         if request.trust == ToolTrust::Ask {
             let question = format!(
                 "May agent:{} run “{label}” on “{}”?",
@@ -343,12 +342,25 @@ impl<T: ToolTransport> ToolBroker<T> {
             );
             return ToolOutcome::NeedsApproval { question, receipt };
         }
-        if let Err(denial) = admit() {
-            Self::record(audit, request, "tool", Verdict::Denied, &denial.message);
-            return ToolOutcome::Denied { denial, receipt };
-        }
+        let prepared = self.transport.prepare(request).and_then(|invoke| {
+            let admission_time = clock();
+            let grant = if admission_time == now {
+                grant
+            } else {
+                check_policy(admission_time)?
+            };
+            admit()?;
+            Ok((invoke, grant))
+        });
+        let (invoke, grant) = match prepared {
+            Ok(prepared) => prepared,
+            Err(denial) => {
+                Self::record(audit, request, "tool", Verdict::Denied, &denial.message);
+                return ToolOutcome::Denied { denial, receipt };
+            }
+        };
         receipt.grant = grant;
-        // 3. The call itself. This is the first and only place a tool reaches a server.
+        // 3. Dispatch the tool through the prepared session.
         let verdict = Verdict::Approved;
         receipt.verdict = verdict;
         receipt.called = true;
@@ -357,20 +369,52 @@ impl<T: ToolTransport> ToolBroker<T> {
             None => "permitted by the owner's tool permission".to_string(),
         };
         Self::record(audit, request, "tool", verdict, &note);
-        let (outcome, code) =
-            match self
-                .transport
-                .call(&request.server, &request.tool, &request.arguments)
-            {
-                Ok(result) => (ToolOutcome::Ran { result, receipt }, "transport-returned"),
-                Err(error) => (
-                    ToolOutcome::Failed { error, receipt },
-                    "transport-error-effect-unknown",
-                ),
-            };
+        let (outcome, code) = match invoke() {
+            Ok(result) => (ToolOutcome::Ran { result, receipt }, "transport-returned"),
+            Err(error) => (
+                ToolOutcome::Failed { error, receipt },
+                "transport-error-effect-unknown",
+            ),
+        };
         // Use a fixed code so the audit event contains only the status of the transport attempt.
         Self::record(audit, request, "tool-result", verdict, code);
         outcome
+    }
+
+    fn check_policy(
+        policy: &Policy,
+        request: &ToolCallRequest,
+        label: &str,
+        operations: &[Operation],
+        now: i64,
+    ) -> Result<Option<String>, Denial> {
+        let mut grant = None;
+        for &operation in operations {
+            if !profile_offers(policy.profile, operation) {
+                return Err(Denial {
+                    reason: rc_core::policy::DenialReason::ProfileTooLow,
+                    message: format!(
+                        "agent:{} cannot run “{label}”: the {} profile does not offer {}",
+                        request.model,
+                        profile_label(policy.profile),
+                        operation.key()
+                    ),
+                });
+            }
+            let policy_request = Request {
+                operation,
+                resource: Some(std::path::PathBuf::from(label)),
+                destination: None,
+                origin: format!("agent:{}", request.model),
+            };
+            grant = Some(match policy.check(&policy_request, now) {
+                PolicyDecision::Allow { grant } => grant,
+                // Tool approval can satisfy questions for this exact call.
+                PolicyDecision::NeedsApproval { .. } => format!("owner allowed the tool “{label}”"),
+                PolicyDecision::Deny(denial) => return Err(denial),
+            });
+        }
+        Ok(grant)
     }
 
     fn record(

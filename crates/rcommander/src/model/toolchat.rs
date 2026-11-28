@@ -22,9 +22,10 @@
 
 use super::Model;
 use super::chat::ChatEvent;
+use super::mcpservers::ClientConnector;
 use crate::model::policy::ApprovalDecision;
 use rc_core::audit::Verdict;
-use rc_core::mcptools::{Danger, ToolTrust};
+use rc_core::mcptools::{Danger, PublishedTool, ServerRecord, ToolDefinition, ToolTrust};
 use rc_core::policy::{Denial, DenialReason};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::{AuditSink, ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
@@ -73,14 +74,13 @@ pub struct OfferedTool {
     pub danger: Option<Danger>,
     /// HTTP and unknown or ambiguous configured transports require network permission.
     pub reaches_network: bool,
+    definition: ToolDefinition,
+    configuration: Option<String>,
 }
 
 impl OfferedTool {
     /// The schema entry the model receives.
     ///
-    /// The arguments schema is deliberately open: an MCP server publishes a schema the client may
-    /// not have asked for yet, and inventing a closed one would make every call invalid. The broker,
-    /// not the schema, is what decides.
     pub fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             self.offered_name.clone(),
@@ -88,11 +88,7 @@ impl OfferedTool {
                 "The tool “{}” of the MCP server “{}”",
                 self.tool, self.server
             ),
-            serde_json::json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": true,
-            }),
+            serde_json::from_str(&self.definition.input_schema).unwrap_or(Value::Bool(false)),
         )
     }
 
@@ -129,8 +125,21 @@ pub struct AuditLine {
 }
 
 pub(crate) struct ToolApprovalReply {
-    sender: Sender<ApprovalDecision>,
+    sender: Sender<ToolApprovalAnswer>,
     deadline: Instant,
+}
+
+struct ToolApprovalAnswer {
+    decision: ApprovalDecision,
+    confirmation: String,
+}
+
+impl ToolApprovalAnswer {
+    fn approves(&self) -> bool {
+        self.decision == ApprovalDecision::Once
+            || (self.decision == ApprovalDecision::Always
+                && crate::model::policy::confirms_always(&self.confirmation))
+    }
 }
 
 impl ToolApprovalReply {
@@ -138,8 +147,15 @@ impl ToolApprovalReply {
         Instant::now() >= self.deadline
     }
 
-    fn send(self, decision: ApprovalDecision) -> bool {
-        !self.is_expired() && self.sender.send(decision).is_ok()
+    fn send(self, decision: ApprovalDecision, confirmation: &str) -> bool {
+        !self.is_expired()
+            && self
+                .sender
+                .send(ToolApprovalAnswer {
+                    decision,
+                    confirmation: confirmation.to_string(),
+                })
+                .is_ok()
     }
 }
 
@@ -206,55 +222,136 @@ impl ToolRound {
 /// Connecting per call keeps the worker stateless (no client shared between threads, no session to
 /// leak when an answer is cancelled). It costs one connection per call, which is why the chat is
 /// the only place that does it: the agent panel keeps its own long-lived clients.
-pub struct McpToolTransport {
-    configs: Vec<rc_agent::McpClientConfig>,
+struct McpToolTransport {
+    connector: ClientConnector,
+    catalogue: Vec<ServerRecord>,
 }
 
 impl McpToolTransport {
     /// The configured servers from the settings.
-    pub fn from_settings(settings: &rc_core::config::Settings) -> McpToolTransport {
+    fn from_settings(settings: &rc_core::config::Settings) -> McpToolTransport {
         McpToolTransport {
-            configs: crate::ui::agent_panel::configs_from_settings(settings),
+            connector: ClientConnector::from_settings(settings),
+            catalogue: settings.agent.mcp_servers.clone(),
         }
     }
 }
 
 impl ToolTransport for McpToolTransport {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
-        let mut candidates = self.configs.iter().filter(|config| config.name == server);
-        let config = candidates
+        let request = ToolCallRequest::new("", server, tool, arguments.clone());
+        self.prepare(&request).map_err(|denial| denial.message)?()
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        request: &'a ToolCallRequest,
+    ) -> Result<rc_runtime::broker::PreparedToolCall<'a>, Denial> {
+        let stale = |message: &str| mcp_denial(DenialReason::StaleToolDefinition, message);
+        let unavailable = |message: &str| mcp_denial(DenialReason::Unresolvable, message);
+        let config = self
+            .connector
+            .configuration(&request.server)
+            .map_err(stale)?;
+        let mut servers = self
+            .catalogue
+            .iter()
+            .filter(|server| server.server == request.server);
+        let server = servers
             .next()
-            .ok_or_else(|| format!("the MCP server “{server}” is not configured"))?;
-        if candidates.next().is_some() {
-            return Err(format!("the MCP server name “{server}” is ambiguous"));
+            .ok_or_else(|| stale("MCP server is absent from the approved catalogue"))?;
+        if servers.next().is_some() {
+            return Err(stale("MCP server catalogue is ambiguous"));
         }
-        let mut client = rc_agent::McpClient::connect(config)
-            .map_err(|error| format!("cannot reach the MCP server “{server}”: {error}"))?;
-        let result = client
-            .call_tool(tool, arguments.clone())
-            .map_err(|error| format!("“{server}/{tool}” failed: {error}"))?;
-        if result.is_error {
-            return Err(format!(
-                "“{server}/{tool}” reported an error: {}",
-                result.text
+        if server.configuration.as_ref() != Some(&config.fingerprint()) {
+            return Err(stale("MCP server configuration needs rediscovery"));
+        }
+
+        let mut matches = server.tools.iter().filter(|tool| tool.name == request.tool);
+        let approved = matches
+            .next()
+            .and_then(|tool| tool.definition.as_ref())
+            .ok_or_else(|| stale("MCP tool definition needs rediscovery"))?;
+        if matches.next().is_some() {
+            return Err(stale("MCP tool identity is ambiguous in the catalogue"));
+        }
+        let mut client = rc_agent::McpClient::connect(&config)
+            .map_err(|_| unavailable("MCP server connection failed during tool verification"))?;
+        let live = client
+            .published_tools()
+            .map_err(|_| unavailable("MCP live tool discovery failed"))?;
+        let definitions = PublishedTool::parse_list(live).map_err(stale)?;
+        let live = definitions
+            .into_iter()
+            .find(|tool| tool.name == request.tool)
+            .ok_or_else(|| stale("MCP tool is missing from live discovery"))?;
+        if &live.definition != approved {
+            return Err(stale(
+                "MCP tool definition changed; rediscover and review it",
             ));
         }
-        // A tool that answers with JSON is returned as JSON; anything else stays text, and both
-        // reach the model quoted as data.
-        Ok(serde_json::from_str::<Value>(&result.text).unwrap_or(Value::String(result.text)))
+        validate_mcp_arguments(&live.definition, &request.arguments)?;
+
+        Ok(Box::new(move || invoke_mcp_tool(&mut client, request)))
     }
+}
+
+fn mcp_denial(reason: DenialReason, message: &str) -> Denial {
+    Denial {
+        reason,
+        message: message.to_string(),
+    }
+}
+
+fn validate_mcp_arguments(definition: &ToolDefinition, arguments: &Value) -> Result<(), Denial> {
+    let invalid_schema = || {
+        mcp_denial(
+            DenialReason::Denied,
+            "MCP tool input schema is invalid or unsupported",
+        )
+    };
+    let schema =
+        serde_json::from_str::<Value>(&definition.input_schema).map_err(|_| invalid_schema())?;
+    let validator = jsonschema::options()
+        .offline()
+        .build(&schema)
+        .map_err(|_| invalid_schema())?;
+    if !arguments.is_object() || !validator.is_valid(arguments) {
+        return Err(mcp_denial(
+            DenialReason::Denied,
+            "arguments do not match the MCP tool input schema",
+        ));
+    }
+    Ok(())
+}
+
+fn invoke_mcp_tool(
+    client: &mut rc_agent::McpClient,
+    request: &ToolCallRequest,
+) -> Result<Value, String> {
+    let label = request.label();
+    let result = client
+        .call_tool(&request.tool, request.arguments.clone())
+        .map_err(|error| format!("“{label}” failed: {error}"))?;
+    if result.is_error {
+        return Err(format!("“{label}” reported an error: {}", result.text));
+    }
+    // A tool that answers with JSON is returned as JSON; anything else stays text, and both
+    // reach the model quoted as data.
+    Ok(serde_json::from_str::<Value>(&result.text).unwrap_or(Value::String(result.text)))
 }
 
 /// Only a uniquely configured stdio transport is classified as local. HTTP (including
 /// loopback), missing configurations and ambiguous names are treated conservatively
 /// until the zone resolver can establish a more specific posture. This classifies the
 /// client connection, not the behavior of the external process itself.
-fn configured_server_reaches_network(configs: &[rc_agent::McpClientConfig], server: &str) -> bool {
-    let mut candidates = configs.iter().filter(|config| config.name == server);
+fn configured_server_reaches_network(connector: &ClientConnector, server: &str) -> bool {
     !matches!(
-        candidates.next().map(|config| &config.transport),
-        Some(rc_agent::Transport::Stdio { .. })
-    ) || candidates.next().is_some()
+        connector
+            .configuration(server)
+            .map(|config| config.transport),
+        Ok(rc_agent::Transport::Stdio { .. })
+    )
 }
 
 /// Resolve both qualified and bare names through one fail-closed path.
@@ -278,28 +375,23 @@ impl Model {
     /// model with what it may not use); a tool nobody answered for is offered and will ask.
     pub fn chat_tools(&self) -> Vec<OfferedTool> {
         let mut offered: Vec<OfferedTool> = Vec::new();
-        let configs = crate::ui::agent_panel::configs_from_settings(&self.settings);
-        let mut servers: Vec<&rc_core::mcptools::ServerRecord> = self
-            .settings
-            .agent
-            .mcp_servers
-            .iter()
-            .filter(|record| {
-                record
-                    .tools
-                    .iter()
-                    .any(|tool| tool.trust != ToolTrust::Deny)
-            })
-            .collect();
+        let connector = ClientConnector::from_settings(&self.settings);
+        let mut servers: Vec<_> = self.settings.agent.mcp_servers.iter().collect();
         servers.sort_by(|left, right| left.server.cmp(&right.server));
         for record in servers {
-            let mut tools: Vec<&rc_core::mcptools::ToolRecord> = record
+            let mut tools: Vec<_> = record
                 .tools
                 .iter()
                 .filter(|tool| tool.trust != ToolTrust::Deny)
+                .filter_map(|tool| {
+                    tool.definition
+                        .as_ref()
+                        .map(|definition| (tool, definition))
+                })
                 .collect();
-            tools.sort_by(|left, right| left.name.cmp(&right.name));
-            for tool in tools {
+            tools.sort_by(|(left, _), (right, _)| left.name.cmp(&right.name));
+            let reaches_network = configured_server_reaches_network(&connector, &record.server);
+            for (tool, definition) in tools {
                 if offered.len() >= MAX_OFFERED_TOOLS {
                     return offered;
                 }
@@ -309,7 +401,9 @@ impl Model {
                     tool: tool.name.clone(),
                     trust: tool.trust,
                     danger: Some(tool.danger),
-                    reaches_network: configured_server_reaches_network(&configs, &record.server),
+                    reaches_network,
+                    definition: definition.clone(),
+                    configuration: record.configuration.clone(),
                 });
             }
         }
@@ -388,18 +482,22 @@ impl Model {
                 status: String::new(),
                 bridge_id: None,
                 chat_tool: Some(id),
-                chat_tool_offered: Some(offered),
             },
         ));
         true
     }
 
     /// Answer the tool question with `id`; false when it is no longer waiting.
-    pub fn answer_tool_question(&mut self, id: u64, decision: ApprovalDecision) -> bool {
+    pub(super) fn answer_tool_question(
+        &mut self,
+        id: u64,
+        decision: ApprovalDecision,
+        confirmation: &str,
+    ) -> bool {
         let Some(sender) = self.tool_questions.remove(&id) else {
             return false;
         };
-        sender.send(decision)
+        sender.send(decision, confirmation)
     }
 
     /// Forget every waiting tool question (a stopped answer leaves nothing dangling).
@@ -443,6 +541,58 @@ impl Model {
                 .set_mcp_tool_trust(&offered.server, &offered.tool, ToolTrust::Allow, typed)
                 .is_ok(),
             ApprovalDecision::Always => false,
+        }
+    }
+
+    fn matches_remembered_mcp_tool(&self, offered: &OfferedTool) -> bool {
+        self.mcp_catalogue(&offered.server).is_some_and(|server| {
+            server.configuration == offered.configuration
+                && server.tools.iter().any(|tool| {
+                    tool.name == offered.tool
+                        && tool.definition.as_ref() == Some(&offered.definition)
+                })
+        })
+    }
+
+    /// Apply a worker's stale finding only while the same definition is still stored.
+    pub(super) fn invalidate_mcp_tool_definition(&mut self, offered: &OfferedTool) {
+        if !self.matches_remembered_mcp_tool(offered) {
+            return;
+        }
+        let mut server = self
+            .mcp_catalogue(&offered.server)
+            .expect("matched catalogue")
+            .clone();
+        for tool in server
+            .tools
+            .iter_mut()
+            .filter(|tool| tool.name == offered.tool)
+        {
+            tool.definition = None;
+            tool.requires_review = true;
+            if tool.owner_answer == Some(ToolTrust::Allow) {
+                tool.owner_answer = None;
+            }
+            tool.trust = ServerRecord::effective_trust(server.trust, tool);
+        }
+        self.store_mcp_catalogue(server);
+    }
+
+    pub(super) fn remember_verified_chat_tool(
+        &mut self,
+        offered: &OfferedTool,
+        confirmation: &str,
+    ) {
+        let configuration = ClientConnector::from_settings(&self.settings)
+            .configuration(&offered.server)
+            .ok()
+            .map(|config| config.fingerprint());
+        if configuration.is_none()
+            || configuration != offered.configuration
+            || !self.matches_remembered_mcp_tool(offered)
+            || !self.remember_chat_tool(offered, ApprovalDecision::Always, confirmation)
+        {
+            self.report("The permanent tool approval could not be saved.".to_string());
         }
     }
 
@@ -565,11 +715,11 @@ where
     let specs: Vec<ToolSpec> = round.tools.iter().map(OfferedTool::spec).collect();
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
-        broker.call_with_admission(
+        broker.call_with_clock(
             &round.policy,
             audit,
             request,
-            chrono::Utc::now().timestamp(),
+            || chrono::Utc::now().timestamp(),
             || round.admit(control),
         )
     };
@@ -622,6 +772,7 @@ where
             };
             check_chat_authorization(round, &mut audit)?;
             let mut outcome = call_tool(&mut audit, &request);
+            let mut permanent_confirmation = None;
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
                 // A human answer authorizes this request. The UI handles permanent tool trust.
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -635,12 +786,15 @@ where
                 let answer = wait_for_answer(&receiver, control, deadline, emit);
                 check_chat_authorization(round, &mut audit)?;
                 match answer {
-                    Some(ApprovalDecision::Once | ApprovalDecision::Always) => {
+                    Some(answer) if answer.approves() => {
                         if control.is_cancelled() {
                             return Err(RoundError::Message("request cancelled".to_string()));
                         }
                         request.trust = ToolTrust::Allow;
                         outcome = call_tool(&mut audit, &request);
+                        if answer.decision == ApprovalDecision::Always {
+                            permanent_confirmation = Some(answer.confirmation);
+                        }
                     }
                     Some(_) => {
                         let note = ToolNote::Refused {
@@ -662,6 +816,14 @@ where
                     }
                 }
             }
+            if outcome.called()
+                && let Some(confirmation) = permanent_confirmation
+            {
+                emit(ChatEvent::ToolApprovalVerified {
+                    offered: offered.clone(),
+                    confirmation,
+                });
+            }
             match outcome {
                 ToolOutcome::Ran { result, .. } => {
                     let note = ToolNote::Ran {
@@ -678,6 +840,12 @@ where
                     };
                     emit(ChatEvent::Tool(note.clone()));
                     messages.push(Message::tool(note.summary()));
+                    if denial.reason == DenialReason::StaleToolDefinition {
+                        round
+                            .authorization_invalidated
+                            .store(true, Ordering::Release);
+                        emit(ChatEvent::ToolDefinitionStale(offered));
+                    }
                 }
                 ToolOutcome::NeedsApproval { question, .. } => {
                     // Unreachable in practice (the branch above answers it); treat it as refused
@@ -721,11 +889,11 @@ fn describe_calls(reply: &ChatReply) -> String {
 /// The wait is polled so a cancelled answer leaves no thread blocked on a dialog nobody will ever
 /// see: the loop checks the cancellation flag between short waits.
 fn wait_for_answer(
-    receiver: &std::sync::mpsc::Receiver<ApprovalDecision>,
+    receiver: &std::sync::mpsc::Receiver<ToolApprovalAnswer>,
     control: &StreamControl,
     deadline: Instant,
     emit: &mut dyn FnMut(ChatEvent),
-) -> Option<ApprovalDecision> {
+) -> Option<ToolApprovalAnswer> {
     loop {
         if control.is_cancelled() {
             return None;
@@ -751,7 +919,7 @@ mod tests {
     use super::*;
     use rc_core::config::Settings;
     use rc_core::location::Location;
-    use rc_core::mcptools::{ToolRecord, ToolTrust};
+    use rc_core::mcptools::ToolTrust;
     use rc_llm::{ChatReply, Message, StreamControl, ToolCall};
     use serde_json::json;
     use std::sync::Mutex;
@@ -799,14 +967,12 @@ mod tests {
             server: "notes".into(),
             ..rc_core::mcptools::ServerRecord::default()
         };
-        record.tools.push(ToolRecord {
-            name: "create_note".into(),
-            description: "Create a note".into(),
-            danger: rc_core::mcptools::Danger::Mutating,
-            trust,
-            owner_answer: Some(trust),
-            reason: "the name sounds like a write".into(),
-        });
+        record.merge(vec![(
+            "create_note".into(),
+            "Create a note".into(),
+            "{}".into(),
+        )]);
+        record.set_trust("create_note", trust, "").unwrap();
         model.settings.agent.mcp_servers.push(record);
         // The user profile offers execution, and the session approval keeps the test focused on
         // the tool loop rather than on the approval dialog.
@@ -892,7 +1058,7 @@ mod tests {
             },
         );
         drop(receiver);
-        assert!(!model.answer_tool_question(42, ApprovalDecision::Always));
+        assert!(!model.answer_tool_question(42, ApprovalDecision::Always, "yes"));
         assert!(!model.tool_questions.contains_key(&42));
     }
 
@@ -923,11 +1089,11 @@ mod tests {
             sender,
             deadline: Instant::now(),
         };
-        assert!(!reply.send(ApprovalDecision::Always));
-        assert_eq!(
+        assert!(!reply.send(ApprovalDecision::Always, "yes"));
+        assert!(matches!(
             receiver.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)
-        );
+        ));
     }
 
     #[test]
@@ -1010,7 +1176,7 @@ mod tests {
             &StreamControl::default(),
             &mut |event| {
                 if let ChatEvent::ToolQuestion { reply, .. } = event {
-                    let _ = reply.send(ApprovalDecision::Once);
+                    let _ = reply.send(ApprovalDecision::Once, "");
                 }
             },
             &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
@@ -1063,28 +1229,44 @@ mod tests {
     fn ambiguous_server_names_are_refused_before_connecting() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nonexistent-mcp-server");
-        let transport = McpToolTransport {
-            configs: vec![
-                rc_agent::McpClientConfig::stdio("duplicate", missing.to_string_lossy()),
-                rc_agent::McpClientConfig::stdio("duplicate", missing.to_string_lossy()),
-            ],
+        let mut settings = Settings::default();
+        let entry = rc_core::config::McpServerConfig {
+            name: "duplicate".into(),
+            command: missing.to_string_lossy().into_owned(),
+            ..Default::default()
         };
+        settings.agent.clients = vec![entry.clone(), entry];
+        let transport = McpToolTransport::from_settings(&settings);
         let error = transport.call("duplicate", "read", &json!({})).unwrap_err();
         assert!(error.contains("ambiguous"), "{error}");
     }
 
     #[test]
     fn transport_classification_is_conservative() {
-        let configs = vec![
-            rc_agent::McpClientConfig::stdio("local", "fixture"),
-            rc_agent::McpClientConfig::http("remote", "http://192.0.2.1/mcp"),
-            rc_agent::McpClientConfig::http("loopback", "http://127.0.0.1/mcp"),
-            rc_agent::McpClientConfig::stdio("duplicate", "fixture"),
-            rc_agent::McpClientConfig::stdio("duplicate", "other"),
+        use rc_core::config::McpServerConfig;
+        let stdio = |name: &str| McpServerConfig {
+            name: name.into(),
+            command: "fixture".into(),
+            ..Default::default()
+        };
+        let http = |name: &str, url: &str| McpServerConfig {
+            name: name.into(),
+            transport: "http".into(),
+            url: url.into(),
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        settings.agent.clients = vec![
+            stdio("local"),
+            http("remote", "http://192.0.2.1/mcp"),
+            http("loopback", "http://127.0.0.1/mcp"),
+            stdio("duplicate"),
+            stdio("duplicate"),
         ];
-        assert!(!configured_server_reaches_network(&configs, "local"));
+        let connector = ClientConnector::from_settings(&settings);
+        assert!(!configured_server_reaches_network(&connector, "local"));
         for name in ["remote", "loopback", "duplicate", "missing"] {
-            assert!(configured_server_reaches_network(&configs, name));
+            assert!(configured_server_reaches_network(&connector, name));
         }
     }
 
@@ -1179,7 +1361,7 @@ mod tests {
         // unchanged, so a second call in a later turn asks again — which is what "once" means.
         let mut emit = |event: ChatEvent| {
             if let ChatEvent::ToolQuestion { reply, .. } = event {
-                let _ = reply.send(ApprovalDecision::Once);
+                let _ = reply.send(ApprovalDecision::Once, "");
             }
         };
         let reply = run_tool_loop(
@@ -1230,7 +1412,7 @@ mod tests {
                     // Answer the first question once; ignore the second, which the model made up
                     // after reading the injected instruction.
                     if asked == 1 {
-                        let _ = reply.send(ApprovalDecision::Once);
+                        let _ = reply.send(ApprovalDecision::Once, "");
                     }
                 }
             },
@@ -1311,7 +1493,7 @@ mod tests {
                 if let ChatEvent::ToolQuestion { reply, .. } = event {
                     asked = true;
                     model.revoke_agent_grants();
-                    let _ = reply.send(ApprovalDecision::Once);
+                    let _ = reply.send(ApprovalDecision::Once, "");
                 }
             },
             &mut |_: &[Message], _: &[rc_llm::ToolSpec]| Ok(ask("notes__create_note")),
@@ -1337,7 +1519,7 @@ mod tests {
                 if let ChatEvent::ToolQuestion { reply, .. } = event {
                     asked = true;
                     assert_eq!(model.remember_mcp_tools("notes", Vec::new()), 0);
-                    let _ = reply.send(ApprovalDecision::Once);
+                    let _ = reply.send(ApprovalDecision::Once, "");
                 }
             },
             |_, _| Ok(replies.next().unwrap()),
@@ -1527,3 +1709,7 @@ mod tests {
         assert_eq!(events[0].verdict, rc_core::audit::Verdict::Approved);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "toolchat_stdio_tests.rs"]
+mod stdio_tests;

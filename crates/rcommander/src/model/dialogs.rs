@@ -250,8 +250,6 @@ pub struct AgentApprovalState {
     pub bridge_id: Option<u64>,
     /// Set when the question came from a chat worker waiting for a tool call (Phase 16.32).
     pub chat_tool: Option<u64>,
-    /// The tool the question is about, so "allow this tool" can be recorded for it.
-    pub chat_tool_offered: Option<crate::model::toolchat::OfferedTool>,
 }
 
 /// The clone dialog.

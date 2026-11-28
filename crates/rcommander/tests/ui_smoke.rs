@@ -3757,6 +3757,8 @@ fn the_mcp_page_lists_a_server_with_its_trust_level() {
                 trust: rc_core::mcptools::ToolTrust::Ask,
                 owner_answer: None,
                 reason: "its name contains \u{201c}get\u{201d}".into(),
+                definition: None,
+                requires_review: false,
             }],
             ..rc_core::mcptools::ServerRecord::default()
         });
