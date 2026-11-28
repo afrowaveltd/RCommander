@@ -2926,6 +2926,12 @@ cargo fmt --all --check                              # clean
 cargo build --release --workspace                    # green
 ```
 
+CI at `dcc98d0`: Quality gates
+[46179742156](https://github.com/afrowaveltd/RCommander/actions/runs/46179742156)
+and Linux UI regressions
+[46179742149](https://github.com/afrowaveltd/RCommander/actions/runs/46179742149)
+both completed successfully.
+
 Still open: 16.31's discovery/trust page (a tool catalogue the owner can see
 without connecting), the zone-based postures, per-server resources and prompts
 (the loop offers tools only), and live coverage — every test here uses a
