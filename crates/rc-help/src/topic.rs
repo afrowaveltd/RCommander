@@ -677,12 +677,14 @@ fn decode_text(bytes: &[u8]) -> String {
         };
         if skip == 2 {
             let units: Vec<u16> = bytes[skip..]
-                .chunks_exact(2)
-                .map(|pair| {
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| {
                     if little_endian {
-                        u16::from_le_bytes([pair[0], pair[1]])
+                        u16::from_le_bytes(pair)
                     } else {
-                        u16::from_be_bytes([pair[0], pair[1]])
+                        u16::from_be_bytes(pair)
                     }
                 })
                 .collect();

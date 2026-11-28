@@ -2635,6 +2635,183 @@ The local SFTP evidence covers the key-authenticated client transport.
 Desktop and live-server authentication retry through the UI, Windows and
 Android verification remain pending.
 
+## CI quality baseline (2026-11-28)
+
+Started from merged main `de64dbf6ea79ef17acb9724ccf7c063fd46cfab0` in a
+separate `ci/quality-gates` worktree. Reviewed all three existing workflows.
+Linux UI regressions and Wallet regressions retain their targeted coverage.
+Windows portable builds retain their separate packaging and publication
+workflow. The new `quality-gates.yml` runs on PRs targeting main and pushes
+to main, with read-only repository contents, checkout credentials removed,
+and no repository secrets. It cancels superseded runs for the same event
+and ref, constrains job time, and restores Rust caches. Only main runs can
+save caches. The snapshot job restores the Linux workspace cache.
+
+Linux runs all five quality gates in one job so Cargo can reuse dependencies
+and build outputs. Windows runs the core authentication tests to exercise
+native locking and cleanup without a second full desktop build. The
+workspace tests use a fresh `RCOMMANDER_CONFIG_DIR` and runner loopback
+sockets. Manual dispatch exposes two independent opt-in jobs. The SFTP
+job uses ephemeral keys, a loopback-only OpenSSH server and a temporary
+remote directory. The headless rendering job uses software Vulkan with a
+private runtime directory and uploads PNGs as a workflow artifact.
+
+The FTP background smoke test now listens on a port assigned by the OS.
+The listener withholds the FTP greeting until the UI has closed the
+connect dialog and the model has a live background job. It then sends a
+`421` response whose text is asserted in the UI error. The test advances
+frames explicitly while the spinner is active and bounds the socket and
+completion waits. The strengthened assertion on the original fixed port
+failed with connection refused (exit 101, 0 passed, 1 failed, 94 filtered).
+An intermediate fixture run exposed the harness's settle limit on the
+spinner and Clippy's newline lint. The final reruns below include the
+frame stepping and the CRLF reply.
+
+Verified source commit `1cc6f3fda1d1efc70d5cabd205a6739dd442daf8`.
+Local environment: Debian 13 x86_64 Linux (kernel 6.12.118+deb13-amd64),
+Rust and Cargo 1.97.1, rustfmt 1.9.0-stable, Clippy 0.1.97, Python 3.13.5
+and OpenSSH 10.0p2.
+
+| Command | Result |
+| --- | --- |
+| `actionlint .github/workflows/*.yml` | Exit 0 with actionlint 1.7.12. Parsed all four workflows. |
+| `bash -n` on each Linux workflow `run` block and Python `compile(..., "exec")` on the SFTP script | Exit 0. |
+| `cargo fmt --all --check` | Exit 0. |
+| `cargo test --locked -p rc-core auth_guard` | Exit 0. 6 passed, 0 failed, 0 ignored, 0 measured, 460 filtered out. |
+| `cargo test --locked --workspace` | Exit 0 with a fresh profile and loopback access. Across 33 test targets, 1,836 passed, 0 failed, 2 ignored, 0 measured, 0 filtered out. No warnings. The two opt-in tests ran separately below. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0, zero warnings. |
+| `cargo build --locked --workspace --release` | Exit 0, zero warnings. Used `CARGO_TARGET_DIR=/tmp/rc-pr5-quality-release-target`. The build completed in 40.52s, followed by a successful 0.25s rerun using the same release target directory. |
+| `cargo test --locked -p rcommander --test ui_smoke -- --exact connecting_runs_in_the_background_and_reports_the_failure` | Exit 0 with a fresh profile and loopback access. 1 passed, 0 failed, 0 ignored, 0 measured, 94 filtered out. This is also the command used for the fixed-port red run. |
+| `python3 .github/scripts/test-local-sftp.py` | Exit 0. Its nested command `cargo test --locked -p rc-remote --features sftp --test sftp_local -- --ignored --exact sftp_against_a_real_server --nocapture` ran 1 test, which passed. 0 failed, 0 ignored, 0 measured, 0 filtered out. OpenSSH logged a local PAM MOTD permission warning after authentication. The SFTP round trip and scratch-directory cleanup succeeded. |
+| `cargo test --locked -p rcommander --test ui_smoke -- --ignored --exact render_snapshots` | Exit 0 with `WGPU_BACKEND=vulkan` and temporary profile and runtime directories. 1 passed, 0 failed, 0 ignored, 0 measured, 94 filtered out. Five 1100×700 PNGs generated under `work/snapshots`. |
+| `cargo check --locked -p rc-core --tests --target x86_64-pc-windows-gnu` | Exit 0. Compile-only check with two pre-existing warnings (unused `home` in `font.rs` and unnecessary `mut` in `listing.rs`). No Windows tests executed locally. |
+
+The Windows MSVC test execution, hosted runner setup and cache behavior
+require GitHub Actions evidence. The two manual jobs were exercised locally
+only. Once the PR checks have run, the repository can require the Linux
+workspace and Windows authentication jobs in its main branch rules.
+
+## PR #7 hosted CI and test independence follow-up (2026-11-28)
+
+[Hosted run 46148409997](https://github.com/afrowaveltd/RCommander/actions/runs/46148409997)
+on PR head `876a8f599c3439ad99f55f901e944b5bef79d631` passed the native
+Windows authentication guard (6 passed) and the Linux formatting and
+authentication steps. Linux workspace tests stopped at the RCommander
+library suite (495 passed, 1 failed). Clippy, the release build and both
+opt-in jobs were skipped in that run.
+
+The old test asserted that absence of a Git identity matched absence
+of an approved configuration. On the original PR binary, running
+`rcommander-6c68c48348c3e056 --exact model::git::tests::the_identity_can_be_switched_off`
+with a synthetic home and an `[init]`-only Git configuration reproduced
+the hosted left `true`, right `false` assertion (exit 101, 0 passed,
+1 failed, 495 filtered out). The loader requires both `user.name` and
+`user.email`; approval permits an entire configuration independently
+of whether it contains those fields. The corrected tests cover
+configuration without identity, exact synthetic identity with approval,
+disabling and re-enabling identity independently of approval, and
+revoking configuration approval. A separate fixture exercises credential
+and rewrite access before approval, after approval and after forgetting.
+Git loader and UI tests use exact child tests with private Git search
+paths and synthetic credentials. The application Git policy is unchanged.
+
+The independence audit covered process environment mutation, user and
+Git profile paths, parallel output and audit files, network bindings,
+optional programs, fonts, locale and time. Confirmed issues and fixes:
+
+- The old `allowing_the_git_configuration_makes_it_available` smoke
+  test passed while creating a settings file in the synthetic default
+  profile despite its test-specific override. The test now checks that
+  the override receives the write and the default stays untouched.
+  The UI harness redirects default settings and audit writers to each
+  test's profile and preserves explicitly installed test writers.
+- The audit assertion in
+  `model::mcptools::tests::the_danger_estimate_reaches_the_model_and_the_audit_log`
+  failed in a parallel suite and reproduced when the default profile
+  was a regular file (exit 101, 0 passed, 1 failed, 497 filtered out).
+  The MCP and workspace-review fixtures now have their own audit logs.
+  With the same unusable default, both focused audit tests passed (exit
+  0, 2 passed, 0 failed, 0 ignored, 0 measured, 496 filtered out).
+- `cargo test --locked -p rcommander --lib chat_fixtures_with_equal_length_responses_have_private_profiles`
+  initially failed (exit 101, 0 passed, 1 failed, 497 filtered out)
+  because the process ID and response length produced the same path.
+  The test passed in both final workspace runs with separate tempdirs.
+- The old exact `bridge::tests::a_window_answers_the_question` test
+  reported 1 passed with loopback bind denied by the sandbox. After
+  removing the silent returns, the same deliberately restricted check
+  (`cargo test --locked -p rc-agent --lib -- --exact bridge::tests::a_window_answers_the_question`)
+  exited 101 with an explicit loopback prerequisite (0 passed, 1
+  failed, 46 filtered out). The five bridge tests ran normally with
+  loopback access in both final workspace runs.
+- The config-path test used to mutate the process environment. It now
+  injects the override into a child and verifies both resolved paths.
+  An intermediate workspace run hit an auth-guard `Busy` while the
+  child launch shared the auth-guard test binary. The config check now
+  runs in its own integration binary. No auth-guard behavior changed.
+
+The remaining reviewed loopback fixtures bind OS-assigned ports.
+Optional SFTP and rendering still have their own jobs. Checked date and
+font fixtures against two timezone settings and the C locale locally.
+Mount and font discovery smoke checks still observe the executing
+machine. Some model boot paths read their default profile before tests
+apply per-instance overrides, so the full verification uses an isolated
+process profile in addition to the per-test fixtures.
+
+Local verification on Debian 13 x86_64 with Rust and Cargo 1.97.1,
+rustfmt 1.9.0-stable and Clippy 0.1.97.
+Verified source commit `8f9d07d0ba4cc5993b03d85a54e5a7a4ba75eb63`.
+For the two workspace runs, a local shell wrapper gave Cargo new
+`HOME`, `USERPROFILE`, XDG config/data/cache and `RCOMMANDER_CONFIG_DIR`
+directories, synthetic `GIT_CONFIG_GLOBAL`, system Git config disabled,
+and `LC_ALL=C`. The empty run used `TZ=UTC`; the populated run used
+`TZ=Pacific/Honolulu` and a fake name, email, branch and credential
+store entry. Both had loopback access.
+
+| Command | Result |
+| --- | --- |
+| `actionlint .github/workflows/*.yml` | Exit 0 with actionlint 1.7.12. |
+| `cargo fmt --all --check` | Exit 0. |
+| `cargo test --locked -p rc-core auth_guard` | Exit 0. 6 passed, 0 failed, 0 ignored, 0 measured. 459 unit tests and 1 integration test filtered out. |
+| `cargo test --locked --workspace` (empty Git configuration) | Exit 0. 1,838 passed, 0 failed, 2 ignored, 0 measured, 0 filtered out across 34 targets. |
+| `cargo test --locked --workspace` (populated synthetic Git configuration) | Exit 0. 1,838 passed, 0 failed, 2 ignored, 0 measured, 0 filtered out across 34 targets. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. Zero warnings. |
+| `cargo build --locked --workspace --release` | Exit 0. Zero warnings. Used `CARGO_TARGET_DIR=/tmp/rc-pr5-quality-release-target`. |
+| `cargo check --locked -p rc-core --tests --target x86_64-pc-windows-gnu` | Exit 0. Zero warnings after scoping font bindings and listing mode initialization by platform. |
+| `cargo test --locked -p rc-core --target x86_64-pc-windows-gnu auth_guard --no-run` | Exit 0. Zero warnings. Linked both Windows test executables; compile and link only. |
+| `python3 .github/scripts/test-local-sftp.py` | Exit 0. 1 passed, 0 failed, 0 ignored. OpenSSH logged the existing PAM MOTD permission warning; the synthetic loopback round trip completed. |
+| `cargo test --locked -p rcommander --test ui_smoke -- --ignored --exact render_snapshots` | Exit 0 with Vulkan and private profile/runtime dirs. 1 passed, 0 failed, 0 ignored, 0 measured, 94 filtered out. |
+
+[Hosted run 46165591532](https://github.com/afrowaveltd/RCommander/actions/runs/46165591532)
+on `dd7f8df15592c1a8ea33dc59c70471dad2630afc` passed the updated
+Linux workspace tests and the native Windows guard. Linux strict
+Clippy failed on a literal-only `format!` in the sound plan, and the
+hosted release step was skipped. The runner had Rust 1.100.1, ahead of
+the original local 1.97.1. A matching temporary toolchain exposed two
+more lint patterns locally (constant-sized byte chunks and copying a
+fully drained clipboard buffer) and Cargo reported two unused manifest
+dependencies. The cleanup preserves decoding of complete units and
+handling of trailing bytes, preserves clipboard text and order, and
+removes only the unused direct dependency edges. No lint suppressions
+or toolchain pinning were added.
+
+Final re-verification of source commit
+`33a69fde67d185ecd386da76e68dec3e50f6bf59` used Rust/Cargo 1.100.1
+and Clippy 0.1.100 on the same Debian host.
+
+| Command | Result |
+| --- | --- |
+| `actionlint .github/workflows/*.yml` and `cargo fmt --all --check` | Both exited 0. |
+| `cargo test --locked -p rc-core auth_guard` | Exit 0. 6 passed, 0 failed, 0 ignored, 0 measured. 459 unit tests and 1 integration test filtered out. |
+| `cargo test --locked --workspace` with each synthetic Git profile | Both exited 0. Each run had 1,838 passed, 0 failed, 2 ignored, 0 measured, 0 filtered out across 34 targets. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. Zero warnings. |
+| `cargo build --locked --workspace --release` | Exit 0. Zero warnings. Used the separate `/tmp/rc-ci-rust100-release` target directory. |
+
+The Windows GNU check and test link also passed without warnings after the
+manifest cleanup, using the locally available 1.97.1 cross-toolchain.
+Native Windows execution was unavailable locally. The final hosted check
+result is tracked on PR #7. No workflow dispatch, merge or release
+publication was made.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)

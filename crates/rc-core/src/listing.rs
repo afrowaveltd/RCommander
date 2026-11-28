@@ -302,16 +302,16 @@ pub fn read_dir_entries(path: &Path, options: &ReadOptions) -> CoreResult<Vec<En
         } else {
             (EntryKind::Special, md.len(), None)
         };
-        let mut attrs = Attrs {
+        let attrs = Attrs {
             readonly: md.permissions().readonly(),
             hidden: name.starts_with('.'),
+            #[cfg(unix)]
+            unix_mode: {
+                use std::os::unix::fs::MetadataExt;
+                Some(md.mode() & 0o7777)
+            },
             ..Attrs::default()
         };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            attrs.unix_mode = Some(md.mode() & 0o7777);
-        }
         let _ = options;
         out.push(Entry {
             name,

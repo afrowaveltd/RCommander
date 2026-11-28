@@ -369,16 +369,16 @@ fn decodes_as_plausible_text(bytes: &[u8], enc: &'static Encoding) -> bool {
 /// Decode UTF-32, replacing out-of-range values and lone surrogates with `U+FFFD`.
 fn decode_utf32(bytes: &[u8], little_endian: bool) -> String {
     let mut out = String::with_capacity(bytes.len() / 2);
-    let mut chunks = bytes.chunks_exact(4);
-    for chunk in &mut chunks {
+    let (chunks, remainder) = bytes.as_chunks::<4>();
+    for &chunk in chunks {
         let raw = if little_endian {
-            u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+            u32::from_le_bytes(chunk)
         } else {
-            u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+            u32::from_be_bytes(chunk)
         };
         out.push(char::from_u32(raw).unwrap_or('\u{FFFD}'));
     }
-    if !chunks.remainder().is_empty() {
+    if !remainder.is_empty() {
         out.push('\u{FFFD}');
     }
     out

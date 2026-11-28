@@ -6,7 +6,11 @@ use egui_kittest::kittest::Queryable;
 use rc_core::config::Settings;
 use rc_core::location::Location;
 use rcommander::i18n::KeyEchoStrings;
+use rcommander::settings_writer::SettingsWriter;
 use rcommander::ui::app::RCommanderApp;
+
+#[path = "../../../tests/support/git_profile.rs"]
+mod git_profile;
 
 fn write(path: &std::path::Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -48,7 +52,29 @@ fn app(left: &std::path::Path, right: &std::path::Path) -> RCommanderApp {
     )
 }
 
-fn harness(app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> {
+fn harness(mut app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> {
+    let profile = app
+        .model
+        .config_dir_override
+        .is_none()
+        .then(|| tempfile::tempdir().unwrap());
+    if let Some(profile) = &profile {
+        app.model.config_dir_override = Some(profile.path().to_path_buf());
+        app.model.load_sessions();
+    }
+    if app.model.audit.path() == rcommander::paths::audit_path() {
+        app.model.audit = rc_core::audit::AuditLog::new(
+            app.model.config_dir().join("audit.log"),
+            app.model.audit.enabled(),
+        );
+    }
+    if app.settings_writer.path() == rcommander::paths::settings_path() {
+        app.settings_writer = SettingsWriter::with_current(
+            app.model.config_dir().join("settings.toml"),
+            &app.model.settings,
+        );
+    }
+
     let mut harness = egui_kittest::Harness::builder()
         .with_accessibility_check(false)
         // A dialog that changes its height (a tab row that wraps, a scroll area that
@@ -56,6 +82,7 @@ fn harness(app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> 
         .with_max_steps(16)
         .build_ui_state(
             move |ui, app: &mut RCommanderApp| {
+                let _profile = &profile;
                 let mut frame = eframe::Frame::_new_kittest();
                 <RCommanderApp as eframe::App>::ui(app, ui, &mut frame);
             },
@@ -1380,6 +1407,15 @@ fn loading_a_saved_session_fills_the_connect_dialog() {
 
 #[test]
 fn connecting_runs_in_the_background_and_reports_the_failure() {
+    use std::io::{ErrorKind, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    const REJECTION: &str = "FTP smoke test fixture refused access";
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+
     let (left, right) = fixture();
     let config = tempfile::tempdir().unwrap();
     let mut app = app(left.path(), right.path());
@@ -1388,38 +1424,57 @@ fn connecting_runs_in_the_background_and_reports_the_failure() {
     let mut harness = harness(app);
     harness.state_mut().execute("cm_FtpConnect");
     harness.run();
-    if let Some(rcommander::model::Dialog::FtpConnect(state)) =
+    let Some(rcommander::model::Dialog::FtpConnect(state)) =
         harness.state_mut().model.top_dialog_mut()
-    {
-        // Nothing listens on this port, so the attempt fails at once instead of
-        // blocking the window. The password is typed because a named FTP account
-        // without a secret is stopped before any network access by design (see
-        // `missing_password_stops_before_starting_a_worker`); this test is about
-        // the background attempt, not about the credential gate.
-        state.connection.host = "127.0.0.1".to_string();
-        state.connection.port = 65_533;
-        state.connection.user = "nobody".to_string();
-        state.connection.password = "not-a-real-password".to_string();
-    }
+    else {
+        panic!("expected the FTP connect dialog");
+    };
+    state.connection.host = address.ip().to_string();
+    state.connection.port = address.port();
+    state.connection.user = "nobody".to_string();
+    // A named FTP account needs a nonempty password to start the worker.
+    state.connection.password = "not-a-real-password".to_string();
     harness.run();
     harness.root().get_by_label("dialog.config.ok").click();
-    harness.run();
+    harness.step();
     assert!(
         harness.state().model.top_dialog().is_none(),
         "the dialog closes immediately and the attempt continues in the background"
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline && harness.state().model.is_connecting() {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        harness.run();
+    assert!(
+        harness.state().model.is_connecting(),
+        "the worker stays active while the fixture withholds the greeting"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the worker did not contact the fixture"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("could not accept the FTP control connection: {error}"),
+        }
+    };
+    writeln!(socket, "421 {REJECTION}\r").unwrap();
+    drop(socket);
+
+    while Instant::now() < deadline && harness.state().model.is_connecting() {
+        std::thread::sleep(Duration::from_millis(10));
+        harness.step();
     }
     assert!(
         !harness.state().model.is_connecting(),
         "the attempt finished"
     );
+    let error = harness.state().model.last_error.as_deref();
     assert!(
-        harness.state().model.last_error.is_some(),
-        "the failure is reported in the window"
+        error.is_some_and(|message| message.contains(REJECTION)),
+        "the window reports the fixture's rejection, got {error:?}"
     );
 }
 
@@ -1533,71 +1588,93 @@ fn the_colors_page_edits_and_saves_a_theme() {
 
 #[test]
 fn the_git_configuration_dialog_asks_before_reading_and_can_be_refused() {
-    let (left, right) = fixture();
-    let config = tempfile::tempdir().unwrap();
-    let mut app = app(left.path(), right.path());
-    app.model.config_dir_override = Some(config.path().to_path_buf());
-    let mut harness = harness(app);
-    assert_eq!(
-        harness.state().model.git_config_gate(),
-        rcommander::model::GitConfigGate::Undecided
-    );
-    harness.state_mut().execute("cm_GitConfig");
-    harness.run();
-    let Some(rcommander::model::Dialog::GitConfig(state)) = harness.state().model.top_dialog()
-    else {
-        panic!("the git configuration dialog should be open");
-    };
-    assert!(state.is_asking());
-    // Nothing is in use until the user allows it.
-    assert!(harness.state().model.git_config().is_none());
-    // The dialog lists what it found, and the source files it would read.
-    assert!(
-        harness.root().query_all_by_label("git.no_secrets").count() > 0,
-        "the dialog promises not to store secrets"
-    );
+    git_profile::with_git_profile(
+        "the_git_configuration_dialog_asks_before_reading_and_can_be_refused",
+        "[user]\n  name = Fixture Author\n  email = fixture@example.invalid\n",
+        "",
+        |_| {
+            let (left, right) = fixture();
+            let config = tempfile::tempdir().unwrap();
+            let mut app = app(left.path(), right.path());
+            app.model.config_dir_override = Some(config.path().to_path_buf());
+            let mut harness = harness(app);
+            assert_eq!(
+                harness.state().model.git_config_gate(),
+                rcommander::model::GitConfigGate::Undecided
+            );
+            harness.state_mut().execute("cm_GitConfig");
+            harness.run();
+            let Some(rcommander::model::Dialog::GitConfig(state)) =
+                harness.state().model.top_dialog()
+            else {
+                panic!("the git configuration dialog should be open");
+            };
+            assert!(state.is_asking());
+            // Nothing is in use until the user allows it.
+            assert!(harness.state().model.git_config().is_none());
+            // The dialog lists what it found, and the source files it would read.
+            assert!(
+                harness.root().query_all_by_label("git.no_secrets").count() > 0,
+                "the dialog promises not to store secrets"
+            );
 
-    harness.root().get_by_label("git.deny").click();
-    harness.run();
-    assert!(
-        harness.state().model.top_dialog().is_none(),
-        "the dialog closes"
-    );
-    assert_eq!(
-        harness.state().model.git_config_gate(),
-        rcommander::model::GitConfigGate::Denied
-    );
-    assert_eq!(
-        harness.state().model.settings.git.read_system_config,
-        "denied",
-        "the answer is remembered because the checkbox starts ticked"
+            harness.root().get_by_label("git.deny").click();
+            harness.run();
+            assert!(
+                harness.state().model.top_dialog().is_none(),
+                "the dialog closes"
+            );
+            assert_eq!(
+                harness.state().model.git_config_gate(),
+                rcommander::model::GitConfigGate::Denied
+            );
+            assert_eq!(
+                harness.state().model.settings.git.read_system_config,
+                "denied",
+                "the answer is remembered because the checkbox starts ticked"
+            );
+        },
     );
 }
 
 #[test]
 fn allowing_the_git_configuration_makes_it_available() {
-    let (left, right) = fixture();
-    let config = tempfile::tempdir().unwrap();
-    let mut app = app(left.path(), right.path());
-    app.model.config_dir_override = Some(config.path().to_path_buf());
-    let mut harness = harness(app);
-    harness.state_mut().execute("cm_GitConfig");
-    harness.run();
-    harness.root().get_by_label("git.allow").click();
-    harness.run();
-    assert_eq!(
-        harness.state().model.git_config_gate(),
-        rcommander::model::GitConfigGate::Allowed
+    git_profile::with_git_profile(
+        "allowing_the_git_configuration_makes_it_available",
+        "[user]\n  name = Fixture Author\n  email = fixture@example.invalid\n",
+        "",
+        |default_profile| {
+            let (left, right) = fixture();
+            let config = tempfile::tempdir().unwrap();
+            let mut app = app(left.path(), right.path());
+            app.model.config_dir_override = Some(config.path().to_path_buf());
+            let mut harness = harness(app);
+            harness.state_mut().execute("cm_GitConfig");
+            harness.run();
+            harness.root().get_by_label("git.allow").click();
+            harness.run();
+            assert_eq!(
+                harness.state().model.git_config_gate(),
+                rcommander::model::GitConfigGate::Allowed
+            );
+            assert!(harness.state().model.git_config().is_some());
+            // Re-opening shows the active configuration instead of asking again.
+            harness.state_mut().execute("cm_GitConfig");
+            harness.run();
+            let Some(rcommander::model::Dialog::GitConfig(state)) =
+                harness.state().model.top_dialog()
+            else {
+                panic!("the dialog should show the active configuration");
+            };
+            assert!(!state.is_asking());
+            assert_eq!(
+                harness.state().model.git_identity().unwrap().email,
+                "fixture@example.invalid"
+            );
+            assert!(config.path().join("settings.toml").is_file());
+            assert!(!default_profile.join("rcommander/settings.toml").exists());
+        },
     );
-    assert!(harness.state().model.git_config().is_some());
-    // Re-opening shows the active configuration instead of asking again.
-    harness.state_mut().execute("cm_GitConfig");
-    harness.run();
-    let Some(rcommander::model::Dialog::GitConfig(state)) = harness.state().model.top_dialog()
-    else {
-        panic!("the dialog should show the active configuration");
-    };
-    assert!(!state.is_asking());
 }
 
 /// Build a repository in `root` with one commit, so the Git panel tests are offline.

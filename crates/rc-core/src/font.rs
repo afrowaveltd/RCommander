@@ -51,19 +51,17 @@ impl FontFile {
 /// Missing directories are simply skipped, so the list can be generous.
 pub fn font_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    #[cfg(unix)]
     if let Some(home) = crate::drive::home_dir() {
-        #[cfg(unix)]
-        {
-            dirs.push(home.join(".local/share/fonts"));
-            dirs.push(home.join(".fonts"));
-            dirs.push(home.join("Library/Fonts"));
-        }
-        #[cfg(windows)]
-        {
-            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-                dirs.push(PathBuf::from(local).join("Microsoft/Windows/Fonts"));
-            }
-        }
+        dirs.push(home.join(".local/share/fonts"));
+        dirs.push(home.join(".fonts"));
+        dirs.push(home.join("Library/Fonts"));
+    }
+    #[cfg(windows)]
+    if crate::drive::home_dir().is_some()
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        dirs.push(PathBuf::from(local).join("Microsoft/Windows/Fonts"));
     }
     #[cfg(unix)]
     {

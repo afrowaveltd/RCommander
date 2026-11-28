@@ -730,18 +730,22 @@ fn describe_signed(bytes: &[u8]) -> String {
 
 fn describe_u16(bytes: &[u8]) -> String {
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(4)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]).to_string())
+        .map(|&pair| u16::from_le_bytes(pair).to_string())
         .collect::<Vec<String>>()
         .join(" ")
 }
 
 fn describe_u32(bytes: &[u8]) -> String {
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(2)
-        .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]).to_string())
+        .map(|&chunk| u32::from_le_bytes(chunk).to_string())
         .collect::<Vec<String>>()
         .join(" ")
 }

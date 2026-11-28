@@ -1542,15 +1542,4 @@ mod tests {
         connection.port = 2222;
         assert_eq!(connection.account_id(), "sftp://alice@example.test:2222");
     }
-
-    #[test]
-    fn config_path_honours_environment_override() {
-        let dir = tempfile::tempdir().unwrap();
-        // SAFETY: single-threaded test process assumption is not guaranteed, so
-        // the variable is restored immediately after use.
-        unsafe { std::env::set_var("RCOMMANDER_CONFIG_DIR", dir.path()) };
-        assert_eq!(config_dir(), dir.path());
-        assert!(default_config_path().ends_with("settings.toml"));
-        unsafe { std::env::remove_var("RCOMMANDER_CONFIG_DIR") };
-    }
 }

@@ -6,7 +6,6 @@ description = "Read-only Git repository access for RCommander (branches, tags an
 license = "MIT"
 
 [dependencies]
-rc-core = { path = "../rc-core" }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2", "cred"] }
 
 [dev-dependencies]

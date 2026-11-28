@@ -1522,7 +1522,7 @@ impl eframe::App for RCommanderApp {
         self.persist_settings();
         // Text requested by the clipboard commands goes to the system clipboard.
         if !self.model.clipboard.is_empty() {
-            let parts: Vec<String> = self.model.clipboard.drain(..).collect();
+            let parts = std::mem::take(&mut self.model.clipboard);
             ctx.copy_text(parts.join("\n"));
         }
         self.handle_dropped_files(ctx);
