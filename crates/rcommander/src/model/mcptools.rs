@@ -88,6 +88,9 @@ impl Model {
             return Err(self.t("mcp.unknown_server").to_string());
         };
         let previous = self.settings.agent.mcp_servers[position].set_trust(tool, trust, typed)?;
+        if trust != ToolTrust::Allow {
+            self.invalidate_chat_authorization();
+        }
         self.settings_dirty = true;
         // Allowing a destructive tool is a decision with consequences, so it goes to the audit log
         // as well as the settings file.
