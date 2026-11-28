@@ -179,11 +179,13 @@ impl McpToolTransport {
 
 impl ToolTransport for McpToolTransport {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
-        let config = self
-            .configs
-            .iter()
-            .find(|config| config.name == server)
+        let mut candidates = self.configs.iter().filter(|config| config.name == server);
+        let config = candidates
+            .next()
             .ok_or_else(|| format!("the MCP server “{server}” is not configured"))?;
+        if candidates.next().is_some() {
+            return Err(format!("the MCP server name “{server}” is ambiguous"));
+        }
         let mut client = rc_agent::McpClient::connect(config)
             .map_err(|error| format!("cannot reach the MCP server “{server}”: {error}"))?;
         let result = client
