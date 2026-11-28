@@ -32,6 +32,8 @@ use std::sync::mpsc::Sender;
 
 /// Ids for tool questions, unique within the process.
 static NEXT_QUESTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Distinguish individual calls, including repeated calls to the same tool.
+static NEXT_TOOL_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// How many tool rounds one answer may take before the turn stops.
 pub const MAX_TOOL_ROUNDS: usize = 4;
@@ -64,6 +66,8 @@ pub struct OfferedTool {
     pub tool: String,
     pub trust: ToolTrust,
     pub danger: Option<Danger>,
+    /// HTTP and unknown or ambiguous configured transports require network permission.
+    pub reaches_network: bool,
 }
 
 impl OfferedTool {
@@ -197,6 +201,18 @@ impl ToolTransport for McpToolTransport {
     }
 }
 
+/// Only a uniquely configured stdio transport is classified as local. HTTP (including
+/// loopback), missing configurations and ambiguous names are treated conservatively
+/// until the zone resolver can establish a more specific posture. This classifies the
+/// client connection, not the behavior of the external process itself.
+fn configured_server_reaches_network(configs: &[rc_agent::McpClientConfig], server: &str) -> bool {
+    let mut candidates = configs.iter().filter(|config| config.name == server);
+    !matches!(
+        candidates.next().map(|config| &config.transport),
+        Some(rc_agent::Transport::Stdio { .. })
+    ) || candidates.next().is_some()
+}
+
 impl Model {
     /// The tools the model may be offered, in a stable order.
     ///
@@ -204,6 +220,7 @@ impl Model {
     /// model with what it may not use); a tool nobody answered for is offered and will ask.
     pub fn chat_tools(&self) -> Vec<OfferedTool> {
         let mut offered: Vec<OfferedTool> = Vec::new();
+        let configs = crate::ui::agent_panel::configs_from_settings(&self.settings);
         let mut servers: Vec<&rc_core::mcptools::ServerRecord> = self
             .settings
             .agent
@@ -234,6 +251,7 @@ impl Model {
                     tool: tool.name.clone(),
                     trust: tool.trust,
                     danger: Some(tool.danger),
+                    reaches_network: configured_server_reaches_network(&configs, &record.server),
                 });
             }
         }
@@ -513,16 +531,27 @@ where
             };
             let mut request = ToolCallRequest {
                 danger: offered.danger,
+                reaches_network: offered.reaches_network,
                 trust: offered.trust,
                 model: round.model.clone(),
                 ..ToolCallRequest::new(
-                    format!("{}-{}", round.model, offered.offered_name),
+                    format!(
+                        "chat-{}-{}-{}",
+                        std::process::id(),
+                        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+                        NEXT_TOOL_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    ),
                     offered.server.clone(),
                     offered.tool.clone(),
                     call.arguments.clone(),
                 )
             };
-            let mut outcome = broker.call(&round.policy, &mut audit, &request, 0);
+            let mut outcome = broker.call(
+                &round.policy,
+                &mut audit,
+                &request,
+                chrono::Utc::now().timestamp(),
+            );
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
                 // The human is asked, and the answer is the permission for this call. A session or
                 // permanent answer is remembered as the owner's standing answer for the tool.
@@ -536,8 +565,16 @@ where
                 let answer = wait_for_answer(&receiver, control, round.approval_timeout, emit);
                 match answer {
                     Some(decision) if decision != ApprovalDecision::Denied => {
+                        if control.is_cancelled() {
+                            return Err(RoundError::Message("request cancelled".to_string()));
+                        }
                         request.trust = ToolTrust::Allow;
-                        outcome = broker.call(&round.policy, &mut audit, &request, 0);
+                        outcome = broker.call(
+                            &round.policy,
+                            &mut audit,
+                            &request,
+                            chrono::Utc::now().timestamp(),
+                        );
                     }
                     Some(_) => {
                         let note = ToolNote::Refused {
@@ -829,7 +866,7 @@ mod tests {
                     let _ = reply.send(ApprovalDecision::Once);
                 }
             },
-            &mut |_, _| {
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
                 rounds += 1;
                 Ok(if rounds == 1 {
                     ask("notes__create_note")
@@ -862,7 +899,7 @@ mod tests {
             &mut vec![Message::user("write a note")],
             &StreamControl::default(),
             &mut |_: ChatEvent| {},
-            &mut |_, _| {
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
                 rounds += 1;
                 Ok(if rounds == 1 {
                     ask("notes__create_note")
