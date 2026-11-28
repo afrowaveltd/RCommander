@@ -831,10 +831,7 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         model.ask_tool_question(offered, json!({}), "question".into(), sender);
         drop(receiver);
-        model.approve_pending_with(
-            ApprovalDecision::Always,
-            crate::model::policy::CONFIRM_WORD,
-        );
+        model.approve_pending_with(ApprovalDecision::Always, crate::model::policy::CONFIRM_WORD);
         assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
     }
 
