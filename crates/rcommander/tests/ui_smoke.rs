@@ -62,6 +62,12 @@ fn harness(mut app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderA
         app.model.config_dir_override = Some(profile.path().to_path_buf());
         app.model.load_sessions();
     }
+    if app.model.audit.path() == rcommander::paths::audit_path() {
+        app.model.audit = rc_core::audit::AuditLog::new(
+            app.model.config_dir().join("audit.log"),
+            app.model.audit.enabled(),
+        );
+    }
     if app.settings_writer.path() == rcommander::paths::settings_path() {
         app.settings_writer = SettingsWriter::with_current(
             app.model.config_dir().join("settings.toml"),

@@ -126,6 +126,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
+        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
         model
     }
 
