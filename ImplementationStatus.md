@@ -3144,11 +3144,125 @@ transport error text are not copied into the new event.
 
 Regression assertions cover correlated success/error records, absence of
 result events for non-dispatched requests, log chain integrity and
-synthetic secrets in arguments/results/errors. Tests were authored first
-but not executed locally. CI is required on this new revision. This is
-not yet a durable transaction ledger: the GUI audit channel, process
-crashes, audit persistence failures, actual effect verification, atomic
-authorization/admission and opaque external activity remain open.
+synthetic secrets in arguments/results/errors. The independent review
+below records local and hosted verification and the follow-up changes.
+
+## Independent review of PR #10 and chat tool admission (2026-11-28)
+
+PR #8 merged as `97880cd7c0022e8a902f31c183cb349c31194a6c` and PR #9
+merged as `c11f911fc47c7e5ca8dba7ea5e29f9fe68487c5b`. PR #10 was
+reviewed at `c8c1a377f7169eb013bff29092102f19fe96a54f` against the
+PR #9 merge. The Linux workspace and Windows authentication jobs passed
+for the PR #10 merge candidate `851dbc9389bb7211e87399bd671fa6ad884199ef`.
+The live SFTP and UI snapshot jobs were skipped. [Hosted Quality gates run 46194913911](https://github.com/afrowaveltd/RCommander/actions/runs/46194913911)
+
+The local review branch is `review/broker-outcome-admission`. Its source
+revision is `f362dc8c112d15b83c6ca69eaf3ca98324d58819`. Local commits
+remain separate from the open PR and `main`.
+
+### Audit review
+
+- An admitted request emits `tool:<tool>` before the transport is invoked.
+  A returned transport call emits `tool-result:<tool>` with the same
+  request ID, model origin, destination and authorization verdict. Both
+  `transport-returned` and `transport-error-effect-unknown` describe the
+  transport's report. The receipt's `called` flag means the broker invoked
+  the adapter. The adapter may fail before connecting or after the peer
+  performed an effect. Denials and pending questions produce no result
+  event. Neither event copies the raw arguments, return value or adapter
+  error. The tests use distinct request IDs for denied, pending and admitted
+  attempts and assert correlation on success and error.
+- The writer previously hashed unsanitized fields and wrote sanitized
+  fields. A tab or newline in metadata could break the chain as soon as the
+  result event followed its decision. The writer now hashes the persisted
+  field values. Verification reports unparseable records by their
+  physical line number and checks the initial link. The on-disk format
+  is unchanged. Existing files are left as written.
+
+### Admission and pending approvals
+
+- The broker evaluates the existing tool trust, profile ceiling and
+  policy before accepting dispatch. Chat then reserves admission with an
+  atomic operation on the same snapshot token that revocation writes.
+  This orders admission and revocation before the approved event and the
+  transport invocation. A revocation that wins this ordering denies the
+  request with its correlation ID if the request reaches the admission
+  check. A pending question reserves no dispatch. Its answer goes through
+  the broker again. The broker holds no lock through audit or transport.
+- Policy reload, grant revocation, restrictive tool answers, server trust
+  changes, and Stop/Clear/transcript replacement invalidate old rounds.
+  Both catalogue refresh paths use the same update function. A change
+  in remembered tools invalidates the old round and drops pending
+  responses. A refresh that only updates resources, prompts or discovery
+  status leaves the round in place.
+- The worker and dialog share a monotonic deadline starting when the
+  question is emitted. The UI declines expired replies even if the
+  receiver is still open and removes expired dialogs during polling.
+  Permanent trust requires a reply that passes the UI's deadline check
+  and reaches the reply channel. A session answer remains unavailable
+  and the worker accepts only Once or Always as approving replies.
+
+### Test-first evidence
+
+The following local commands failed on the new assertions before the
+corresponding fixes and passed in the final focused suites. The admission
+and deadline fixtures ran against the new interfaces before their checks
+were wired in.
+
+| Command | Observed failure before the fix |
+| --- | --- |
+| `cargo test --locked -p rc-core audit::tests` | 6 passed, 2 failed. Verification accepted a malformed tail and a missing initial record. |
+| `cargo test --locked -p rc-runtime outcome_events_keep_the_chain_intact_with_sanitized_metadata` | 1 failed. The result event broke the chain at line 2. |
+| `cargo test --locked -p rcommander --lib removing_a_discovered_tool_invalidates_a_waiting_approval` | 1 failed. The removed tool was called once after approval. |
+| `cargo test --locked -p rc-runtime revocation_at_admission_refuses_an_answered_tool_request` | 1 failed. The answered request bypassed the admission callback. |
+| `cargo test --locked -p rcommander --lib an_approval_past_its_deadline_cannot_be_sent_to_a_live_receiver` | 1 failed. The expired answer entered the open reply channel. |
+
+### Local verification
+
+Linux `x86_64-unknown-linux-gnu`, rustc and Cargo `1.97.1`, rustfmt
+`1.9.0-stable`, Clippy `0.1.97`. The baseline and follow-up each used a
+fresh `RCOMMANDER_CONFIG_DIR` created with `mktemp -d` under
+`target/broker-review-logs/`. Command output is in that directory under
+the `pr10-`, `red-` and `final-` prefixes.
+
+| Command | PR #10 head `c8c1a37` | Local source `f362dc8` |
+| --- | --- | --- |
+| `cargo fmt --all --check` | Passed | Passed |
+| `cargo test --locked -p rc-core auth_guard` | 6 passed | 6 passed |
+| `cargo test --locked -p rc-core audit::tests` | Included in workspace | 8 passed |
+| `cargo test --locked -p rc-llm` | 28 passed | 28 passed |
+| `cargo test --locked -p rc-runtime` | 26 passed | 28 passed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 24 passed | 26 passed |
+| `cargo test --locked -p rcommander --lib model::mcpservers` | 7 passed | 7 passed |
+| `cargo test --locked -p rcommander --lib model::chat::tests` | Included in workspace | 15 passed |
+| `cargo test --locked --workspace` | 1891 passed, 0 failed, 2 ignored | 1897 passed, 0 failed, 2 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Passed | Passed |
+| `cargo build --locked --workspace --release` | Passed | Passed |
+
+The two ignored local tests are `sftp_against_a_real_server` and
+`render_snapshots`. The source revision still needs hosted CI. This
+review used local Linux fixtures and recording transports. Live MCP,
+local Windows and Android remain unverified.
+
+### Remaining limitations
+
+- A call admitted before revocation may invoke or finish the transport
+  afterward. Dispatch admission, connection, and the remote effect are
+  separate boundaries. In-flight cancellation and independent verification
+  of effects remain open.
+- Chat uses a policy/catalogue/transport snapshot with invalidation at the
+  tracked model entry points. Live policy and peer/tool/schema validation,
+  argument validation and resource/destination-scoped grants, and
+  audit attribution to the actual routed provider remain open.
+- Delivery of an Always answer, persistence of its standing trust, and
+  worker admission are separate operations. Declined or expired questions
+  can leave only the original approval-request event. A revocable
+  session-scoped tool grant store and full approval lifecycle remain open.
+- Audit delivery through the GUI queue and file write are best-effort.
+  Crashes and write failures can lose events. The chain has no externally
+  anchored final hash and therefore cannot detect all truncation. The
+  audit is not a durable completion ledger. Transport error text may
+  still appear in the chat transcript.
 
 ## Next steps (dependency-ordered)
 
@@ -3179,7 +3293,6 @@ commands, revision and platform evidence after each accepted slice.
 8. I/J: independent services and community/creative workflows.
 9. K: ongoing polish and explicitly scoped release.
 
-Phase 37 and the new 16.0f–h/25.5–10 steps are planned, not implemented.
-Research deliberately precedes advanced Workshop, not follows Phase 36. This review is documentation-only;
-no fresh tests were executed and no unsupported feature marked done.
-Historical detailed evidence remains above.
+Phase 37 and the new 16.0f–h/25.5–10 steps remain planned. The roadmap
+places research ahead of advanced Workshop. Verification for the current
+review and prior revisions is recorded above.
