@@ -3318,6 +3318,11 @@ The main-branch quality gates and Linux UI regressions passed on
   invalidates it only while the same binding remains in the catalogue.
   Chat saves an Always answer after the verified call attempt and checks
   the current binding again before writing the standing answer.
+- The MCP options page lists configured servers before first discovery
+  and provides a localized **Discover tools** action. The page takes the
+  actual typed confirmation for trust changes. Saving Options keeps the
+  live catalogue, including discovery changes and revocations made while
+  the dialog was open. The English and Czech help describe the updated flow.
 
 ### Test-first evidence
 
@@ -3332,6 +3337,8 @@ unchanged-call case. The fixture now extracts the top-level request ID.
 | `cargo test --locked -p rcommander --lib model::toolchat::stdio_tests` | Four rejection tests failed because the old path sent `tools/call`. The unchanged case reached `tools/call` but failed on the fixture response ID. |
 | `cargo test --locked -p rc-runtime a_grant_expiring_during_verification_prevents_invocation` | 1 failed. The transport was invoked after the grant expired. |
 | `cargo test --locked -p rc-core changed_server_configuration_keeps_the_read_only_ceiling_and_requires_review_for_reads` | 1 failed. A replacement under the old read-only level inherited an automatic read permission. |
+| `cargo test --locked -p rcommander --test ui_smoke the_mcp_page_offers_discovery_before_the_first_catalogue_exists` | 1 failed. The options page omitted the configured server before discovery. |
+| `cargo test --locked -p rcommander --test ui_smoke the_mcp_page` | The unconfirmed destructive Allow and Options Save revocation tests failed against the old handlers. An existing button assertion also needed the new localized key. |
 
 The first implementation candidate `68aaf87` failed the focused agent
 build and workspace build because an existing parser unit test still
@@ -3339,17 +3346,28 @@ referenced the removed helper. The test now exercises the actual shared
 page parser and descriptor conversion, retaining its assertions about
 malformed entries and missing lists.
 
+Options candidate `2895afc` recorded 3 passed and 1 failed in the focused
+UI suite. The positive confirmation test matched two text inputs. The
+final source gives the confirmation field an accessible label and verifies
+both refusal without input and approval after typing the word.
+
 ### Local verification
 
-Source revision `281da5538675c91dd13efd63ebb2a96bc3c10960` on Linux
-`x86_64-unknown-linux-gnu`, rustc and Cargo `1.97.1`. Runs used a clean
-profile from `export RCOMMANDER_CONFIG_DIR="$(mktemp -d "$PWD/target/mcp-verification-logs/verified.XXXXXX")"`.
-The raw logs are under `target/mcp-verification-logs/` with the `red-`,
-`final-` (first candidate), and `verified-` prefixes.
+Broker source revision `281da5538675c91dd13efd63ebb2a96bc3c10960` passed
+all-targets workspace tests with 1889 passed, 0 failed and 2 ignored.
+The final source revision `503aafab146cf17d590cad7a050f26a45c526df8`
+includes the first-discovery and Options fixes. The table below records its
+Linux `x86_64-unknown-linux-gnu` checks with rustc and Cargo `1.97.1`.
+Runs used `export RCOMMANDER_CONFIG_DIR="$(mktemp -d "$PWD/target/mcp-verification-logs/latest.XXXXXX")"`.
+Raw logs are under `target/mcp-verification-logs/` with `red-` for Red,
+`verified-` for the broker slice, and `latest-` for the final source.
 
 | Command | Result |
 | --- | --- |
 | `cargo fmt --all --check` | Passed |
+| `cargo test --locked -p rcommander --test ui_smoke the_mcp_page` | 4 passed |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rc-help` | 70 passed |
 | `cargo test --locked -p rc-core auth_guard` | 6 passed |
 | `cargo test --locked -p rc-core mcptools` | 13 passed |
 | `cargo test --locked -p rc-llm` | 28 passed |
@@ -3357,7 +3375,8 @@ The raw logs are under `target/mcp-verification-logs/` with the `red-`,
 | `cargo test --locked -p rc-runtime` | 30 passed |
 | `cargo test --locked -p rcommander --lib model::toolchat` | 34 passed, including 8 isolated stdio tests |
 | `cargo test --locked -p rcommander --lib model::mcpservers` | 7 passed |
-| `cargo test --locked --workspace --all-targets` | 1889 passed, 0 failed, 2 ignored across 23 result blocks |
+| `cargo test --locked --workspace --all-targets` | 1892 passed, 0 failed, 2 ignored across 23 result blocks |
+| `cargo test --locked --workspace` | 1914 passed, 0 failed, 2 ignored across 34 result blocks |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Passed |
 | `cargo build --locked --workspace --release` | Passed |
 
@@ -3367,7 +3386,8 @@ server configuration changes, rediscovery, Always confirmation, invalid
 arguments, and failed discovery. The broker fixtures cover expiry and
 revocation during preparation. The two ignored tests were
 `sftp_against_a_real_server` and `render_snapshots`.
-[Hosted checks for this branch](https://github.com/afrowaveltd/RCommander/actions?query=branch%3Afix%2Fmcp-live-tool-verification)
+[PR #11](https://github.com/afrowaveltd/RCommander/pull/11),
+[hosted checks](https://github.com/afrowaveltd/RCommander/pull/11/checks)
 
 ### Remaining limits
 
