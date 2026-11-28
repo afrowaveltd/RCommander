@@ -120,7 +120,7 @@ fn the_asking_model_is_named_in_the_question_and_the_receipt() {
     assert!(denial.message.contains("tiny:1b"), "{denial:?}");
     assert!(denial.message.contains("files/list_dir"), "{denial:?}");
     let events = log.read();
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
     assert!(events.iter().all(|event| event.origin == "agent:tiny:1b"));
 }
 
@@ -305,6 +305,33 @@ fn a_failing_transport_says_the_call_was_attempted() {
         "the request reached the server, which is what the receipt is for"
     );
     assert_eq!(broker.transport().call_count(), 1);
+    let events = log.read();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].operation, "tool:list_dir");
+    assert_eq!(events[1].operation, "tool-result:list_dir");
+    assert_eq!(events[1].target, events[0].target);
+    assert_eq!(events[1].destination, events[0].destination);
+    assert_eq!(events[1].note, "transport-error-effect-unknown");
+    assert!(rc_core::audit::verify(log.path()).is_intact());
+}
+
+#[test]
+fn result_audit_does_not_copy_tool_payloads_or_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::failing("secret-error-fixture"));
+    let request = ToolCallRequest {
+        arguments: serde_json::json!({"password": "secret-argument-fixture"}),
+        ..read_call()
+    };
+    broker.call(&permissive(), &mut log, &request, 0);
+    let broker = ToolBroker::new(RecordingTransport::answering(
+        serde_json::json!({"password": "secret-result-fixture"}),
+    ));
+    broker.call(&permissive(), &mut log, &request, 0);
+    let contents = std::fs::read_to_string(log.path()).unwrap();
+    assert!(!contents.contains("secret-"));
+    assert_eq!(log.read().len(), 4);
 }
 
 #[test]
@@ -325,10 +352,15 @@ fn every_decision_is_audited_even_the_ones_that_did_nothing() {
     broker.call(&permissive(), &mut log, &read_call(), 0);
     let text = std::fs::read_to_string(log.path()).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "one line per decision: {text}");
+    assert_eq!(lines.len(), 4, "three decisions and one outcome: {text}");
     assert!(lines[0].contains("denied"), "{}", lines[0]);
     assert!(lines[1].contains("needs-approval"), "{}", lines[1]);
     assert!(lines[2].contains("approved"), "{}", lines[2]);
+    let events = log.read();
+    assert_eq!(events[3].operation, "tool-result:list_dir");
+    assert_eq!(events[3].target, events[2].target);
+    assert_eq!(events[3].destination, events[2].destination);
+    assert_eq!(events[3].note, "transport-returned");
     // The chain is intact, so the log is evidence and not just text.
     assert!(rc_core::audit::verify(log.path()).is_intact());
 }
