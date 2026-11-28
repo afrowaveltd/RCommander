@@ -913,6 +913,20 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_server_names_are_refused_before_connecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nonexistent-mcp-server");
+        let transport = McpToolTransport {
+            configs: vec![
+                rc_agent::McpClientConfig::stdio("duplicate", missing.to_string_lossy()),
+                rc_agent::McpClientConfig::stdio("duplicate", missing.to_string_lossy()),
+            ],
+        };
+        let error = transport.call("duplicate", "read", &json!({})).unwrap_err();
+        assert!(error.contains("ambiguous"), "{error}");
+    }
+
+    #[test]
     fn transport_classification_is_conservative() {
         let configs = vec![
             rc_agent::McpClientConfig::stdio("local", "fixture"),
