@@ -806,6 +806,76 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_read_tool_cannot_bypass_the_sandbox_network_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Allow);
+        model.policy = rc_core::policy::Policy::restrictive();
+        model.settings.agent.mcp_servers[0].tools[0].danger = Danger::ReadOnly;
+        model.settings.agent.clients.push(rc_core::config::McpServerConfig {
+            name: "notes".into(),
+            transport: "http".into(),
+            url: "http://192.0.2.1/mcp".into(),
+            ..Default::default()
+        });
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut rounds = 0;
+        run_tool_loop(
+            &round,
+            &mut vec![Message::user("read a note")],
+            &StreamControl::default(),
+            &mut |event| {
+                if let ChatEvent::ToolQuestion { reply, .. } = event {
+                    let _ = reply.send(ApprovalDecision::Once);
+                }
+            },
+            &mut |_, _| {
+                rounds += 1;
+                Ok(if rounds == 1 {
+                    ask("notes__create_note")
+                } else {
+                    answer()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn an_expired_execution_grant_cannot_authorize_a_chat_tool() {
+        use rc_core::policy::{Grant, Operation, Policy};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Allow);
+        model.policy = Policy::for_user_profile(None);
+        model.policy.grant(
+            Grant::new("old", "expired", &[Operation::Execute])
+                .any_root()
+                .until(1),
+        );
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut rounds = 0;
+        run_tool_loop(
+            &round,
+            &mut vec![Message::user("write a note")],
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_, _| {
+                rounds += 1;
+                Ok(if rounds == 1 {
+                    ask("notes__create_note")
+                } else {
+                    answer()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
     fn a_tool_the_owner_refused_is_not_even_offered() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Deny);
