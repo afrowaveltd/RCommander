@@ -259,6 +259,11 @@ pub(crate) enum ChatEvent {
         question: String,
         reply: super::toolchat::ToolApprovalReply,
     },
+    ToolDefinitionStale(super::toolchat::OfferedTool),
+    ToolApprovalVerified {
+        offered: super::toolchat::OfferedTool,
+        confirmation: String,
+    },
     /// A heartbeat while waiting for an answer, so a closed window is noticed.
     Tick,
     /// What the routed request cost, before the answer itself completes.
@@ -908,6 +913,16 @@ impl Model {
                     reply,
                 }) => {
                     changed |= self.ask_tool_question(offered, arguments, question, reply);
+                }
+                Ok(ChatEvent::ToolDefinitionStale(offered)) => {
+                    self.invalidate_mcp_tool_definition(&offered);
+                    finished = true;
+                }
+                Ok(ChatEvent::ToolApprovalVerified {
+                    offered,
+                    confirmation,
+                }) => {
+                    self.remember_verified_chat_tool(&offered, &confirmation);
                 }
                 Ok(ChatEvent::Tick) => {}
                 Ok(ChatEvent::Receipt(receipt)) => {

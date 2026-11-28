@@ -12,32 +12,34 @@
 //! * **a plain-language summary** — "3 read-only, 1 destructive, 1 nobody recognised" — so the
 //!   page says what the situation is in words rather than in numbers alone.
 //!
-//! Discovery deliberately does not *enable* anything: a new tool starts at whatever the server's
-//! trust level says, and a tool whose danger changed loses whatever it was allowed to do.
+//! A new tool starts at the server's trust level, while changed definitions require review.
 
 use super::{CommandOutcome, Model};
-use rc_core::mcptools::{Danger, PromptRecord, ResourceRecord, ServerRecord, TrustLevel};
+use rc_core::mcptools::{
+    Danger, PromptRecord, PublishedTool, ResourceRecord, ServerRecord, TrustLevel,
+};
+use serde_json::Value;
 
 /// What a discovery run needs from a connected server, so a test does not need a real one.
 pub trait McpSession {
-    /// The tools the server published when it connected: name, description, schema text.
-    fn tools(&self) -> Vec<(String, String, String)>;
+    /// The complete tool list the server published on this session.
+    fn tools(&self) -> Result<Vec<Value>, String>;
+    fn configuration_fingerprint(&self) -> Option<String> {
+        None
+    }
     fn resources(&mut self) -> Result<Vec<ResourceRecord>, String>;
     fn prompts(&mut self) -> Result<Vec<PromptRecord>, String>;
 }
 
 impl McpSession for rc_agent::McpClient {
-    fn tools(&self) -> Vec<(String, String, String)> {
-        rc_agent::McpClient::tools(self)
-            .iter()
-            .map(|tool| {
-                (
-                    tool.name.clone(),
-                    tool.description.clone(),
-                    serde_json::to_string(&tool.input_schema).unwrap_or_default(),
-                )
-            })
-            .collect()
+    fn tools(&self) -> Result<Vec<Value>, String> {
+        self.published_tools()
+            .map(<[Value]>::to_vec)
+            .map_err(str::to_string)
+    }
+
+    fn configuration_fingerprint(&self) -> Option<String> {
+        Some(self.configuration().fingerprint())
     }
 
     fn resources(&mut self) -> Result<Vec<ResourceRecord>, String> {
@@ -104,54 +106,76 @@ pub trait McpConnector: Send + Sync {
 ///
 /// It carries the configurations rather than the settings, so the connect happens on whatever
 /// thread calls it and the model is not borrowed for the duration of a process spawn.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ClientConnector {
-    configs: Vec<rc_agent::McpClientConfig>,
+    entries: Vec<rc_core::config::McpServerConfig>,
 }
 
 impl ClientConnector {
     /// The connector for the servers in `settings`.
     pub fn from_settings(settings: &rc_core::config::Settings) -> ClientConnector {
         ClientConnector {
-            configs: crate::ui::agent_panel::configs_from_settings(settings),
+            entries: settings.agent.clients.clone(),
         }
+    }
+
+    pub(super) fn configuration(
+        &self,
+        server: &str,
+    ) -> Result<rc_agent::McpClientConfig, &'static str> {
+        use crate::ui::agent_panel::{config_from_entry, configured_name};
+
+        let mut matches = self
+            .entries
+            .iter()
+            .filter(|entry| configured_name(entry) == server);
+        let entry = matches.next().ok_or("MCP server is not configured")?;
+        if matches.next().is_some() {
+            return Err("MCP server configuration is ambiguous");
+        }
+        config_from_entry(entry).ok_or("MCP server configuration is invalid")
     }
 }
 
 impl McpConnector for ClientConnector {
     fn connect(&self, server: &str) -> Result<Box<dyn McpSession>, String> {
-        let config = self
-            .configs
-            .iter()
-            .find(|config| config.name == server)
-            .ok_or_else(|| format!("“{server}” is not a configured MCP server"))?;
-        rc_agent::McpClient::connect(config)
+        let config = self.configuration(server)?;
+        rc_agent::McpClient::connect(&config)
             .map(|client| Box::new(client) as Box<dyn McpSession>)
             .map_err(|error| error.to_string())
     }
 }
 
 impl Model {
-    /// Every remembered server, in name order, for the page.
-    pub fn mcp_servers(&self) -> Vec<&ServerRecord> {
-        let mut records: Vec<&ServerRecord> = self.settings.agent.mcp_servers.iter().collect();
+    /// Include configured servers before discovery so the options page can initiate it.
+    pub fn mcp_servers(&self) -> Vec<ServerRecord> {
+        let mut records = self.settings.agent.mcp_servers.clone();
+        for entry in &self.settings.agent.clients {
+            let name = crate::ui::agent_panel::configured_name(entry);
+            if !name.trim().is_empty() && !records.iter().any(|record| record.server == name) {
+                records.push(ServerRecord {
+                    server: name.to_string(),
+                    ..ServerRecord::default()
+                });
+            }
+        }
         records.sort_by(|left, right| left.server.cmp(&right.server));
         records
     }
 
     /// Remember what one server publishes, given a session a caller opened.
     ///
-    /// The tools go through the catalogue's `merge`, so an answer survives only while the tool's
-    /// danger is unchanged; resources and prompts are replaced wholesale, because they are pure
-    /// description. A failed `resources/list` or `prompts/list` is *not* a failed server: both
+    /// Tool approvals are tied to the definition and configuration. A failed
+    /// `resources/list` or `prompts/list` is *not* a failed server: both
     /// capabilities are optional in MCP, so the lack of them is recorded as "publishes none".
     pub fn remember_discovery<S: McpSession + ?Sized>(
         &mut self,
         server: &str,
         session: &mut S,
-    ) -> usize {
-        let tools = session.tools();
+    ) -> Result<usize, String> {
+        let tools = PublishedTool::parse_list(&session.tools()?)?;
         let count = tools.len();
+        let configuration = session.configuration_fingerprint();
         let resources = session.resources().unwrap_or_default();
         let prompts = session.prompts().unwrap_or_default();
         let mut record = self
@@ -161,14 +185,14 @@ impl Model {
                 server: server.to_string(),
                 ..ServerRecord::default()
             });
-        record.merge(tools);
+        record.merge_published(tools, configuration);
         record.resources = resources;
         record.prompts = prompts;
         // A successful run clears the previous failure: the page must not keep saying "cannot
         // reach it" after it answered.
         record.error = None;
         self.store_mcp_catalogue(record);
-        count
+        Ok(count)
     }
 
     /// The connector discovery uses: the injected one in tests, the real client otherwise.
@@ -187,8 +211,11 @@ impl Model {
     /// danger changed has to be answered again.
     pub fn discover_mcp_server(&mut self, server: &str) -> CommandOutcome {
         let connector = self.mcp_connector();
-        let mut session = match connector.connect(server) {
-            Ok(session) => session,
+        let tools = match connector
+            .connect(server)
+            .and_then(|mut session| self.remember_discovery(server, &mut *session))
+        {
+            Ok(tools) => tools,
             Err(error) => {
                 self.remember_discovery_failure(server, &error);
                 let message = self.tf(
@@ -199,7 +226,6 @@ impl Model {
                 return CommandOutcome::Failed(message);
             }
         };
-        let tools = self.remember_discovery(server, &mut *session);
         let message = self.tf(
             "mcp.discovered",
             &[("server", server), ("tools", &tools.to_string())],
@@ -336,8 +362,15 @@ mod tests {
     }
 
     impl McpSession for FakeSession {
-        fn tools(&self) -> Vec<(String, String, String)> {
-            self.tools.clone()
+        fn tools(&self) -> Result<Vec<Value>, String> {
+            Ok(self
+                .tools
+                .iter()
+                .map(|(name, description, schema)| {
+                    serde_json::json!({"name": name, "description": description,
+                    "inputSchema": serde_json::from_str::<Value>(schema).unwrap()})
+                })
+                .collect())
         }
 
         fn resources(&mut self) -> Result<Vec<ResourceRecord>, String> {
@@ -379,8 +412,13 @@ mod tests {
             name: "describe".into(),
             description: "Describe an image".into(),
         }]);
-        assert_eq!(model.remember_discovery("photo-craft", &mut session), 3);
-        let record = model.mcp_servers()[0];
+        assert_eq!(
+            model
+                .remember_discovery("photo-craft", &mut session)
+                .unwrap(),
+            3
+        );
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.tools.len(), 3);
         assert_eq!(record.resources.len(), 1);
         assert_eq!(record.prompts.len(), 1);
@@ -399,8 +437,10 @@ mod tests {
         let mut model = model(dir.path());
         let mut session = FakeSession::new(&["get_photo"]);
         session.prompts = Err("method not found".into());
-        model.remember_discovery("photo-craft", &mut session);
-        let record = model.mcp_servers()[0];
+        model
+            .remember_discovery("photo-craft", &mut session)
+            .unwrap();
+        let record = &model.mcp_servers()[0];
         assert!(record.prompts.is_empty());
         assert_eq!(
             record.error, None,
@@ -413,9 +453,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model(dir.path());
         let mut session = FakeSession::new(&["get_photo"]);
-        model.remember_discovery("photo-craft", &mut session);
+        model
+            .remember_discovery("photo-craft", &mut session)
+            .unwrap();
         model.remember_discovery_failure("photo-craft", "connection refused");
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.error.as_deref(), Some("connection refused"));
         assert_eq!(record.tools.len(), 1, "what was remembered is kept");
         assert!(
@@ -424,7 +466,9 @@ mod tests {
                 .contains("connection refused"),
             "the page shows the reason"
         );
-        model.remember_discovery("photo-craft", &mut session);
+        model
+            .remember_discovery("photo-craft", &mut session)
+            .unwrap();
         assert_eq!(model.mcp_servers()[0].error, None);
     }
 
@@ -433,7 +477,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model(dir.path());
         let mut session = FakeSession::new(&["get_photo", "create_icon", "delete_photo"]);
-        model.remember_discovery("photo-craft", &mut session);
+        model
+            .remember_discovery("photo-craft", &mut session)
+            .unwrap();
         assert!(
             model
                 .set_mcp_server_trust("photo-craft", TrustLevel::Trusted, "")
@@ -444,7 +490,7 @@ mod tests {
             .set_mcp_server_trust("photo-craft", TrustLevel::Trusted, "yes")
             .unwrap();
         assert_eq!(previous, TrustLevel::Ask);
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.trust, TrustLevel::Trusted);
         let reads = record
             .tools
@@ -470,7 +516,7 @@ mod tests {
         model
             .set_mcp_server_trust("photo-craft", TrustLevel::ReadOnly, "")
             .unwrap();
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(
             record
                 .tools
@@ -524,7 +570,7 @@ mod tests {
             model.discover_mcp_server("photo-craft"),
             CommandOutcome::Ok
         ));
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.tools.len(), 2);
         assert_eq!(record.error, None);
         assert!(
@@ -552,7 +598,7 @@ mod tests {
             model.discover_mcp_server("photo-craft"),
             CommandOutcome::Failed(_)
         ));
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.tools.len(), 1, "what it published last time is kept");
         assert_eq!(record.error.as_deref(), Some("connection refused"));
         assert!(
@@ -571,7 +617,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model(dir.path());
         let mut session = FakeSession::new(&["get_photo", "create_icon"]);
-        model.remember_discovery("photo-craft", &mut session);
+        model
+            .remember_discovery("photo-craft", &mut session)
+            .unwrap();
         assert_eq!(model.chat_tools().len(), 2, "both are offered and both ask");
         model
             .set_mcp_server_trust("photo-craft", TrustLevel::ReadOnly, "")
@@ -593,7 +641,7 @@ mod tests {
                 .map(String::as_str)
                 .collect::<Vec<&str>>(),
         );
-        model.remember_discovery("big", &mut big);
+        model.remember_discovery("big", &mut big).unwrap();
         assert_eq!(model.chat_tools().len(), MAX_OFFERED_TOOLS);
     }
 }

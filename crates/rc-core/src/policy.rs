@@ -270,6 +270,8 @@ pub enum DenialReason {
     ProfileTooLow,
     /// The path could not be resolved at all.
     Unresolvable,
+    /// The approved MCP tool definition or its configured server changed.
+    StaleToolDefinition,
 }
 
 impl DenialReason {
@@ -281,6 +283,7 @@ impl DenialReason {
             DenialReason::OutsideRoot => "agent.deny.outside_root",
             DenialReason::ProfileTooLow => "agent.deny.profile",
             DenialReason::Unresolvable => "agent.deny.unresolvable",
+            DenialReason::StaleToolDefinition => "agent.deny.denied",
         }
     }
 }

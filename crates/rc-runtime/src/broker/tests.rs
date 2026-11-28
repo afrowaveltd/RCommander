@@ -398,6 +398,101 @@ fn revocation_at_admission_refuses_an_answered_tool_request() {
 }
 
 #[test]
+fn revocation_during_transport_verification_prevents_invocation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct VerifyingTransport {
+        revoked: AtomicBool,
+        invoked: AtomicBool,
+    }
+    impl ToolTransport for VerifyingTransport {
+        fn call(&self, _: &str, _: &str, _: &Value) -> Result<Value, String> {
+            self.invoked.store(true, Ordering::Release);
+            Ok(Value::Null)
+        }
+
+        fn prepare<'a>(
+            &'a self,
+            request: &'a ToolCallRequest,
+        ) -> Result<PreparedToolCall<'a>, Denial> {
+            self.revoked.store(true, Ordering::Release);
+            Ok(Box::new(|| {
+                self.call(&request.server, &request.tool, &request.arguments)
+            }))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(VerifyingTransport::default());
+    let outcome = broker.call_with_admission(&permissive(), &mut log, &read_call(), 0, || {
+        if broker.transport().revoked.load(Ordering::Acquire) {
+            return Err(Denial {
+                reason: rc_core::policy::DenialReason::Denied,
+                message: "authorization was revoked during verification".into(),
+            });
+        }
+        Ok(())
+    });
+    assert!(matches!(outcome, ToolOutcome::Denied { .. }));
+    assert!(!broker.transport().invoked.load(Ordering::Acquire));
+    let events = log.read();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].verdict, Verdict::Denied);
+}
+
+#[test]
+fn a_grant_expiring_during_verification_prevents_invocation() {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct ClockAdvancingTransport(AtomicI64);
+    impl ToolTransport for ClockAdvancingTransport {
+        fn call(&self, _: &str, _: &str, _: &Value) -> Result<Value, String> {
+            panic!("expired grant must prevent transport invocation");
+        }
+
+        fn prepare<'a>(
+            &'a self,
+            _request: &'a ToolCallRequest,
+        ) -> Result<PreparedToolCall<'a>, Denial> {
+            self.0.store(20, Ordering::Release);
+            Ok(Box::new(|| self.call("", "", &Value::Null)))
+        }
+    }
+
+    let mut policy = Policy::for_user_profile(None);
+    policy.grant(
+        rc_core::policy::Grant::new("expires", "fixture", &[Operation::Execute])
+            .any_root()
+            .until(15),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(ClockAdvancingTransport(AtomicI64::new(10)));
+    let admitted = Cell::new(false);
+    let outcome = broker.call_with_clock(
+        &policy,
+        &mut log,
+        &mutating_call(),
+        || broker.transport().0.load(Ordering::Acquire),
+        || {
+            admitted.set(true);
+            Ok(())
+        },
+    );
+
+    let ToolOutcome::Denied { denial, receipt } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(denial.reason, rc_core::policy::DenialReason::Expired);
+    assert!(!receipt.called);
+    assert!(!admitted.get());
+    assert_eq!(log.read()[0].verdict, Verdict::Denied);
+}
+
+#[test]
 fn every_decision_is_audited_even_the_ones_that_did_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = audit(&dir);

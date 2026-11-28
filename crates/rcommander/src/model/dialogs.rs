@@ -250,8 +250,6 @@ pub struct AgentApprovalState {
     pub bridge_id: Option<u64>,
     /// Set when the question came from a chat worker waiting for a tool call (Phase 16.32).
     pub chat_tool: Option<u64>,
-    /// The tool the question is about, so "allow this tool" can be recorded for it.
-    pub chat_tool_offered: Option<crate::model::toolchat::OfferedTool>,
 }
 
 /// The clone dialog.
@@ -1818,6 +1816,8 @@ pub struct OptionsState {
     pub theme_status: String,
     /// Result of the last model-routing action (discovery, a refused edit).
     pub routing_status: String,
+    /// Confirmation typed by the owner before raising MCP trust.
+    pub mcp_confirmation: String,
 }
 
 impl OptionsState {
@@ -1839,6 +1839,7 @@ impl OptionsState {
             theme_name: settings.colors.theme.clone(),
             theme_status: String::new(),
             routing_status: String::new(),
+            mcp_confirmation: String::new(),
         }
     }
 

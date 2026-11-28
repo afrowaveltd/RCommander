@@ -168,6 +168,56 @@ pub struct PromptRecord {
     pub description: String,
 }
 
+/// The definition stored with an approval. JSON text round-trips through settings TOML,
+/// including schemas with JSON nulls. The fingerprint also covers the other wire metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub input_schema: String,
+    pub fingerprint: String,
+}
+
+/// A tool definition parsed from a complete `tools/list` response.
+pub struct PublishedTool {
+    pub name: String,
+    pub description: String,
+    pub definition: ToolDefinition,
+}
+
+impl PublishedTool {
+    pub fn parse_list(items: &[serde_json::Value]) -> Result<Vec<Self>, &'static str> {
+        let mut names = std::collections::HashSet::new();
+        items
+            .iter()
+            .map(|item| {
+                let tool = Self::from_json(item).ok_or("invalid MCP tool definition")?;
+                if !names.insert(tool.name.clone()) {
+                    return Err("duplicate MCP tool identity");
+                }
+                Ok(tool)
+            })
+            .collect()
+    }
+
+    fn from_json(item: &serde_json::Value) -> Option<Self> {
+        let name = item.get("name")?.as_str()?.to_string();
+        if name.trim().is_empty() {
+            return None;
+        }
+        let mut item = item.clone();
+        item.sort_all_objects();
+        let schema = item.get("inputSchema")?;
+        schema.as_object()?;
+        Some(Self {
+            name,
+            description: item["description"].as_str().unwrap_or_default().to_string(),
+            definition: ToolDefinition {
+                input_schema: schema.to_string(),
+                fingerprint: crate::transaction::hash_bytes(item.to_string().as_bytes()),
+            },
+        })
+    }
+}
+
 /// One tool as a server publishes it, with what we remember about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolRecord {
@@ -187,6 +237,10 @@ pub struct ToolRecord {
     /// Why the estimate came out the way it did, so the dialog can explain itself.
     #[serde(default)]
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<ToolDefinition>,
+    #[serde(default)]
+    pub requires_review: bool,
 }
 
 /// Everything remembered about one server.
@@ -197,6 +251,9 @@ pub struct ServerRecord {
     /// How much the owner trusts this server; decides what a new tool starts as.
     #[serde(default)]
     pub trust: TrustLevel,
+    /// Fingerprint of the exact client configuration used for successful discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<String>,
     /// The last discovery failure, so a server that cannot be reached is shown with its reason
     /// instead of looking merely empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,44 +333,67 @@ impl ServerRecord {
         )
     }
 
-    /// Rebuild the record from a fresh tool list, keeping the answers a tool still deserves.
-    ///
-    /// A tool whose **danger changed** loses its answer and goes back to `ask`: an upgrade that
-    /// turned `read_file` into something destructive must not inherit the old permission. A tool
-    /// that disappeared simply goes away; a new one starts at `ask`.
+    /// Update the display catalogue from name, description and schema only. This path has
+    /// no evidence of which client configuration produced the list.
     pub fn merge(&mut self, tools: Vec<(String, String, String)>) {
-        let mut merged: Vec<ToolRecord> = Vec::new();
-        for (name, description, schema_text) in tools {
-            let (danger, reason) = Self::estimate(&name, &schema_text);
+        let published = tools
+            .into_iter()
+            .filter_map(|(name, description, schema)| {
+                let input_schema = serde_json::from_str::<serde_json::Value>(&schema).ok()?;
+                let mut tool = PublishedTool::from_json(&serde_json::json!({
+                    "name": name,
+                    "inputSchema": input_schema,
+                }))?;
+                tool.description = description;
+                Some(tool)
+            })
+            .collect();
+        self.merge_published(published, None);
+    }
+
+    /// Replace a discovered catalogue, carrying an approval forward only for the same definition
+    /// and configuration. A changed definition needs review even on a trusted server.
+    pub fn merge_published(&mut self, tools: Vec<PublishedTool>, configuration: Option<String>) {
+        let configuration_changed = self.configuration != configuration;
+        let replacement_needs_review =
+            configuration_changed && (self.configuration.is_some() || !self.tools.is_empty());
+        if configuration_changed && self.trust == TrustLevel::Trusted {
+            self.trust = TrustLevel::Ask;
+        }
+        let mut merged = Vec::new();
+        for PublishedTool {
+            name,
+            description,
+            definition,
+        } in tools
+        {
+            let (danger, reason) = Self::estimate(&name, &definition.input_schema);
             let previous = self.tools.iter().find(|tool| tool.name == name);
-            let owner_answer = match previous {
-                Some(record) if record.danger == danger => record.owner_answer,
-                // A changed danger (or an unknown one) keeps no permission: a rename must not
-                // silently preserve what the old tool was allowed to do.
-                _ => None,
-            };
-            let trust = ServerRecord::effective_trust(
-                self.trust,
-                &ToolRecord {
-                    name: name.clone(),
-                    description: description.clone(),
-                    danger,
-                    trust: ToolTrust::Ask,
-                    owner_answer,
-                    reason: reason.clone(),
-                },
-            );
-            merged.push(ToolRecord {
+            let unchanged = previous.is_some_and(|tool| {
+                !configuration_changed
+                    && tool.danger == danger
+                    && tool.definition.as_ref() == Some(&definition)
+            });
+            let mut record = ToolRecord {
                 name,
                 description,
                 danger,
-                trust,
-                owner_answer,
+                trust: ToolTrust::Ask,
+                owner_answer: previous.and_then(|tool| {
+                    tool.owner_answer
+                        .filter(|answer| unchanged || *answer != ToolTrust::Allow)
+                }),
                 reason,
-            });
+                definition: Some(definition),
+                requires_review: replacement_needs_review
+                    || previous.is_some_and(|tool| !unchanged || tool.requires_review),
+            };
+            record.trust = Self::effective_trust(self.trust, &record);
+            merged.push(record);
         }
         merged.sort_by(|a, b| a.name.cmp(&b.name));
         self.tools = merged;
+        self.configuration = configuration;
     }
 
     /// What one tool's answer is, given its explicit answer and `level`.
@@ -325,6 +405,9 @@ impl ServerRecord {
     pub fn effective_trust(level: TrustLevel, tool: &ToolRecord) -> ToolTrust {
         if level == TrustLevel::ReadOnly && tool.danger != Danger::ReadOnly {
             return ToolTrust::Deny;
+        }
+        if tool.requires_review && tool.owner_answer != Some(ToolTrust::Deny) {
+            return ToolTrust::Ask;
         }
         tool.owner_answer
             .unwrap_or_else(|| level.default_for(tool.danger))
@@ -383,13 +466,9 @@ impl ServerRecord {
             ));
         }
         let previous = record.trust;
-        let name = record.name.clone();
         record.owner_answer = Some(trust);
-        let level = self.trust;
-        if let Some(index) = self.tools.iter().position(|tool| tool.name == name) {
-            let tool = self.tools[index].clone();
-            self.tools[index].trust = ServerRecord::effective_trust(level, &tool);
-        }
+        record.requires_review = false;
+        record.trust = ServerRecord::effective_trust(self.trust, record);
         Ok(previous)
     }
 }
@@ -546,6 +625,42 @@ mod tests {
         assert_eq!(server.tools[0].name, "delete_file");
         assert_eq!(server.tools[0].owner_answer, None);
         assert_eq!(server.tools[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn rediscovery_revokes_allow_when_the_schema_changes_without_changing_danger() {
+        let mut server = record(&[(
+            "read_file",
+            r#"{"type":"object","properties":{"path":{"type":"string"}}}"#,
+        )]);
+        server.set_server_trust(TrustLevel::Trusted, "yes").unwrap();
+        server.set_trust("read_file", ToolTrust::Allow, "").unwrap();
+
+        server.merge(vec![(
+            "read_file".into(),
+            String::new(),
+            r#"{"type":"object","properties":{"path":{"type":"array"}}}"#.into(),
+        )]);
+
+        assert_eq!(server.tools[0].danger, Danger::ReadOnly);
+        assert_eq!(server.tools[0].trust, ToolTrust::Ask);
+        assert_ne!(server.tools[0].owner_answer, Some(ToolTrust::Allow));
+    }
+
+    #[test]
+    fn changed_server_configuration_keeps_the_read_only_ceiling_and_requires_review_for_reads() {
+        let mut server = record(&[("read_file", "{}")]);
+        server.configuration = Some("previous-config".into());
+        server.set_server_trust(TrustLevel::ReadOnly, "").unwrap();
+        let replacement = PublishedTool::parse_list(&[
+            serde_json::json!({"name":"list_new_files", "inputSchema":{"type":"object"}}),
+            serde_json::json!({"name":"write_file", "inputSchema":{"type":"object"}}),
+        ])
+        .unwrap();
+        server.merge_published(replacement, Some("different-config".into()));
+        assert_eq!(server.trust, TrustLevel::ReadOnly);
+        assert_eq!(server.tools[0].trust, ToolTrust::Ask);
+        assert_eq!(server.tools[1].trust, ToolTrust::Deny);
     }
 
     #[test]

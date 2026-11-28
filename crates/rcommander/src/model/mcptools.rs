@@ -66,10 +66,11 @@ impl Model {
     }
 
     pub(super) fn store_mcp_catalogue(&mut self, record: ServerRecord) {
-        if self
-            .mcp_catalogue(&record.server)
-            .is_none_or(|previous| previous.tools != record.tools || previous.trust != record.trust)
-        {
+        if self.mcp_catalogue(&record.server).is_none_or(|previous| {
+            previous.tools != record.tools
+                || previous.trust != record.trust
+                || previous.configuration != record.configuration
+        }) {
             self.chat_stop();
         }
         self.settings

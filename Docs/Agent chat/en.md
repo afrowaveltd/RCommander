@@ -33,9 +33,9 @@ open at once; the window and the pane share one conversation and one model.
 ## Models
 
 The chat uses the model selected in the model picker (see the *Configuration*
-topic). RCommander ships with **Ollama** support, so a local model is the default
-and nothing leaves the machine. Provider, address and model live in the settings
-file:
+topic). RCommander ships with **Ollama** support and defaults to a local model.
+The provider address determines where model requests go. Provider, address and
+model live in the settings file:
 
 ```toml
 [agent]
@@ -47,22 +47,20 @@ model = "qwen3:8b"
 When no model is selected the chat says so instead of failing silently; open the
 picker, press *Look for models again* and pick one.
 
-## What the chat cannot do
+## MCP tools in chat
 
-The conversation has **no access to files**. It cannot read, write, copy or
-delete anything. That restriction is deliberate: every action with side effects
-belongs to the privilege policy, which asks for permission and writes an audit
-entry. Tools that do change things are the MCP agent tools, and they are guarded
-by the same policy — a chat answer can suggest an action, but performing it
-always goes through that gate.
+A model that supports tool calling can request tools from the MCP catalogue.
+RCommander checks tool trust and policy, asks for approval when needed, and
+records the decision. Before sending a tool call, it checks the configured
+server, compares the live tool definition with the catalogue, and validates
+the arguments. Use **Discover tools** on the **MCP servers** options page to refresh
+a changed definition or a catalogue saved by an older version. See *MCP agents*.
 
-Stopping the model and closing the window are always safe: an unfinished answer
-only loses the rest of the text, never data.
+*Stop* keeps the text already received and blocks further tool admission. A
+tool call admitted before *Stop* may still complete and produce effects.
 
 ## Known limits
 
-- The chat does not run tools by itself; tool calling needs a model that supports
-  it and is not wired into this window yet.
 - Answers are rendered as Markdown — headings, lists, tables, quotes, inline code
   and fenced code blocks, with **syntax highlighting** in the blocks for Rust,
   C#, C/C++, Go, JavaScript/TypeScript, Python, SQL, TOML, JSON, Markdown,

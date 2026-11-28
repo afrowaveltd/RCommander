@@ -798,6 +798,7 @@ authors = ["RCommander contributors"]
 "ai.tool.unknown" = "model požádal o „{name}“, což se nenabízí"
 "ai.tool.failed" = "nástroj {label} selhal: {error}"
 "dialog.config.mcp" = "MCP servery"
+"mcp.discover.button" = "Vyhledat nástroje"
 "mcp.page.hint" = "Co který server nabízí a jak moc je mu důvěřováno. Novější nástroj začíná na úrovni serveru; nástroj, u kterého se změnila nebezpečnost, je třeba potvrdit znovu."
 "mcp.discovered" = "„{server}“ nabízí {tools} nástrojů"
 "mcp.discover_failed" = "„{server}“ neodpověděl: {reason}"

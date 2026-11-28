@@ -105,6 +105,32 @@ fn a_failing_tools_list_does_not_break_the_connection() {
         .expect("the handshake itself succeeded");
     assert!(client.server_info().is_some());
     assert!(client.tools().is_empty());
+    assert!(client.published_tools().is_err());
+}
+
+#[test]
+fn paged_discovery_keeps_metadata_and_detects_duplicates_across_pages() {
+    let (reader, writer, peer) = ScriptPeer::new();
+    peer.respond_initialize();
+    let tool = json!({"name":"echo", "inputSchema":{"type":"object"}, "annotations":{"readOnlyHint":true}});
+    peer.respond(2, json!({"tools":[tool],"nextCursor":"second"}));
+    peer.respond(3, json!({"tools":[tool]}));
+
+    let client = McpClient::connect_with_io(&io_config(2_000), reader, writer.clone()).unwrap();
+    let tools = client.published_tools().unwrap();
+    assert_eq!(tools, [tool.clone(), tool]);
+    assert_eq!(sent(&writer)[3]["params"]["cursor"], "second");
+    assert!(rc_core::mcptools::PublishedTool::parse_list(tools).is_err());
+}
+
+#[test]
+fn a_repeated_tool_page_cursor_fails_discovery() {
+    let (reader, writer, peer) = ScriptPeer::new();
+    peer.respond_initialize();
+    peer.respond(2, json!({"tools":[],"nextCursor":"repeat"}));
+    peer.respond(3, json!({"tools":[],"nextCursor":"repeat"}));
+    let client = McpClient::connect_with_io(&io_config(2_000), reader, writer).unwrap();
+    assert!(client.published_tools().unwrap_err().contains("repeated"));
 }
 
 #[test]

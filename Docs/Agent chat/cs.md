@@ -33,8 +33,9 @@ jeden rozhovor a jeden model.
 ## Modely
 
 Chat používá model vybraný v nabídce modelů (viz téma *Konfigurace*). RCommander
-má zabudovanou podporu **Ollamy**, takže výchozí je místní model a nic neopouští
-počítač. Poskytovatel, adresa a model jsou v souboru nastavení:
+má zabudovanou podporu **Ollamy** a ve výchozím nastavení používá místní model.
+Adresa poskytovatele určuje, kam se dotazy posílají. Poskytovatel, adresa a model
+jsou v souboru nastavení:
 
 ```toml
 [agent]
@@ -46,21 +47,20 @@ model = "qwen3:8b"
 Když není vybraný žádný model, chat to řekne místo tichého selhání: otevřete
 nabídku modelů, stiskněte *Znovu vyhledat modely* a nějaký vyberte.
 
-## Co chat neumí
+## Nástroje MCP v chatu
 
-Rozhovor **nemá přístup k souborům**. Nemůže nic číst, zapisovat, kopírovat ani
-mazat. To omezení je záměrné: každá akce s vedlejším účinkem patří do oprávnění
-(policy), která si vyžádají potvrzení a zapíší se do auditu. Nástroje, které
-skutečně mění data, jsou MCP nástroje agenta a procházejí stejnou branou —
-odpověď v chatu může akci navrhnout, ale její provedení vždy projde touto branou.
+Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.
+RCommander zkontroluje oprávnění a důvěru k nástroji, v případě potřeby si vyžádá
+schválení a rozhodnutí zapíše do auditu. Před odesláním volání zkontroluje
+nastavení serveru, porovná aktuální definici nástroje s katalogem a ověří
+argumenty. Při změně definice nebo po přechodu ze starší verze zvolte na stránce
+**MCP servery** v nastavení tlačítko **Vyhledat nástroje**. Viz *MCP agenti*.
 
-Zastavení modelu i zavření okna jsou vždy bezpečné: nedokončená odpověď ztratí
-jen zbytek textu, nikdy data.
+Tlačítko *Zastavit* ponechá dosud přijatý text a zablokuje přijímání dalších
+volání k odeslání. Dříve přijaté volání může ještě doběhnout a provést změny.
 
 ## Známá omezení
 
-- Chat sám nespouští nástroje; volání nástrojů potřebuje model, který to umí, a v
-  tomto okně zatím zapojené není.
 - Odpovědi se vykreslují jako Markdown — nadpisy, seznamy, tabulky, citace,
   řádkový kód i bloky kódu, a bloky kódu mají **zvýrazněnou syntaxi** pro Rust,
   C#, C/C++, Go, JavaScript/TypeScript, Python, SQL, TOML, JSON, Markdown,

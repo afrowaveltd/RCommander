@@ -2257,7 +2257,8 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                     .color(palette.hidden),
             );
             ui.add_space(6.0);
-            if model.mcp_servers().is_empty() {
+            let servers = model.mcp_servers();
+            if servers.is_empty() {
                 ui.label(
                     egui::RichText::new(model.t("mcp.servers.empty"))
                         .small()
@@ -2276,12 +2277,22 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                     model.t("mcp.level.trusted"),
                 ),
             ];
-            let typed = model.tf("mcp.level.confirm.word", &[("word", "yes")]);
+            if servers
+                .iter()
+                .any(|server| model.mcp_catalogue(&server.server).is_some())
+            {
+                let word = crate::model::policy::CONFIRM_WORD;
+                let prompt = ui.label(model.tf("mcp.level.confirm.word", &[("word", word)]));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.mcp_confirmation)
+                        .desired_width(90.0)
+                        .hint_text(word),
+                )
+                .labelled_by(prompt.id);
+            }
             let mut change: Option<(String, rc_core::mcptools::TrustLevel)> = None;
             let mut tool_change: Option<(String, String, rc_core::mcptools::ToolTrust)> = None;
             let mut discover: Option<String> = None;
-            let servers: Vec<rc_core::mcptools::ServerRecord> =
-                model.mcp_servers().into_iter().cloned().collect();
             for server in servers {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -2290,14 +2301,16 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                             .strong()
                             .color(palette.accent),
                     );
-                    for (level, label) in &levels {
-                        if ui.selectable_label(server.trust == *level, label).clicked()
-                            && server.trust != *level
-                        {
-                            change = Some((server.server.clone(), *level));
+                    if model.mcp_catalogue(&server.server).is_some() {
+                        for (level, label) in &levels {
+                            if ui.selectable_label(server.trust == *level, label).clicked()
+                                && server.trust != *level
+                            {
+                                change = Some((server.server.clone(), *level));
+                            }
                         }
                     }
-                    if ui.button(model.t("ai.route.discover")).clicked() {
+                    if ui.button(model.t("mcp.discover.button")).clicked() {
                         discover = Some(server.server.clone());
                     }
                 });
@@ -2382,8 +2395,7 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 };
             }
             if let Some((server, level)) = change {
-                // Trusting a peer needs the typed word; the page shows why instead of failing
-                // silently.
+                let typed = std::mem::take(&mut state.mcp_confirmation);
                 let outcome = model.set_mcp_server_trust(&server, level, &typed);
                 state.routing_status = match outcome {
                     Ok(_) => String::new(),
@@ -2391,12 +2403,8 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 };
             }
             if let Some((server, tool, trust)) = tool_change {
-                let typed_word = if trust == rc_core::mcptools::ToolTrust::Allow {
-                    crate::model::policy::CONFIRM_WORD
-                } else {
-                    ""
-                };
-                let outcome = model.set_mcp_tool_trust(&server, &tool, trust, typed_word);
+                let typed = std::mem::take(&mut state.mcp_confirmation);
+                let outcome = model.set_mcp_tool_trust(&server, &tool, trust, &typed);
                 state.routing_status = match outcome {
                     Ok(_) => String::new(),
                     Err(message) => message,
@@ -3051,6 +3059,12 @@ fn options(
         }
         state.commit_shortcuts();
         let language = state.language_choice.clone();
+        // Discovery and trust edits update the live catalogue while this dialog is open.
+        state
+            .draft
+            .agent
+            .mcp_servers
+            .clone_from(&model.settings.agent.mcp_servers);
         model.settings = state.draft.clone();
         // The ledger holds the limits it was loaded with; the catalogue just changed, so it is
         // dropped and reloaded on the next request (its history stays in the file).

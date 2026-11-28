@@ -261,7 +261,6 @@ impl Model {
                 status: String::new(),
                 bridge_id: Some(id),
                 chat_tool: None,
-                chat_tool_offered: None,
             },
         ));
     }
@@ -321,7 +320,6 @@ impl Model {
                         status: String::new(),
                         bridge_id: None,
                         chat_tool: None,
-                        chat_tool_offered: None,
                     },
                 ));
                 CommandOutcome::Ok
@@ -372,15 +370,9 @@ impl Model {
                 }
                 return CommandOutcome::Failed(message);
             }
-            let offered = state.chat_tool_offered.clone();
             self.close_dialogs();
-            if !self.answer_tool_question(id, decision) {
+            if !self.answer_tool_question(id, decision, typed) {
                 return CommandOutcome::None;
-            }
-            if let Some(offered) = offered
-                && !self.remember_chat_tool(&offered, decision, typed)
-            {
-                self.report("The permanent tool approval could not be saved.".to_string());
             }
             return CommandOutcome::Ok;
         }
@@ -559,7 +551,7 @@ impl Model {
         // will never come, and nothing may be sent to a server.
         if let Some(id) = state.chat_tool {
             self.close_dialogs();
-            self.answer_tool_question(id, ApprovalDecision::Denied);
+            self.answer_tool_question(id, ApprovalDecision::Denied, "");
             self.report(self.t("agent.refused"));
             return CommandOutcome::Ok;
         }

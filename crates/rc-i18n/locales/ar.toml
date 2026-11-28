@@ -750,6 +750,7 @@ authors = ["RCommander contributors"]
 "ai.tool.unknown" = "طلب النموذج “{name}” وهي غير معروضة"
 "ai.tool.failed" = "فشلت الأداة {label}: {error}"
 "dialog.config.mcp" = "خوادم MCP"
+"mcp.discover.button" = "اكتشاف الأدوات"
 "mcp.page.hint" = "ما ينشره كل خادم، ومدى الثقة به. الأداة الأحدث تبدأ على مستوى الخادم؛ والأداة التي تغيرت درجة خطورتها يجب البت فيها من جديد."
 "mcp.discovered" = "ينشر “{server}” عدد {tools} من الأدوات"
 "mcp.discover_failed" = "لم يستجب “{server}”: {reason}"
