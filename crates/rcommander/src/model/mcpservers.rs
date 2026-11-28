@@ -154,27 +154,20 @@ impl Model {
         let count = tools.len();
         let resources = session.resources().unwrap_or_default();
         let prompts = session.prompts().unwrap_or_default();
-        let index = self
-            .settings
-            .agent
-            .mcp_servers
-            .iter()
-            .position(|record| record.server == server);
-        let mut record = match index {
-            Some(index) => self.settings.agent.mcp_servers.remove(index),
-            None => ServerRecord {
+        let mut record = self
+            .mcp_catalogue(server)
+            .cloned()
+            .unwrap_or_else(|| ServerRecord {
                 server: server.to_string(),
                 ..ServerRecord::default()
-            },
-        };
+            });
         record.merge(tools);
         record.resources = resources;
         record.prompts = prompts;
         // A successful run clears the previous failure: the page must not keep saying "cannot
         // reach it" after it answered.
         record.error = None;
-        self.settings.agent.mcp_servers.push(record);
-        self.settings_dirty = true;
+        self.store_mcp_catalogue(record);
         count
     }
 
@@ -258,7 +251,7 @@ impl Model {
         };
         let previous = self.settings.agent.mcp_servers[index].set_server_trust(level, typed)?;
         if previous != level {
-            self.invalidate_chat_authorization();
+            self.chat_stop();
         }
         self.settings_dirty = true;
         self.audit.record(

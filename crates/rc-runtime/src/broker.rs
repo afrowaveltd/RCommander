@@ -15,7 +15,7 @@
 //!    those operations — and the deny list and the privilege profile still win over that, which is
 //!    the policy's own documented rule for pre-approvals.
 //! 3. **The call.** Only a decision that survived both steps reaches the transport, and only then
-//!    does a receipt say the tool actually left.
+//!    does a receipt say the transport was invoked.
 //!
 //! Everything is audited, including the refusals: the audit line is what lets a person answer
 //! "why did the model not do that?" after the fact.
@@ -37,7 +37,7 @@ pub struct ToolCallRequest {
     pub arguments: Value,
     /// What the catalogue says the tool may do. `None` and `Danger::Unknown` are treated the same.
     pub danger: Option<Danger>,
-    /// Whether reaching this server means reaching the network (its own host, not this machine).
+    /// Whether the server connection requires network permission.
     pub reaches_network: bool,
     /// The owner's standing answer for this tool, including the implicit "ask" of an unknown one.
     pub trust: ToolTrust,
@@ -124,9 +124,9 @@ pub enum ToolOutcome {
         question: String,
         receipt: ToolReceipt,
     },
-    /// The tool ran and returned this.
+    /// The transport returned this result.
     Ran { result: Value, receipt: ToolReceipt },
-    /// The tool was allowed and the transport failed; it may or may not have run.
+    /// The transport reported an error. Any external effect is unknown.
     Failed { error: String, receipt: ToolReceipt },
 }
 
@@ -243,6 +243,21 @@ impl<T: ToolTransport> ToolBroker<T> {
         request: &ToolCallRequest,
         now: i64,
     ) -> ToolOutcome {
+        self.call_with_admission(policy, audit, request, now, || Ok(()))
+    }
+
+    /// Decide and reserve dispatch through the caller's authorization lifecycle.
+    ///
+    /// `admit` runs once, after policy and tool approval, before the approved audit event and
+    /// transport invocation. A refusal records a correlated denial and skips the transport.
+    pub fn call_with_admission(
+        &self,
+        policy: &Policy,
+        audit: &mut dyn AuditSink,
+        request: &ToolCallRequest,
+        now: i64,
+        admit: impl FnOnce() -> Result<(), Denial>,
+    ) -> ToolOutcome {
         let operations = operations_for(request.danger, request.reaches_network);
         let label = request.label();
         let mut receipt = ToolReceipt {
@@ -263,9 +278,10 @@ impl<T: ToolTransport> ToolBroker<T> {
                     message: format!("the owner refused the tool “{label}”"),
                 };
                 receipt.verdict = Verdict::Denied;
-                self.record(
+                Self::record(
                     audit,
                     request,
+                    "tool",
                     Verdict::Denied,
                     "the owner refused this tool",
                 );
@@ -287,7 +303,7 @@ impl<T: ToolTransport> ToolBroker<T> {
                         operation.key()
                     ),
                 };
-                self.record(audit, request, Verdict::Denied, &denial.message);
+                Self::record(audit, request, "tool", Verdict::Denied, &denial.message);
                 return ToolOutcome::Denied { denial, receipt };
             }
             let policy_request = Request {
@@ -307,7 +323,7 @@ impl<T: ToolTransport> ToolBroker<T> {
                 }
                 PolicyDecision::Deny(denial) => {
                     receipt.verdict = Verdict::Denied;
-                    self.record(audit, request, Verdict::Denied, &denial.message);
+                    Self::record(audit, request, "tool", Verdict::Denied, &denial.message);
                     return ToolOutcome::Denied { denial, receipt };
                 }
             }
@@ -318,73 +334,55 @@ impl<T: ToolTransport> ToolBroker<T> {
                 request.model, request.server
             );
             receipt.verdict = Verdict::NeedsApproval;
-            self.record(
+            Self::record(
                 audit,
                 request,
+                "tool",
                 Verdict::NeedsApproval,
                 "the owner asked to be asked",
             );
             return ToolOutcome::NeedsApproval { question, receipt };
         }
+        if let Err(denial) = admit() {
+            Self::record(audit, request, "tool", Verdict::Denied, &denial.message);
+            return ToolOutcome::Denied { denial, receipt };
+        }
         receipt.grant = grant;
         // 3. The call itself. This is the first and only place a tool reaches a server.
-        let verdict = if request.trust == ToolTrust::Allow {
-            Verdict::Approved
-        } else {
-            Verdict::Allowed
-        };
+        let verdict = Verdict::Approved;
         receipt.verdict = verdict;
         receipt.called = true;
         let note = match &receipt.grant {
             Some(grant) => format!("permitted by grant {grant}"),
             None => "permitted by the owner's tool permission".to_string(),
         };
-        self.record(audit, request, verdict, &note);
-        match self
-            .transport
-            .call(&request.server, &request.tool, &request.arguments)
-        {
-            Ok(result) => {
-                self.record_result(audit, request, verdict, "transport-returned");
-                ToolOutcome::Ran { result, receipt }
-            }
-            Err(error) => {
-                self.record_result(audit, request, verdict, "transport-error-effect-unknown");
-                ToolOutcome::Failed { error, receipt }
-            }
-        }
-    }
-
-    // Keep the existing decision verdict and log format. The distinct operation and
-    // fixed outcome code describe what the transport reported, not verified effects.
-    // Never copy a server's result, arguments or error text into this audit event.
-    fn record_result(
-        &self,
-        audit: &mut dyn AuditSink,
-        request: &ToolCallRequest,
-        verdict: Verdict,
-        outcome: &str,
-    ) {
-        audit.record(
-            &format!("agent:{}", request.model),
-            &format!("tool-result:{}", request.tool),
-            &request.request_id,
-            &format!("mcp:{}", request.server),
-            verdict,
-            outcome,
-        );
+        Self::record(audit, request, "tool", verdict, &note);
+        let (outcome, code) =
+            match self
+                .transport
+                .call(&request.server, &request.tool, &request.arguments)
+            {
+                Ok(result) => (ToolOutcome::Ran { result, receipt }, "transport-returned"),
+                Err(error) => (
+                    ToolOutcome::Failed { error, receipt },
+                    "transport-error-effect-unknown",
+                ),
+            };
+        // Use a fixed code so the audit event contains only the status of the transport attempt.
+        Self::record(audit, request, "tool-result", verdict, code);
+        outcome
     }
 
     fn record(
-        &self,
         audit: &mut dyn AuditSink,
         request: &ToolCallRequest,
+        operation: &str,
         verdict: Verdict,
         note: &str,
     ) {
         audit.record(
             &format!("agent:{}", request.model),
-            &format!("tool:{}", request.tool),
+            &format!("{operation}:{}", request.tool),
             &request.request_id,
             &format!("mcp:{}", request.server),
             verdict,

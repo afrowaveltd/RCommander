@@ -167,12 +167,13 @@ impl AuditLog {
         }
         let event = Event {
             time: chrono::Local::now().timestamp(),
-            origin: origin.to_string(),
-            operation: operation.to_string(),
-            target: target.to_string(),
-            destination: destination.to_string(),
+            // Hash the same field values that will be written to disk.
+            origin: sanitise(origin),
+            operation: sanitise(operation),
+            target: sanitise(target),
+            destination: sanitise(destination),
             verdict,
-            note: note.to_string(),
+            note: sanitise(note),
             previous: self.head.clone(),
         };
         let line = event.to_line();
@@ -225,19 +226,22 @@ pub fn verify(path: &Path) -> ChainState {
     let Ok(text) = std::fs::read_to_string(path) else {
         return ChainState::Empty;
     };
-    let events: Vec<Event> = text.lines().filter_map(Event::from_line).collect();
-    if events.is_empty() {
-        return ChainState::Empty;
-    }
     let mut previous = String::new();
-    for (index, event) in events.iter().enumerate() {
-        if index > 0 && event.previous != previous {
+    let mut events = 0;
+    for (index, line) in text.lines().enumerate() {
+        let Some(event) = Event::from_line(line) else {
+            return ChainState::Broken { line: index + 1 };
+        };
+        if event.previous != previous {
             return ChainState::Broken { line: index + 1 };
         }
         previous = event.chain_hash();
+        events += 1;
     }
-    ChainState::Intact {
-        events: events.len(),
+    if events == 0 {
+        ChainState::Empty
+    } else {
+        ChainState::Intact { events }
     }
 }
 
@@ -325,6 +329,31 @@ mod tests {
             ChainState::Broken { line } => assert_eq!(line, 2),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_malformed_audit_line_reports_its_physical_line_number() {
+        let (_dir, path) = temp_log("malformed");
+        let mut log = AuditLog::new(&path, true);
+        log.record("agent", "read", "/tmp/a", "", Verdict::Allowed, "");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "truncated entry").unwrap();
+        assert_eq!(verify(&path), ChainState::Broken { line: 2 });
+    }
+
+    #[test]
+    fn removing_the_start_of_the_log_breaks_the_chain() {
+        let (_dir, path) = temp_log("missing-start");
+        let mut log = AuditLog::new(&path, true);
+        log.record("agent", "read", "/tmp/a", "", Verdict::Allowed, "");
+        let second = log
+            .record("agent", "read", "/tmp/b", "", Verdict::Allowed, "")
+            .unwrap();
+        std::fs::write(&path, format!("{second}\n")).unwrap();
+        assert_eq!(verify(&path), ChainState::Broken { line: 1 });
     }
 
     #[test]

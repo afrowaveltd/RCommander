@@ -569,10 +569,7 @@ pub struct Model {
     /// Invalidated whenever a restrictive authorization change makes a worker snapshot stale.
     pub(crate) chat_authorization_invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Tool questions waiting for the owner's answer, by id.
-    pub tool_questions: std::collections::BTreeMap<
-        u64,
-        std::sync::mpsc::Sender<crate::model::policy::ApprovalDecision>,
-    >,
+    tool_questions: std::collections::BTreeMap<u64, toolchat::ToolApprovalReply>,
     /// Audit lines from a chat worker thread, drained into the real log by the UI thread.
     pub chat_audit: (
         std::sync::mpsc::Sender<crate::model::toolchat::AuditLine>,
