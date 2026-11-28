@@ -1405,6 +1405,27 @@ What it does not do yet is let a **model** use the tools of another application,
 
 | # | Step | Output | DoD |
 | --- | --- | --- | --- |
+**Delivered (2026-11-30, first vertical):** the registry itself.
+`rc_core::mcptools` now carries a per-server `TrustLevel` (`read_only` / `ask`
+/ `trusted`) next to the per-tool answers, a `read_only` server refuses anything
+that could change something, a `trusted` one runs reads and writes while a
+destructive or unclassifiable tool keeps its question, and switching to
+`trusted` needs the typed confirmation word. An owner's explicit answer about
+one tool is remembered apart from the level (`owner_answer`) so changing the
+level recomputes only what nobody decided, and a tool whose danger changed on a
+re-discovery loses its answer either way. The record also remembers resources,
+prompts and the last discovery failure, so a server that cannot be reached is
+shown with its reason instead of looking merely empty. In the app,
+`Model::remember_discovery` feeds that from any `McpSession` (the real client or
+a test fake), `set_mcp_server_trust` audits the change, and a new options page
+("MCP servers") shows each server's level, a plain-language summary
+("{read} read-only · {write} writing · {destroy} destructive · {unknown}
+unrecognised · {resources} resources · {prompts} prompts"), its tools with their
+danger and three-way trust, and what it publishes. Remaining for 16.31: the
+Discover button wired to a live connection (the page reads the remembered
+catalogue today), plain-language descriptions for tools nobody recognised, and
+the zone postures of 16.35.
+
 | 16.31 | Capability discovery and trust per server | a registry of connected MCP servers with what each one publishes — tools with their schemas, resource types, prompts — shown in plain language, with a per-server **trust level**: `read-only`, `ask` (default), `trusted`. Unknown tools are described honestly as "a tool called X" instead of being hidden | tests: a fake server exposing several tools is discovered completely; an unknown tool is listed, not guessed at; a server that fails discovery is shown with its error and cannot be used; the trust level defaults to `ask` for a newly added server |
 **Delivered (2026-11-30, the loop):** the conversation itself.
 `rc_runtime::broker` decisions now happen inside a chat turn: the app offers the

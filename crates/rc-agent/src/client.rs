@@ -368,6 +368,22 @@ impl McpClient {
         }
     }
 
+    /// List the prompt templates the server publishes.
+    ///
+    /// A server that does not implement `prompts/list` answers with an error; the caller treats
+    /// that as "this server publishes no prompts" rather than as a broken server, because the
+    /// capability is optional in MCP.
+    pub fn list_prompts(&mut self) -> Result<Vec<Value>, McpError> {
+        let result = self.rpc("prompts/list", None)?;
+        match result.get("prompts") {
+            Some(Value::Array(items)) => Ok(items.clone()),
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(_) => Err(McpError::Protocol(
+                "`prompts/list` returned a `prompts` member that is not an array".to_string(),
+            )),
+        }
+    }
+
     /// Read one resource and return its text, e.g. a help topic loaded from
     /// `rcommander://help/<topic>/<lang>`.
     pub fn read_resource(&mut self, uri: &str) -> Result<String, McpError> {

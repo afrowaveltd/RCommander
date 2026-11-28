@@ -695,13 +695,14 @@ mod tests {
         model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
         let mut record = rc_core::mcptools::ServerRecord {
             server: "notes".into(),
-            tools: Vec::new(),
+            ..rc_core::mcptools::ServerRecord::default()
         };
         record.tools.push(ToolRecord {
             name: "create_note".into(),
             description: "Create a note".into(),
             danger: rc_core::mcptools::Danger::Mutating,
             trust,
+            owner_answer: Some(trust),
             reason: "the name sounds like a write".into(),
         });
         model.settings.agent.mcp_servers.push(record);

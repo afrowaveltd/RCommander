@@ -54,6 +54,7 @@ jobs:
           cargo test --locked -p rc-llm
           cargo test --locked -p rc-runtime
           cargo test --locked -p rcommander --lib model::toolchat
+          cargo test --locked -p rcommander --lib model::mcpservers
       - name: Test the workspace
         run: |
           RCOMMANDER_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/rcommander-profile.XXXXXX")"

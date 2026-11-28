@@ -33,7 +33,7 @@ cargo test --workspace
 | 13 | Secure remote access (SFTP/SSH, sessions, credentials) | **partial** — 13.1 (host keys), 13.2 (key file / agent / password), 13.4 (encrypted store, migration) and 13.3 (saved session profiles with `ssh_config` import), 13.5 (SFTP in the panel, verified against a real OpenSSH server) and 13.7 (the confirmed factory-reset page that makes a lost passphrase recoverable) are done; focused saved-session password prompt, existing-wallet unlock and interactive authentication retry implemented; verification and live acceptance remain |
 | 14 | Colour themes and surface controls | **partial** — base themes/editor, fonts/chrome and surface-aware F-key row recorded; modifier row implemented, menu audit and advanced effects remain |
 | 15 | Git repositories as panels | **partial** — repository panels, revision copy-out, clone, branch switching, staging/committing, fetch/pull/push/merge have recorded implementation; remaining credential and live-integration coverage needs review |
-| 16 | Interactive AI workspace | **partial** — chat/streaming, panel, providers, prompt catalogue/editor/pins, copy/review/hunks/backup, policy engine and MCP catalogue recorded; model catalogue, durable token ledger, admission control, provider connections/discovery provenance (`model_catalog`, `quota`, `admission`, `providers`), the **deterministic router** (`routing`), the headless dispatch vertical and **model-to-tool broker** (`rc-runtime`), tool schemas and `tool_calls` parsing in `rc-llm`, **tool calling in the conversation** (offer, broker, ask, run, quote as data), routed chat with a metered receipt, and a **routing wizard** (connections, discovery, model classification, quotas, ordered routes with a live preview) recorded; model-to-MCP calls, per-route fallback budgets, provider counters, checklist, workload/runtime, durable sessions and teams/Commons and typed resolution/custodian delegation (16.0f–h) open |
+| 16 | Interactive AI workspace | **partial** — chat/streaming, panel, providers, prompt catalogue/editor/pins, copy/review/hunks/backup, policy engine and MCP catalogue recorded; model catalogue, durable token ledger, admission control, provider connections/discovery provenance (`model_catalog`, `quota`, `admission`, `providers`), the **deterministic router** (`routing`), the headless dispatch vertical and **model-to-tool broker** (`rc-runtime`), tool schemas and `tool_calls` parsing in `rc-llm`, **tool calling in the conversation** (offer, broker, ask, run, quote as data) and an **MCP server registry page with per-server trust levels**, routed chat with a metered receipt, and a **routing wizard** (connections, discovery, model classification, quotas, ordered routes with a live preview) recorded; model-to-MCP calls, per-route fallback budgets, provider counters, checklist, workload/runtime, durable sessions and teams/Commons and typed resolution/custodian delegation (16.0f–h) open |
 | 17.0 | Shared Markdown, syntax highlighting and annotations | **partial** — shared rendering/highlighter and language extensions recorded; annotations, remaining consumer migration and TUI coverage need verification |
 | 17 | Rich document previewer | **partial** — Markdown/code/hex views; annotations, PDF/Office, binary inspection and viewer integration pending |
 | 18 | Plugin architecture | **partial** — location/registry, table capabilities, TOML command/MCP sources and on/off manager implemented; manifest verbs, renderers, isolation, installer, agent catalogue/calls and Workshop pending |
@@ -2936,6 +2936,53 @@ Still open: 16.31's discovery/trust page (a tool catalogue the owner can see
 without connecting), the zone-based postures, per-server resources and prompts
 (the loop offers tools only), and live coverage — every test here uses a
 recording transport, so no real MCP server was contacted at this revision.
+
+## Handoff — the MCP server registry and trust levels (2026-11-30)
+
+Phase 16.31's first vertical: the catalogue the owner can look at, and the
+level that decides what a server's tools do before anyone answers per tool.
+
+- **Trust is a statement about a peer.** `TrustLevel::ReadOnly` refuses anything
+  that could change something (*not asked — refused*, because that is what the
+  owner said this peer is), `Ask` is the default for a server nobody judged,
+  and `Trusted` runs reads and writes while a destructive or unclassifiable
+  tool keeps its question. Switching a server to `trusted` needs the typed
+  confirmation word; tightening never does.
+- **Explicit answers survive a level change.** A tool carries the answer in
+  force (`trust`) *and* what the owner said about that tool (`owner_answer`), so
+  lowering a server to `read_only` caps a previously allowed write without
+  destroying the record, and raising it back restores the owner's own answer
+  rather than a level default.
+- **A re-discovery still forgets a changed tool.** `merge` keeps an answer only
+  while a tool's danger is unchanged, so a server upgrade that turns a reader
+  into a deleter cannot inherit the permission.
+- **What a server publishes is remembered whole**: tools, resources, prompts and
+  the last discovery error. A server that publishes no `prompts/list` is not a
+  broken server (the capability is optional in MCP); a server that does not
+  answer is shown with its reason and keeps what it published before.
+- **In the app**: `Model::remember_discovery` takes any `McpSession` — the real
+  `rc_agent::McpClient` or a test fake — so the whole path is testable without a
+  server; `set_mcp_server_trust` writes the change to the audit log; and a new
+  options page ("MCP servers") shows each server's level, a plain-language
+  summary, its tools with danger and three-way trust, and its resources and
+  prompts.
+
+Evidence, Linux 2026-11-30 at this revision:
+
+```bash
+cargo test --workspace --all-targets                 # 1851 passed, 0 failed, 2 ignored (23 targets)
+cargo test --locked -p rc-core --lib mcptools        # 11 passed
+cargo test --locked -p rcommander --lib model::mcpservers  # 5 passed
+cargo test --locked -p rcommander --test ui_smoke the_mcp_page_lists_a_server_with_its_trust_level  # 1 passed
+cargo clippy --workspace --all-targets -- -D warnings  # clean
+cargo fmt --all --check                              # clean
+```
+
+Still open in 16.31: the page reads the remembered catalogue — the Discover
+button that opens a live connection is not wired into it yet; tools nobody
+recognised are listed by name without a plain-language sentence; and 16.35's
+zone postures are unstarted. Eleven new locale keys per pack, in all three
+packs and both copies.
 
 ## Next steps (dependency-ordered)
 

@@ -360,13 +360,15 @@ pub enum OptionsTab {
     Plugins,
     /// Model connections, egress and what discovery found (Phase 16.20).
     Models,
+    /// MCP servers, their trust level and what they publish (Phase 16.31).
+    Mcp,
     Shortcuts,
     /// Factory resets; the page warns loudly because nothing here can be undone.
     Dangerous,
 }
 
 impl OptionsTab {
-    pub fn all() -> [OptionsTab; 14] {
+    pub fn all() -> [OptionsTab; 15] {
         [
             OptionsTab::Display,
             OptionsTab::Language,
@@ -380,6 +382,7 @@ impl OptionsTab {
             OptionsTab::Prompts,
             OptionsTab::Plugins,
             OptionsTab::Models,
+            OptionsTab::Mcp,
             OptionsTab::Shortcuts,
             OptionsTab::Dangerous,
         ]
@@ -399,6 +402,7 @@ impl OptionsTab {
             OptionsTab::Prompts => "dialog.config.prompts",
             OptionsTab::Plugins => "dialog.config.plugins",
             OptionsTab::Models => "dialog.config.models",
+            OptionsTab::Mcp => "dialog.config.mcp",
             OptionsTab::Shortcuts => "dialog.config.shortcuts",
             OptionsTab::Dangerous => "dialog.config.dangerous",
         }
@@ -2126,7 +2130,7 @@ mod tests {
             o.draft.shortcuts.get("f9").map(|s| s.as_str()),
             Some("cm_Test")
         );
-        assert_eq!(OptionsTab::all().len(), 14, "a new page must be counted");
+        assert_eq!(OptionsTab::all().len(), 15, "a new page must be counted");
         assert!(
             OptionsTab::all().contains(&OptionsTab::Security),
             "the security page is reachable"

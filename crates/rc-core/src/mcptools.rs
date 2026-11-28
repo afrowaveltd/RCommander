@@ -92,6 +92,82 @@ impl ToolTrust {
     }
 }
 
+/// How much the owner trusts one *server*, which decides what its tools start as.
+///
+/// This is the level 16.31 asks for, and it is a statement about a peer, not about a tool: the
+/// danger of a tool is what decides how careful the answer is, and the two combine so that the
+/// stricter of them wins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustLevel {
+    /// The server is only used for what cannot change anything. Anything that writes, deletes,
+    /// sends or cannot be classified is refused here — not asked, refused, because a read-only
+    /// server is what the owner said this peer is.
+    ReadOnly,
+    /// Every tool asks. The default for a server nobody has judged yet.
+    #[default]
+    Ask,
+    /// The owner has judged this server: its reading and writing tools run without a question,
+    /// while a destructive or unclassifiable one still asks. Trust is never a blank cheque.
+    Trusted,
+}
+
+impl TrustLevel {
+    pub fn name(self) -> &'static str {
+        match self {
+            TrustLevel::ReadOnly => "read_only",
+            TrustLevel::Ask => "ask",
+            TrustLevel::Trusted => "trusted",
+        }
+    }
+
+    pub fn parse(text: &str) -> TrustLevel {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "read_only" | "read-only" | "readonly" => TrustLevel::ReadOnly,
+            "trusted" | "trust" | "allow" => TrustLevel::Trusted,
+            _ => TrustLevel::Ask,
+        }
+    }
+
+    /// What a tool starts as when the owner said nothing about that tool specifically.
+    pub fn default_for(self, danger: Danger) -> ToolTrust {
+        match self {
+            TrustLevel::ReadOnly => match danger {
+                Danger::ReadOnly => ToolTrust::Allow,
+                _ => ToolTrust::Deny,
+            },
+            TrustLevel::Ask => ToolTrust::Ask,
+            TrustLevel::Trusted => match danger {
+                Danger::ReadOnly | Danger::Mutating => ToolTrust::Allow,
+                // A destructive or unclassifiable tool keeps its question even on a trusted
+                // server: trust in the peer does not mean trusting one of its buttons.
+                Danger::Destructive | Danger::Unknown => ToolTrust::Ask,
+            },
+        }
+    }
+}
+
+/// One resource a server publishes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceRecord {
+    /// The URI the resource is read by (`notes://meeting`).
+    pub uri: String,
+    /// Name the server gave it, when it did.
+    #[serde(default)]
+    pub name: String,
+    /// Media type, when the server says.
+    #[serde(default)]
+    pub mime_type: String,
+}
+
+/// One prompt template a server publishes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptRecord {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// One tool as a server publishes it, with what we remember about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolRecord {
@@ -102,8 +178,12 @@ pub struct ToolRecord {
     pub description: String,
     /// Danger estimate from the name and the schema.
     pub danger: Danger,
-    /// The user's answer.
+    /// The answer in force, after the server's trust level and the owner's own decision combine.
     pub trust: ToolTrust,
+    /// What the owner said about *this tool*, when they said anything. Kept apart from `trust` so a
+    /// change to the server's level can recompute the rest without overwriting an explicit answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_answer: Option<ToolTrust>,
     /// Why the estimate came out the way it did, so the dialog can explain itself.
     #[serde(default)]
     pub reason: String,
@@ -114,9 +194,22 @@ pub struct ToolRecord {
 pub struct ServerRecord {
     /// Name the server was configured under.
     pub server: String,
+    /// How much the owner trusts this server; decides what a new tool starts as.
+    #[serde(default)]
+    pub trust: TrustLevel,
+    /// The last discovery failure, so a server that cannot be reached is shown with its reason
+    /// instead of looking merely empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Its tools, alphabetically.
     #[serde(default)]
     pub tools: Vec<ToolRecord>,
+    /// Resources it publishes (readable items), for the catalogue page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<ResourceRecord>,
+    /// Prompt templates it publishes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<PromptRecord>,
 }
 
 impl ServerRecord {
@@ -193,22 +286,78 @@ impl ServerRecord {
         for (name, description, schema_text) in tools {
             let (danger, reason) = Self::estimate(&name, &schema_text);
             let previous = self.tools.iter().find(|tool| tool.name == name);
-            let trust = match previous {
-                Some(record) if record.danger == danger => record.trust,
-                // Unknown danger keeps an answer only when the user explicitly allowed it: a rename
-                // must not silently preserve a permission.
-                _ => ToolTrust::Ask,
+            let owner_answer = match previous {
+                Some(record) if record.danger == danger => record.owner_answer,
+                // A changed danger (or an unknown one) keeps no permission: a rename must not
+                // silently preserve what the old tool was allowed to do.
+                _ => None,
             };
+            let trust = ServerRecord::effective_trust(
+                self.trust,
+                &ToolRecord {
+                    name: name.clone(),
+                    description: description.clone(),
+                    danger,
+                    trust: ToolTrust::Ask,
+                    owner_answer,
+                    reason: reason.clone(),
+                },
+            );
             merged.push(ToolRecord {
                 name,
                 description,
                 danger,
                 trust,
+                owner_answer,
                 reason,
             });
         }
         merged.sort_by(|a, b| a.name.cmp(&b.name));
         self.tools = merged;
+    }
+
+    /// What one tool's answer is, given its explicit answer and `level`.
+    ///
+    /// The rule has two halves and they do not fight: **the owner's own answer stands** for the
+    /// tool they answered about, and the level only fills in what nobody decided — except that a
+    /// read-only server refuses anything that could change something, because that level is a
+    /// statement about the peer rather than about one of its buttons.
+    pub fn effective_trust(level: TrustLevel, tool: &ToolRecord) -> ToolTrust {
+        if level == TrustLevel::ReadOnly && tool.danger != Danger::ReadOnly {
+            return ToolTrust::Deny;
+        }
+        tool.owner_answer
+            .unwrap_or_else(|| level.default_for(tool.danger))
+    }
+
+    /// Change how much this server is trusted, recomputing every tool that the owner did not
+    /// decide one by one.
+    ///
+    /// Moving to `trusted` can start running tools without a question, so it needs the same typed
+    /// confirmation the per-tool `allow` needs when a destructive tool is published. Tightening to
+    /// `read_only` never needs one: it only makes things stricter.
+    pub fn set_server_trust(
+        &mut self,
+        level: TrustLevel,
+        typed_confirmation: &str,
+    ) -> Result<TrustLevel, String> {
+        if level == TrustLevel::Trusted && !typed_confirmation.trim().eq_ignore_ascii_case("yes") {
+            let writes = self
+                .tools
+                .iter()
+                .filter(|tool| tool.danger != Danger::ReadOnly)
+                .count();
+            return Err(format!(
+                "trusting “{}” lets its {writes} writing or unclassifiable tools run without asking; type the confirmation word to do that",
+                self.server
+            ));
+        }
+        let previous = self.trust;
+        self.trust = level;
+        for tool in &mut self.tools {
+            tool.trust = ServerRecord::effective_trust(level, tool);
+        }
+        Ok(previous)
     }
 
     /// Set one tool's answer, refusing to allow a destructive tool without the confirmation word.
@@ -234,7 +383,13 @@ impl ServerRecord {
             ));
         }
         let previous = record.trust;
-        record.trust = trust;
+        let name = record.name.clone();
+        record.owner_answer = Some(trust);
+        let level = self.trust;
+        if let Some(index) = self.tools.iter().position(|tool| tool.name == name) {
+            let tool = self.tools[index].clone();
+            self.tools[index].trust = ServerRecord::effective_trust(level, &tool);
+        }
         Ok(previous)
     }
 }
@@ -246,7 +401,7 @@ mod tests {
     fn record(tools: &[(&str, &str)]) -> ServerRecord {
         let mut server = ServerRecord {
             server: "photo-craft".to_string(),
-            tools: Vec::new(),
+            ..ServerRecord::default()
         };
         server.merge(
             tools
@@ -275,6 +430,151 @@ mod tests {
         assert!(!ToolTrust::Deny.permits());
         assert!(ToolTrust::Ask.asks());
         assert!(!ToolTrust::Allow.asks());
+    }
+
+    #[test]
+    fn a_server_level_decides_what_its_tools_start_as() {
+        // A read-only server is refused anything that could change something.
+        let mut server = record(&[
+            ("list_photos", "{}"),
+            ("create_icon", "{}"),
+            ("delete_photo", "{}"),
+            ("mystery", "{}"),
+        ]);
+        server.set_server_trust(TrustLevel::ReadOnly, "").unwrap();
+        let trust = |name: &str| {
+            server
+                .tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .unwrap()
+                .trust
+        };
+        assert_eq!(trust("list_photos"), ToolTrust::Allow);
+        assert_eq!(
+            trust("create_icon"),
+            ToolTrust::Deny,
+            "a write is not read-only"
+        );
+        assert_eq!(trust("delete_photo"), ToolTrust::Deny);
+        assert_eq!(trust("mystery"), ToolTrust::Deny, "unknown is never safe");
+        assert_eq!(
+            server.available().len(),
+            1,
+            "the model is not even offered what the level refuses"
+        );
+
+        // A trusted server runs reads and writes, but a destructive tool keeps its question.
+        let mut server = record(&[
+            ("list_photos", "{}"),
+            ("create_icon", "{}"),
+            ("delete_photo", "{}"),
+        ]);
+        // Trusting a server that publishes a destructive tool needs the typed word.
+        assert!(server.set_server_trust(TrustLevel::Trusted, "").is_err());
+        let previous = server.set_server_trust(TrustLevel::Trusted, "yes").unwrap();
+        assert_eq!(previous, TrustLevel::Ask);
+        let trust = |name: &str| {
+            server
+                .tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .unwrap()
+                .trust
+        };
+        assert_eq!(trust("list_photos"), ToolTrust::Allow);
+        assert_eq!(trust("create_icon"), ToolTrust::Allow);
+        assert_eq!(
+            trust("delete_photo"),
+            ToolTrust::Ask,
+            "trust in the peer is not trust in one of its buttons"
+        );
+    }
+
+    #[test]
+    fn an_explicit_answer_is_kept_apart_from_the_server_level() {
+        let mut server = record(&[("create_icon", "{}"), ("mystery", "{}")]);
+        // The owner allows one tool explicitly …
+        server
+            .set_trust("create_icon", ToolTrust::Allow, "")
+            .unwrap();
+        assert_eq!(server.tools[0].owner_answer, Some(ToolTrust::Allow));
+        // … and lowering the server to read-only still caps it, because the level is the owner's
+        // own statement about the peer.
+        server.set_server_trust(TrustLevel::ReadOnly, "").unwrap();
+        assert_eq!(server.tools[0].trust, ToolTrust::Deny);
+        assert_eq!(
+            server.tools[0].owner_answer,
+            Some(ToolTrust::Allow),
+            "the explicit answer is remembered, not destroyed"
+        );
+        // Raising it back to ask restores the explicit answer rather than the level's default.
+        server.set_server_trust(TrustLevel::Ask, "").unwrap();
+        assert_eq!(server.tools[0].trust, ToolTrust::Allow);
+        // A denial the owner gave survives a raise to trusted.
+        server
+            .set_trust("create_icon", ToolTrust::Deny, "")
+            .unwrap();
+        server.set_server_trust(TrustLevel::Trusted, "yes").unwrap();
+        assert_eq!(server.tools[0].trust, ToolTrust::Deny, "stricter wins");
+        // The level's own defaults are what an undecided tool gets, and they are ordered by care.
+        assert_eq!(
+            TrustLevel::Ask.default_for(Danger::ReadOnly),
+            ToolTrust::Ask
+        );
+        assert_eq!(
+            TrustLevel::Trusted.default_for(Danger::Destructive),
+            ToolTrust::Ask
+        );
+        assert_eq!(
+            TrustLevel::ReadOnly.default_for(Danger::Mutating),
+            ToolTrust::Deny
+        );
+    }
+
+    #[test]
+    fn a_new_server_asks_about_everything_and_a_changed_danger_forgets_a_permission() {
+        let mut server = record(&[("read_file", "{}")]);
+        assert_eq!(server.trust, TrustLevel::Ask, "a new server is not trusted");
+        assert_eq!(server.tools[0].trust, ToolTrust::Ask);
+        server.set_trust("read_file", ToolTrust::Allow, "").unwrap();
+        // The same tool, re-listed with the same danger, keeps its answer.
+        server.merge(vec![("read_file".into(), String::new(), "{}".into())]);
+        assert_eq!(server.tools[0].trust, ToolTrust::Allow);
+        // An upgrade that turns the name destructive must not inherit it.
+        server.merge(vec![("delete_file".into(), String::new(), "{}".into())]);
+        assert_eq!(server.tools[0].name, "delete_file");
+        assert_eq!(server.tools[0].owner_answer, None);
+        assert_eq!(server.tools[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn resources_prompts_and_a_discovery_error_are_remembered() {
+        let mut server = ServerRecord {
+            server: "notes".into(),
+            ..ServerRecord::default()
+        };
+        server.resources.push(ResourceRecord {
+            uri: "notes://meeting".into(),
+            name: "Meeting".into(),
+            mime_type: "text/markdown".into(),
+        });
+        server.prompts.push(PromptRecord {
+            name: "summarise".into(),
+            description: "Summarise a note".into(),
+        });
+        server.error = Some("connection refused".into());
+        let encoded = toml::to_string_pretty(&server).unwrap();
+        let decoded: ServerRecord = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded, server);
+        // A record written by an older build (no level, no error, no lists) still loads as `ask`.
+        let legacy = "server = \"old\"\n[[tools]]\nname = \"get_x\"\ndanger = \"read_only\"\ntrust = \"allow\"\n";
+        let decoded: ServerRecord = toml::from_str(legacy).unwrap();
+        assert_eq!(decoded.trust, TrustLevel::Ask);
+        assert_eq!(decoded.error, None);
+        assert!(decoded.resources.is_empty());
+        assert_eq!(decoded.tools[0].trust, ToolTrust::Allow);
+        assert_eq!(decoded.tools[0].owner_answer, None);
     }
 
     #[test]

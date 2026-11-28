@@ -2239,6 +2239,158 @@ fn action_label(action: rc_core::model_catalog::ExhaustedAction) -> String {
     }
 }
 
+/// The MCP catalogue: what each server publishes and how much it is trusted (Phase 16.31).
+///
+/// Read from the remembered catalogue rather than from a live connection, so the page opens
+/// instantly and a server that is not running still shows what it published last time — with the
+/// reason it cannot be reached now. The trust level is the page's real control; the per-tool
+/// answers below it are the finer-grained one.
+fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+    let palette = crate::theme::Palette::for_model(model);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .id_salt("mcp_page_scroll")
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(model.t("mcp.page.hint"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            ui.add_space(6.0);
+            if model.mcp_servers().is_empty() {
+                ui.label(
+                    egui::RichText::new(model.t("mcp.servers.empty"))
+                        .small()
+                        .color(palette.hidden),
+                );
+                return;
+            }
+            let levels = [
+                (
+                    rc_core::mcptools::TrustLevel::ReadOnly,
+                    model.t("mcp.level.read_only"),
+                ),
+                (rc_core::mcptools::TrustLevel::Ask, model.t("mcp.level.ask")),
+                (
+                    rc_core::mcptools::TrustLevel::Trusted,
+                    model.t("mcp.level.trusted"),
+                ),
+            ];
+            let typed = model.tf("mcp.level.confirm.word", &[("word", "yes")]);
+            let mut change: Option<(String, rc_core::mcptools::TrustLevel)> = None;
+            let mut tool_change: Option<(String, String, rc_core::mcptools::ToolTrust)> = None;
+            let servers: Vec<rc_core::mcptools::ServerRecord> =
+                model.mcp_servers().into_iter().cloned().collect();
+            for server in servers {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&server.server)
+                            .strong()
+                            .color(palette.accent),
+                    );
+                    for (level, label) in &levels {
+                        if ui.selectable_label(server.trust == *level, label).clicked()
+                            && server.trust != *level
+                        {
+                            change = Some((server.server.clone(), *level));
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(model.mcp_server_summary(&server))
+                        .small()
+                        .color(palette.hidden),
+                );
+                for tool in &server.tools {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(&tool.name).monospace().small());
+                        ui.label(
+                            egui::RichText::new(model.mcp_danger_label(tool.danger))
+                                .small()
+                                .color(palette.hidden),
+                        );
+                        for (trust, label) in [
+                            (
+                                rc_core::mcptools::ToolTrust::Allow,
+                                model.t("mcp.trust.allow"),
+                            ),
+                            (rc_core::mcptools::ToolTrust::Ask, model.t("mcp.trust.ask")),
+                            (
+                                rc_core::mcptools::ToolTrust::Deny,
+                                model.t("mcp.trust.deny"),
+                            ),
+                        ] {
+                            if ui.selectable_label(tool.trust == trust, label).clicked()
+                                && tool.trust != trust
+                            {
+                                tool_change =
+                                    Some((server.server.clone(), tool.name.clone(), trust));
+                            }
+                        }
+                    });
+                }
+                if !server.resources.is_empty() {
+                    let names: Vec<&str> = server
+                        .resources
+                        .iter()
+                        .map(|resource| resource.uri.as_str())
+                        .collect();
+                    ui.label(
+                        egui::RichText::new(
+                            model.tf("mcp.server.resources", &[("names", &names.join(", "))]),
+                        )
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+                if !server.prompts.is_empty() {
+                    let names: Vec<&str> = server
+                        .prompts
+                        .iter()
+                        .map(|prompt| prompt.name.as_str())
+                        .collect();
+                    ui.label(
+                        egui::RichText::new(
+                            model.tf("mcp.server.prompts", &[("names", &names.join(", "))]),
+                        )
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+            }
+            if let Some((server, level)) = change {
+                // Trusting a peer needs the typed word; the page shows why instead of failing
+                // silently.
+                let outcome = model.set_mcp_server_trust(&server, level, &typed);
+                state.routing_status = match outcome {
+                    Ok(_) => String::new(),
+                    Err(message) => message,
+                };
+            }
+            if let Some((server, tool, trust)) = tool_change {
+                let typed_word = if trust == rc_core::mcptools::ToolTrust::Allow {
+                    crate::model::policy::CONFIRM_WORD
+                } else {
+                    ""
+                };
+                let outcome = model.set_mcp_tool_trust(&server, &tool, trust, typed_word);
+                state.routing_status = match outcome {
+                    Ok(_) => String::new(),
+                    Err(message) => message,
+                };
+            }
+            if !state.routing_status.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(&state.routing_status)
+                        .small()
+                        .color(palette.warning),
+                );
+            }
+        });
+}
+
 fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
     let palette = crate::theme::Palette::for_model(model);
     let mut toggle: Option<(String, bool)> = None;
@@ -2843,6 +2995,9 @@ fn options(
         }
         OptionsTab::Models => {
             models_page(ui, model, state);
+        }
+        OptionsTab::Mcp => {
+            mcp_page(ui, model, state);
         }
         OptionsTab::Dangerous => {
             dangerous_page(ui, model, state);

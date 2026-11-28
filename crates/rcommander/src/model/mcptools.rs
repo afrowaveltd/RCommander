@@ -57,7 +57,7 @@ impl Model {
             .cloned()
             .unwrap_or_else(|| ServerRecord {
                 server: server.to_string(),
-                tools: Vec::new(),
+                ..ServerRecord::default()
             });
         record.merge(tools);
         let count = record.tools.len();

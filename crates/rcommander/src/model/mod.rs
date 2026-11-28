@@ -20,6 +20,7 @@ pub mod commands;
 pub mod dialogs;
 pub mod fonts;
 pub mod git;
+pub mod mcpservers;
 pub mod mcptools;
 pub mod plugins;
 pub mod policy;

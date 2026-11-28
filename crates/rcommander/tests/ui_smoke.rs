@@ -3740,6 +3740,63 @@ fn the_route_editor_keeps_a_duplicate_out() {
 }
 
 #[test]
+fn the_mcp_page_lists_a_server_with_its_trust_level() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    // A catalogue entry as a previous connection would have left it.
+    app.model
+        .settings
+        .agent
+        .mcp_servers
+        .push(rc_core::mcptools::ServerRecord {
+            server: "photo-craft".into(),
+            tools: vec![rc_core::mcptools::ToolRecord {
+                name: "get_photo".into(),
+                description: "Fetch one photo".into(),
+                danger: rc_core::mcptools::Danger::ReadOnly,
+                trust: rc_core::mcptools::ToolTrust::Ask,
+                owner_answer: None,
+                reason: "its name contains \u{201c}get\u{201d}".into(),
+            }],
+            ..rc_core::mcptools::ServerRecord::default()
+        });
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Mcp);
+    harness.run();
+    // The server, its tool and the three trust levels are on the page.
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("photo-craft")
+            .count()
+            > 0,
+        "the server is listed"
+    );
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("get_photo")
+            .count()
+            > 0,
+        "its tool is listed"
+    );
+    for key in ["mcp.level.read_only", "mcp.level.ask", "mcp.level.trusted"] {
+        assert!(
+            harness.root().query_all_by_label_contains(key).count() > 0,
+            "the {key} level is offered"
+        );
+    }
+    // A new server starts at `ask`: nothing is trusted by a connection alone.
+    assert_eq!(
+        harness.state().model.settings.agent.mcp_servers[0].trust,
+        rc_core::mcptools::TrustLevel::Ask
+    );
+}
+
+#[test]
 fn document_surfaces_can_share_the_two_panels_without_losing_editor_text() {
     use rcommander::model::{DocumentPlacement, Side, Surface};
     let (left, right) = fixture();
