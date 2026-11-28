@@ -2103,6 +2103,55 @@ provider disclosure or publication. Verify the beginner game example
 with an original fixture and real supported acceptance evidence before
 claiming it works. No implementation or live game creation claimed.
 
+##### Proactive task improvement and reusable deterministic outcomes (owner direction, 2026-11-28)
+
+The ordinary assistant and RCHarness Manager should consider the user's
+underlying objective, not merely execute the literal first formulation.
+When a request plausibly repeats, or an existing tool, template, formula
+or workflow would give a materially better outcome, briefly propose that
+alternative in plain language before undertaking extra work. Explain
+one-time setup effort, later operation, compatibility, limitations and
+any material cost or scope difference. Preserve the original request
+as an available option; do not silently expand scope, force automation,
+delay a straightforward task for speculative improvements or require
+the user to learn AI/technical vocabulary. Prefer a deterministic,
+portable, reusable artifact that works without a model when sufficient.
+The goal is to reduce future work for the human, not maximize future
+agent invocations.
+
+Reference beginner scenario: an accountant requests an annual summary
+of spreadsheets in a directory. Offer a one-time report or a reusable
+spreadsheet template that reads the selected year's source workbooks
+using relative paths and verified formulas/import/refresh capabilities.
+Discover the installed GridCraft spreadsheet capability (if available
+and verified) through the existing tool catalogue; use another approved
+spreadsheet adapter or a small deterministic helper if the required
+folder enumeration or cross-workbook operations are unsupported.
+Do not assume ordinary XLSX formulas can enumerate a directory or
+reliably read closed workbooks in every spreadsheet application. Choose
+a supported mechanism and explain any refresh step. Keep source files
+unchanged; exclude the output/template itself, temporary files and
+duplicate inputs. Make required input schema and validation explicit;
+report missing or inconsistent columns, currencies, dates, duplicate
+invoice IDs and calculation errors rather than silently guessing.
+Treat source workbook text, formulas, macros and external links as
+untrusted data, with no implicit execution or unrelated network access.
+Use deterministic fixture totals and test the generated artifact in
+the intended spreadsheet application. Verify that copying the template
+to a new year's directory and refreshing produces correct results
+without original absolute paths, live AI calls or hidden dependencies.
+Provide concise ordinary-language instructions; do not promise
+compatibility or formula evaluation that has not been exercised.
+
+Reuse the existing workload discovery, template/artifact storage and
+Phase 32 workflows; no separate automation engine. Acceptance includes
+one-time versus reusable choice, explicit approval of additional scope,
+correct deterministic output on two different synthetic annual datasets,
+missing/duplicate/invalid inputs, unsupported spreadsheet capabilities,
+portable relative references and no model invocation for subsequent
+refreshes when the chosen mechanism supports them. No actual accountant
+data or verified GridCraft integration is claimed at design time.
+
 #### RCHarness — creative capability discovery and task-specific model profiles (owner direction, 2026-11-28)
 
 The Manager actively discovers installed and enabled capabilities when planning
