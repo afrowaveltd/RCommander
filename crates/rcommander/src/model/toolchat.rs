@@ -850,12 +850,16 @@ mod tests {
         let mut model = model_with_tool(dir.path(), ToolTrust::Allow);
         model.policy = rc_core::policy::Policy::restrictive();
         model.settings.agent.mcp_servers[0].tools[0].danger = Danger::ReadOnly;
-        model.settings.agent.clients.push(rc_core::config::McpServerConfig {
-            name: "notes".into(),
-            transport: "http".into(),
-            url: "http://192.0.2.1/mcp".into(),
-            ..Default::default()
-        });
+        model
+            .settings
+            .agent
+            .clients
+            .push(rc_core::config::McpServerConfig {
+                name: "notes".into(),
+                transport: "http".into(),
+                url: "http://192.0.2.1/mcp".into(),
+                ..Default::default()
+            });
         let transport = RecordingTransport::answering(json!({}));
         let round = round(&model, transport.clone());
         let mut rounds = 0;
