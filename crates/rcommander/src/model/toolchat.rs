@@ -913,6 +913,21 @@ mod tests {
     }
 
     #[test]
+    fn transport_classification_is_conservative() {
+        let configs = vec![
+            rc_agent::McpClientConfig::stdio("local", "fixture"),
+            rc_agent::McpClientConfig::http("remote", "http://192.0.2.1/mcp"),
+            rc_agent::McpClientConfig::http("loopback", "http://127.0.0.1/mcp"),
+            rc_agent::McpClientConfig::stdio("duplicate", "fixture"),
+            rc_agent::McpClientConfig::stdio("duplicate", "other"),
+        ];
+        assert!(!configured_server_reaches_network(&configs, "local"));
+        for name in ["remote", "loopback", "duplicate", "missing"] {
+            assert!(configured_server_reaches_network(&configs, name));
+        }
+    }
+
+    #[test]
     fn a_tool_the_owner_refused_is_not_even_offered() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Deny);
