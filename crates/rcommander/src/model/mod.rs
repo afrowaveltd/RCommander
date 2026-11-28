@@ -566,6 +566,8 @@ pub struct Model {
     pub mcp_connector_override: Option<std::sync::Arc<dyn crate::model::mcpservers::McpConnector>>,
     /// Transport override for tool calls (tests); the real one is the MCP client.
     pub chat_tool_transport: Option<std::sync::Arc<dyn rc_runtime::ToolTransport>>,
+    /// Invalidated whenever a restrictive authorization change makes a worker snapshot stale.
+    pub(crate) chat_authorization_invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Tool questions waiting for the owner's answer, by id.
     pub tool_questions: std::collections::BTreeMap<
         u64,
@@ -787,6 +789,9 @@ impl Model {
             quota_ledger_error: None,
             mcp_connector_override: None,
             chat_tool_transport: None,
+            chat_authorization_invalidated: std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            ),
             tool_questions: std::collections::BTreeMap::new(),
             chat_audit: {
                 let (sender, receiver) = std::sync::mpsc::channel();
