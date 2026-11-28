@@ -61,13 +61,23 @@ impl Model {
             });
         record.merge(tools);
         let count = record.tools.len();
+        self.store_mcp_catalogue(record);
+        count
+    }
+
+    pub(super) fn store_mcp_catalogue(&mut self, record: ServerRecord) {
+        if self
+            .mcp_catalogue(&record.server)
+            .is_none_or(|previous| previous.tools != record.tools || previous.trust != record.trust)
+        {
+            self.chat_stop();
+        }
         self.settings
             .agent
             .mcp_servers
-            .retain(|existing| existing.server != server);
+            .retain(|existing| existing.server != record.server);
         self.settings.agent.mcp_servers.push(record);
         self.settings_dirty = true;
-        count
     }
 
     /// Set one tool's answer, with the confirmation word when the tool is dangerous.
@@ -89,7 +99,7 @@ impl Model {
         };
         let previous = self.settings.agent.mcp_servers[position].set_trust(tool, trust, typed)?;
         if trust != ToolTrust::Allow {
-            self.invalidate_chat_authorization();
+            self.chat_stop();
         }
         self.settings_dirty = true;
         // Allowing a destructive tool is a decision with consequences, so it goes to the audit log

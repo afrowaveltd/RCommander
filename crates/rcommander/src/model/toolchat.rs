@@ -25,10 +25,13 @@ use super::chat::ChatEvent;
 use crate::model::policy::ApprovalDecision;
 use rc_core::audit::Verdict;
 use rc_core::mcptools::{Danger, ToolTrust};
+use rc_core::policy::{Denial, DenialReason};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::{AuditSink, ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
 use serde_json::Value;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 /// Ids for tool questions, unique within the process.
 static NEXT_QUESTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -49,6 +52,8 @@ pub const MAX_OFFERED_TOOLS: usize = 32;
 
 /// How long a tool question waits for the human before it counts as refused.
 pub const TOOL_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+const AUTHORIZATION_CHANGED: &str = "chat authorization changed; restart the request";
 
 /// The separator between a server and a tool in the name a model sees.
 ///
@@ -123,6 +128,21 @@ pub struct AuditLine {
     pub note: String,
 }
 
+pub(crate) struct ToolApprovalReply {
+    sender: Sender<ApprovalDecision>,
+    deadline: Instant,
+}
+
+impl ToolApprovalReply {
+    fn is_expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    fn send(self, decision: ApprovalDecision) -> bool {
+        !self.is_expired() && self.sender.send(decision).is_ok()
+    }
+}
+
 impl AuditSink for AuditForward {
     fn record(
         &mut self,
@@ -158,6 +178,27 @@ pub struct ToolRound {
     /// The deadline for one question, so an unanswered dialog never blocks a worker forever.
     pub approval_timeout: std::time::Duration,
     pub transport: std::sync::Arc<dyn ToolTransport>,
+}
+
+impl ToolRound {
+    fn admit(&self, control: &StreamControl) -> Result<(), Denial> {
+        // A read-modify-write orders admission against revocation of this snapshot. Once admitted,
+        // the call can finish even if the owner revokes authorization while the transport runs.
+        let message = if control.is_cancelled() {
+            "request cancelled"
+        } else if self
+            .authorization_invalidated
+            .fetch_or(false, Ordering::AcqRel)
+        {
+            AUTHORIZATION_CHANGED
+        } else {
+            return Ok(());
+        };
+        Err(Denial {
+            reason: DenialReason::Denied,
+            message: message.into(),
+        })
+    }
 }
 
 /// The MCP client as a tool transport: connect, call, disconnect.
@@ -305,28 +346,22 @@ impl Model {
         }
     }
 
-    /// Invalidate existing worker snapshots without authorizing any new operation.
-    pub(crate) fn invalidate_chat_authorization(&mut self) {
-        self.chat_authorization_invalidated
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.chat_authorization_invalidated = Default::default();
-        self.chat_stop();
-        self.drop_tool_questions();
-    }
-
     /// Show the owner a tool question and keep the worker's answer channel open.
     ///
     /// The dialog is the ordinary approval dialog: the same three answers, the same confirmation
     /// word for a permanent one, and "close" means no. What differs is what an answer *does*: it
     /// resumes a waiting worker instead of granting a policy operation, because the tool's
     /// permission is per tool and the broker already checked the policy.
-    pub fn ask_tool_question(
+    pub(super) fn ask_tool_question(
         &mut self,
         offered: OfferedTool,
         arguments: serde_json::Value,
         question: String,
-        reply: std::sync::mpsc::Sender<crate::model::policy::ApprovalDecision>,
-    ) {
+        reply: ToolApprovalReply,
+    ) -> bool {
+        if reply.is_expired() {
+            return false;
+        }
         let id = NEXT_QUESTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.tool_questions.insert(id, reply);
         let pending = crate::model::policy::PendingApproval {
@@ -356,6 +391,7 @@ impl Model {
                 chat_tool_offered: Some(offered),
             },
         ));
+        true
     }
 
     /// Answer the tool question with `id`; false when it is no longer waiting.
@@ -363,14 +399,31 @@ impl Model {
         let Some(sender) = self.tool_questions.remove(&id) else {
             return false;
         };
-        sender.send(decision).is_ok()
+        sender.send(decision)
     }
 
     /// Forget every waiting tool question (a stopped answer leaves nothing dangling).
-    pub fn drop_tool_questions(&mut self) -> usize {
-        let count = self.tool_questions.len();
+    pub(super) fn drop_tool_questions(&mut self) {
         self.tool_questions.clear();
-        count
+        self.prune_tool_dialogs();
+    }
+
+    pub(super) fn expire_tool_questions(&mut self) -> bool {
+        self.tool_questions.retain(|_, reply| !reply.is_expired());
+        self.prune_tool_dialogs()
+    }
+
+    fn prune_tool_dialogs(&mut self) -> bool {
+        let before = self.dialogs.len();
+        self.dialogs.retain(|dialog| {
+            let super::Dialog::AgentApproval(state) = dialog else {
+                return true;
+            };
+            state
+                .chat_tool
+                .is_none_or(|id| self.tool_questions.contains_key(&id))
+        });
+        before != self.dialogs.len()
     }
 
     /// Remember a tool decision the owner gave in the chat dialog.
@@ -479,20 +532,16 @@ pub fn tool_message(offered: &OfferedTool, result: &Value) -> Message {
 
 /// A stale snapshot must not authorize another tool dispatch.
 fn check_chat_authorization(round: &ToolRound, audit: &mut AuditForward) -> Result<(), RoundError> {
-    if round
-        .authorization_invalidated
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        let reason = "chat authorization changed; restart the request";
+    if round.authorization_invalidated.load(Ordering::Acquire) {
         audit.record(
             &format!("agent:{}", round.model),
             "tool:authorization",
             "chat",
             "",
             Verdict::Denied,
-            reason,
+            AUTHORIZATION_CHANGED,
         );
-        return Err(RoundError::Message(reason.to_string()));
+        return Err(RoundError::Message(AUTHORIZATION_CHANGED.into()));
     }
     Ok(())
 }
@@ -515,6 +564,15 @@ where
 {
     let specs: Vec<ToolSpec> = round.tools.iter().map(OfferedTool::spec).collect();
     let broker = ToolBroker::new(round.transport.clone());
+    let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
+        broker.call_with_admission(
+            &round.policy,
+            audit,
+            request,
+            chrono::Utc::now().timestamp(),
+            || round.admit(control),
+        )
+    };
     let mut audit = round.audit.clone();
     let mut rounds = 0;
     loop {
@@ -563,37 +621,26 @@ where
                 )
             };
             check_chat_authorization(round, &mut audit)?;
-            let mut outcome = broker.call(
-                &round.policy,
-                &mut audit,
-                &request,
-                chrono::Utc::now().timestamp(),
-            );
+            let mut outcome = call_tool(&mut audit, &request);
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
-                // The human is asked, and the answer is the permission for this call. A session or
-                // permanent answer is remembered as the owner's standing answer for the tool.
+                // A human answer authorizes this request. The UI handles permanent tool trust.
                 let (sender, receiver) = std::sync::mpsc::channel();
+                let deadline = Instant::now() + round.approval_timeout;
                 emit(ChatEvent::ToolQuestion {
                     offered: offered.clone(),
                     arguments: call.arguments.clone(),
                     question: question.clone(),
-                    reply: sender,
+                    reply: ToolApprovalReply { sender, deadline },
                 });
-                let answer = wait_for_answer(&receiver, control, round.approval_timeout, emit);
+                let answer = wait_for_answer(&receiver, control, deadline, emit);
                 check_chat_authorization(round, &mut audit)?;
                 match answer {
-                    Some(decision) if decision != ApprovalDecision::Denied => {
+                    Some(ApprovalDecision::Once | ApprovalDecision::Always) => {
                         if control.is_cancelled() {
                             return Err(RoundError::Message("request cancelled".to_string()));
                         }
                         request.trust = ToolTrust::Allow;
-                        check_chat_authorization(round, &mut audit)?;
-                        outcome = broker.call(
-                            &round.policy,
-                            &mut audit,
-                            &request,
-                            chrono::Utc::now().timestamp(),
-                        );
+                        outcome = call_tool(&mut audit, &request);
                     }
                     Some(_) => {
                         let note = ToolNote::Refused {
@@ -676,10 +723,9 @@ fn describe_calls(reply: &ChatReply) -> String {
 fn wait_for_answer(
     receiver: &std::sync::mpsc::Receiver<ApprovalDecision>,
     control: &StreamControl,
-    timeout: std::time::Duration,
+    deadline: Instant,
     emit: &mut dyn FnMut(ChatEvent),
 ) -> Option<ApprovalDecision> {
-    let deadline = std::time::Instant::now() + timeout;
     loop {
         if control.is_cancelled() {
             return None;
@@ -689,7 +735,7 @@ fn wait_for_answer(
             return None;
         }
         match receiver.recv_timeout(remaining.min(std::time::Duration::from_millis(200))) {
-            Ok(decision) => return Some(decision),
+            Ok(decision) => return (Instant::now() < deadline).then_some(decision),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // Dropping the event receiver (the window closed) means nobody can answer.
                 let probe = ChatEvent::Tick;
@@ -838,7 +884,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
         let (sender, receiver) = std::sync::mpsc::channel();
-        model.tool_questions.insert(42, sender);
+        model.tool_questions.insert(
+            42,
+            ToolApprovalReply {
+                sender,
+                deadline: Instant::now() + TOOL_APPROVAL_TIMEOUT,
+            },
+        );
         drop(receiver);
         assert!(!model.answer_tool_question(42, ApprovalDecision::Always));
         assert!(!model.tool_questions.contains_key(&42));
@@ -850,10 +902,32 @@ mod tests {
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
         let offered = model.chat_tools().remove(0);
         let (sender, receiver) = std::sync::mpsc::channel();
-        model.ask_tool_question(offered, json!({}), "question".into(), sender);
+        assert!(model.ask_tool_question(
+            offered,
+            json!({}),
+            "question".into(),
+            ToolApprovalReply {
+                sender,
+                deadline: Instant::now() + TOOL_APPROVAL_TIMEOUT,
+            },
+        ));
         drop(receiver);
         model.approve_pending_with(ApprovalDecision::Always, crate::model::policy::CONFIRM_WORD);
         assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+    }
+
+    #[test]
+    fn an_approval_past_its_deadline_cannot_be_sent_to_a_live_receiver() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let reply = ToolApprovalReply {
+            sender,
+            deadline: Instant::now(),
+        };
+        assert!(!reply.send(ApprovalDecision::Always));
+        assert_eq!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
     }
 
     #[test]
@@ -1245,6 +1319,33 @@ mod tests {
         assert!(asked);
         assert!(outcome.is_err());
         assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn removing_a_discovered_tool_invalidates_a_waiting_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut replies = [ask("notes__create_note"), answer()].into_iter();
+        let mut asked = false;
+        let outcome = run_tool_loop(
+            &round,
+            &mut vec![Message::user("make a note")],
+            &StreamControl::default(),
+            &mut |event| {
+                if let ChatEvent::ToolQuestion { reply, .. } = event {
+                    asked = true;
+                    assert_eq!(model.remember_mcp_tools("notes", Vec::new()), 0);
+                    let _ = reply.send(ApprovalDecision::Once);
+                }
+            },
+            |_, _| Ok(replies.next().unwrap()),
+        );
+        assert!(asked);
+        assert_eq!(transport.call_count(), 0);
+        assert!(outcome.is_err());
+        assert!(model.chat_tools().is_empty());
     }
 
     #[test]

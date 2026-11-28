@@ -120,7 +120,7 @@ fn the_asking_model_is_named_in_the_question_and_the_receipt() {
     assert!(denial.message.contains("tiny:1b"), "{denial:?}");
     assert!(denial.message.contains("files/list_dir"), "{denial:?}");
     let events = log.read();
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
     assert!(events.iter().all(|event| event.origin == "agent:tiny:1b"));
 }
 
@@ -302,9 +302,99 @@ fn a_failing_transport_says_the_call_was_attempted() {
     assert!(error.contains("went away"), "{error}");
     assert!(
         receipt.called,
-        "the request reached the server, which is what the receipt is for"
+        "the receipt records the attempt to use the transport"
     );
     assert_eq!(broker.transport().call_count(), 1);
+    let events = log.read();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].operation, "tool:list_dir");
+    assert_eq!(events[1].operation, "tool-result:list_dir");
+    assert_eq!(events[1].target, events[0].target);
+    assert_eq!(events[1].destination, events[0].destination);
+    assert_eq!(events[1].origin, events[0].origin);
+    assert_eq!(events[1].verdict, events[0].verdict);
+    assert_eq!(events[1].note, "transport-error-effect-unknown");
+    assert!(rc_core::audit::verify(log.path()).is_intact());
+}
+
+#[test]
+fn result_audit_does_not_copy_tool_payloads_or_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::failing("secret-error-fixture"));
+    let request = ToolCallRequest {
+        arguments: serde_json::json!({"password": "secret-argument-fixture"}),
+        ..read_call()
+    };
+    broker.call(&permissive(), &mut log, &request, 0);
+    let broker = ToolBroker::new(RecordingTransport::answering(
+        serde_json::json!({"password": "secret-result-fixture"}),
+    ));
+    broker.call(&permissive(), &mut log, &request, 0);
+    let contents = std::fs::read_to_string(log.path()).unwrap();
+    assert!(!contents.contains("secret-"));
+    assert_eq!(log.read().len(), 4);
+}
+
+#[test]
+fn outcome_events_keep_the_chain_intact_with_sanitized_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!(null)));
+    let request = ToolCallRequest {
+        model: "named\tmodel".into(),
+        server: "notes\r\nserver".into(),
+        tool: "list\nnotes".into(),
+        ..read_call()
+    };
+    let outcome = broker.call(&permissive(), &mut log, &request, 0);
+
+    assert!(outcome.called());
+    let events = log.read();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].operation, "tool:list notes");
+    assert_eq!(events[1].operation, "tool-result:list notes");
+    for event in events {
+        assert_eq!(event.origin, "agent:named model");
+        assert_eq!(event.destination, "mcp:notes  server");
+        assert_eq!(event.target, outcome.receipt().request_id);
+        assert_eq!(event.verdict, outcome.receipt().verdict);
+    }
+    assert_eq!(
+        rc_core::audit::verify(log.path()),
+        rc_core::audit::ChainState::Intact { events: 2 }
+    );
+}
+
+#[test]
+fn revocation_at_admission_refuses_an_answered_tool_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!(null)));
+    let mut request = read_call();
+    request.trust = ToolTrust::Ask;
+    let pending = broker.call_with_admission(&permissive(), &mut log, &request, 0, || {
+        panic!("a pending question cannot reserve dispatch admission")
+    });
+    assert!(matches!(pending, ToolOutcome::NeedsApproval { .. }));
+
+    request.trust = ToolTrust::Allow;
+    let outcome = broker.call_with_admission(&permissive(), &mut log, &request, 0, || {
+        Err(Denial {
+            reason: rc_core::policy::DenialReason::Denied,
+            message: "authorization was revoked".into(),
+        })
+    });
+    assert!(matches!(outcome, ToolOutcome::Denied { .. }));
+    assert!(!outcome.receipt().called);
+    assert_eq!(broker.transport().call_count(), 0);
+    let events = log.read();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].verdict, Verdict::NeedsApproval);
+    assert_eq!(events[1].verdict, Verdict::Denied);
+    assert_eq!(events[1].operation, "tool:list_dir");
+    assert_eq!(events[1].target, events[0].target);
+    assert_eq!(events[1].note, "authorization was revoked");
 }
 
 #[test]
@@ -313,11 +403,13 @@ fn every_decision_is_audited_even_the_ones_that_did_nothing() {
     let mut log = audit(&dir);
     let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
     let refused = ToolCallRequest {
+        request_id: "refused".into(),
         trust: ToolTrust::Deny,
         ..read_call()
     };
     broker.call(&permissive(), &mut log, &refused, 0);
     let asked = ToolCallRequest {
+        request_id: "asked".into(),
         trust: ToolTrust::Ask,
         ..read_call()
     };
@@ -325,10 +417,20 @@ fn every_decision_is_audited_even_the_ones_that_did_nothing() {
     broker.call(&permissive(), &mut log, &read_call(), 0);
     let text = std::fs::read_to_string(log.path()).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "one line per decision: {text}");
+    assert_eq!(lines.len(), 4, "three decisions and one outcome: {text}");
     assert!(lines[0].contains("denied"), "{}", lines[0]);
     assert!(lines[1].contains("needs-approval"), "{}", lines[1]);
     assert!(lines[2].contains("approved"), "{}", lines[2]);
+    let events = log.read();
+    assert_eq!(events[0].target, "refused");
+    assert_eq!(events[1].target, "asked");
+    assert_eq!(events[2].target, "call-1");
+    assert_eq!(events[3].operation, "tool-result:list_dir");
+    assert_eq!(events[3].target, events[2].target);
+    assert_eq!(events[3].destination, events[2].destination);
+    assert_eq!(events[3].origin, events[2].origin);
+    assert_eq!(events[3].verdict, events[2].verdict);
+    assert_eq!(events[3].note, "transport-returned");
     // The chain is intact, so the log is evidence and not just text.
     assert!(rc_core::audit::verify(log.path()).is_intact());
 }

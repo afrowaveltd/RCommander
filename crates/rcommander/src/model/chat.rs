@@ -257,7 +257,7 @@ pub(crate) enum ChatEvent {
         offered: super::toolchat::OfferedTool,
         arguments: serde_json::Value,
         question: String,
-        reply: std::sync::mpsc::Sender<crate::model::policy::ApprovalDecision>,
+        reply: super::toolchat::ToolApprovalReply,
     },
     /// A heartbeat while waiting for an answer, so a closed window is noticed.
     Tick,
@@ -843,7 +843,7 @@ impl Model {
         let Some(mut job) = self.chat_session.job.take() else {
             return false;
         };
-        let mut changed = false;
+        let mut changed = self.expire_tool_questions();
         let mut finished = false;
         let mut done = false;
         let mut failure: Option<String> = None;
@@ -907,8 +907,7 @@ impl Model {
                     question,
                     reply,
                 }) => {
-                    self.ask_tool_question(offered, arguments, question, reply);
-                    changed = true;
+                    changed |= self.ask_tool_question(offered, arguments, question, reply);
                 }
                 Ok(ChatEvent::Tick) => {}
                 Ok(ChatEvent::Receipt(receipt)) => {
@@ -949,6 +948,7 @@ impl Model {
             }
         }
         if finished {
+            self.drop_tool_questions();
             if let Some(message) = failure {
                 // A failed answer is an error the user was waiting for, so it is an alert.
                 self.report_error(message);
@@ -966,20 +966,20 @@ impl Model {
         changed
     }
 
+    /// Revoke future admission for existing tool rounds before dropping the chat job.
+    fn cancel_chat_job(&mut self) -> bool {
+        self.chat_authorization_invalidated
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.chat_authorization_invalidated = Default::default();
+        let had_job = self.chat_session.job.take().is_some();
+        self.drop_tool_questions();
+        had_job
+    }
+
     /// Stop a running answer; the text received so far stays.
     pub fn chat_stop(&mut self) -> CommandOutcome {
-        if self.chat_session.job.take().is_none() {
+        if !self.cancel_chat_job() {
             return CommandOutcome::None;
-        }
-        // A worker may be waiting for a tool answer; dropping the channel stops it from running
-        // anything, and closing the dialog it opened means the owner is not asked about an answer
-        // that will never be used.
-        self.drop_tool_questions();
-        if matches!(
-            self.top_dialog(),
-            Some(super::Dialog::AgentApproval(state)) if state.chat_tool.is_some()
-        ) {
-            self.close_dialogs();
         }
         let note = self.t("ai.stopped");
         if let Some(line) = self.chat_session.lines.last_mut()
@@ -998,9 +998,8 @@ impl Model {
 
     /// Clear the transcript.
     pub fn chat_clear(&mut self) -> CommandOutcome {
+        self.cancel_chat_job();
         self.chat_session.lines.clear();
-        self.chat_session.job = None;
-        self.drop_tool_questions();
         CommandOutcome::Ok
     }
 
@@ -1134,8 +1133,8 @@ impl Model {
             line.seq = self.chat_session.next_seq;
             self.chat_session.next_seq += 1;
         }
+        self.cancel_chat_job();
         self.chat_session.lines = lines;
-        self.chat_session.job = None;
         let count = self.chat_session.lines.len().to_string();
         let message = self.tf("prompt.import.done", &[("count", &count)]);
         self.report_done(message, None);
