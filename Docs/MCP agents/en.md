@@ -82,14 +82,14 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/home"]
 
 ## The tool catalogue: what you allowed, remembered
 
-The first time a server connects, RCommander reads what it publishes and **keeps the list**: the
-tool names, their argument schemas and an estimate of what each one does. From then on the agent
-panel shows that list with a three-state switch per tool, and the answers survive a restart.
+Open **MCP servers** in Options and select **Discover tools** for the configured
+server. RCommander remembers the tool definitions, their input schemas and an
+estimate of each tool's danger. The answers survive a restart.
 
 | Switch | What it means |
 | --- | --- |
 | **allow** | the model may call it. The call is still a policy request, still approved per the rules, still audited |
-| **ask** | the approval dialog appears each time. This is what every tool starts with |
+| **ask** | the approval dialog appears each time. This is the default for a server you have yet to review |
 | **deny** | the tool is not offered to the model at all |
 
 ### How danger is estimated
@@ -111,10 +111,13 @@ Where the operating system offers elevation, the privileged helper is the author
 that; until it exists the typed word is the human's signature, and everything else stays bound to the
 ordinary rights of your user account.
 
-**A tool that changes nature loses its answer.** If an upgrade turns `read_file` into something that
-takes a `recursive` flag, the estimate changes, the old `allow` is dropped and the tool goes back to
-asking. A renamed tool does not inherit a permission at all, and a new tool starts at `ask` — so an
-upgrade cannot quietly widen what a model may do.
+**A changed definition requires a new approval.** Before a chat tool runs,
+RCommander compares the configured server and the live tool definition with the
+catalogue. A missing, ambiguous or changed definition blocks the call. Rediscover
+the server and review the changed tool before approving it again. Older catalogues
+also require rediscovery. Arguments must match the stored input schema, which
+is validated locally. Matching definitions establish continuity. A server can
+still behave differently from what it advertises.
 
 ## Safety
 

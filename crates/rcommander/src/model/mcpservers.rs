@@ -147,9 +147,18 @@ impl McpConnector for ClientConnector {
 }
 
 impl Model {
-    /// Every remembered server, in name order, for the page.
-    pub fn mcp_servers(&self) -> Vec<&ServerRecord> {
-        let mut records: Vec<&ServerRecord> = self.settings.agent.mcp_servers.iter().collect();
+    /// Include configured servers before discovery so the options page can initiate it.
+    pub fn mcp_servers(&self) -> Vec<ServerRecord> {
+        let mut records = self.settings.agent.mcp_servers.clone();
+        for entry in &self.settings.agent.clients {
+            let name = crate::ui::agent_panel::configured_name(entry);
+            if !name.trim().is_empty() && !records.iter().any(|record| record.server == name) {
+                records.push(ServerRecord {
+                    server: name.to_string(),
+                    ..ServerRecord::default()
+                });
+            }
+        }
         records.sort_by(|left, right| left.server.cmp(&right.server));
         records
     }
@@ -409,7 +418,7 @@ mod tests {
                 .unwrap(),
             3
         );
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.tools.len(), 3);
         assert_eq!(record.resources.len(), 1);
         assert_eq!(record.prompts.len(), 1);
@@ -431,7 +440,7 @@ mod tests {
         model
             .remember_discovery("photo-craft", &mut session)
             .unwrap();
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert!(record.prompts.is_empty());
         assert_eq!(
             record.error, None,
@@ -448,7 +457,7 @@ mod tests {
             .remember_discovery("photo-craft", &mut session)
             .unwrap();
         model.remember_discovery_failure("photo-craft", "connection refused");
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.error.as_deref(), Some("connection refused"));
         assert_eq!(record.tools.len(), 1, "what was remembered is kept");
         assert!(
@@ -481,7 +490,7 @@ mod tests {
             .set_mcp_server_trust("photo-craft", TrustLevel::Trusted, "yes")
             .unwrap();
         assert_eq!(previous, TrustLevel::Ask);
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.trust, TrustLevel::Trusted);
         let reads = record
             .tools
@@ -507,7 +516,7 @@ mod tests {
         model
             .set_mcp_server_trust("photo-craft", TrustLevel::ReadOnly, "")
             .unwrap();
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(
             record
                 .tools
@@ -561,7 +570,7 @@ mod tests {
             model.discover_mcp_server("photo-craft"),
             CommandOutcome::Ok
         ));
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.tools.len(), 2);
         assert_eq!(record.error, None);
         assert!(
@@ -589,7 +598,7 @@ mod tests {
             model.discover_mcp_server("photo-craft"),
             CommandOutcome::Failed(_)
         ));
-        let record = model.mcp_servers()[0];
+        let record = &model.mcp_servers()[0];
         assert_eq!(record.tools.len(), 1, "what it published last time is kept");
         assert_eq!(record.error.as_deref(), Some("connection refused"));
         assert!(

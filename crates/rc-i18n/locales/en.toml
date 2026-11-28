@@ -802,6 +802,7 @@ authors = ["RCommander contributors"]
 "ai.tool.unknown" = "the model asked for “{name}”, which is not offered"
 "ai.tool.failed" = "tool {label} failed: {error}"
 "dialog.config.mcp" = "MCP servers"
+"mcp.discover.button" = "Discover tools"
 "mcp.page.hint" = "What each server publishes, and how much it is trusted. A newer tool starts at the server's level; a tool whose danger changed has to be answered again."
 "mcp.discovered" = "“{server}” publishes {tools} tools"
 "mcp.discover_failed" = "“{server}” did not answer: {reason}"

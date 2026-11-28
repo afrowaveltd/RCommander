@@ -3794,7 +3794,7 @@ fn the_mcp_page_lists_a_server_with_its_trust_level() {
     assert!(
         harness
             .root()
-            .query_all_by_label_contains("ai.route.discover")
+            .query_all_by_label_contains("mcp.discover.button")
             .count()
             > 0,
         "the server can be discovered again from the page"
@@ -3803,6 +3803,117 @@ fn the_mcp_page_lists_a_server_with_its_trust_level() {
     assert_eq!(
         harness.state().model.settings.agent.mcp_servers[0].trust,
         rc_core::mcptools::TrustLevel::Ask
+    );
+}
+
+#[test]
+fn the_mcp_page_offers_discovery_before_the_first_catalogue_exists() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model
+        .settings
+        .agent
+        .clients
+        .push(rc_core::config::McpServerConfig {
+            name: "configured-only".into(),
+            command: "unused-in-this-fixture".into(),
+            ..Default::default()
+        });
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Mcp);
+    harness.run();
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label_contains("configured-only")
+            .count(),
+        1
+    );
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label_contains("mcp.discover.button")
+            .count(),
+        1
+    );
+    assert!(
+        harness
+            .state()
+            .model
+            .mcp_catalogue("configured-only")
+            .is_none()
+    );
+}
+
+#[test]
+fn the_mcp_page_does_not_confirm_a_destructive_tool_for_the_owner() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.remember_mcp_tools(
+        "notes",
+        vec![("delete_note".into(), String::new(), "{}".into())],
+    );
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Mcp);
+    harness.run();
+    harness.root().get_by_label("mcp.trust.allow").click();
+    harness.run();
+    assert!(harness.state().model.mcp_tool_asks("notes", "delete_note"));
+
+    let confirmation = egui_kittest::kittest::By::new()
+        .role(egui::Role::TextInput)
+        .label_contains("mcp.level.confirm.word");
+    harness.root().get(confirmation.clone()).focus();
+    harness.run();
+    harness.root().get(confirmation).type_text("yes");
+    harness.run();
+    harness.root().get_by_label("mcp.trust.allow").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .model
+            .mcp_tool_allowed("notes", "delete_note")
+    );
+}
+
+#[test]
+fn the_mcp_page_keeps_a_revocation_when_options_are_saved() {
+    use rc_core::mcptools::ToolTrust;
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.remember_mcp_tools(
+        "notes",
+        vec![("read_note".into(), String::new(), "{}".into())],
+    );
+    app.model
+        .set_mcp_tool_trust("notes", "read_note", ToolTrust::Allow, "")
+        .unwrap();
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Mcp);
+    harness.run();
+    harness
+        .state_mut()
+        .model
+        .set_mcp_tool_trust("notes", "read_note", ToolTrust::Deny, "")
+        .unwrap();
+    harness.root().get_by_label("dialog.config.ok").click();
+    harness.run();
+    let model = &harness.state().model;
+    assert!(!model.has_dialog());
+    assert_eq!(
+        model.mcp_catalogue("notes").unwrap().tools[0].trust,
+        ToolTrust::Deny
     );
 }
 

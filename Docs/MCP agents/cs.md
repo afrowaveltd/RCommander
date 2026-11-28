@@ -80,14 +80,14 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/home"]
 
 ## Katalog nástrojů: co jste povolili, si pamatujeme
 
-Když se server připojí poprvé, RCommander si přečte, co publikuje, a **seznam si zapamatuje**: názvy
-nástrojů, schémata argumentů a odhad, co který dělá. Od té chvíle panel agenta ten seznam ukazuje s
-třípolohovým přepínačem u každého nástroje a odpovědi přežijí restart.
+Otevřete stránku **MCP servery** v nastavení a u příslušného serveru zvolte
+**Vyhledat nástroje**. RCommander uloží definice nástrojů, jejich vstupní schémata
+a odhad jejich nebezpečnosti. Odpovědi zůstanou uložené i po restartu.
 
 | Přepínač | Co znamená |
 | --- | --- |
 | **povolit** | model ho smí volat. Volání je pořád policy request, pořád se schvaluje podle pravidel a pořád se audituje |
-| **zeptat se** | pokaždé se objeví schvalovací dialog. Takhle začíná **každý** nástroj |
+| **zeptat se** | pokaždé se objeví schvalovací dialog. Jde o výchozí volbu pro dosud neposouzený server |
 | **zakázat** | nástroj se modelu vůbec nenabízí |
 
 ### Jak se odhaduje nebezpečnost
@@ -107,10 +107,13 @@ potvrzení jako trvalé předběžné schválení souborů a důvod se zapíše 
 nabízí elevaci, je autoritou privilegovaný helper; do té doby je napsané slovo podpis člověka a
 všechno ostatní zůstává vázáno na běžná práva vašeho účtu.
 
-**Nástroj, který změní povahu, ztratí odpověď.** Když upgrade udělá z `read_file` něco, co bere
-`recursive`, odhad se změní, staré `povolit` se zahodí a nástroj se zase ptá. Přejmenovaný nástroj
-zděděnou permission nemá a nový začíná na `zeptat se` — upgrade tedy nemůže potichu rozšířit, co model
-smí.
+**Změněná definice vyžaduje nové schválení.** Před voláním nástroje z chatu
+RCommander porovná nastavení serveru a aktuální definici nástroje s katalogem.
+Chybějící, nejednoznačná nebo změněná definice volání zablokuje. Načtěte katalog
+znovu a před dalším schválením změněný nástroj zkontrolujte. Katalog je třeba znovu
+načíst i při přechodu ze starší verze. Argumenty musí odpovídat uloženému
+vstupnímu schématu, které se ověřuje místně. Shoda potvrzuje, že server nabízí
+stejnou definici. Samotný server se přesto může chovat jinak, než uvádí.
 
 ## Bezpečnost
 
