@@ -2978,6 +2978,12 @@ cargo clippy --workspace --all-targets -- -D warnings  # clean
 cargo fmt --all --check                              # clean
 ```
 
+CI at `40dd8ec`: Quality gates
+[46181609606](https://github.com/afrowaveltd/RCommander/actions/runs/46181609606)
+and Linux UI regressions
+[46181609605](https://github.com/afrowaveltd/RCommander/actions/runs/46181609605)
+both completed successfully.
+
 Still open in 16.31: the page reads the remembered catalogue — the Discover
 button that opens a live connection is not wired into it yet; tools nobody
 recognised are listed by name without a plain-language sentence; and 16.35's
