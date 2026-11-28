@@ -1704,65 +1704,92 @@ on independent installations and machines. The reference scenario is a
 hypothetical AfNASOS426 Linux-based system with an original AS426 filesystem
 built around AJIS: contributors in Czechia, Lagos, South Africa and Kigali
 may offer different local models, hosted providers, toolchains and test VMs.
-Project specifications, repository configuration, task contracts, artifacts
-and verified evidence are shared under explicit project permissions. The
-scenario is a future acceptance target, not an implementation or feasibility
-claim about the operating system or filesystem.
+Project specifications, repository references, task contracts, artifact
+references and verified evidence are shared under project permissions.
+The scenario is a future acceptance target, not an implementation or
+feasibility claim about the operating system or filesystem.
 
-A project owner creates a versioned invitation/profile with project identity,
-trusted coordination endpoint, approved repository references, required
-runtime protocol versions, membership/role policy and disclosure rules.
-Invitations are scoped, revocable and expire; authenticate each person,
-installation, worker and agent attempt independently. No embedded API
-keys, database-owner passwords, bearer tokens in exported profiles, or
-shared personal accounts. Each contributor binds their own approved models,
-runtime adapters, local resources and budgets. A local worker advertises
-only the capabilities and capacity the contributor elects to offer, not
-their entire machine inventory or credentials. A contributor may withdraw,
-pause or limit their resources without ending the project. Do not charge
-another person's account or activate their hardware without their consent.
+**Owner simplification (2026-11-28): the shared PostgreSQL database is the
+only required central collaboration service.** Each installation connects
+directly through the existing SessionStore provider to the correct project
+database. No mandatory coordination API, central model gateway, remote
+worker daemon, shared Git service, separate identity service, or additional
+network protocol. PostgreSQL must be reachable by authorized participants
+(for example over an existing private network/VPN or an explicitly secured
+TLS connection); it need not be exposed to the public Internet. Keep SQLite
+as the standalone default. A coordination API may be considered later if
+a deployment actually needs one; do not make it a prerequisite.
 
-Prefer an authenticated, versioned coordination API in front of the shared
-store for independent installations, using the existing runtime boundary
-and zone policies; direct database access is for explicitly managed trusted
-deployments with constrained roles, not a requirement for every remote
-contributor. PostgreSQL remains the shared transactional source of truth;
-no public database listener is required. Use authorized project/office
-channels, durable task claims, leases with fencing, idempotent message
-delivery, heartbeats and reconnect cursors. Support asynchronous participation
-across time zones and intermittent links. Do not silently assume an
-unreachable worker has failed or duplicate an uncertain external effect.
-Recover or reassign work at a verified checkpoint with explicit ownership
-transfer. Offline drafts may be kept locally, but no divergent authoritative
-ledger or offline grant escalation. A global Manager is not the owner of
-everyone's computer; role/task coordination does not grant access to remote
-files, devices, credentials, or unrestricted execution.
+A project owner supplies the PostgreSQL connection settings, project ID,
+supported schema version and shared specifications/repository references.
+Use a separate database per collaborative project as the simple initial
+deployment convention, with a restricted runtime login for each human
+participant or installation, revocable independently. Enforce CONNECT and
+schema/table/function privileges on the server, explicitly restrict default
+PUBLIC privileges where necessary, use least privilege and verify identity,
+database/project ID and compatible schema on connection. Keep ownership,
+migrations and backups with a separate administrative role; workers are
+not database owners or superusers. Store connection secrets in each local
+vault, not exported profiles, prompts or the project board. Verify TLS
+server identity where TLS is used. Use authenticated database identity and
+server-side constraints/transactions for shared task claims and protected
+ledger transitions; use narrowly scoped SQL functions or row policies
+where required. Do not treat arbitrary client-supplied agent IDs as
+authenticated identity. Individual installations remain trusted to run their
+local agents and tools; a direct database connection is not a guarantee
+against arbitrary malicious contributions by an authorized writer.
 
-Use Git repositories/branches or isolated working copies for source code,
-the database for scoped coordination and context references, and approved
-artifact storage for large disk images/builds/logs. Record source revision,
-toolchain, host/VM identity and actual test provenance. Treat contributions
-and model-generated outputs as untrusted until independently checked.
-Use existing TDD, review and CI gates, and the virtual laboratory (28) for
-isolated boot/filesystem tests; no automatic deployment or privileged
-host changes. Share exact contracts and evidence across model providers
-only within approved egress policy. Project-wide knowledge is visible to
-authorized members, not necessarily to the public or to every office.
-Membership revocation prevents further access but cannot recall copies
-already lawfully received; make this limitation explicit.
+Each contributor handles Git/GitHub authentication, branches/worktrees,
+AI provider accounts, API keys, local tools, permissions, execution,
+test VMs and budgets independently on their own machine. The shared
+database records project coordination and references to results, not
+other contributors' credentials or remote machine control. A Manager
+may propose or assign work through the board, but cannot start another
+person's tools, spend their provider quota or access their machine merely
+by writing to the database. The local runtime decides whether to accept
+and execute work under its owner's settings. Workers may voluntarily
+publish a small capability/availability record; no central inventory of
+other machines is required. Participants can pause, leave or reconnect
+without taking the other installations offline.
 
-Acceptance extension (16.27–36/25/26/28/32): start with two isolated test
-installations and synthetic provider identities, one shared PostgreSQL store
-and one task graph. Demonstrate invitations, scoped capability registration,
-cross-host messages, a durable handoff between different model runtimes,
-one task claim under a race, disconnect/reconnect, revoked membership,
-stale lease fencing, independent test receipts and provider/budget isolation.
-Check that participant-supplied IDs cannot impersonate another contributor
-and that no API keys are exchanged. Extend to multiple humans and an
-opt-in real VM build/test workflow only after coordination, authorization,
-durability and recovery gates are verified. Reuse the existing scheduler,
-store, policy, Git and lab contracts rather than a parallel distributed
-runtime. SQLite remains the standalone default.
+Reuse the SQL-backed task graph, durable claims, leases with fencing,
+idempotent message delivery, and reconnect cursors. Ordinary indexed
+queries and bounded polling are sufficient for the first version;
+PostgreSQL LISTEN/NOTIFY may later serve as a wake-up hint, never as the
+only durable message delivery mechanism. Support asynchronous work across
+time zones and intermittent links. Do not silently assume a disconnected
+worker has failed or duplicate an uncertain external effect. Recover or
+reassign at a verified checkpoint with explicit ownership transfer.
+Offline drafts may be kept locally, but no divergent authoritative ledger
+or offline grant escalation. No cross-host machine administration is
+required for this feature.
+
+Use each contributor's existing Git workflows for source code, the database
+for scoped coordination and context references, and locally selected or
+explicitly shared artifact storage for large images/builds/logs. Record
+source revision, toolchain, host/VM identity and actual test provenance.
+Treat contributions and model outputs as untrusted until independently
+checked. Existing TDD, review, CI and virtual laboratory (28) remain
+applicable, but are locally configured. Share exact contracts and evidence
+with model providers only under the respective contributor's disclosure
+policy. Shared knowledge is for authorized members, not automatically
+public. Revocation stops future database access when enforced, including
+existing connections where necessary, but cannot recall copies already
+received.
+
+Acceptance extension (16.27–36/25/26/28/32): first connect two independent
+RC installations directly to one project PostgreSQL database, with separate
+restricted logins and synthetic local providers, no extra service. Verify
+database/project selection, schema compatibility, unauthorized connection
+and cross-project denial, durable messages and handoff, one claim under a
+race, reconnect, revocation and stale lease fencing. Confirm that a
+participant cannot forge another database principal's identity or obtain
+another's provider/Git credentials from shared records. Each installation
+can independently use its own Git and test environment and report verified
+results. Test loss of the database without divergent authoritative writes.
+Extend to multiple humans and an opt-in real VM workflow after these gates.
+Reuse existing runtime, store, policy and tool contracts rather than a
+parallel distributed system.
 
 #### RCHarness — test-driven delivery and independent evidence (owner decision, 2026-11-28)
 
