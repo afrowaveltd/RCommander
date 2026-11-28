@@ -381,7 +381,7 @@ pub fn sound_plan(sound: Sound, platform: Platform) -> Vec<Plan> {
                     "aplay",
                     vec![
                         "-q".to_string(),
-                        format!("/usr/share/sounds/alsa/Front_Center.wav"),
+                        "/usr/share/sounds/alsa/Front_Center.wav".to_string(),
                     ],
                 ),
             ]
