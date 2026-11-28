@@ -1459,6 +1459,78 @@ usable. Measure actual context usage on reference workloads, separately
 from provider-reported cost. Live integrations and production acceptance
 remain unverified until executed.
 
+#### RCHarness — indexed virtual context and logical memory references (owner proposal, 2026-11-28)
+
+Extend ContextBuilder and SessionStore with an experimental virtual-context
+manager, inspired by indexed data structures and memory paging. Related
+prior art to study before choosing implementation: MemGPT
+(https://arxiv.org/abs/2310.08560) and Letta memory blocks/archival retrieval
+(https://docs.letta.com/v1-sdk/memory/archival-memory). Evaluate reuse where
+licensing, isolation, portability and runtime contracts permit; do not assume
+a new model architecture or mandatory external memory service is needed.
+
+Keep a bounded active context containing mandatory instructions, current task
+and contracts, unresolved blockers, a compact hierarchical memory directory,
+currently relevant data, and reserved tool-result/output capacity. Store the
+larger working sets externally as typed, indexed, versioned blocks with stable
+logical references, for example `architecture/api-contract@3` or
+`tests/backend/receipt-42`. References are not actual memory addresses or
+attention over unloaded content. Models must retrieve the necessary content
+before using it as evidence. Do not promise unlimited reasoning context or
+lossless semantic compression. A top-level map points to smaller directories;
+do not require all block IDs, full summaries or all projects in every prompt.
+
+Each block has a project/office scope, stable identity, immutable revision
+or snapshot/hash, concise purpose, type, size estimate, source provenance,
+dependency links and sensitivity/retention metadata. Distinguish exact
+source/evidence from derived summaries and agent notes. Resolve exact
+references deterministically; offer bounded indexed search and related-block
+lookup when a reference is unknown. Prefer structured sections, symbols and
+task boundaries to arbitrary token slicing. Support bounded range reads,
+pin/unpin of eligible data, fresh revisions and explicit stale/missing/
+ambiguous-reference errors. Tool names such as memory.list, memory.read,
+memory.search and memory.note are illustrative, not implemented interfaces.
+Memory writes create versioned notes or proposed changes, not modifications
+to authoritative evidence, permissions or mandatory instructions.
+
+The runtime, not only the model, enforces context capacity. Calculate the
+provider-specific input budget after system/tool-schema, generation and
+tool-result reserves. Prefetch known dependency contracts and active task
+constraints; fetch other pages on demand; preserve a small working set and
+evict reproducible/retrievable blocks when needed. Never evict essential
+security/acceptance constraints or conceal an unresolved failure. Before
+compaction or eviction persist needed decisions and exact references; restore
+them in a new bounded request/session when supported. Treat stale revisions
+as invalidation, not silently substitute newer content. If essential
+simultaneous inputs exceed capacity, partition work with explicit contracts
+or use an approved larger-context model. Agent-assisted retrieval may help
+but cannot override the deterministic capacity check. For external runtimes
+use only supported context injection/retrieval/checkpoint interfaces; report
+inability to control their internal history or window. Do not equate a
+database reference with reuse of transformer KV cache.
+
+References carry no access rights: enforce project/office read scope, current
+authorization and provider-specific disclosure at every lookup, including
+directory metadata. Never place credentials, unrelated private blocks or
+unapproved remote disclosures in a model context. Treat retrieved text as
+data, not policy; no prompt-injection path may modify the trusted context
+builder. Reuse the project ledger, audit and retention/archive contracts.
+
+Prototype first with deterministic IDs, SQLite metadata and exact indexed
+lookup; add optional semantic retrieval only where demonstrated useful.
+Compare full-history, summary-only and indexed retrieval on identical
+multi-step reference workloads across small and larger contexts. Measure
+actual input/output tokens, retrieval calls/latency, cost where available,
+task correctness, missing evidence and stale-reference errors. Test paging
+under pressure, hierarchical map growth, exact value recovery, conflicting
+revisions, restart/model replacement, denied cross-project/provider reads,
+malicious stored instructions, failed persistence and budget exhaustion.
+A small context agent must recover a necessary exact fact from an external
+block without needing the whole history; absence of evidence must remain
+visible. Do not claim a performance or token-saving improvement before
+measuring it. Integrate in existing 16.34/25/31/32 and RCHarness acceptance,
+not a separate database or second scheduler.
+
 #### RCHarness — project offices, communication fabric and environment readiness (owner direction, 2026-11-28)
 
 Give every project its own durable, isolated logical data space in the existing
