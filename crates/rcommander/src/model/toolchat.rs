@@ -734,24 +734,6 @@ where
     R: Into<RoundReply>,
 {
     let specs: Vec<ToolSpec> = round.tools.iter().map(OfferedTool::spec).collect();
-    // The actual offered schema, not the model's training or a custom prompt, defines
-    // what can be called on this turn. Panel metadata is not a file-reading tool.
-    if let Some(system) = messages.first_mut()
-        && system.role == rc_llm::Role::System
-    {
-        system.content.push_str(
-            "\nRCommander is a file manager, not an R language runtime. Panel metadata \
-             contains names, not file contents. Do not claim filesystem, shell or network \
-             access unless a real tool result establishes it.",
-        );
-        system.content.push_str(if specs.is_empty() {
-            "\nNo callable tools are offered for this turn. Explain this limitation; \
-             do not invent calls or claim to have read a file."
-        } else {
-            "\nUse only the offered structured tool schemas. Never print a tool call as \
-             text or XML, and do not claim success until an actual tool result arrives."
-        });
-    }
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
@@ -1696,9 +1678,8 @@ mod tests {
             &mut messages,
             &StreamControl::default(),
             &mut |_: ChatEvent| {},
-            &mut |history: &[Message], specs: &[ToolSpec]| {
+            &mut |_: &[Message], specs: &[ToolSpec]| {
                 assert!(specs.is_empty());
-                assert!(history[0].content.contains("No callable tools"));
                 let mut reply = answer();
                 reply.content =
                     "Looking. <tool_call><function=readFile></function></tool_call>".into();
@@ -1725,7 +1706,6 @@ mod tests {
             &mut |history: &[Message], specs: &[ToolSpec]| {
                 rounds += 1;
                 assert_eq!(specs.len(), 1);
-                assert!(history[0].content.contains("structured tool"));
                 Ok(match rounds {
                     1 => {
                         let mut reply = answer();
