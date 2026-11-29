@@ -137,6 +137,10 @@ impl Model {
     }
 
     pub fn advance_quick_setup(&mut self, setup: &mut QuickSetup) {
+        let confirm_model = matches!(
+            setup.error,
+            Some(SetupError::Disabled | SetupError::RemoteBinding)
+        );
         setup.error = None;
         let provider = self.ai_provider.clone().unwrap_or_else(|| {
             Arc::new(
@@ -168,7 +172,12 @@ impl Model {
                     Duration::from_secs(90),
                     move |control| {
                         let mut ledger = ledger.lock().unwrap_or_else(|error| error.into_inner());
-                        ai_setup::verify(
+                        let verify = if confirm_model {
+                            ai_setup::verify_with_model_confirmation
+                        } else {
+                            ai_setup::verify
+                        };
+                        verify(
                             provider.as_ref(),
                             &catalogue,
                             &selected,
