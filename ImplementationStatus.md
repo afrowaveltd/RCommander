@@ -3683,6 +3683,75 @@ opt-ins. Mock providers establish wizard behavior, including the no-generation
 path for cloud and disabled bindings. Acceptance on a live Ollama installation
 remains open. Hosted verification applies to the review PR for this slice.
 
+PR #15 passed [hosted Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46252184199)
+on head `864146975299641e6ef35a53602cbb7f2b65b2d3`. The Linux workspace and
+Windows authentication jobs passed. The SFTP and snapshot jobs were skipped.
+The merge on main is `360067463275c06d68401faaa5f5034248531122`.
+
+### AI Environment Diagnostics
+
+Source `bd89ccb25235030bd1d7c869c3042fec7e456239`. The Agent and Configuration
+menus expose the same model-independent wizard. Its headless checks consume
+provider and MCP probe evidence, saved settings and a read-only ledger snapshot.
+The report covers provider connectivity, discovery and availability, legacy
+compatibility, catalogue validity, Chat and Default, enabled states,
+capabilities, context/output budgets, quotas, egress and MCP connectivity
+and tool lists. Live probe results contain no credentials or error bodies
+in the exported report. The sanitized report contains localized labels,
+fixed advice and counts. MCP checks are opt-in and use initialize and tool
+enumeration. Remote model probes require both explicit selection and the
+existing egress setting.
+
+The wizard reviews individual or combined repairs, validates the current
+catalogue before applying, and then reruns diagnosis. Available changes use an
+unambiguous legacy binding, save the effective Chat route or add a local Default
+route. The role-only compatibility regression now includes an enabled local
+model on a different connection. It failed before the compatibility fix
+(0 passed, 1 failed) and now verifies the original selected model gets the
+actual request. Effective route and preview share that choice. Safe repairs
+are withheld when they would switch an existing Basic Chat to an unrelated
+catalogue model.
+
+The initial headless fixture failed to build before the diagnostics module
+existed. The first full run stopped at the probe-permission fixture
+(1,805 passed, 1 failed, 1 ignored). Its synthetic endpoint used a scheme
+the catalogue rejects. The final fixture uses the supported transport and
+an injected metadata-only provider. The initial UI run hit a missing
+diagnostics type annotation during implementation. The full verification
+includes the GUI wizard flow and all localized keys.
+
+Linux x86_64, Rust and Cargo 1.97.1, source above. Logs and exit codes are
+under `target/ai-diagnostics-evidence/`.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | 0 |
+| `cargo test --locked -p rc-runtime --test ai_diagnostics` | 3 passed |
+| `cargo test --locked -p rcommander --lib model::ai_diagnostics` | 1 passed |
+| `cargo test --locked -p rcommander --test ui_smoke ai_diagnostics_review_safe_repairs_and_verify_without_a_provider` | 1 passed |
+| `cargo test --locked --workspace` | 1,941 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 1,919 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 |
+| `cargo build --locked --workspace --release` | 0 |
+
+The ignored tests were `sftp_against_a_real_server` and `render_snapshots`.
+Automated probes used isolated fixtures and no paid model requests. A failed
+or skipped probe stays visible in the count evidence. The diagnostic check
+can establish ledger readability and locally known quota state. Provider
+reset evidence, remote readiness and unprobed servers remain unknown where
+the configured services cannot provide data. The shared wizard controls,
+cancellable workers and reviewed catalogue change are available for later
+setup workflows. RCHarness and team configuration remain planned.
+
+Live Linux acceptance on source `bd89ccb25235030bd1d7c869c3042fec7e456239`
+passed using the installed Ollama at loopback. The acceptance harness
+discovered 52 listed entries, selected a downloaded text model with verified
+local weights, and used an isolated temporary settings file and ledger.
+The model answered the wizard's test, then answered a second fixed prompt
+through the saved, reloaded Chat route. The receipt reported local execution.
+The harness and sanitized output are in `target/ai-diagnostics-evidence/`.
+The actual graphical path was checked with deterministic egui fixtures.
+
 
 ## Next steps (dependency-ordered)
 
