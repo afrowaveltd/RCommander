@@ -36,3 +36,7 @@ podklady, nezkontrolované adresy mají stav Neznámé.
 Pro sdílení zvolte **Kopírovat zprávu bez citlivých údajů**. Zpráva obsahuje
 stavy a počty. Vynechává adresy poskytovatelů, názvy modelů a serverů,
 příkazy, přihlašovací údaje a chybová hlášení serverů.
+
+### Oprava existující konfigurace
+
+Je-li vybraný místní model nebo jeho spojení vypnuté, Rychlé nastavení AI nabídne výslovné povolení s testem a přímý přechod do části Modely a směrování. Po návratu z nastavení zůstane výběr modelu zachován. Test ověřuje stažené místní váhy; změny se uloží až po kontrole a potvrzení. Povolením sdíleného spojení se mohou zpřístupnit další dříve povolené modely, na což průvodce upozorní. Ostatní nastavení modelů a oprávnění vzdáleného přístupu se nemění. Nejednoznačná spojení vyžadují ruční kontrolu.
