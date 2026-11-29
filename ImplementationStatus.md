@@ -3825,6 +3825,24 @@ owner's profile is claimed.
 The owner also approved Agent Feedback Registry in the implementation plan
 (commit `8f6580d`); it remains planned.
 
+## Model picker test feedback (verification pending, 2026-11-29)
+
+Owner reported that the Test model button waited indefinitely while normal
+chat worked. Source review found a five-second discovery timeout reused for
+generation, no guaranteed repaint while a test was pending, a persistent
+dialog-local waiting message even after completion, and a test action using
+the saved model rather than the highlighted row. The proposed fix uses
+controlled streaming with the configured response timeout, elapsed time and
+cancel control, a bounded fixed prompt and output, clears stale answers and
+shows terminal errors in the dialog. The selected row can be tested without
+saving it. When remote models are not authorized, a loopback endpoint and
+verified local weights are required before generation. This is the legacy
+picker connectivity probe, not a full routed workload or quota test.
+
+Added regression cases for selected-model testing and terminal failures;
+EN/CS/AR locale mirrors updated. Hosted checks and actual owner acceptance
+remain pending. No local Rust execution or live Ollama test is claimed.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)
