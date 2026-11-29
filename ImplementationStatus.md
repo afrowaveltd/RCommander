@@ -3799,7 +3799,7 @@ CI and local test counts refer to the stated earlier source revision, not
 a new execution by the documentation author. The plan specifies acceptance
 gates rather than claiming their completion.
 
-## Quick AI Setup — existing local model repair (review pending, 2026-11-29)
+## Quick AI Setup — existing local model repair (hosted verification passed, 2026-11-29)
 
 The owner reported the generic existing-binding error after selecting a
 downloaded Ollama model. Source inspection confirms that disabled model,
@@ -3810,9 +3810,17 @@ weights before generation, reviews the enabled/local draft before apply,
 and refuses a disabled connection or ambiguous connection. Other model
 settings, quotas and egress grants remain in force. Added headless and GUI
 regression fixtures; both locale copies synchronized for EN/CS/AR.
-No local Rust toolchain is available to this contributor, so hosted
-formatting, tests, Clippy and build are pending and this is not verified
-working. No live test of the owner's profile is claimed.
+The first hosted run stopped at formatting (four rustfmt differences),
+which were corrected in `1875404` and `0e2dcb2`. The final PR head
+`0e2dcb21c196cbbe716c7ecb784871bed84ee7c4` passed [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46260805868):
+Linux formatting, focused model/tool and authentication checks, workspace
+1,943 passed / 0 failed / 2 ignored, strict Clippy and release build;
+Windows authentication guard passed. Real SFTP and snapshot opt-ins were
+skipped. Both new headless tests and the extended GUI setup regression
+passed. Merged PR #17 at `4a5339801ea309b13cfeeeaf6da00760d1132a8c`;
+GitHub comparison confirms no file differences from the verified PR head.
+No separate local execution, full Windows GUI run or live test of the
+owner's profile is claimed.
 
 The owner also approved Agent Feedback Registry in the implementation plan
 (commit `8f6580d`); it remains planned.
