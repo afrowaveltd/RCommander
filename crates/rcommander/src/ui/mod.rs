@@ -1,6 +1,7 @@
 //! egui view layer (filled in by the widget modules below).
 
 pub mod agent_panel;
+mod ai_wizards;
 pub mod app;
 pub mod chat_window;
 mod data_preview;

@@ -615,6 +615,7 @@ impl Model {
             "cm_gitunstage" => self.git_unstage_selection(),
             "cm_gitcommit" => self.open_git_commit(),
             "cm_gitclone" => self.open_git_clone(),
+            "cm_quickaisetup" | "cm_configquickaisetup" => self.open_quick_ai_setup(),
             "cm_aimodel" | "cm_aimodels" | "cm_model" => {
                 let _ = self.refresh_ai_models();
                 self.open_dialog(Dialog::AiModel(
@@ -642,7 +643,7 @@ impl Model {
             "cm_aichat" | "cm_chat" | "cm_agentchat" => {
                 // Opening the chat is also the first place a model list is needed, so a
                 // fresh installation does not have to open the picker first.
-                if self.ai_models.models.is_empty() {
+                if !self.routing_enabled() && self.ai_models.models.is_empty() {
                     let _ = self.refresh_ai_models();
                 }
                 self.show_chat_panel = true;

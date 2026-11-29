@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod agentworkspace;
 pub mod ai;
+pub mod ai_wizard;
 /// Re-export of the sound kinds, so the model can name one without importing the whole desktop
 /// module at every call site.
 pub mod desktop_sound {
@@ -1267,11 +1268,17 @@ impl Model {
     pub fn quota_ledger(
         &mut self,
     ) -> Result<Option<std::sync::Arc<std::sync::Mutex<rc_core::quota::QuotaLedger>>>, String> {
-        if let Some(ledger) = &self.quota_ledger {
-            return Ok(Some(ledger.clone()));
-        }
         if !self.routing_enabled() {
             return Ok(None);
+        }
+        self.load_quota_ledger().map(Some)
+    }
+
+    pub(crate) fn load_quota_ledger(
+        &mut self,
+    ) -> Result<std::sync::Arc<std::sync::Mutex<rc_core::quota::QuotaLedger>>, String> {
+        if let Some(ledger) = &self.quota_ledger {
+            return Ok(ledger.clone());
         }
         if let Some(error) = &self.quota_ledger_error {
             return Err(error.clone());
@@ -1281,7 +1288,7 @@ impl Model {
             Ok(ledger) => {
                 let shared = std::sync::Arc::new(std::sync::Mutex::new(ledger));
                 self.quota_ledger = Some(shared.clone());
-                Ok(Some(shared))
+                Ok(shared)
             }
             Err(error) => {
                 let message = format!("{}: {error}", directory.display());

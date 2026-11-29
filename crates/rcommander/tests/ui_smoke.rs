@@ -3591,6 +3591,109 @@ allow = ["view"]
 }
 
 #[test]
+fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
+    use rc_llm::{ChatReply, ChatRequest, LlmError, Model, ModelDetails, Provider};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct LocalProvider;
+    impl Provider for LocalProvider {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+        fn list_models(&self) -> Result<Vec<Model>, LlmError> {
+            Ok(vec![Model {
+                id: "local-chat:1b".into(),
+                size: None,
+                parameters: None,
+                capabilities: vec!["completion".into()],
+            }])
+        }
+        fn model_details(&self, model: &str) -> Result<Option<ModelDetails>, LlmError> {
+            assert_eq!(model, "local-chat:1b");
+            Ok(Some(ModelDetails {
+                capabilities: vec!["completion".into()],
+                local_weights: true,
+            }))
+        }
+        fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            assert_eq!(request.model, "local-chat:1b");
+            Ok(ChatReply {
+                content: "OK".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(4),
+                answer_tokens: Some(1),
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+
+    fn wait_for(harness: &mut egui_kittest::Harness<'_, RCommanderApp>, label: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while harness.root().query_all_by_label(label).count() == 0 {
+            assert!(std::time::Instant::now() < deadline, "missing {label}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run();
+        }
+    }
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.set_ai_provider(Some(Arc::new(LocalProvider)));
+    assert_eq!(
+        app.model.execute("cm_QuickAiSetup"),
+        rcommander::model::CommandOutcome::Ok
+    );
+    let mut harness = harness(app);
+    harness.run();
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    wait_for(&mut harness, "ai.quick.choose");
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    wait_for(&mut harness, "ai.wizard.review");
+    assert!(
+        harness
+            .state()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .is_empty()
+    );
+    harness.root().get_by_label("ai.wizard.cancel").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .is_empty()
+    );
+
+    harness.state_mut().model.execute("cm_QuickAiSetup");
+    harness.run();
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    wait_for(&mut harness, "ai.quick.choose");
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    wait_for(&mut harness, "ai.wizard.review");
+    harness.root().get_by_label("ai.wizard.apply").click();
+    harness.run();
+    assert!(harness.state().model.routing_enabled());
+    harness.root().get_by_label("ai.quick.open_chat").click();
+    harness.run();
+    assert!(harness.state().model.show_chat_panel);
+}
+
+#[test]
 fn saving_an_unrelated_advanced_connection_keeps_legacy_chat_usable() {
     use rcommander::model::dialogs::OptionsTab;
     let (left, right) = fixture();
