@@ -1633,6 +1633,9 @@ mod tests {
             catalog.connections[0].id = "fixture-connection".into();
             catalog.models[0].connection_id = "fixture-connection".into();
             catalog.models[0].model_id = "routed:2".into();
+            catalog.models[0]
+                .capabilities
+                .insert(rc_core::model_catalog::Capability::ToolCalling);
             if action != "allow" {
                 model
                     .set_mcp_tool_trust("notes", "read_note", ToolTrust::Ask, "")
@@ -1940,6 +1943,48 @@ mod tests {
             assert_eq!(text.contains("right-fixture.txt"), right);
             assert!(!text.contains("private file bytes"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn text_only_routed_chat_is_not_sent_tool_schemas() {
+        use super::*;
+        use crate::model::toolchat::stdio_tests::Peer;
+
+        struct TextBackend;
+        impl rc_runtime::Backend for TextBackend {
+            fn chat(
+                &self,
+                _resolved: &rc_core::providers::ResolvedModel,
+                request: &ChatRequest,
+            ) -> Result<ChatReply, LlmError> {
+                assert!(
+                    request.tools.is_empty(),
+                    "a text-only model cannot accept tools"
+                );
+                Ok(ChatReply {
+                    content: "text-only answer".into(),
+                    model: request.model.clone(),
+                    done_reason: Some("stop".into()),
+                    prompt_tokens: Some(10),
+                    answer_tokens: Some(5),
+                    tool_calls: Vec::new(),
+                })
+            }
+        }
+
+        let (_peer, mcp) = Peer::start();
+        let (mut model, _calls, _dir) = routed_model(true, 1_000);
+        model.settings.agent.clients = mcp.settings.agent.clients;
+        model.settings.agent.mcp_servers = mcp.settings.agent.mcp_servers;
+        assert!(!model.chat_tools().is_empty());
+        model.ai_backend = Some(Arc::new(TextBackend));
+        model.chat_session.input = "hello".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(model.chat_session.lines.iter().any(|line| {
+            line.speaker == Speaker::Model && line.text == "text-only answer"
+        }));
     }
 
     #[test]
