@@ -46,6 +46,9 @@ Pokud Ollama nepotvrdí místní váhy nebo poskytovatel běží jinde, RCommand
 vynechá snímek i dřívější odpovědi, které by mohly obsahovat jeho metadata.
 Před sdílením exportu chatu zkontrolujte citlivé názvy v odpovědích.
 
+
+Metadata panelů neobsahují obsah souborů. Chat může volat pouze objevené a povolené nástroje MCP nabídnuté modelu s podporou nástrojů. Pokud model vypíše volání ve formě XML jako text, RCommander ho nevykoná. Jsou-li nástroje dostupné, jednou požádá o strukturované volání; jinak oznámí omezení. Před požadavkem na obsah souboru nastavte a objevte vhodný souborový nástroj.
+
 ## Modely
 
 Při nastaveném katalogu modelů chat používá trasu Chat (nebo Default) nezávisle
