@@ -2,10 +2,11 @@ use super::{
     BudgetSocket, ERROR_SAMPLE, Framing, Head, HttpError, HttpErrorKind, MAX_BODY, Response,
     SocketGuard, StreamControl, Target, Wire, open_wire, read_body, read_head, read_stream,
 };
+use crate::dns::{Resolver, SystemResolver};
 use crate::proxy::{self, Environment, ProxySettings, Route};
 use std::io::{BufReader, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::mpsc;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,11 +68,15 @@ impl Budget {
 }
 
 /// The HTTP adapter accepts only a previously authorized logical destination.
+///
+/// Name resolution goes through the shared bounded resolver, so a caller that
+/// uses many clients at once still cannot create unbounded resolver threads.
 pub struct Client {
     scope: Scope,
     proxy: ProxySettings,
     environment: Option<Environment>,
     roots: Vec<Vec<u8>>,
+    resolver: Arc<dyn Resolver>,
 }
 
 impl Client {
@@ -81,7 +86,14 @@ impl Client {
             proxy,
             environment: None,
             roots: Vec::new(),
+            resolver: Arc::new(SystemResolver),
         }
+    }
+
+    /// Use a specific resolver, which is how fixtures simulate changed answers.
+    pub fn with_resolver(mut self, resolver: Arc<dyn Resolver>) -> Self {
+        self.resolver = resolver;
+        self
     }
 
     /// Supply a fixed environment, useful for embedders and isolated fixtures.
@@ -249,10 +261,7 @@ impl Client {
             return Err(proxy_authentication(head));
         }
         if (300..400).contains(&head.status) && head.status != 304 {
-            return Err(HttpError::classified(
-                HttpErrorKind::Redirect,
-                "HTTP redirect requires new destination authorization",
-            ));
+            return Err(HttpError::redirect(head.location.as_deref()));
         }
         Ok(Exchange {
             head,
@@ -269,16 +278,18 @@ impl Client {
         expires: Instant,
         control: &StreamControl,
     ) -> Result<TcpStream, HttpError> {
-        let addresses = resolve(host, port, expires, control).map_err(|error| {
-            if via_proxy && error.kind == HttpErrorKind::Dns {
-                HttpError::classified(
-                    HttpErrorKind::ProxyConnection,
-                    "could not resolve the configured HTTP proxy",
-                )
-            } else {
-                error
-            }
-        })?;
+        let addresses = self
+            .resolve(host, port, expires, control)
+            .map_err(|error| {
+                if via_proxy && error.kind == HttpErrorKind::Dns {
+                    HttpError::classified(
+                        HttpErrorKind::ProxyConnection,
+                        "could not resolve the configured HTTP proxy",
+                    )
+                } else {
+                    error
+                }
+            })?;
         if !via_proxy
             && addresses.iter().any(|address| match &self.scope.addresses {
                 AddressScope::Configured => {
@@ -344,49 +355,52 @@ fn check_exit<T>(
     }
 }
 
-fn resolve(
-    host: &str,
-    port: u16,
-    expires: Instant,
-    control: &StreamControl,
-) -> Result<Vec<SocketAddr>, HttpError> {
-    if let Ok(address) = host.parse::<IpAddr>() {
-        return Ok(vec![SocketAddr::new(address, port)]);
-    }
-    if host.trim_end_matches('.').eq_ignore_ascii_case("localhost") {
-        return Ok(vec![
-            (Ipv4Addr::LOCALHOST, port).into(),
-            (Ipv6Addr::LOCALHOST, port).into(),
-        ]);
-    }
-    let host = host.to_owned();
-    let (sender, receiver) = mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .name("http-dns".into())
-        .spawn(move || {
-            let result = (host.as_str(), port)
-                .to_socket_addrs()
-                .map(|addresses| addresses.collect());
-            let _ = sender.send(result);
-        })
-        .map_err(|_| {
-            HttpError::classified(HttpErrorKind::Dns, "could not start address resolution")
-        })?;
-    loop {
-        check_exit(Ok(()), expires, control)?;
-        let interval = expires
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(40));
-        match receiver.recv_timeout(interval) {
-            Ok(Ok(addresses)) => return check_exit(Ok(addresses), expires, control),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            _ => {
-                return Err(HttpError::classified(
-                    HttpErrorKind::Dns,
-                    "could not resolve the configured host",
-                ));
-            }
+impl Client {
+    /// Resolve through the shared bounded resolver.
+    ///
+    /// A literal address and the reserved `localhost` name never reach a
+    /// resolver, so a purely local request produces no DNS traffic. A late answer
+    /// that arrives after cancellation or after the deadline is refused here, so
+    /// an abandoned request cannot dial.
+    fn resolve(
+        &self,
+        host: &str,
+        port: u16,
+        expires: Instant,
+        control: &StreamControl,
+    ) -> Result<Vec<SocketAddr>, HttpError> {
+        if let Ok(address) = host.parse::<IpAddr>() {
+            return check_exit(Ok(vec![SocketAddr::new(address, port)]), expires, control);
         }
+        if host.trim_end_matches('.').eq_ignore_ascii_case("localhost") {
+            return check_exit(
+                Ok(vec![
+                    (Ipv4Addr::LOCALHOST, port).into(),
+                    (Ipv6Addr::LOCALHOST, port).into(),
+                ]),
+                expires,
+                control,
+            );
+        }
+        let cancelled = control.clone();
+        let lookup = self
+            .resolver
+            .start(host.to_owned(), port)
+            .map_err(|error| HttpError::classified(HttpErrorKind::Dns, error.to_string()))?;
+        let addresses = lookup
+            .wait(expires, &move || cancelled.is_cancelled())
+            .map_err(|error| match error {
+                crate::dns::ResolveError::Cancelled => HttpError::classified(
+                    HttpErrorKind::Cancelled,
+                    "HTTP request cancelled during name resolution",
+                ),
+                crate::dns::ResolveError::TimedOut => HttpError::classified(
+                    HttpErrorKind::TimedOut,
+                    "HTTP request deadline expired during name resolution",
+                ),
+                other => HttpError::classified(HttpErrorKind::Dns, other.to_string()),
+            })?;
+        check_exit(Ok(addresses), expires, control)
     }
 }
 

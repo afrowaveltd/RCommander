@@ -12,5 +12,8 @@ rc-core = { path = "../rc-core" }
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
 native-tls = "0.2"
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 openssl = "0.10"

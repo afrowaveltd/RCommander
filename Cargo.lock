@@ -3552,6 +3552,7 @@ dependencies = [
  "native-tls",
  "openssl",
  "rc-core",
+ "tempfile",
 ]
 
 [[package]]

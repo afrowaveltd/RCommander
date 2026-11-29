@@ -79,6 +79,12 @@ pub struct HttpError {
     pub kind: HttpErrorKind,
     pub message: String,
     pub notice: Option<ResponseNotice>,
+    /// Sanitized redirect target when the server answered with a redirect.
+    ///
+    /// The transport never follows it. It reports the destination so the caller
+    /// can authorize that destination explicitly, and the value is reduced to
+    /// scheme/host/port/path: it can never carry credentials or a query string.
+    pub redirect: Option<String>,
 }
 
 impl HttpError {
@@ -91,7 +97,18 @@ impl HttpError {
             kind,
             message: message.into(),
             notice: None,
+            redirect: None,
         }
+    }
+
+    /// A refused redirect: the transport refuses, and reports where it pointed.
+    fn redirect(location: Option<&str>) -> Self {
+        let mut error = Self::classified(
+            HttpErrorKind::Redirect,
+            "HTTP redirect requires new destination authorization",
+        );
+        error.redirect = location.and_then(sanitize_location);
+        error
     }
 
     fn proxy(error: ProxyError) -> Self {
@@ -347,6 +364,41 @@ fn open_wire(target: &Target, stream: BudgetSocket, roots: &[Vec<u8>]) -> Result
     }
 }
 
+/// Reduce a redirect target to `scheme://host[:port]/path`.
+///
+/// Anything that cannot be understood that way is reported as absent rather than
+/// echoed: an unrecognized or hostile `Location` value must not become evidence.
+fn sanitize_location(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 2048 {
+        return None;
+    }
+    let (scheme, rest) = match value.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => ("http", rest),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => ("https", rest),
+        Some(_) => return None,
+        // A relative redirect stays on the same origin; the transport has no
+        // origin of its own here, so it reports only the path it saw.
+        None if value.starts_with('/') && !value.starts_with("//") => {
+            return Some(format!(
+                "(relative){}",
+                value.split(['?', '#']).next().unwrap_or_default()
+            ));
+        }
+        None => return None,
+    };
+    let rest = rest.split('#').next().unwrap_or_default();
+    let rest = rest.split('?').next().unwrap_or_default();
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}{path}"))
+}
+
 fn configured_client(target: &Target) -> Result<Client, HttpError> {
     let addresses = if target.is_loopback() {
         AddressScope::Loopback
@@ -480,6 +532,7 @@ struct Head {
     retry_after_seconds: Option<u64>,
     framing: Framing,
     proxy_auth: Vec<ProxyAuthScheme>,
+    location: Option<String>,
 }
 
 impl Head {
@@ -520,6 +573,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
     let mut chunked = false;
     let mut retry_after_seconds = None;
     let mut proxy_auth = Vec::new();
+    let mut location = None;
     loop {
         let line = protocol_line(reader)?;
         total += line.len() + 2;
@@ -572,6 +626,14 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
             }
         } else if name.eq_ignore_ascii_case("retry-after") {
             retry_after_seconds = value.parse::<u64>().ok();
+        } else if name.eq_ignore_ascii_case("location") {
+            if location.is_some() {
+                return Err(HttpError::new("ambiguous Location header"));
+            }
+            if value.len() > 2048 {
+                return Err(HttpError::new("oversized Location header"));
+            }
+            location = location.or_else(|| Some(value.to_string()));
         } else if name.eq_ignore_ascii_case("content-encoding")
             && !value.eq_ignore_ascii_case("identity")
         {
@@ -595,6 +657,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
         retry_after_seconds,
         framing,
         proxy_auth,
+        location,
     })
 }
 
