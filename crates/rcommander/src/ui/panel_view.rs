@@ -1635,7 +1635,16 @@ mod menu_tests {
         );
         let items = folder_menu_items(&model, Side::Left);
         let commands: Vec<&str> = items.iter().map(|item| item.command.as_str()).collect();
-        for expected in ["cm_MkDir", "cm_RereadSource", "cm_Config"] {
+        for expected in [
+            "cm_MkDir",
+            "cm_RereadSource",
+            "cm_Config",
+            "cm_GoBack",
+            "cm_GoForward",
+            "cm_DirectoryHotlist",
+            "cm_ChatPane",
+            "cm_AiChat",
+        ] {
             assert!(commands.contains(&expected), "{expected} in {commands:?}");
         }
         assert!(items.iter().filter(|item| item.separator).count() >= 2);
