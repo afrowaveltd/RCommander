@@ -3825,7 +3825,7 @@ owner's profile is claimed.
 The owner also approved Agent Feedback Registry in the implementation plan
 (commit `8f6580d`); it remains planned.
 
-## Model picker test feedback (verification pending, 2026-11-29)
+## Model picker test feedback (hosted verification passed, 2026-11-29)
 
 Owner reported that the Test model button waited indefinitely while normal
 chat worked. Source review found a five-second discovery timeout reused for
@@ -3840,8 +3840,13 @@ verified local weights are required before generation. This is the legacy
 picker connectivity probe, not a full routed workload or quota test.
 
 Added regression cases for selected-model testing and terminal failures;
-EN/CS/AR locale mirrors updated. Hosted checks and actual owner acceptance
-remain pending. No local Rust execution or live Ollama test is claimed.
+EN/CS/AR locale mirrors updated. Hosted [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46266041671)
+passed at `c69405ac4f62b3435f94392dadabf66299ac9609`: formatting,
+focused checks, workspace 1,945 passed / 0 failed / 2 ignored, strict
+Clippy, release build and Windows authentication guard. Real SFTP and
+snapshot opt-ins were skipped. PR #19 merged at
+`89a7e55b64d683d800c203f3f21d7ee5cc4bd55d`. Actual owner acceptance
+remains pending. No local Rust execution or live Ollama test is claimed.
 
 ## Next steps (dependency-ordered)
 
