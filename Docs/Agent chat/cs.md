@@ -68,6 +68,8 @@ nabídku modelů, stiskněte *Znovu vyhledat modely* a nějaký vyberte.
 ## Nástroje MCP v chatu
 
 Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.
+Při směrování dostane schémata nástrojů pouze model se schopností ToolCalling;
+textový model může dál odpovídat na běžné otázky.
 RCommander zkontroluje oprávnění a důvěru k nástroji, v případě potřeby si vyžádá
 schválení a rozhodnutí zapíše do auditu. Před odesláním volání zkontroluje
 nastavení serveru, porovná aktuální definici nástroje s katalogem a ověří
