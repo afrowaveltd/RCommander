@@ -46,6 +46,10 @@ impl Model {
 
     /// Put the chat in the panel that is *not* focused, so the current files stay visible.
     pub fn open_chat_beside_files(&mut self) -> CommandOutcome {
+        // Reopening from the chat itself must not hide the remaining file panel.
+        if self.panel_shows_chat(self.focus) {
+            return CommandOutcome::None;
+        }
         // The other panel is the passive one: the user asked to keep looking at these files.
         self.set_panel_chat(self.focus.other(), true)
     }
