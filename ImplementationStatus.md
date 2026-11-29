@@ -3516,6 +3516,50 @@ PR #11.
   independent effect verification remain open as described above.
 
 
+## Chat routing and first local pane context slice (2026-11-29)
+
+User report: chat fails after the routing changes; the agent should see the
+opposite file panel, or both panels when detached. The screenshot was not
+available in the reviewing conversation. Source review identified two concrete
+chat hazards: routed sending required a legacy single-provider model before
+routing, and text-only routed models received MCP tool definitions.
+
+- The previous integration was verified independently on main
+  `f825d7e6580af8b3f46fc790b3791b07c8438b39` by
+  [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46203027779)
+  (Linux workspace, formatting, strict Clippy, release build, Windows auth
+  guard all passed; SFTP and snapshots skipped) and
+  [Linux UI regressions](https://github.com/afrowaveltd/RCommander/actions/runs/46202992240)
+  on the same source tree except the subsequent status-only change.
+- Regression specifications were committed first at
+  `e470507ded7e341701ce561ef2b981d0becd8c7b`. Routed sending now avoids the
+  legacy model lookup. The effective Chat route adds a configured enabled,
+  resolvable local text candidate if no such model is listed, without altering
+  saved routes, their order, other tasks, disabled models or egress grants.
+  The preview uses the same effective catalogue. Tool schemas are offered
+  only to routed models with ToolCalling capability.
+- The shared chat surface supplies its exact placement. Each new local
+  loopback request gets a bounded snapshot of already loaded local directory
+  metadata (opposite panel or both panels, 24 names/entries per panel).
+  No file bytes are read, no new privileges are created, and automatic
+  metadata is withheld from routed remote models even if egress is enabled.
+  The transient snapshot is not appended to transcript history. The existing
+  policy still applies to conversation history and tools.
+- Added fixtures cover missing legacy configuration, missing Chat route,
+  remote-only route with a local fallback, text-only models with MCP configured,
+  actual placement, current metadata after a panel change, both panels and
+  remote metadata isolation. These are test specifications, not passed tests.
+- No local Rust toolchain or direct Git network access is available in this
+  reviewing environment. No local cargo command or red/green run is claimed.
+  Hosted Quality gates must verify the exact review revision before merge.
+  Full WorkspaceContext (non-local/virtual providers, permitted previews and
+  file contents, live events, scoped grants and invalidation) remains open.
+  Initial routing selects a model before adding the snapshot; the metered
+  dispatcher rechecks the resulting token estimate, so an oversized context
+  can still be refused. Actual server availability and the screenshot's exact
+  error remain unverified.
+
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)
