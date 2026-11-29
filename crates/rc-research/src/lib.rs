@@ -1,0 +1,40 @@
+//! `rc-research` — the headless research workbench service (Phase 37).
+//!
+//! This crate answers "what can be found, what was actually retrieved, and what
+//! evidence proves it?" without a window system, a model or a background runtime.
+//! The same functions serve the desktop interface, a future TUI and an agent tool
+//! call through the existing broker.
+//!
+//! Layering:
+//!
+//! ```text
+//! rc-network::egress   who may reach what, with which budget  (authorization)
+//!        ↓
+//! rc-research          search, retrieval, extraction, evidence, cache
+//!        ↓
+//! rc-runtime broker    a model's proposal, an owner's approval, a receipt
+//! ```
+//!
+//! The pieces:
+//!
+//! * [`contracts`] — the vocabulary: sources, references, limits, typed failures.
+//! * [`extract`] — deterministic HTML/Markdown/text extraction that treats the
+//!   body as data and never as instructions.
+//! * [`service`] — the authorized retrieval path, the bounded cache and the
+//!   `web.*` tool interface.
+//! * [`tools`] — the tool descriptions a registry publishes for those calls.
+//!
+//! Nothing here fetches a URL that the egress broker has not authorized, nothing
+//! here follows a redirect, and nothing here claims a snippet is retrieved content.
+
+pub mod contracts;
+pub mod extract;
+pub mod service;
+pub mod tools;
+
+pub use contracts::{
+    Anchor, CacheState, DocumentExcerpt, DocumentFormat, FetchedDocument, Link, ResearchError,
+    ResearchLimits, SearchProvider, SearchRequest, SearchResponse, SearchResult, SourceReference,
+};
+pub use service::{DEFAULT_FRESH_SECONDS, Freshness, ResearchService};
+pub use tools::{TOOL_NAMES, ToolDescription, tool_descriptions};

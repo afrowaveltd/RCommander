@@ -3570,12 +3570,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rc-research"
+version = "0.1.0"
+dependencies = [
+ "rc-core",
+ "rc-network",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rc-runtime"
 version = "0.1.0"
 dependencies = [
  "rc-core",
  "rc-llm",
  "rc-network",
+ "rc-research",
  "serde_json",
  "tempfile",
 ]

@@ -28,9 +28,11 @@ pub mod broker;
 pub mod dispatch;
 pub mod model_verification;
 pub mod proxy_setup;
+pub mod research;
 
 pub use broker::{
     AuditSink, ToolBroker, ToolCallRequest, ToolOutcome, ToolReceipt, ToolTransport,
     operations_for, profile_offers,
 };
 pub use dispatch::{Backend, DispatchOutcome, DispatchRequest, Dispatcher, LlmBackend, Receipt};
+pub use research::{RESEARCH_SERVER, ResearchTransport};
