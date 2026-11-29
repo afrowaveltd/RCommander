@@ -132,6 +132,41 @@ impl Decision {
     }
 }
 
+/// Effective chat preferences. Preserve the owner's order, but ensure an enabled,
+/// resolvable local text model can serve chat when no such model was listed.
+/// Never add a remote model, enable a disabled model, or alter saved settings.
+pub fn chat_catalogue(catalog: &ModelCatalog) -> ModelCatalog {
+    let mut effective = catalog.clone();
+    let usable_local = |model: &ModelProfile| {
+        model.local
+            && model.enabled
+            && model
+                .effective_capabilities()
+                .contains(&crate::model_catalog::Capability::Text)
+            && crate::providers::resolve(catalog, &model.id).is_ok()
+    };
+    let mut route = route_for(catalog, "chat").cloned().unwrap_or_default();
+    if route.model_ids.iter().any(|id| {
+        catalog
+            .models
+            .iter()
+            .any(|model| model.id == *id && usable_local(model))
+    }) {
+        return effective;
+    }
+    let Some(local) = catalog.models.iter().find(|model| usable_local(model)) else {
+        return effective;
+    };
+    route.task = "chat".into();
+    route.model_ids.push(local.id.clone());
+    if let Some(existing) = effective.routes.iter_mut().find(|route| route.task == "chat") {
+        *existing = route;
+    } else {
+        effective.routes.push(route);
+    }
+    effective
+}
+
 /// Choose the model for `workload` at `now`.
 ///
 /// This is a decision, not a reservation: nothing is held and nothing is dialed. A caller that
