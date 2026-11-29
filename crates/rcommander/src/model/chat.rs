@@ -679,7 +679,9 @@ impl Model {
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<String, String> {
-        let catalogue = rc_core::routing::chat_catalogue(&self.settings.agent.model_catalog);
+        let agent = &self.settings.agent;
+        let catalogue =
+            rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
         let ledger = match self.quota_ledger()? {
             Some(ledger) => ledger,
             // `routing_enabled()` was true a moment ago, so this is a contradiction worth naming
@@ -2013,8 +2015,38 @@ mod tests {
         .unwrap()
         .agent;
         model.settings.agent.model_catalog.connections.push(
-            rc_core::providers::ProviderConnection::new("role", "https://role.example"),
+            rc_core::providers::ProviderConnection::new("role", "http://127.0.0.1:11435"),
         );
+        model
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .push(rc_core::model_catalog::ModelProfile {
+                id: "role-model".into(),
+                connection_id: "role".into(),
+                model_id: "coding:7b".into(),
+                enabled: true,
+                local: true,
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                ..rc_core::model_catalog::ModelProfile::default()
+            });
+        model
+            .settings
+            .agent
+            .model_catalog
+            .routes
+            .push(rc_core::model_catalog::RoutingPreference {
+                task: "coding".into(),
+                model_ids: vec!["role-model".into()],
+                ..rc_core::model_catalog::RoutingPreference::default()
+            });
+        model.ai_backend = Some(Arc::new(RoutedBackend {
+            content: "unrelated routed answer".into(),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }));
         model.chat().input = "continued conversation".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         settle(&mut model);

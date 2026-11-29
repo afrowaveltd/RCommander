@@ -16,3 +16,23 @@ Tlačítkem **Zpět** změníte výběr. Tlačítkem **Zrušit** průvodce zavř
 ponecháte stávající nastavení. Dokončený test se může započítat do kvóty
 modelu. Průvodce respektuje stávající oprávnění, limity a zakázané položky.
 Pokročilé nastavení najdete v **Konfigurace → Možnosti → Modely a směrování**.
+
+## Diagnostika prostředí AI
+
+Otevřete **Agent → Diagnostika prostředí AI** nebo **Konfigurace → Diagnostika
+prostředí AI**. Průvodce zkontroluje nastavení, limity a evidenci kvót i bez
+dostupného modelu. Kontroly poskytovatelů načítají seznamy modelů. Zapněte
+kontroly MCP, chcete-li ověřit spojení a nabízené nástroje způsobilých serverů.
+Kontrola může spustit nastavené programy MCP. Zapnutím kontroly vzdálených
+adres zahrnete povolené adresy. Kontroly využívají uložená připojení a
+neodesílají zprávy chatu ani nevolají nástroje MCP.
+
+Každé zjištění uvádí stav, podklady a návrh opravy nebo ruční postup.
+Označte jednotlivé opravy nebo stiskněte **Vybrat bezpečné opravy** a potom
+**Další**. Po kontrole změn tlačítko **Použít** změny uloží a spustí nové
+ověření. Tlačítko **Ověřit znovu** spustí kontrolu i bez změn. Pokud chybějí
+podklady, nezkontrolované adresy mají stav Neznámé.
+
+Pro sdílení zvolte **Kopírovat zprávu bez citlivých údajů**. Zpráva obsahuje
+stavy a počty. Vynechává adresy poskytovatelů, názvy modelů a serverů,
+příkazy, přihlašovací údaje a chybová hlášení serverů.

@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod agentworkspace;
 pub mod ai;
+pub mod ai_diagnostics;
 pub mod ai_wizard;
 /// Re-export of the sound kinds, so the model can name one without importing the whole desktop
 /// module at every call site.

@@ -68,23 +68,37 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
     };
     if catalog.routes.iter().any(|route| {
         matches!(route.task.as_str(), "chat" | "default") && !route.model_ids.is_empty()
-    }) || catalog
-        .models
-        .iter()
-        .any(|model| is_local_chat_candidate(catalog, model))
-    {
+    }) {
         return true;
     }
     // A disabled connection or an existing binding for the prior model is authoritative,
     // even when it cannot serve the Chat workload. The legacy path must not bypass it.
-    let legacy_url = normalize_base_url(&legacy.base_url).ok();
     catalog.connections.iter().any(|connection| {
-        connection.kind == legacy.kind
-            && normalize_base_url(&connection.base_url).ok() == legacy_url
+        same_endpoint(connection, &legacy)
             && (!connection.enabled
                 || catalog.models.iter().any(|model| {
                     model.connection_id == connection.id
                         && same_model(&model.model_id, agent.model.trim())
                 }))
     })
+}
+
+/// Effective Chat preferences for a profile or its advanced options draft.
+pub fn effective_chat_catalogue(agent: &Agent, catalog: &ModelCatalog) -> ModelCatalog {
+    let preferred = legacy_connection(agent).and_then(|legacy| {
+        catalog.models.iter().find(|model| {
+            same_model(&model.model_id, agent.model.trim())
+                && is_local_chat_candidate(catalog, model)
+                && catalog.connections.iter().any(|connection| {
+                    connection.id == model.connection_id && same_endpoint(connection, &legacy)
+                })
+        })
+    });
+    chat_catalogue_with_fallback(catalog, preferred.map(|model| model.id.as_str()))
+}
+
+fn same_endpoint(connection: &ProviderConnection, legacy: &ProviderConnection) -> bool {
+    connection.kind == legacy.kind
+        && normalize_base_url(&connection.base_url).ok()
+            == normalize_base_url(&legacy.base_url).ok()
 }

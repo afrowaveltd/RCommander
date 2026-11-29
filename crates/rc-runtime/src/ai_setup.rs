@@ -32,8 +32,7 @@ pub enum SetupError {
 /// A successfully tested change. Applying it checks that the reviewed catalogue is current.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSetupPlan {
-    baseline: ModelCatalog,
-    catalogue: ModelCatalog,
+    draft: ReviewedCatalogue,
     pub provider_url: String,
     pub selected_model: String,
     pub capabilities: Vec<String>,
@@ -42,11 +41,40 @@ pub struct LocalSetupPlan {
 
 impl LocalSetupPlan {
     pub fn apply(&self, agent: &mut Agent) -> Result<(), SetupError> {
+        self.draft.apply(agent)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewedCatalogue {
+    baseline: ModelCatalog,
+    catalogue: ModelCatalog,
+}
+
+impl ReviewedCatalogue {
+    pub(crate) fn new(
+        baseline: &ModelCatalog,
+        catalogue: ModelCatalog,
+    ) -> Result<Self, SetupError> {
+        catalogue
+            .validate()
+            .map_err(|_| SetupError::InvalidCatalogue)?;
+        Ok(Self {
+            baseline: baseline.clone(),
+            catalogue,
+        })
+    }
+
+    pub(crate) fn apply(&self, agent: &mut Agent) -> Result<(), SetupError> {
         if agent.model_catalog != self.baseline {
             return Err(SetupError::Stale);
         }
         agent.model_catalog.clone_from(&self.catalogue);
         Ok(())
+    }
+
+    pub(crate) fn proposed(&self) -> &ModelCatalog {
+        &self.catalogue
     }
 }
 
@@ -226,8 +254,7 @@ pub fn verify(
         return Err(SetupError::TestFailed);
     }
     Ok(LocalSetupPlan {
-        baseline: baseline.clone(),
-        catalogue,
+        draft: ReviewedCatalogue::new(baseline, catalogue)?,
         provider_url: url,
         selected_model: provider_model,
         capabilities,

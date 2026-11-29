@@ -175,7 +175,8 @@ pub(crate) fn chat_catalogue_with_fallback(
     effective
 }
 
-pub(crate) fn is_local_chat_candidate(catalog: &ModelCatalog, model: &ModelProfile) -> bool {
+/// Whether a catalogue model has an enabled local text binding.
+pub fn is_local_chat_candidate(catalog: &ModelCatalog, model: &ModelProfile) -> bool {
     model.local
         && model.enabled
         && model
