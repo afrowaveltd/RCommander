@@ -579,6 +579,8 @@ pub struct Model {
     ),
     /// The last answer of a model test, so the dialog can show it.
     pub last_ai_reply: Option<ai::AiTestResult>,
+    /// Terminal error from the last model probe, retained in the picker.
+    pub last_ai_test_error: Option<String>,
     /// A model test running on a worker thread.
     pub ai_test_job: Option<ai::AiTestJob>,
     /// Capability policy for everything with side effects (Phase 16.0).
@@ -800,6 +802,7 @@ impl Model {
             ai_models: ai::AiModelCache::default(),
             ai_provider: None,
             last_ai_reply: None,
+            last_ai_test_error: None,
             ai_test_job: None,
             policy: rc_core::policy::Policy::restrictive(),
             audit: rc_core::audit::AuditLog::new(crate::paths::audit_path(), false),

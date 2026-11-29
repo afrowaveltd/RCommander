@@ -1530,7 +1530,7 @@ impl eframe::App for RCommanderApp {
             // A streaming answer has to be redrawn to look alive.
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
-        if self.model.poll_ai_test() {
+        if self.model.poll_ai_test() || self.model.is_testing_model() {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
         if self.model.poll_git_push() {
