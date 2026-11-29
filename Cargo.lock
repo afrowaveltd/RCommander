@@ -3539,10 +3539,19 @@ dependencies = [
 name = "rc-llm"
 version = "0.1.0"
 dependencies = [
- "native-tls",
+ "rc-network",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "rc-network"
+version = "0.1.0"
+dependencies = [
+ "native-tls",
+ "openssl",
+ "rc-core",
 ]
 
 [[package]]

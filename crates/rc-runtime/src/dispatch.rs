@@ -141,6 +141,7 @@ pub enum DispatchOutcome {
     Failed {
         error: String,
         notice: Option<ProviderNotice>,
+        transport: Option<rc_llm::http::HttpErrorKind>,
         receipt: Receipt,
     },
 }
@@ -227,11 +228,12 @@ impl Backend for std::sync::Arc<dyn Backend> {
     }
 }
 
-/// The real backend: the plain-HTTP client from `rc-llm`, chosen by the connection's kind.
+/// The real backend, selected by the connection's provider kind.
 #[derive(Clone, Debug, Default)]
 pub struct LlmBackend {
     /// Per-request timeout, when the caller has an opinion.
     pub timeout: Option<std::time::Duration>,
+    pub proxy: rc_core::network::ProxySettings,
 }
 
 impl LlmBackend {
@@ -242,7 +244,8 @@ impl LlmBackend {
     pub fn provider(&self, resolved: &ResolvedModel) -> Box<dyn rc_llm::Provider> {
         match resolved.kind {
             ProviderKind::Ollama => {
-                let provider = rc_llm::OllamaProvider::new(resolved.base_url.clone());
+                let provider = rc_llm::OllamaProvider::new(resolved.base_url.clone())
+                    .with_proxy(self.proxy.clone());
                 match self.timeout {
                     Some(timeout) => Box::new(provider.with_timeout(timeout)),
                     None => Box::new(provider),
@@ -261,7 +264,8 @@ impl LlmBackend {
     ) -> Box<dyn rc_llm::Provider> {
         match connection.kind {
             ProviderKind::Ollama => {
-                let provider = rc_llm::OllamaProvider::new(connection.base_url.clone());
+                let provider = rc_llm::OllamaProvider::new(connection.base_url.clone())
+                    .with_proxy(self.proxy.clone());
                 match self.timeout {
                     Some(timeout) => Box::new(provider.with_timeout(timeout)),
                     None => Box::new(provider),
@@ -279,6 +283,7 @@ impl Backend for LlmBackend {
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
         Self {
             timeout: Some(std::time::Duration::from_secs(3)),
+            proxy: self.proxy.clone(),
         }
         .provider(resolved)
         .model_details(&resolved.provider_model)
@@ -445,6 +450,7 @@ impl<B: Backend> Dispatcher<B> {
                 DispatchOutcome::Failed {
                     error: error.to_string(),
                     notice: error.notice,
+                    transport: error.transport,
                     receipt,
                 }
             }

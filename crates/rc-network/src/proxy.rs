@@ -1,0 +1,309 @@
+//! Resolve the physical hop without changing the approved origin.
+
+use crate::http::Target;
+use rc_core::network::ProxyEndpoint;
+pub use rc_core::network::ProxySettings;
+use std::net::IpAddr;
+
+mod system;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyError {
+    InvalidEndpoint,
+    InvalidBypass,
+    SystemUnavailable,
+    SystemAutoProxyUnsupported,
+    DirectDenied,
+    LocalProxyDenied,
+    OverrideDenied,
+}
+
+impl std::fmt::Display for ProxyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidEndpoint => "invalid or unsupported HTTP proxy address",
+            Self::InvalidBypass => "invalid or unsupported proxy bypass rule",
+            Self::SystemUnavailable => "system proxy configuration could not be read",
+            Self::SystemAutoProxyUnsupported => "this system proxy requires PAC or WPAD resolution",
+            Self::DirectDenied => "a configured proxy is required for this destination",
+            Self::LocalProxyDenied => "local model data cannot be sent through a proxy",
+            Self::OverrideDenied => {
+                "the environment requires a different HTTP proxy for this destination"
+            }
+        })
+    }
+}
+
+/// Raw settings remain private. In particular, a rejected URL may contain credentials.
+#[derive(Clone, Default)]
+pub struct Environment {
+    http: Option<String>,
+    https: Option<String>,
+    bypass: String,
+}
+
+impl Environment {
+    pub fn new(http: Option<String>, https: Option<String>, bypass: String) -> Self {
+        Self {
+            http,
+            https,
+            bypass,
+        }
+    }
+
+    pub fn current() -> Result<Self, ProxyError> {
+        let read = |lower: &str, upper: &str, use_upper: bool| {
+            let value = std::env::var_os(lower)
+                .or_else(|| use_upper.then(|| std::env::var_os(upper)).flatten());
+            value
+                .map(|value| value.into_string().map_err(|_| ProxyError::InvalidEndpoint))
+                .transpose()
+        };
+        Ok(Self {
+            http: read(
+                "http_proxy",
+                "HTTP_PROXY",
+                std::env::var_os("REQUEST_METHOD").is_none(),
+            )?,
+            https: read("https_proxy", "HTTPS_PROXY", true)?,
+            bypass: read("no_proxy", "NO_PROXY", true)?.unwrap_or_default(),
+        })
+    }
+
+    fn select(&self, target: &Target) -> Result<Option<ProxyEndpoint>, ProxyError> {
+        let value = if target.is_tls() {
+            &self.https
+        } else {
+            &self.http
+        };
+        let Some(value) = value.as_ref().filter(|value| !value.trim().is_empty()) else {
+            return Ok(None);
+        };
+        // Validate even when a bypass was configured. Invalid settings are explicit errors.
+        let endpoint = parse_endpoint(value)?;
+        Ok((!matches_bypass(target, &self.bypass)?).then_some(endpoint))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxySource {
+    System,
+    Environment,
+    Manual,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    Direct,
+    Http {
+        endpoint: ProxyEndpoint,
+        source: ProxySource,
+    },
+}
+
+pub fn resolve(
+    settings: &ProxySettings,
+    environment: &Environment,
+    target: &Target,
+    protected_loopback: bool,
+) -> Result<Route, ProxyError> {
+    if let Some(route) = system::route(target)? {
+        if let Some(endpoint) = route {
+            if protected_loopback {
+                return Err(ProxyError::LocalProxyDenied);
+            }
+            if matches!(settings, ProxySettings::Direct) {
+                return Err(ProxyError::DirectDenied);
+            }
+            return Ok(Route::Http {
+                endpoint,
+                source: ProxySource::System,
+            });
+        }
+        // A system bypass permits direct access. An explicit manual profile can still be safer
+        // for an off-device destination, and local-only traffic never goes through that hop.
+        if matches!(settings, ProxySettings::System) || protected_loopback {
+            return Ok(Route::Direct);
+        }
+    }
+    if protected_loopback {
+        return Ok(Route::Direct);
+    }
+    match settings {
+        ProxySettings::System | ProxySettings::Environment => Ok(environment
+            .select(target)?
+            .map_or(Route::Direct, |endpoint| Route::Http {
+                endpoint,
+                source: ProxySource::Environment,
+            })),
+        ProxySettings::Manual { endpoint, bypass } => {
+            let bypass = matches_bypass(target, bypass)?;
+            if let Some(required) = environment.select(target)?
+                && (bypass || &required != endpoint)
+            {
+                return Err(ProxyError::OverrideDenied);
+            }
+            Ok(if bypass {
+                Route::Direct
+            } else {
+                Route::Http {
+                    endpoint: endpoint.clone(),
+                    source: ProxySource::Manual,
+                }
+            })
+        }
+        ProxySettings::Direct => {
+            if environment.select(target)?.is_some() {
+                Err(ProxyError::DirectDenied)
+            } else {
+                Ok(Route::Direct)
+            }
+        }
+    }
+}
+
+fn parse_endpoint(value: &str) -> Result<ProxyEndpoint, ProxyError> {
+    value
+        .to_owned()
+        .try_into()
+        .map_err(|_| ProxyError::InvalidEndpoint)
+}
+
+/// Comma-separated host rules with optional ports. IP literals are exact.
+/// Domain suffixes use label boundaries. A single asterisk matches any host.
+pub fn matches_bypass(target: &Target, rules: &str) -> Result<bool, ProxyError> {
+    let mut matched = false;
+    let target_host = target.host.trim_end_matches('.').to_ascii_lowercase();
+    for rule in rules
+        .split(',')
+        .map(str::trim)
+        .filter(|rule| !rule.is_empty())
+    {
+        if rule == "*" {
+            matched = true;
+            continue;
+        }
+        if rule.eq_ignore_ascii_case("<local>") {
+            matched |= !target_host.contains(['.', ':']);
+            continue;
+        }
+        let rule = rule
+            .strip_prefix("*.")
+            .or_else(|| rule.strip_prefix('.'))
+            .unwrap_or(rule);
+        let (host, port) = bypass_authority(rule)?;
+        if port.is_some_and(|port| port != target.port) {
+            continue;
+        }
+        if let Ok(address) = host.parse::<IpAddr>() {
+            matched |= target_host.parse::<IpAddr>() == Ok(address);
+        } else {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            matched |= target_host == host
+                || target_host
+                    .strip_suffix(&host)
+                    .is_some_and(|label| label.ends_with('.'));
+        }
+    }
+    Ok(matched)
+}
+
+fn bypass_authority(rule: &str) -> Result<(&str, Option<u16>), ProxyError> {
+    let parse_port = |suffix: &str| {
+        suffix
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or(ProxyError::InvalidBypass)
+    };
+    if rule.parse::<IpAddr>().is_ok() {
+        return Ok((rule, None));
+    }
+    if let Some(ipv6) = rule.strip_prefix('[') {
+        let (host, suffix) = ipv6.split_once(']').ok_or(ProxyError::InvalidBypass)?;
+        host.parse::<std::net::Ipv6Addr>()
+            .map_err(|_| ProxyError::InvalidBypass)?;
+        let port = suffix.strip_prefix(':').map(parse_port).transpose()?;
+        if !suffix.is_empty() && port.is_none() {
+            return Err(ProxyError::InvalidBypass);
+        }
+        return Ok((host, port));
+    }
+    let (host, port) = match rule.split_once(':') {
+        Some((host, suffix)) => (host, Some(parse_port(suffix)?)),
+        None => (rule, None),
+    };
+    if host.trim_end_matches('.').is_empty()
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+    {
+        return Err(ProxyError::InvalidBypass);
+    }
+    Ok((host, port))
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_is_scheme_specific_and_cannot_be_replaced_by_manual_or_direct() {
+        let env = Environment::new(
+            Some("first.invalid:80".into()),
+            Some("second.invalid:81".into()),
+            "internal.example,[::1]:82".into(),
+        );
+        let target = Target::parse("https://external.invalid").unwrap();
+        let Route::Http { endpoint, source } =
+            resolve(&ProxySettings::Environment, &env, &target, false).unwrap()
+        else {
+            panic!("expected an environment proxy");
+        };
+        assert_eq!(endpoint.host(), "second.invalid");
+        assert_eq!(source, ProxySource::Environment);
+        assert_eq!(
+            resolve(&ProxySettings::Direct, &env, &target, false),
+            Err(ProxyError::DirectDenied)
+        );
+        let alternative = ProxySettings::manual("third.invalid:80", "*").unwrap();
+        assert_eq!(
+            resolve(&alternative, &env, &target, false),
+            Err(ProxyError::OverrideDenied)
+        );
+        let allowed = Target::parse("http://team.internal.example").unwrap();
+        assert_eq!(
+            resolve(&ProxySettings::System, &env, &allowed, false),
+            Ok(Route::Direct)
+        );
+        assert!(!matches_bypass(&target, "nal.invalid,*.example").unwrap());
+        assert!(matches_bypass(&Target::parse("http://[::1]:82").unwrap(), "[::1]:82").unwrap());
+        assert!(!matches_bypass(&Target::parse("http://[::1]:81").unwrap(), "[::1]:82").unwrap());
+    }
+
+    #[test]
+    fn credentials_and_unsupported_bypass_syntax_are_rejected_without_echoing_input() {
+        let env = Environment::new(
+            Some("http://account:sensitive@proxy.invalid".into()),
+            None,
+            String::new(),
+        );
+        let error = resolve(
+            &ProxySettings::Environment,
+            &env,
+            &Target::parse("http://example.invalid").unwrap(),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error, ProxyError::InvalidEndpoint);
+        assert!(!error.to_string().contains("sensitive"));
+        assert!(ProxySettings::manual("http://user:pass@proxy.invalid", "").is_err());
+        assert_eq!(
+            matches_bypass(
+                &Target::parse("http://example.invalid").unwrap(),
+                "192.0.2.0/24"
+            ),
+            Err(ProxyError::InvalidBypass)
+        );
+    }
+}

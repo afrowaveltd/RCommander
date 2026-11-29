@@ -785,6 +785,7 @@ impl Model {
                     timeout: Some(Duration::from_secs(
                         self.settings.agent.response_wait_seconds.clamp(3, 3600),
                     )),
+                    proxy: self.settings.proxy.clone(),
                 })
             });
         let request_id = format!(

@@ -8,8 +8,8 @@
 //! interface, which also makes it the provider the tests use. OpenAI-compatible endpoints share
 //! the request shape, so they slot in behind the same trait.
 
-pub mod http;
 pub use http::StreamControl;
+pub use rc_network::http;
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -82,6 +82,7 @@ impl std::fmt::Debug for ProviderNotice {
 pub struct LlmError {
     pub message: String,
     pub notice: Option<ProviderNotice>,
+    pub transport: Option<http::HttpErrorKind>,
 }
 
 impl LlmError {
@@ -89,19 +90,28 @@ impl LlmError {
         LlmError {
             message: message.into(),
             notice: None,
+            transport: None,
         }
     }
 
     fn from_http(error: http::HttpError) -> Self {
         Self {
             message: error.to_string(),
-            notice: error.notice,
+            transport: Some(error.kind),
+            notice: error.notice.map(|notice| {
+                ProviderNotice::new(
+                    notice.status,
+                    notice.retry_after_seconds,
+                    notice.body_sample(),
+                )
+            }),
         }
     }
 
     fn from_response(response: http::Response, path: &str) -> Self {
         Self {
             message: format!("the server answered {} for {path}", response.status),
+            transport: None,
             notice: Some(ProviderNotice::new(
                 response.status,
                 response.retry_after_seconds,
@@ -443,6 +453,7 @@ pub struct OllamaProvider {
     base_url: String,
     timeout: Duration,
     generation_timeout: Option<Duration>,
+    proxy: http::ProxySettings,
 }
 
 impl Default for OllamaProvider {
@@ -457,6 +468,7 @@ impl OllamaProvider {
             base_url: base_url.into(),
             timeout: DEFAULT_TIMEOUT,
             generation_timeout: None,
+            proxy: http::ProxySettings::default(),
         }
     }
 
@@ -472,19 +484,44 @@ impl OllamaProvider {
         self
     }
 
-    fn target(&self) -> Result<http::Target, LlmError> {
-        http::Target::parse(&self.base_url).map_err(|error| LlmError::new(error.to_string()))
+    pub fn with_proxy(mut self, proxy: http::ProxySettings) -> Self {
+        self.proxy = proxy;
+        self
+    }
+
+    fn client(&self) -> Result<http::Client, LlmError> {
+        // Provider construction follows runtime admission or the legacy probe authorization.
+        // Bind this adapter to that configured origin before sending any request.
+        let target = http::Target::parse(&self.base_url).map_err(LlmError::from_http)?;
+        let addresses = if target.is_loopback() {
+            http::AddressScope::Loopback
+        } else {
+            http::AddressScope::Configured
+        };
+        let scope =
+            http::Scope::authorize(target, addresses, |_| true).map_err(LlmError::from_http)?;
+        Ok(http::Client::new(scope, self.proxy.clone()))
     }
 
     fn get(&self, path: &str) -> Result<http::Response, LlmError> {
-        let target = self.target()?;
-        http::get(&target, path, self.timeout).map_err(|error| LlmError::new(error.to_string()))
+        self.client()?
+            .get(
+                path,
+                http::Budget::new(self.timeout),
+                &StreamControl::default(),
+            )
+            .map_err(LlmError::from_http)
     }
 
     fn post(&self, path: &str, body: &str) -> Result<http::Response, LlmError> {
-        let target = self.target()?;
-        http::post_json(&target, path, body, self.timeout)
-            .map_err(|error| LlmError::new(error.to_string()))
+        self.client()?
+            .post_json(
+                path,
+                body,
+                http::Budget::new(self.timeout),
+                &StreamControl::default(),
+            )
+            .map_err(LlmError::from_http)
     }
 }
 
@@ -722,13 +759,11 @@ impl Provider for OllamaProvider {
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
         validate_output_limit(request)?;
         let body = chat_body(request);
-        let response = http::post_json(
-            &self.target()?,
-            "/api/chat",
-            &body,
-            self.generation_timeout.unwrap_or(self.timeout),
-        )
-        .map_err(LlmError::from_http)?;
+        let budget = http::Budget::new(self.generation_timeout.unwrap_or(self.timeout));
+        let response = self
+            .client()?
+            .post_json("/api/chat", &body, budget, &StreamControl::default())
+            .map_err(LlmError::from_http)?;
         if !response.is_success() {
             return Err(LlmError::from_response(response, "/api/chat"));
         }
@@ -794,7 +829,7 @@ impl OllamaProvider {
     ) -> Result<ChatReply, LlmError> {
         validate_output_limit(request)?;
         let body = chat_body_streaming(request);
-        let target = self.target()?;
+        let client = self.client()?;
         let mut reply = ChatReply {
             content: String::new(),
             model: request.model.clone(),
@@ -842,27 +877,22 @@ impl OllamaProvider {
                 Err(error) => failure = Some(error),
             }
         };
-        let result = match control {
-            Some(control) => http::post_json_stream_controlled(
-                &target,
-                "/api/chat",
-                &body,
-                self.generation_timeout.unwrap_or(self.timeout),
-                control,
-                &mut on_line,
-            ),
-            None => http::post_json_stream(
-                &target,
-                "/api/chat",
-                &body,
-                self.generation_timeout.unwrap_or(self.timeout),
-                &mut on_line,
-            ),
-        };
-        if control.is_some_and(StreamControl::is_cancelled) {
-            return Err(LlmError::new("request cancelled"));
+        let timeout = self.generation_timeout.unwrap_or(self.timeout);
+        let mut budget = http::Budget::new(timeout);
+        let default_control = StreamControl::default();
+        if control.is_some() {
+            // The controlled caller enforces its configured silence and response deadlines.
+            budget.timeout = Duration::from_secs(7200);
         }
-        result.map_err(LlmError::from_http)?;
+        client
+            .post_json_stream(
+                "/api/chat",
+                &body,
+                budget,
+                control.unwrap_or(&default_control),
+                &mut on_line,
+            )
+            .map_err(LlmError::from_http)?;
         if let Some(error) = failure {
             return Err(error);
         }

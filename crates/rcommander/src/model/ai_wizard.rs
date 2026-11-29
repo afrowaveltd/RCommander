@@ -149,7 +149,8 @@ impl Model {
             Arc::new(
                 OllamaProvider::new(&setup.connection.base_url)
                     .with_timeout(model_verification::METADATA_TIMEOUT)
-                    .with_generation_timeout(wait),
+                    .with_generation_timeout(wait)
+                    .with_proxy(self.settings.proxy.clone()),
             )
         });
         match &setup.page {

@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Shared preferences for RC-owned HTTP connections.
+    #[serde(skip_serializing_if = "crate::network::ProxySettings::is_system")]
+    pub proxy: crate::network::ProxySettings,
     /// Language code of the UI (`en`, `cs`, …).
     pub language: String,
     /// Text direction override: `auto`, `ltr` or `rtl`.
@@ -140,6 +143,7 @@ pub struct PromptSettings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            proxy: Default::default(),
             language: "en".to_string(),
             text_direction: "auto".to_string(),
             layout: Layout::default(),

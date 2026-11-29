@@ -1,14 +1,16 @@
-//! Shared HTTP/1.1 transport for model adapters.
-//!
-//! Desktop HTTPS uses platform certificate and hostname verification. No redirects, implicit
-//! downgrade, authentication or proxy discovery. The application registry deliberately continues
-//! to gate HTTPS until its credential and egress contracts are ready. Android stays HTTP-only.
+//! Bounded HTTP/1.1 framing and verified desktop TLS for shared transport.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+mod client;
+
+pub use crate::proxy::ProxySettings;
+pub use client::{AddressScope, Budget, Client, Scope};
+
+use crate::proxy::ProxyError;
+use std::io::{BufRead, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One HTTP response, decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,19 +26,86 @@ impl Response {
     }
 }
 
-/// A failure of the HTTP layer (not of the provider protocol).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyAuthScheme {
+    Basic,
+    Digest,
+    Ntlm,
+    Negotiate,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HttpErrorKind {
+    Protocol,
+    Denied,
+    Dns,
+    Connection,
+    ProxyConfiguration(ProxyError),
+    ProxyConnection,
+    ProxyAuthentication { schemes: Vec<ProxyAuthScheme> },
+    Redirect,
+    Tls,
+    Budget,
+    TimedOut,
+    Cancelled,
+}
+
+/// Bounded untrusted response evidence, kept separate from diagnostics.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResponseNotice {
+    pub status: u16,
+    pub retry_after_seconds: Option<u64>,
+    body: String,
+}
+
+impl ResponseNotice {
+    pub fn body_sample(&self) -> &str {
+        &self.body
+    }
+}
+
+impl std::fmt::Debug for ResponseNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResponseNotice")
+            .field("status", &self.status)
+            .field("retry_after_seconds", &self.retry_after_seconds)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpError {
+    pub kind: HttpErrorKind,
     pub message: String,
-    pub(crate) notice: Option<crate::ProviderNotice>,
+    pub notice: Option<ResponseNotice>,
 }
 
 impl HttpError {
     fn new(message: impl Into<String>) -> Self {
-        HttpError {
+        Self::classified(HttpErrorKind::Protocol, message)
+    }
+
+    fn classified(kind: HttpErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
             message: message.into(),
             notice: None,
         }
+    }
+
+    fn proxy(error: ProxyError) -> Self {
+        Self::classified(HttpErrorKind::ProxyConfiguration(error), error.to_string())
+    }
+
+    fn with_notice(response: Response) -> Self {
+        let mut error = Self::new(format!("the server answered HTTP {}", response.status));
+        error.notice = Some(ResponseNotice {
+            status: response.status,
+            retry_after_seconds: response.retry_after_seconds,
+            body: response.body,
+        });
+        error
     }
 }
 
@@ -137,6 +206,16 @@ impl Target {
         self.tls
     }
 
+    pub fn is_loopback(&self) -> bool {
+        self.host
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("localhost")
+            || self
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.to_canonical().is_loopback())
+    }
+
     fn authority(&self) -> String {
         if self.host.contains(':') {
             format!("[{}]:{}", self.host, self.port)
@@ -157,21 +236,50 @@ impl Target {
     }
 }
 
-/// A common byte stream; TLS never changes HTTP parsing or the provider protocol.
-enum Wire {
-    Plain(TcpStream),
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    Tls(native_tls::TlsStream<TcpStream>),
+/// Reset the socket timeout to the remaining request deadline on every I/O.
+struct BudgetSocket {
+    socket: TcpStream,
+    expires: Instant,
 }
 
-impl Wire {
-    fn socket(&self) -> &TcpStream {
-        match self {
-            Self::Plain(stream) => stream,
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Self::Tls(stream) => stream.get_ref(),
+impl BudgetSocket {
+    fn new(socket: TcpStream, expires: Instant) -> Self {
+        Self { socket, expires }
+    }
+
+    fn remaining(&self) -> std::io::Result<Duration> {
+        let wait = self.expires.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(wait)
         }
     }
+}
+
+impl Read for BudgetSocket {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.remaining()?))?;
+        self.socket.read(bytes)
+    }
+}
+
+impl Write for BudgetSocket {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+/// A common byte stream. TLS leaves HTTP framing unchanged.
+enum Wire {
+    Plain(BudgetSocket),
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    Tls(native_tls::TlsStream<BudgetSocket>),
 }
 
 impl Read for Wire {
@@ -202,132 +310,71 @@ impl Write for Wire {
     }
 }
 
-fn connect_socket(
-    target: &Target,
-    timeout: Duration,
-    control: Option<&StreamControl>,
-) -> Result<TcpStream, HttpError> {
-    let mut last_error = None;
-    for addr in (target.host.as_str(), target.port)
-        .to_socket_addrs()
-        .map_err(|e| HttpError::new(e.to_string()))?
-    {
-        if control.is_some_and(StreamControl::is_cancelled) {
-            return Err(HttpError::new("request cancelled"));
-        }
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(HttpError::new(format!(
-        "cannot reach {}: {} (is the server running?)",
-        target.authority(),
-        last_error
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "no address".into())
-    )))
-}
-
-fn open_wire(target: &Target, stream: TcpStream, timeout: Duration) -> Result<Wire, HttpError> {
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| HttpError::new(e.to_string()))?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|e| HttpError::new(e.to_string()))?;
+fn open_wire(target: &Target, stream: BudgetSocket, roots: &[Vec<u8>]) -> Result<Wire, HttpError> {
     if !target.tls {
         return Ok(Wire::Plain(stream));
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
-        let connector = native_tls::TlsConnector::builder()
-            .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        let mut builder = native_tls::TlsConnector::builder();
+        builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
+        for certificate in roots {
+            let root = native_tls::Certificate::from_der(certificate).map_err(|_| {
+                HttpError::classified(HttpErrorKind::Tls, "invalid configured TLS root")
+            })?;
+            builder.add_root_certificate(root);
+        }
+        let connector = builder
             .build()
-            .map_err(|e| HttpError::new(format!("TLS initialization failed: {e}")))?;
+            .map_err(|_| HttpError::classified(HttpErrorKind::Tls, "TLS initialization failed"))?;
         connector
             .connect(&target.host, stream)
             .map(Wire::Tls)
-            .map_err(|e| HttpError::new(format!("TLS connection failed: {e}")))
+            .map_err(|_| {
+                HttpError::classified(
+                    HttpErrorKind::Tls,
+                    "TLS connection or certificate verification failed",
+                )
+            })
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        Err(HttpError::new("HTTPS is not supported on this platform"))
+        let _ = roots;
+        Err(HttpError::classified(
+            HttpErrorKind::Tls,
+            "HTTPS is not supported on this platform",
+        ))
     }
 }
 
-/// POST a JSON body and read the whole response.
+fn configured_client(target: &Target) -> Result<Client, HttpError> {
+    let addresses = if target.is_loopback() {
+        AddressScope::Loopback
+    } else {
+        AddressScope::Configured
+    };
+    let scope = Scope::authorize(target.clone(), addresses, |_| true)?;
+    Ok(Client::new(scope, ProxySettings::System))
+}
+
+/// POST to a caller-configured model endpoint.
 pub fn post_json(
     target: &Target,
     path: &str,
     body: &str,
     timeout: Duration,
 ) -> Result<Response, HttpError> {
-    request(target, "POST", path, Some(body), timeout)
+    configured_client(target)?.post_json(
+        path,
+        body,
+        Budget::new(timeout),
+        &StreamControl::default(),
+    )
 }
 
-/// GET a path and read the whole response.
+/// GET from a caller-configured model endpoint.
 pub fn get(target: &Target, path: &str, timeout: Duration) -> Result<Response, HttpError> {
-    request(target, "GET", path, None, timeout)
-}
-
-fn request(
-    target: &Target,
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-    timeout: Duration,
-) -> Result<Response, HttpError> {
-    let full_path = target.request_path(path)?;
-    let address = target.authority();
-    let mut stream = open_wire(target, connect_socket(target, timeout, None)?, timeout)?;
-    let mut head = format!(
-        "{method} {full_path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/json\r\n"
-    );
-    if let Some(body) = body {
-        head.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n",
-            body.len()
-        ));
-    }
-    head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .map_err(|error| HttpError::new(error.to_string()))?;
-    if let Some(body) = body {
-        stream
-            .write_all(body.as_bytes())
-            .map_err(|error| HttpError::new(error.to_string()))?;
-    }
-    let mut reader = BufReader::new(stream);
-    let head = read_head(&mut reader)?;
-    let mut bytes = Vec::new();
-    if head.is_success() {
-        read_body(&mut reader, head.framing, MAX_BODY, false, &mut |part| {
-            bytes.extend_from_slice(part);
-            Ok(())
-        })?;
-    } else {
-        // Retain the status and bounded evidence even if the error body is truncated.
-        reader
-            .get_ref()
-            .socket()
-            .set_read_timeout(Some(timeout.min(Duration::from_secs(5))))
-            .map_err(|e| HttpError::new(e.to_string()))?;
-        let _ = read_body(&mut reader, head.framing, ERROR_SAMPLE, true, &mut |part| {
-            bytes.extend_from_slice(part);
-            Ok(())
-        });
-    }
-    Ok(Response {
-        status: head.status,
-        body: if head.is_success() {
-            String::from_utf8(bytes).map_err(|_| HttpError::new("invalid UTF-8 response"))?
-        } else {
-            String::from_utf8_lossy(&bytes).into_owned()
-        },
-        retry_after_seconds: head.retry_after_seconds,
-    })
+    configured_client(target)?.get(path, Budget::new(timeout), &StreamControl::default())
 }
 
 /// Owns only the active request socket; cancelling never kills the Ollama server.
@@ -383,10 +430,7 @@ impl Drop for SocketGuard<'_> {
     }
 }
 
-/// POST a JSON body and hand every line of the response to `on_line` as it arrives.
-///
-/// This is what streaming needs: the caller sees each NDJSON object while the model is still
-/// generating. Both a chunked response (what Ollama sends) and a plain one are handled.
+/// Stream a response from a caller-configured model endpoint.
 pub fn post_json_stream(
     target: &Target,
     path: &str,
@@ -394,10 +438,16 @@ pub fn post_json_stream(
     timeout: Duration,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<(), HttpError> {
-    stream_impl(target, path, body, timeout, None, on_line)
+    configured_client(target)?.post_json_stream(
+        path,
+        body,
+        Budget::new(timeout),
+        &StreamControl::default(),
+        on_line,
+    )
 }
 
-/// No read deadline: the owner may cancel the socket while waiting for a cold model.
+/// Interactive callers retain their own response-wait/cancellation policy.
 pub fn post_json_stream_controlled(
     target: &Target,
     path: &str,
@@ -406,67 +456,9 @@ pub fn post_json_stream_controlled(
     control: &StreamControl,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<(), HttpError> {
-    stream_impl(target, path, body, timeout, Some(control), on_line)
-}
-
-fn stream_impl(
-    target: &Target,
-    path: &str,
-    body: &str,
-    timeout: Duration,
-    control: Option<&StreamControl>,
-    on_line: &mut dyn FnMut(&str),
-) -> Result<(), HttpError> {
-    let full_path = target.request_path(path)?;
-    let address = target.authority();
-    let socket = connect_socket(target, timeout, control)?;
-    // Attach the underlying socket before TLS so cancellation can interrupt a handshake too.
-    let _guard = control.map(|c| c.attach(&socket)).transpose()?;
-    let mut stream = open_wire(target, socket, timeout)?;
-    stream
-        .socket()
-        .set_read_timeout(if control.is_some() {
-            None
-        } else {
-            Some(timeout)
-        })
-        .map_err(|error| HttpError::new(error.to_string()))?;
-    let head = format!(
-        "POST {full_path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(body.as_bytes()))
-        .map_err(|error| HttpError::new(error.to_string()))?;
-    let mut reader = BufReader::new(stream);
-    let head = read_head(&mut reader)?;
-    if !head.is_success() {
-        // Error evidence must never become assistant output.
-        let mut sample = Vec::new();
-        if reader
-            .get_ref()
-            .socket()
-            .set_read_timeout(Some(timeout.min(Duration::from_secs(5))))
-            .is_ok()
-        {
-            let _ = read_body(&mut reader, head.framing, ERROR_SAMPLE, true, &mut |part| {
-                sample.extend_from_slice(part);
-                Ok(())
-            });
-        }
-        let mut error = HttpError::new(format!(
-            "the server answered {} for {full_path}",
-            head.status
-        ));
-        error.notice = Some(crate::ProviderNotice::new(
-            head.status,
-            head.retry_after_seconds,
-            &String::from_utf8_lossy(&sample),
-        ));
-        return Err(error);
-    }
-    read_stream(&mut reader, head.framing, on_line)
+    let mut budget = Budget::new(Duration::from_secs(7200));
+    budget.connect_timeout = timeout.min(Duration::from_secs(8));
+    configured_client(target)?.post_json_stream(path, body, budget, control, on_line)
 }
 
 // Limits are transport safety ceilings, not model context or token limits.
@@ -487,6 +479,7 @@ struct Head {
     status: u16,
     retry_after_seconds: Option<u64>,
     framing: Framing,
+    proxy_auth: Vec<ProxyAuthScheme>,
 }
 
 impl Head {
@@ -526,6 +519,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
     let mut length = None;
     let mut chunked = false;
     let mut retry_after_seconds = None;
+    let mut proxy_auth = Vec::new();
     loop {
         let line = protocol_line(reader)?;
         total += line.len() + 2;
@@ -557,6 +551,25 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
                 return Err(HttpError::new("unsupported Transfer-Encoding"));
             }
             chunked = true;
+        } else if name.eq_ignore_ascii_case("proxy-authenticate") {
+            for item in value.split(',') {
+                let scheme = match item
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "basic" => ProxyAuthScheme::Basic,
+                    "digest" => ProxyAuthScheme::Digest,
+                    "ntlm" => ProxyAuthScheme::Ntlm,
+                    "negotiate" => ProxyAuthScheme::Negotiate,
+                    _ => ProxyAuthScheme::Other,
+                };
+                if !proxy_auth.contains(&scheme) {
+                    proxy_auth.push(scheme);
+                }
+            }
         } else if name.eq_ignore_ascii_case("retry-after") {
             retry_after_seconds = value.parse::<u64>().ok();
         } else if name.eq_ignore_ascii_case("content-encoding")
@@ -581,6 +594,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
         status,
         retry_after_seconds,
         framing,
+        proxy_auth,
     })
 }
 
@@ -598,7 +612,10 @@ fn read_body(
     match framing {
         Framing::Length(length) => {
             if !sample && length > limit {
-                return Err(HttpError::new("HTTP response body exceeds limit"));
+                return Err(HttpError::classified(
+                    HttpErrorKind::Budget,
+                    "HTTP response body exceeds limit",
+                ));
             }
             read_fixed(reader, length.min(limit), &mut buffer, emit)
         }
@@ -612,7 +629,10 @@ fn read_body(
                 {
                     return Ok(());
                 }
-                return Err(HttpError::new("HTTP response body exceeds limit"));
+                return Err(HttpError::classified(
+                    HttpErrorKind::Budget,
+                    "HTTP response body exceeds limit",
+                ));
             }
             let size = remaining.min(buffer.len());
             let n = reader
@@ -651,7 +671,10 @@ fn read_body(
                 }
             }
             if !sample && size > remaining {
-                return Err(HttpError::new("HTTP response body exceeds limit"));
+                return Err(HttpError::classified(
+                    HttpErrorKind::Budget,
+                    "HTTP response body exceeds limit",
+                ));
             }
             let count = size.min(remaining);
             read_fixed(reader, count, &mut buffer, emit)?;
@@ -693,6 +716,7 @@ fn read_fixed(
 fn read_stream(
     reader: &mut impl BufRead,
     framing: Framing,
+    limit: usize,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<(), HttpError> {
     let mut pending = Vec::new();
@@ -705,7 +729,7 @@ fn read_stream(
         }
         Ok(())
     };
-    read_body(reader, framing, MAX_BODY, false, &mut |part| {
+    read_body(reader, framing, limit, false, &mut |part| {
         for segment in part.split_inclusive(|byte| *byte == b'\n') {
             if pending.len() + segment.len() > MAX_STREAM_LINE {
                 return Err(HttpError::new("model stream line exceeds limit"));
@@ -727,6 +751,7 @@ fn read_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufReader;
 
     #[test]
     fn silent_stream_can_be_cancelled() {
@@ -844,7 +869,7 @@ mod tests {
         let mut body =
             std::io::Cursor::new(b"2;test=yes\r\nA\xc5\r\n3\r\n\xbe!\n\r\n0\r\nX-End: yes\r\n\r\n");
         let mut lines = Vec::new();
-        read_stream(&mut body, Framing::Chunked, &mut |line| {
+        read_stream(&mut body, Framing::Chunked, MAX_BODY, &mut |line| {
             lines.push(line.to_owned())
         })
         .unwrap();
@@ -855,7 +880,7 @@ mod tests {
     fn fixed_length_stream_stops_at_the_declared_boundary() {
         let mut body = std::io::Cursor::new(b"ok\nextra");
         let mut lines = Vec::new();
-        read_stream(&mut body, Framing::Length(3), &mut |line| {
+        read_stream(&mut body, Framing::Length(3), MAX_BODY, &mut |line| {
             lines.push(line.to_owned())
         })
         .unwrap();
@@ -879,6 +904,7 @@ mod tests {
                 read_stream(
                     &mut std::io::Cursor::new(body.as_bytes()),
                     Framing::Chunked,
+                    MAX_BODY,
                     &mut |_| {},
                 )
                 .is_err()
@@ -888,6 +914,7 @@ mod tests {
             read_stream(
                 &mut std::io::Cursor::new(b"a"),
                 Framing::Length(2),
+                MAX_BODY,
                 &mut |_| {},
             )
             .is_err()
@@ -910,7 +937,7 @@ mod tests {
             .is_err()
         );
         let mut line = std::io::Cursor::new(vec![b'a'; MAX_STREAM_LINE + 1]);
-        assert!(read_stream(&mut line, Framing::UntilEof, &mut |_| {}).is_err());
+        assert!(read_stream(&mut line, Framing::UntilEof, MAX_BODY, &mut |_| {}).is_err());
         let mut head = std::io::Cursor::new(vec![b'a'; MAX_HEADER_LINE + 1]);
         assert!(read_head(&mut head).is_err());
     }

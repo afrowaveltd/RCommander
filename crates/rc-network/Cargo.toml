@@ -1,0 +1,16 @@
+[package]
+name = "rc-network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Scoped HTTP transport and shared proxy resolution for RCommander"
+
+[dependencies]
+rc-core = { path = "../rc-core" }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
+native-tls = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+openssl = "0.10"
