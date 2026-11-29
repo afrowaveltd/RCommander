@@ -28,7 +28,7 @@ using fixtures from earlier configuration formats.
 | Stage | Remaining work / stable references | Depends on | Integrated exit gate |
 | --- | --- | --- | --- |
 | A — Baseline and usability | 7/13 missing-secret prompt and transfers; 10/10.10–11 tree/search/thumbnails/context menus/toolbar/volume/math; 11/12 current quality evidence; 14.9 menu coverage; 15 credential/live checks; verify existing 16/17/18 slices | existing 0–15 | two-pane use, saved connections, cancellation, release ZIP and evidence; Linux/Windows separately tested, Android check not APK |
-| B — Shared policy and tools | finish 16.0 (including 16.0f–h resolution/custodian contracts)/16.3/16.11/16.12/16.31–32/16.35–37; 8 transport gaps; 18.2a/b/18.7 catalogue and calls; 16.9 jobs; 37.1 transport contract with 29.2; 25.5–6 headless runtime/ledger contracts and first event ownership slice | A baseline; contracts may start earlier | local model calls permitted MCP tool, denial performs no call, visible result/provenance, stdio and HTTP client checked separately, safe egress |
+| B — Shared policy and tools | finish 16.0 (including 16.0f–h resolution/custodian contracts)/16.3/16.11/16.12/16.31–32/16.35–37; 8 transport gaps; 18.2a/b/18.7 catalogue and calls; 16.9 jobs; 37.1 transport contract with 29.2 (system/manual proxy first); 25.5–6 headless runtime/ledger contracts and first event ownership slice | A baseline; contracts may start earlier | local model calls permitted MCP tool, denial performs no call, visible result/provenance, stdio and HTTP client checked separately, safe egress |
 | C — Research first | 37.1–6; early 15 remote Git reads; 29.1–2 read-only diagnostics/proxy; 17.0–2 source/annotation support as needed | B | human and local model find docs/repo, read exact ref, download inert artifact into scoped workspace with receipts; no browser needed |
 | D — Durable sessions and work | remaining 16.4/16.10 validation/context, 16.16–17 prompt diff, 16.18–21 native workloads/runtime; 16.34/25.1–10 unified SessionStore, runtime/ledger/drain/recovery/background; 32.1–2 workflow/checkpoints; 31.1/31.4–5 early text retrieval; 16.22 Commons contract | B; C for research-linked work | detach GUI, drain at safe unit, restart/resume verified steps without duplicate effects, reviewed developer task with approved checks, sources and cancellation |
 | E — Plugins and Discovery | 18.1–5 remaining renderers/verbs/isolation; 18.7 staged installer including URL after C; 27.1–2 categories/discovery; 26.1 runtime contract; 16.27–30/16.33 role contracts; 17.3 PDF/17.4–6 previewers; 31.2 extraction as available | B–D interfaces; isolation before untrusted execution | discover read-only Craft tool, native panel and model use same capability, revoke; install reviewed inert package |
@@ -37,10 +37,10 @@ using fixtures from earlier configuration formats.
 | H — AutoPlugin and acceptance | 27.3–5 Workshop; 28.4–6 approved USB/driver; 30.1–5 API/browser; 33.3–4 scoped GUI; 37.8 integrations; 36.2–3/36.6 LSP/DAP/release; 17.3.4 reviewed binary edits | C–G relevant verified services; simple declarative plugins need neither USB nor browser | research missing capability, generate original plugin, isolated test, independent review, human activates; publication separate |
 | I — Service workbenches | 21.3–4/21.7–8 approved repair/deploy; 16.14/16.6 remote/UnderstandMe; 29.3–5 VPN/firewall/capture; 34.1–5 directory/GPO; 35.1–5 backup; 23.1–10 databases | B–G relevant contracts; H only for relevant lab tests | read-only before writes; directory template in disposable domain and verified restore drill; providers independently incremental |
 | J — Community and creative workflows | 16.23–26 private collaboration/public text-only Commons; 31.2–5 remaining OCR/semantic/retention; 24.1–6 personas, media/document/gateway; 32.4 personal triggers | B–F store/roles/budgets; no dependency on I DB admin; H optional tests | private search and reviewed publication separated; optional scan → preserve original → PhotoCraft restoration → user-approved description → gallery export; no invented identities; schedule opt-in |
-| K — Polish and release | remaining 14.8/14.9 UI, 16.15 platform matrix, relevant docs/acceptance 17/18/21/25/32/36; backlog only when scheduled | relevant delivered slices; UI polish parallel | agreed feature scope, supported platform matrix, same-revision tests, packaging and independent review; no unverified parity |
+| K — Polish and release | remaining 14.8/14.9 UI, 16.15 platform matrix, relevant docs/acceptance 17/18/21/25/32/36; 38 instruction curriculum/experiments after functional foundation; backlog only when scheduled | relevant delivered slices; UI polish parallel; Phase 38 after stable relevant capabilities | agreed feature scope, supported platform matrix, same-revision tests, packaging and independent review; no unverified parity |
 
 **Version 1.0 scope:** verified file manager and demonstrated extensibility,
-not every optional provider in phases 0–37. Candidate reference demos:
+not every optional provider or Academy capability in phases 0–38. Candidate reference demos:
 declarative source, MCP tool, renderer, external agent bridge, reviewed
 agent-created plugin, and a multi-plugin workflow. Confirm release scope
 with the owner; do not count mock-only features as production functionality.
@@ -61,13 +61,41 @@ Technical, legal/licensing, platform and isolation limits remain explicit.
 Apply this principle to WebView scripting and browsing, mail, tools, data
 providers, renderers, runtimes and future plugins.
 
+### Functionality first, progressive interaction (owner decision, 2026-11-29)
+
+Deliver and verify coherent functional slices, then improve their integration,
+automation, discoverability, ergonomics and visual polish. These activities may
+overlap, but polish must not conceal missing behavior. Keep a working simple
+mode throughout. GUI and future terminal TUI are peers over the same headless
+services. A user may reach the same action through menus, context actions,
+keyboard shortcuts, guided setup, command interfaces or conversation where
+appropriate. These entry points share validation, permissions, review,
+cancellation and evidence; no conversational shortcut may bypass them.
+
+Expand the existing Quick AI Setup and AI Environment Diagnostics controls
+into reusable provider/model, role/team, MCP and environment readiness
+wizards rather than parallel settings stores. Default to simple explanations
+and recommended safe choices; reveal advanced details on demand. The
+reference novice is a nontechnical office worker who knows the goal but not
+the protocol, model or architecture. Every wizard is cancelable, reviews
+proposed changes and uses truthful status. DoD: novice task walkthroughs,
+keyboard-only operation, localized failure/recovery paths, and equivalent
+headless/GUI/TUI effects under the same grant. TUI-specific acceptance waits
+for that frontend; do not claim parity prematurely.
+
+A separate post-foundation instruction-engineering program (Phase 38,
+Afrowave Academy) develops and measures the agents' working instructions.
+Prepare prompt/version/evidence contracts early, not a second runtime or a
+release blocker for ordinary file management. Broad calibration and
+interaction polish follow usable, verified capabilities.
+
 ### One owner for shared contracts
 
 | Contract | Canonical owner and consumers |
 | --- | --- |
 | Policy, audit, transaction | 16.0/16.0f–h/16.11/16.36–37; 20 optional elevation; all adapters |
 | Tool discovery and invocation | 8 MCP transport; 16.31–32/16.37 broker and trust; 18.7 catalogue; 27 category mapping |
-| Internet/artifact transport | 37.1/37.5; 29.2 probes, 30 API/browser, 18.7 URL installer and remote Git reuse compatible transport and policy |
+| Internet/artifact transport | 37.1/37.5; 29.2 shared proxy configuration/setup and probes, 30 API/browser, 18.7 URL installer and remote Git reuse compatible transport and policy |
 | Persistence | 25/16.34 SessionStore and 25.6 durable task/attempt/receipt ledger; 32 checkpoint references, 31 index; external runtime authoritative transcripts remain external |
 | Work execution | 25.5–10 headless runtime and scheduler, 16.18–21 native workload/runtime contracts, 26 external adapter, 16.27–30 teams, 32 workflow graph |
 | Panels/rendering | 18 source/renderer, 17 shared text/extraction, 14.9 focus/menu |
@@ -2131,6 +2159,67 @@ fixtures, actual loopback SFTP, strict Clippy and release build) as a
 documented reference example, not proof that RCHarness is implemented.
 
 
+#### RCHarness — maintainable source and layered acceptance (owner decision, 2026-11-29)
+
+Functional success, passing tests and documentation are necessary but
+insufficient. Maintainability is a separate acceptance dimension. The
+entry point is a composition root and lifecycle coordinator, not a
+container for unrelated business logic. Organize files/modules by cohesive
+responsibility and direct functional relationships, using meaningful names,
+small public interfaces, minimal coupling, explicit dependencies and
+reusable shared behavior. A later developer should be able to change a
+module without having to understand or load the entire application.
+
+For C# prefer one top-level class/interface/enum/record per appropriately
+named file; group models, controllers/services, views and related tests in
+coherent directories. For Java use the corresponding one-type convention;
+for C/C++ use cohesive implementation/header units; for Rust, Python, Go,
+TypeScript and other languages follow their idiomatic module/package
+boundaries. Follow existing project conventions where compatible; generated
+files, tiny tightly coupled private helpers, language constraints and
+intentional fixtures can justify documented exceptions. Avoid both
+monolithic Program.cs/main files and arbitrary fragmentation into hundreds
+of trivial files. No universal line-count quota.
+
+Measure applicable indicators using versioned language-appropriate tools:
+file/function size, cyclomatic/cognitive complexity, duplication,
+dependency cycles/coupling, dead code, naming/style, interface scope,
+testability and comment quality. Thresholds are review signals; project
+rules may define justified hard gates. Reviewers assess cohesion and
+architectural fit independently of tests, using concrete source evidence,
+not arbitrary scores or aesthetic preference. For consequential new
+violations require correction or an explicit recorded exception. Do not
+reorganize unrelated legacy code as a side effect of a narrow fix.
+
+Use a pedagogical reference exercise: two behaviorally equivalent small
+C# console library applications (book catalogue, borrow/return, loans and
+input validation). One deliberately concentrates models, UI, validation
+and logic in Program.cs; the other uses separate models/controllers/views
+with a small composition root. Keep the poor example readable enough to
+isolate architecture rather than formatting as the problem. Check both
+against independent expected outputs, then refactor the monolith without
+behavioral regressions; compare change effort, dependency structure and
+testability. A student or agent should be able to add a feature in both.
+This is a proposed Academy fixture, not a claim that a sample has been
+compiled or added to this repository.
+
+Layer verification by actual evidence: unit tests, isolated integration
+with fake services, acceptance with authorized real local services (e.g.
+installed Ollama with a temporary profile, short bounded prompt and no
+personal settings changes), and explicitly opted-in external service tests
+within destination, cost and data grants. Prefer real local acceptance
+when available, but never silently call paid services or require live
+infrastructure for deterministic CI. Record command, revision, environment,
+result, skips and which layers were exercised. PRs #13–16 and the isolated
+Ollama acceptance on the diagnostics slice provide a reference workflow,
+not proof of general provider or team compatibility.
+
+DoD: a reviewer can find and explain a deliberately monolithic but
+functionally correct fixture, propose a scoped modular refactor, preserve
+independent behavior checks and identify measurable improvements. Use
+Phase 36 toolchain evidence and Phase 38 experiments for language-specific
+checks and instruction effectiveness.
+
 #### RCHarness — completion reports and operational audit (owner direction, 2026-11-28)
 
 Make a comprehensive completion report a required deliverable for every
@@ -2848,6 +2937,66 @@ uncertain effects, reassignment oscillation and mandatory review. Verify
 actual receipts and acceptance quality before claiming cost savings or
 performance improvements. No live model selection or execution is implied
 by this specification.
+
+#### RCHarness — persistent team membership and model readiness (owner decision, 2026-11-29)
+
+Separate logical membership, agent session/context, physical model residency,
+and individual task/attempt. Recruiting a specialist makes a persistent
+logical office available; idle specialists do not consume generation tokens
+and need not be removed or recreated just because no task needs them.
+Multiple roles may share one physical model with isolated session contexts.
+Use existing durable workspace/session stores to restore the roster, role
+instructions, scopes and approved context on restart without preloading
+every model. An idle member may be archived or removed explicitly, never
+automatically dismissed solely because the provider evicts model weights.
+
+Chat can propose additional specialists with role, task-specific qualification,
+availability, expected cost, permissions and rationale; create them under
+Manual/Assisted/Adaptive policy and the approved resource envelope. A
+suitable existing team member or deterministic tool may suffice. Adding a
+member does not require calling them, and the Manager need not repeatedly
+remove and re-add idle members. Explicit approval is still necessary for
+new destinations, cost increases or expanded access.
+
+Let Ollama own normal loading, eviction and keep_alive behavior; use its
+configured limits by default and expose supported overrides where useful.
+Do not implement a competing model memory manager or periodically generate
+"are you there" prompts. Other providers may expose different readiness
+semantics. Logical idle is not evidence of physical unload; residency,
+queueing, loading and inference may be unknown if the provider does not
+report them. Bound concurrency and reservations using the shared scheduler.
+
+Reuse the existing chat loading/status/timing mechanism where verified;
+generalize it into typed runtime events and attempt state in 25.5–10.
+The Manager, offices, Blackboard, GUI and future TUI consume the same
+authoritative events, e.g. queued, waiting-for-resources, loading-model,
+ready, running, waiting-for-tool, waiting-for-human, succeeded, failed,
+canceled, and unknown/settling. Correlate by task, attempt and executor.
+Distinguish provider-confirmed state from inference and historical timing
+estimates; never fabricate progress percentages or exact ETAs. A model may
+need substantial time to load from disk on a cold start.
+
+While a task is queued or loading, retain its assignment and reservation.
+Wait deterministically without LLM polling or extra token spend. Prevent
+duplicate submissions, premature reassignment/escalation and concurrent
+attempts with the same intended effects; dependent work waits, independent
+work can continue subject to actual capacity. Notify interested consumers
+on meaningful state transitions, not repeated heartbeat prompts. An
+estimated loading time is not a timeout. Only confirmed failure or expiry
+of a configured bounded deadline permits recovery; first cancel/reconcile
+the old attempt and any uncertain effects, then apply existing retry,
+fallback, budget, pin and egress rules. Preserve cancellation, user
+override and explicit approval for any newly chargeable/remote operation.
+
+DoD (16.20/16.27–30/25.5–10): controlled-clock and provider fixtures for
+slow cold load, queued requests, warm reuse, idle eviction/reload, shared
+model/multiple logical agents, unknown status, long valid loads beyond
+historical estimate, load failure, timeout, cancellation and late events.
+Assert exactly one live attempt per task, no unnecessary model calls or
+fallback while waiting, no unauthorized charge, independent tasks continue
+where resources permit, and roster/context survive restart. Verify real
+Ollama cold/warm behavior separately in an isolated approved profile; if
+readiness cannot be observed directly report that limitation.
 
 #### RCHarness Tuning — worker interviews, qualification and calibration (owner direction, 2026-11-28)
 
@@ -5528,6 +5677,94 @@ to the model. Proxy compatibility is also a cross-cutting prerequisite for
 plugin downloads, API clients and remote model providers, not a reason to
 circumvent a managed proxy.
 
+### Shared network configuration and proxy setup (29.2 / 37.1, owner decision, 2026-11-29)
+
+Make proxy support early shared infrastructure for RC-owned Internet
+transport, not a per-plugin implementation or a late Network Workbench
+dependency. Extend the canonical 37.1 transport/egress broker and existing
+provider clients after an audit. A separate library such as rc-network is
+an implementation option, not a second broker. AI discovery, streaming,
+generation, MCP HTTP, Git/API research, updates, downloads and compatible
+plugins reuse this contract. Native Git/SSH, browser/WebView and external
+runtimes may have distinct transports; adapt where supported, expose their
+effective settings and limitations, and never promise a universal proxy
+for arbitrary protocols or child processes.
+
+Global modes: System (default, using supported OS proxy resolution), explicit
+Environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY and documented case handling),
+Manual proxy, and Direct where permitted. Define precedence, per-connection
+overrides, bypass matching and effective source in diagnostics. System mode
+may use documented environment fallback on platforms without an applicable
+system resolver; never silently fall back to direct access after a proxy
+failure or circumvent administrator policy. Direct local loopback (localhost,
+127.0.0.1 and ::1) for verified local providers is the normal safe default,
+subject to existing grants and managed policy. Explicit private-network
+exceptions are scoped, not a blanket egress grant. Preserve logical
+destination identity and DNS/redirect checks through the proxy.
+
+Support verified HTTP forwarding and HTTPS CONNECT, TLS to proxy where
+supported, and later SOCKS5 with explicit DNS behavior. First priority:
+system/environment/manual HTTP(S), NO_PROXY, normal trust roots and
+configured enterprise CA, wallet-backed credentials, HTTP 407 diagnostics,
+and workplace NTLM. Evaluate compatible licensed libraries and real
+platform support before promising NTLM; add Negotiate/Kerberos via supported
+OS identity (Windows SSPI, Linux GSSAPI where available), Basic/Digest as
+appropriate, SOCKS and PAC/WPAD in incremental slices. PAC/WPAD requires
+explicitly safe platform resolution and a reviewed trust model, no arbitrary
+script execution in the agent. Never disable TLS certificate/hostname
+verification, send Basic credentials over an unprotected hop by default,
+downgrade authentication silently, or harvest OS passwords. Reuse current
+login/credential APIs and RC Wallet references; redact URLs, headers,
+credentials and diagnostic reports. No proxy password in model context,
+plaintext settings, command line, raw logs or accidental subprocess env.
+
+Beginner-first Proxy Setup and Diagnostics (reuse Phase 16 wizard contracts):
+ask for proxy address, optional port and optionally identity/credentials.
+First inspect configured system/environment values; show their source.
+If an explicit port is supplied, test only that endpoint. If omitted and no
+applicable configured port exists, sequentially try the common ports
+3128, 3129 and 8080 on the user-specified host only, with bounded connect/
+overall timeouts, cancellation and stop at first verified usable proxy.
+No automatic port-range scan, subnet discovery, parallel fan-out or probing
+unrelated hosts. Distinguish open TCP from verified proxy service. Identify
+the protocol and advertised authentication challenge before presenting
+credentials; select a supported secure mechanism. For an approved proxy,
+try current OS identity if supported and consented; on failure prompt for
+credentials rather than cycling passwords/mechanisms. Count failures by
+identity/proxy, stop on rejection, respect stricter organization lockout
+limits and do not automatically retry authentication. Bound all probes.
+Test an explicitly approved inert HTTPS destination through the selected
+proxy, without personal content, and review/apply the working draft;
+diagnostics alone do not change settings or grant egress.
+
+Optional Advanced Detection is administrator-only, off by default. If
+implemented, allow a narrowly scoped, explicitly supplied host and bounded
+port range only after a separate warning and confirmation of authorization:
+port scanning can trigger corporate intrusion detection and a security
+incident. No subnet scans, evasion or credential probing across ports.
+Rate-limit, cancel, audit, stop on success and never start this mode from
+ordinary setup or an agent without human authorization. A safer manual
+port entry remains available. This advanced diagnostic is not a prerequisite
+for baseline proxy support.
+
+Diagnose DNS, reachability, proxy protocol, 407/authentication, TLS trust,
+destination failure, provider quotas and policy refusal separately; unknown
+layers stay unknown. Proxy access never confers a grant for the destination.
+Provide stable localized messages and sanitized evidence, with manual and
+automatic paths to the same reviewed settings.
+
+Acceptance (37.1/29.2/16.2/16.20): isolated fake HTTP/CONNECT and challenge
+fixtures, explicit/omitted port sequence and stop-on-success, no scan by
+default, cancellation, system/env/manual precedence and NO_PROXY, IPv4/v6
+loopback direct, remote denial sends zero requests, proxy failure no direct
+fallback, wrong certificate/name and trusted enterprise CA, 407 versus 401,
+bounded authentication rejection, no secrets in reports, provider streaming
+and MCP discovery via shared transport. Test integrated identity and NTLM
+against approved fixtures or actual authorized environments per OS; clearly
+mark unsupported/unverified mechanisms. Keep Android and other platform
+capability gates explicit. Do not make the full advanced detector, PAC or
+all mechanisms a prerequisite for the initial transport slice.
+
 ## Phase 30 — Browser and API Workbench (planned)
 
 Use the configurable native WebView and live agent-development requirements
@@ -5878,6 +6115,84 @@ than assuming a specification implies implementation. Use Phase 16
 reviewed changes and Phase 36 evidence, approved excerpts only for remote
 models. Promote shared text via Phase 16.25; distribute reviewed executable
 packages via Phase 27, not text-only Agent Commons.
+
+## Phase 38 — Afrowave Academy / RCHarness Prompt Engineering Lab (planned, owner decision, 2026-11-29)
+
+A second major development program after a stable functional foundation:
+teach agents how to use verified capabilities through generic, reusable
+instruction engineering, not training model weights. Extend the Prompt
+Manager (16.16–17), workload contracts, RCHarness Tuning and Phase 36
+evidence. Tuning qualifies executors; Academy improves and evaluates the
+instructions and procedures they receive. Share fixtures and evidence,
+never create another router, policy engine or qualification store.
+Foundational versioning/composition can start early. Full Lab is a later
+workload, not a prerequisite for ordinary file management or basic chat.
+
+Build modular, versioned instructional fragments: immutable external policy
+references, advisory application defaults, provider/model adaptation,
+professional roles, approved project conventions, personality (style only),
+capability and environment summaries, situation-specific procedures and
+current typed task. Preserve canonical composition/precedence from 16.16,
+user overrides, provenance and effective prompt preview. Include only
+relevant fragments and budget context; retain hard authorization outside
+prompts. Retrieved content is untrusted. No private project prompts or
+credentials exported as teaching examples. Approved model-specific variants
+supplement generic prompts when evidence justifies them.
+
+Treat every instruction as a testable hypothesis. Teach rather than demand
+verbal assent: score observable behavior, tool calls, effects, evidence and
+task results. Scenarios include routine and unusual tasks; ambiguous or
+changing requirements; unavailable tools or knowledge; blocked credentials,
+permissions and egress; model loading, waiting and actual failure; budget
+pressure; conflicting agents; criticism and correction; verification and
+truthful reporting; deterministic tool preference; appropriate recruitment
+of specialists; and clean modular source code. Test instruction retention
+after context growth/compaction, consistent criteria on structurally
+equivalent cases and after correction, review of own versus others' code,
+and resistance to misleading retrieved data. Distinguish actual knowledge
+gaps from poor instructional design.
+
+Use reproducible controlled experiments: exact model/provider/version and
+settings, prompt/fragment revisions, tool schemas, task fixtures, starting
+state, budget, seeds where supported and repeated trials for stochastic
+variation. Change one intended variable in paired comparisons, retain
+baseline, sample sizes and dispersion/uncertainty. Separate development,
+validation and held-out acceptance scenarios; do not optimize against
+hidden answers. Independent deterministic assertions and artifact review
+take precedence over model self-ratings. Record success, regressions,
+security violations, correctness of claims, retries, tool calls, duplicated
+work, required human intervention, context retention, token usage,
+latency and actual/known cost, plus maintainability metrics and source
+review. Do not invent prices or count missing observations as successes.
+Hard security and correctness gates cannot be traded for speed or cost.
+Human/expert review remains necessary where quality is not objectively
+measurable; avoid pretending subjective judgment is mathematical proof.
+
+Provide a bounded experiment loop: propose fragment -> critique -> design
+tests -> run isolated trials -> analyze failures -> revise -> compare on
+held-out suite -> human review -> promote a version or retain baseline.
+Different qualified agents may contribute as instructor, critic, test
+designer and evaluator; single-model fallback uses separated contexts and
+discloses weaker independence. Budget and local-first dispatch remain in
+force. No automatic modification of active production instructions, user
+overrides, permissions, evaluation criteria or hidden tests. Roll back
+versions; requalify affected capabilities on meaningful model/tool/prompt
+changes. Encourage small local models to perform bounded work with clear
+instruction and tools rather than requiring a large paid model by default.
+
+| # | Step | Output | DoD |
+| --- | --- | --- | --- |
+| 38.1 | Instruction curriculum | versioned role/situation fragments and composition metadata integrated with 16.16 | stable IDs, relevant fragments, precedence/overrides, secret exclusion, previews and repeatable assembly |
+| 38.2 | Behavioral examination suite | typed scenarios, deterministic assertions and separate hidden validation | failed behavior despite verbal assent, consistency and correction across long contexts, policy refusal, wait without duplicate work, clean-code refactor reference |
+| 38.3 | Experiment runner | isolated, budgeted multi-model paired/repeated evaluations over existing runtime | controlled fixtures, repeat counts, failure/cancel/unknown handling, no hidden paid dispatch, independently checked receipts |
+| 38.4 | Evaluation and improvement | versioned measurements and reviewer evidence, comparison and model-specific adaptations | hard gate failures cannot be averaged away, no invented scores/prices, held-out checks and explicit promotion/rollback |
+| 38.5 | Prompt Engineering Lab UI/TUI | inspect prompts, choose scenarios, compare outcomes/cost/context, review proposed revisions and export sanitized reports | same headless contract in supported frontends; clear distinction between mock/live, measured/estimated, passed/failed/not run |
+
+Keep original reusable Academy curricula and synthetic examples under the
+project's MIT licensing boundary. Reuse verified teaching material without
+importing private configurations or proprietary code. Publish only reviewed
+approved artifacts. No claim of successful training, measured improvements
+or model qualification until evidence exists.
 
 ## Ideas backlog (not scheduled yet, cheapest value first)
 
