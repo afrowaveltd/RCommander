@@ -91,6 +91,20 @@ mod tests {
     }
 
     #[test]
+    fn opening_chat_beside_files_twice_keeps_one_file_panel() {
+        let files = tempfile::tempdir().unwrap();
+        let mut model = model(files.path());
+        for side in [Side::Left, Side::Right] {
+            model.focus = side;
+            assert_eq!(model.execute("cm_ChatPane"), CommandOutcome::Ok);
+            assert_eq!(model.execute("cm_ChatPane"), CommandOutcome::None);
+            assert!(!model.panel_shows_chat(side));
+            assert!(model.panel_shows_chat(side.other()));
+            assert_eq!(model.execute("cm_ChatFiles"), CommandOutcome::Ok);
+        }
+    }
+
+    #[test]
     fn switching_back_lands_exactly_where_the_user_was() {
         let files = tempfile::tempdir().unwrap();
         for name in ["a.txt", "b.txt", "c.txt"] {
