@@ -192,8 +192,7 @@ pub fn choose(
     let mut recoveries: Vec<i64> = Vec::new();
     for candidate in &order {
         let entry = candidate.model;
-        let requirement = candidate_requirement(entry, workload);
-        match admission::admit(catalog, ledger, &requirement, now) {
+        match candidate_admission(catalog, ledger, entry, workload, now) {
             Admission::Admitted(grant) => {
                 return Decision::Chosen {
                     model_id: entry.id.clone(),
@@ -314,13 +313,29 @@ fn eligible(
     workload: &Workload,
     now: i64,
 ) -> bool {
-    admission::admit(
+    candidate_admission(catalog, ledger, model, workload, now).is_admitted()
+}
+
+fn candidate_admission(
+    catalog: &ModelCatalog,
+    ledger: &QuotaLedger,
+    model: &ModelProfile,
+    workload: &Workload,
+    now: i64,
+) -> Admission {
+    let verdict = admission::admit(
         catalog,
         ledger,
         &candidate_requirement(model, workload),
         now,
-    )
-    .is_admitted()
+    );
+    if verdict.is_admitted()
+        && !catalog.connections.is_empty()
+        && let Err(error) = crate::providers::resolve(catalog, &model.id)
+    {
+        return Admission::Refused(Refusal::Unresolvable(error));
+    }
+    verdict
 }
 
 /// The route the owner wrote for `task`, or the `default` route when there is no exact match.

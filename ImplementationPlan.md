@@ -21,6 +21,9 @@ working headless slice, same service wired to UI and agent broker, integrated
 demo, then more providers. Independent ready branches may proceed in parallel.
 Defining an interface early does not mean implementing all its consumers.
 Optional capabilities never become prerequisites for ordinary file management.
+Introducing an optional advanced feature must preserve working basic workflows.
+Verify this across upgrades and after opening and saving advanced settings,
+using fixtures from earlier configuration formats.
 
 | Stage | Remaining work / stable references | Depends on | Integrated exit gate |
 | --- | --- | --- | --- |

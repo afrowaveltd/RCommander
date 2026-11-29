@@ -132,6 +132,13 @@ pub struct Model {
     pub capabilities: Vec<String>,
 }
 
+/// Advertised capabilities and evidence that the model has local weights.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelDetails {
+    pub capabilities: Vec<String>,
+    pub local_weights: bool,
+}
+
 impl Model {
     /// True when the model can call tools, which the agent panel needs.
     pub fn supports_tools(&self) -> bool {
@@ -378,6 +385,10 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     fn base_url(&self) -> &str;
     /// Models the server currently offers.
     fn list_models(&self) -> Result<Vec<Model>, LlmError>;
+    /// Inspect a model without generating an answer.
+    fn model_details(&self, _model: &str) -> Result<Option<ModelDetails>, LlmError> {
+        Ok(None)
+    }
     /// Ask one question.
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError>;
 
@@ -664,6 +675,39 @@ impl Provider for OllamaProvider {
             )));
         }
         parse_models(&response.body)
+    }
+
+    fn model_details(&self, model: &str) -> Result<Option<ModelDetails>, LlmError> {
+        let body = serde_json::json!({ "model": model }).to_string();
+        let response = self.post("/api/show", &body)?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, "/api/show"));
+        }
+        #[derive(Deserialize)]
+        struct Details {
+            #[serde(default)]
+            capabilities: Vec<String>,
+            #[serde(default)]
+            details: Format,
+            #[serde(default)]
+            remote_host: String,
+            #[serde(default)]
+            remote_model: String,
+        }
+        #[derive(Default, Deserialize)]
+        struct Format {
+            #[serde(default)]
+            format: String,
+        }
+        let details: Details = serde_json::from_str(&response.body)
+            .map_err(|error| LlmError::new(error.to_string()))?;
+        let local_weights = matches!(details.details.format.as_str(), "gguf" | "safetensors")
+            && details.remote_host.is_empty()
+            && details.remote_model.is_empty();
+        Ok(Some(ModelDetails {
+            capabilities: details.capabilities,
+            local_weights,
+        }))
     }
 
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {

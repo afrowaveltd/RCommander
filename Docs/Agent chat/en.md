@@ -8,8 +8,8 @@ can ask about what you are looking at without switching windows. Open it from
 
 - The answer is **streamed**: text appears while the model is still generating.
   *Stop* keeps what already arrived instead of throwing it away.
-- The transcript is the request history, so a follow-up question ("and the second
-  one?") sees everything said before it.
+- Follow-up questions use the conversation history. Answers that may contain
+  automatic panel metadata stay in local model requests.
 - *New conversation* clears the transcript and starts from scratch.
 - `Enter` sends, `Shift+Enter` adds a line — so multi-line questions work.
 
@@ -32,14 +32,18 @@ open at once; the window and the pane share one conversation and one model.
 
 ## Automatic panel context
 
-For a local loopback model, each new question includes a fresh snapshot of
-local directory metadata: the opposite panel when sent from a pane, or both
-panels when sent from the separate window. This includes the directory, cursor,
-marked names and up to 24 visible entries per panel (name, kind and size).
-Long names are shortened. The snapshot is data, not instructions, is not kept
-in the transcript, and does not read file contents or grant file operations.
-Remote model connections and non-local directory providers do not receive this
-automatic snapshot yet. The existing egress policy still governs chat history.
+For an Ollama model with local weights on a loopback connection, each question
+can include a fresh snapshot of the opposite panel, or both panels from the
+separate window. It covers permitted local directories, the cursor and marked
+names, plus up to 24 visible entries per panel with name, kind and size.
+RCommander checks the active read policy, skips links and shortens long names.
+When the snapshot would exceed the routed model's context or quota, the
+question can still go through on its own. The snapshot uses metadata from the
+listing and grants no file permissions.
+
+If Ollama cannot confirm local weights, or the provider runs elsewhere,
+RCommander withholds the snapshot and earlier answers that might contain its
+metadata. If you share a chat export, review its replies for sensitive names.
 
 ## Models
 

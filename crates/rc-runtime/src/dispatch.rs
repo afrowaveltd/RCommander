@@ -178,6 +178,11 @@ pub trait Backend: Send + Sync {
     /// Ask `resolved` for an answer. The provider model name is already in `request`.
     fn chat(&self, resolved: &ResolvedModel, request: &ChatRequest) -> Result<ChatReply, LlmError>;
 
+    /// Positive evidence that this binding loads its weights on the provider's host.
+    fn has_local_weights(&self, _resolved: &ResolvedModel) -> bool {
+        false
+    }
+
     /// Ask for an answer and hand every piece of it to `on_event` as it arrives.
     ///
     /// The default falls back to [`Self::chat`] and reports the whole answer as one chunk, so a
@@ -205,6 +210,10 @@ pub trait Backend: Send + Sync {
 impl Backend for std::sync::Arc<dyn Backend> {
     fn chat(&self, resolved: &ResolvedModel, request: &ChatRequest) -> Result<ChatReply, LlmError> {
         (**self).chat(resolved, request)
+    }
+
+    fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
+        (**self).has_local_weights(resolved)
     }
 
     fn chat_stream(
@@ -265,6 +274,15 @@ impl LlmBackend {
 impl Backend for LlmBackend {
     fn chat(&self, resolved: &ResolvedModel, request: &ChatRequest) -> Result<ChatReply, LlmError> {
         self.provider(resolved).chat(request)
+    }
+
+    fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
+        Self {
+            timeout: Some(std::time::Duration::from_secs(3)),
+        }
+        .provider(resolved)
+        .model_details(&resolved.provider_model)
+        .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
     }
 
     fn chat_stream(

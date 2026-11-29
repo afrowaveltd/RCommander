@@ -86,6 +86,8 @@ The project owner determines scope and accepts the final result.
   engines when an existing owner can be extended.
 - Keep ordinary two-pane file management usable without AI, external services
   or optional plugins. Expand capabilities without complicating basic tasks.
+  Optional advanced features must preserve working basic workflows, including
+  when older settings are loaded or saved through an advanced editor.
   Prefer discoverable UI, consistent controls, accessible keyboard operation,
   useful localized messages and reversible settings.
 - Preserve safe defaults, explicit scope, least privilege, approval,

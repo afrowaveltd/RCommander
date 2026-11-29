@@ -32,14 +32,17 @@ jeden rozhovor a jeden model.
 
 ## Automatický kontext panelů
 
-Místní model na loopback připojení dostává s každým novým dotazem aktuální
-metadata místního adresáře: protější panel při odeslání z panelu, oba panely
-při odeslání ze samostatného okna. Kontext zahrnuje adresář, kurzor, označené
-názvy a nejvýše 24 viditelných položek na panel (název, druh a velikost).
-Dlouhé názvy se zkracují. Kontext jsou data, nikoli příkazy; není ukládán do
-transkriptu, nečte obsah souborů a neuděluje oprávnění k operacím. Vzdáleným
-modelům a nemístním poskytovatelům adresářů se zatím automaticky nepředává.
-Historie rozhovoru nadále podléhá existujícím pravidlům odesílání dat.
+Model Ollama s místními vahami na smyčkovém připojení může s každým dotazem
+dostat aktuální snímek protějšího panelu nebo obou panelů ze samostatného
+okna. Snímek zahrnuje povolené místní adresáře, kurzor, označené názvy a nejvýše
+24 viditelných položek na panel s názvem, druhem a velikostí. RCommander ověří
+oprávnění ke čtení, vynechá odkazy a zkrátí dlouhé názvy. Když by snímek
+překročil limit kontextu nebo kvótu modelu, lze odeslat samotný dotaz. Snímek
+využívá metadata z výpisu a neuděluje oprávnění k souborům.
+
+Pokud Ollama nepotvrdí místní váhy nebo poskytovatel běží jinde, RCommander
+vynechá snímek i dřívější odpovědi, které by mohly obsahovat jeho metadata.
+Před sdílením exportu chatu zkontrolujte citlivé názvy v odpovědích.
 
 ## Modely
 
