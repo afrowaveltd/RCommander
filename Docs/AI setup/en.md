@@ -17,6 +17,15 @@ keep your settings. A completed test may count towards the selected model's
 quota. Existing permissions, limits and disabled entries are respected.
 Use **Configuration → Options → Models and routing** for advanced settings.
 
+The model picker can test the highlighted model before saving it. Finding a
+model in Ollama establishes that the provider lists it. The test checks model
+details, reports whether the model is already loaded when Ollama can say, and
+waits for an actual text reply. Quick Setup and the picker use the configured
+response wait interval for generation. Provider activity can extend the
+wait up to twice the interval. Use **Stop test** in the picker or **Cancel**
+in Quick Setup to stop. Testing a saved catalogue binding counts towards
+its configured quota. Testing an unregistered model uses the legacy probe.
+
 ## AI Environment Diagnostics
 
 Open **Agent → AI Environment Diagnostics** or **Configuration → AI Environment

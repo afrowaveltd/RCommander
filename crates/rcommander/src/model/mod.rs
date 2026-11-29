@@ -583,6 +583,7 @@ pub struct Model {
     pub last_ai_test_error: Option<String>,
     /// A model test running on a worker thread.
     pub ai_test_job: Option<ai::AiTestJob>,
+    pub(crate) verification_gate: rc_runtime::model_verification::VerificationGate,
     /// Capability policy for everything with side effects (Phase 16.0).
     pub policy: rc_core::policy::Policy,
     /// Append-only trail of what was allowed, refused and approved.
@@ -804,6 +805,7 @@ impl Model {
             last_ai_reply: None,
             last_ai_test_error: None,
             ai_test_job: None,
+            verification_gate: Default::default(),
             policy: rc_core::policy::Policy::restrictive(),
             audit: rc_core::audit::AuditLog::new(crate::paths::audit_path(), false),
             git_push_job: None,

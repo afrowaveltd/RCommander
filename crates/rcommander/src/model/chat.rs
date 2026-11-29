@@ -373,7 +373,7 @@ impl Model {
         if input.is_empty() {
             return CommandOutcome::None;
         }
-        if self.chat_is_running() {
+        if self.chat_is_running() || self.verification_gate.is_busy() {
             let message = self.t("ai.chat.busy");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
@@ -459,7 +459,8 @@ impl Model {
             let request_model = model.clone();
             let round = self.tool_round();
             std::thread::spawn(move || {
-                let initial = provider.model_loaded(&request_model).ok().flatten();
+                let initial =
+                    rc_runtime::model_verification::readiness(provider.as_ref(), &request_model);
                 let _ = sender.send(ChatEvent::Probe(initial));
                 if worker_control.is_cancelled() {
                     return;
@@ -481,7 +482,10 @@ impl Model {
                             if probe_control.is_cancelled() {
                                 break;
                             }
-                            let loaded = probe_provider.model_loaded(&probe_model).ok().flatten();
+                            let loaded = rc_runtime::model_verification::readiness(
+                                probe_provider.as_ref(),
+                                &probe_model,
+                            );
                             if probe_sender.send(ChatEvent::Probe(loaded)).is_err() {
                                 break;
                             }

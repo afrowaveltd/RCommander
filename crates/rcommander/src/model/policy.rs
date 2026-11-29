@@ -135,6 +135,7 @@ impl Model {
     /// Rebuild the policy from the settings (called at boot and after the options change).
     pub fn refresh_policy(&mut self) {
         self.chat_stop();
+        self.verification_gate.cancel();
         let fallback = self
             .panel(self.focus.other())
             .location()

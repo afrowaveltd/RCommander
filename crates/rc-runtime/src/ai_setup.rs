@@ -1,15 +1,12 @@
 //! Discover, verify and review a local Ollama Chat configuration.
 
-use crate::{Backend, DispatchRequest, Dispatcher};
+use crate::model_verification::{self, Progress, Run, TestRequest, VerificationError};
 use rc_core::admission::{Requirement, admit};
 use rc_core::config::Agent;
 use rc_core::model_catalog::{Capability, ModelCatalog, RoutingPreference};
-use rc_core::providers::{self, ObservedModel, ProviderConnection, ResolvedModel};
+use rc_core::providers::{self, ObservedModel, ProviderConnection};
 use rc_core::quota::QuotaLedger;
-use rc_llm::{
-    ChatReply, ChatRequest, LlmError, Message, Model, Provider, StreamControl, StreamEvent,
-};
-use std::sync::atomic::{AtomicU64, Ordering};
+use rc_llm::{Model, Provider, StreamControl};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetupError {
@@ -28,6 +25,13 @@ pub enum SetupError {
     Cancelled,
     TimedOut,
     Stale,
+    Verification(VerificationError),
+}
+
+impl From<VerificationError> for SetupError {
+    fn from(error: VerificationError) -> Self {
+        Self::Verification(error)
+    }
 }
 
 /// A successfully tested change. Applying it checks that the reviewed catalogue is current.
@@ -94,9 +98,7 @@ pub fn local_connection(agent: &Agent) -> ProviderConnection {
 
 pub fn discover(provider: &dyn Provider) -> Result<Vec<Model>, SetupError> {
     endpoint(provider)?;
-    let models = provider
-        .list_models()
-        .map_err(|_| SetupError::Unreachable)?;
+    let models = model_verification::list_models(provider).map_err(|_| SetupError::Unreachable)?;
     if models.is_empty() {
         return Err(SetupError::NoModels);
     }
@@ -110,28 +112,6 @@ fn endpoint(provider: &dyn Provider) -> Result<String, SetupError> {
         return Err(SetupError::UnsupportedEndpoint);
     }
     Ok(url)
-}
-
-struct SetupBackend<'a>(&'a dyn Provider);
-
-impl Backend for SetupBackend<'_> {
-    fn chat(
-        &self,
-        _resolved: &ResolvedModel,
-        request: &ChatRequest,
-    ) -> Result<ChatReply, LlmError> {
-        self.0.chat(request)
-    }
-
-    fn chat_stream(
-        &self,
-        _resolved: &ResolvedModel,
-        request: &ChatRequest,
-        control: &StreamControl,
-        on_event: &mut dyn FnMut(StreamEvent<'_>),
-    ) -> Result<ChatReply, LlmError> {
-        self.0.chat_stream_controlled(request, control, on_event)
-    }
 }
 
 /// Send a short test with no workspace context or tools. The dispatcher applies the
@@ -151,7 +131,7 @@ pub fn verify(
         ledger,
         control,
         now,
-        Confirmation::None,
+        SetupConfirmation::None,
     )
 }
 
@@ -172,7 +152,7 @@ pub fn verify_with_model_confirmation(
         ledger,
         control,
         now,
-        Confirmation::Model,
+        SetupConfirmation::Model,
     )
 }
 
@@ -193,12 +173,12 @@ pub fn verify_with_connection_confirmation(
         ledger,
         control,
         now,
-        Confirmation::Connection,
+        SetupConfirmation::Connection,
     )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Confirmation {
+pub enum SetupConfirmation {
     None,
     Model,
     Connection,
@@ -211,21 +191,39 @@ fn verify_inner(
     ledger: &mut QuotaLedger,
     control: &StreamControl,
     now: i64,
-    confirmation: Confirmation,
+    confirmation: SetupConfirmation,
 ) -> Result<LocalSetupPlan, SetupError> {
-    if control.is_cancelled() {
-        return Err(SetupError::Cancelled);
-    }
+    verify_with_progress(
+        provider,
+        baseline,
+        selected,
+        ledger,
+        now,
+        confirmation,
+        &mut Run {
+            control,
+            response_wait: model_verification::DEFAULT_RESPONSE_WAIT,
+            progress: &mut |_| {},
+        },
+    )
+}
+
+pub fn verify_with_progress(
+    provider: &dyn Provider,
+    baseline: &ModelCatalog,
+    selected: &Model,
+    ledger: &mut QuotaLedger,
+    now: i64,
+    confirmation: SetupConfirmation,
+    run: &mut Run<'_>,
+) -> Result<LocalSetupPlan, SetupError> {
+    model_verification::ensure_active(run.control)?;
     let url = endpoint(provider)?;
-    let details = provider
-        .model_details(&selected.id)
-        .ok()
-        .flatten()
+    (run.progress)(Progress::Inspecting);
+    let details = model_verification::inspect_model(provider, &selected.id)?
         .filter(|details| details.local_weights)
         .ok_or(SetupError::LocalityUnknown)?;
-    if control.is_cancelled() {
-        return Err(SetupError::Cancelled);
-    }
+    model_verification::ensure_active(run.control)?;
     let mut capabilities = details.capabilities;
     capabilities.extend(selected.capabilities.iter().cloned());
     capabilities.sort_unstable();
@@ -242,7 +240,7 @@ fn verify_inner(
     let (connection_id, connection_enabled) = setup_connection_id(
         &mut catalogue,
         &url,
-        confirmation == Confirmation::Connection,
+        confirmation == SetupConfirmation::Connection,
     )?;
     let existing = catalogue.models.iter().find(|model| {
         model.connection_id == connection_id
@@ -253,7 +251,7 @@ fn verify_inner(
                 == selected.id.strip_suffix(":latest").unwrap_or(&selected.id)
     });
     let model_reclassified = existing.is_some_and(|model| !model.enabled || !model.local);
-    if confirmation == Confirmation::None
+    if confirmation == SetupConfirmation::None
         && let Some(model) = existing
     {
         if !model.enabled {
@@ -308,35 +306,27 @@ fn verify_inner(
         .map_err(|_| SetupError::InvalidCatalogue)?;
     let mut initial_chat = Requirement::text(&model_id, 40, chat_output);
     initial_chat.task = "chat".into();
-    if !admit(&catalogue, ledger, &initial_chat, now).is_admitted() {
-        return Err(SetupError::TestFailed);
-    }
-    static ATTEMPT: AtomicU64 = AtomicU64::new(0);
-    let mut request = DispatchRequest::new(
-        format!(
-            "local-setup-{}-{now}-{}",
-            std::process::id(),
-            ATTEMPT.fetch_add(1, Ordering::Relaxed)
-        ),
-        &model_id,
-        vec![Message::user("Reply with OK.")],
-        4,
-        max_output,
-    );
-    request.task = "chat".into();
-    let result = Dispatcher::new(SetupBackend(provider)).dispatch_stream(
+    let check_chat = |ledger: &QuotaLedger| match admit(&catalogue, ledger, &initial_chat, now) {
+        rc_core::admission::Admission::Admitted(_) => Ok(()),
+        rc_core::admission::Admission::Refused(refusal) => {
+            Err(model_verification::refusal_failure(&refusal))
+        }
+    };
+    check_chat(ledger)?;
+    model_verification::test_routed(
+        provider,
         &catalogue,
         ledger,
-        &request,
-        control,
-        &mut |_| {},
-        now,
-    );
-    if !result.content().is_some_and(|text| !text.trim().is_empty())
-        || !admit(&catalogue, ledger, &initial_chat, now).is_admitted()
-    {
-        return Err(SetupError::TestFailed);
-    }
+        TestRequest {
+            binding: &model_id,
+            model: &provider_model,
+            output: max_output,
+            allow_remote: false,
+            now,
+        },
+        run,
+    )?;
+    check_chat(ledger)?;
     Ok(LocalSetupPlan {
         draft: ReviewedCatalogue::new(baseline, catalogue)?,
         provider_url: url,
