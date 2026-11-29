@@ -36,3 +36,7 @@ changes. Unchecked endpoints are reported as unknown when evidence is missing.
 Use **Copy sanitized report** to share the findings. The copied report contains
 status labels and counts. Provider addresses, model and server names, commands,
 credentials and server error messages are omitted.
+
+### Recovering an existing configuration
+
+If a selected local model or its connection is disabled, Quick AI Setup offers an explicit enable-and-test action and a shortcut to Models and routing. Returning from settings preserves the model selection. The test verifies downloaded local weights; review and Apply are required to save changes. Enabling a shared connection can make other previously enabled models available, as shown in the review. Other model settings and remote permissions are unchanged. Ambiguous connections require manual review.

@@ -3825,6 +3825,19 @@ owner's profile is claimed.
 The owner also approved Agent Feedback Registry in the implementation plan
 (commit `8f6580d`); it remains planned.
 
+## Quick AI Setup — actionable recovery (verification pending)
+
+Owner acceptance found that the disabled-binding message still required a
+manual trip to settings. The proposed follow-up offers direct navigation to
+Models and routing while preserving the wizard, and separately confirmed
+activation of a disabled local connection and the selected local model.
+The review warns that other previously enabled models on a shared connection
+may become available. Local weights must be verified; ambiguous connections,
+cloud weights, quotas and existing egress policy are not bypassed. Added
+headless and GUI regression cases and matching EN/CS/AR locale copies.
+Hosted checks and live owner acceptance remain pending; no local execution
+is claimed.
+
 ## Model picker test feedback (hosted verification passed, 2026-11-29)
 
 Owner reported that the Test model button waited indefinitely while normal

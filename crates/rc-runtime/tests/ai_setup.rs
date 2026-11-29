@@ -3,7 +3,10 @@ use rc_core::model_catalog::{Capability, ModelProfile, RoutingPreference};
 use rc_core::providers::ProviderConnection;
 use rc_core::quota::QuotaLedger;
 use rc_llm::{ChatReply, ChatRequest, LlmError, Model, ModelDetails, Provider, StreamControl};
-use rc_runtime::ai_setup::{SetupError, discover, verify, verify_with_model_confirmation};
+use rc_runtime::ai_setup::{
+    SetupError, discover, verify, verify_with_connection_confirmation,
+    verify_with_model_confirmation,
+};
 use std::sync::Mutex;
 
 #[derive(Debug)]
@@ -228,5 +231,62 @@ fn confirming_a_model_never_enables_a_disabled_connection_or_cloud_weights() {
             }
         );
         assert!(provider.requests.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn explicit_connection_recovery_is_reviewed_and_never_tests_cloud_weights() {
+    for local in [false, true] {
+        let provider = LocalOllama {
+            local,
+            requests: Mutex::default(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut agent = Agent::default();
+        let mut connection = ProviderConnection::new("home", provider.base_url());
+        connection.enabled = false;
+        agent.model_catalog.connections.push(connection);
+        agent.model_catalog.models.push(ModelProfile {
+            id: "existing".into(),
+            connection_id: "home".into(),
+            model_id: "fixture:latest".into(),
+            ..ModelProfile::default()
+        });
+        agent.model_catalog.models.push(ModelProfile {
+            id: "other".into(),
+            connection_id: "home".into(),
+            model_id: "other:latest".into(),
+            ..ModelProfile::default()
+        });
+        let original = agent.clone();
+        let selected = discover(&provider).unwrap().remove(0);
+        let mut ledger = QuotaLedger::load_in(dir.path(), &agent.model_catalog).unwrap();
+        let result = verify_with_connection_confirmation(
+            &provider,
+            &agent.model_catalog,
+            &selected,
+            &mut ledger,
+            &StreamControl::default(),
+            100,
+        );
+        assert_eq!(agent, original);
+        if local {
+            let plan = result.unwrap();
+            assert!(plan.connection_enabled);
+            assert!(plan.model_reclassified);
+            assert_eq!(provider.requests.lock().unwrap().len(), 1);
+            plan.apply(&mut agent).unwrap();
+            assert!(agent.model_catalog.connections[0].enabled);
+            assert!(agent.model_catalog.models[0].enabled);
+            assert!(agent.model_catalog.models[0].local);
+            assert_eq!(
+                agent.model_catalog.models[1],
+                original.model_catalog.models[1]
+            );
+            assert!(!agent.allow_remote_models);
+        } else {
+            assert_eq!(result.unwrap_err(), SetupError::LocalityUnknown);
+            assert!(provider.requests.lock().unwrap().is_empty());
+        }
     }
 }

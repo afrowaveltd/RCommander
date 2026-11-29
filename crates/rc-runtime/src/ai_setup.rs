@@ -40,6 +40,8 @@ pub struct LocalSetupPlan {
     pub chat_order: Vec<String>,
     /// Existing model's enabled/local flags changed with explicit consent.
     pub model_reclassified: bool,
+    /// The previously disabled shared connection is enabled in the reviewed draft.
+    pub connection_enabled: bool,
 }
 
 impl LocalSetupPlan {
@@ -142,7 +144,15 @@ pub fn verify(
     control: &StreamControl,
     now: i64,
 ) -> Result<LocalSetupPlan, SetupError> {
-    verify_inner(provider, baseline, selected, ledger, control, now, false)
+    verify_inner(
+        provider,
+        baseline,
+        selected,
+        ledger,
+        control,
+        now,
+        Confirmation::None,
+    )
 }
 
 /// Explicit owner approval for the selected existing model only. A disabled
@@ -155,7 +165,43 @@ pub fn verify_with_model_confirmation(
     control: &StreamControl,
     now: i64,
 ) -> Result<LocalSetupPlan, SetupError> {
-    verify_inner(provider, baseline, selected, ledger, control, now, true)
+    verify_inner(
+        provider,
+        baseline,
+        selected,
+        ledger,
+        control,
+        now,
+        Confirmation::Model,
+    )
+}
+
+/// Explicit approval to enable the shared local connection and selected model.
+/// Other bindings and all remote permissions remain unchanged.
+pub fn verify_with_connection_confirmation(
+    provider: &dyn Provider,
+    baseline: &ModelCatalog,
+    selected: &Model,
+    ledger: &mut QuotaLedger,
+    control: &StreamControl,
+    now: i64,
+) -> Result<LocalSetupPlan, SetupError> {
+    verify_inner(
+        provider,
+        baseline,
+        selected,
+        ledger,
+        control,
+        now,
+        Confirmation::Connection,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirmation {
+    None,
+    Model,
+    Connection,
 }
 
 fn verify_inner(
@@ -165,7 +211,7 @@ fn verify_inner(
     ledger: &mut QuotaLedger,
     control: &StreamControl,
     now: i64,
-    confirm_model: bool,
+    confirmation: Confirmation,
 ) -> Result<LocalSetupPlan, SetupError> {
     if control.is_cancelled() {
         return Err(SetupError::Cancelled);
@@ -193,7 +239,11 @@ fn verify_inner(
     }
 
     let mut catalogue = baseline.clone();
-    let connection_id = setup_connection_id(&mut catalogue, &url)?;
+    let (connection_id, connection_enabled) = setup_connection_id(
+        &mut catalogue,
+        &url,
+        confirmation == Confirmation::Connection,
+    )?;
     let existing = catalogue.models.iter().find(|model| {
         model.connection_id == connection_id
             && model
@@ -203,7 +253,9 @@ fn verify_inner(
                 == selected.id.strip_suffix(":latest").unwrap_or(&selected.id)
     });
     let model_reclassified = existing.is_some_and(|model| !model.enabled || !model.local);
-    if !confirm_model && let Some(model) = existing {
+    if confirmation == Confirmation::None
+        && let Some(model) = existing
+    {
         if !model.enabled {
             return Err(SetupError::Disabled);
         }
@@ -292,21 +344,28 @@ fn verify_inner(
         capabilities,
         chat_order: order,
         model_reclassified,
+        connection_enabled,
     })
 }
 
-fn setup_connection_id(catalogue: &mut ModelCatalog, url: &str) -> Result<String, SetupError> {
-    let mut matching = catalogue.connections.iter().filter(|connection| {
+fn setup_connection_id(
+    catalogue: &mut ModelCatalog,
+    url: &str,
+    confirm_connection: bool,
+) -> Result<(String, bool), SetupError> {
+    let mut matching = catalogue.connections.iter_mut().filter(|connection| {
         providers::normalize_base_url(&connection.base_url).is_ok_and(|saved| saved == url)
     });
     if let Some(connection) = matching.next() {
         if matching.next().is_some() {
             return Err(SetupError::AmbiguousConnection);
         }
-        if !connection.enabled {
+        let changed = !connection.enabled;
+        if changed && !confirm_connection {
             return Err(SetupError::DisabledConnection);
         }
-        return Ok(connection.id.clone());
+        connection.enabled = true;
+        return Ok((connection.id.clone(), changed));
     }
     let id = (1..)
         .map(|n| format!("ollama-local-{n}"))
@@ -320,7 +379,7 @@ fn setup_connection_id(catalogue: &mut ModelCatalog, url: &str) -> Result<String
     catalogue
         .connections
         .push(ProviderConnection::new(&id, url));
-    Ok(id)
+    Ok((id, false))
 }
 
 fn configure_chat(catalogue: &mut ModelCatalog, model_id: &str) -> Vec<String> {

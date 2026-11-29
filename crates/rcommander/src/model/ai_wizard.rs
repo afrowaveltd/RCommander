@@ -137,6 +137,7 @@ impl Model {
     }
 
     pub fn advance_quick_setup(&mut self, setup: &mut QuickSetup) {
+        let confirm_connection = setup.error == Some(SetupError::DisabledConnection);
         let confirm_model = matches!(
             setup.error,
             Some(SetupError::Disabled | SetupError::RemoteBinding)
@@ -172,7 +173,9 @@ impl Model {
                     Duration::from_secs(90),
                     move |control| {
                         let mut ledger = ledger.lock().unwrap_or_else(|error| error.into_inner());
-                        let verify = if confirm_model {
+                        let verify = if confirm_connection {
+                            ai_setup::verify_with_connection_confirmation
+                        } else if confirm_model {
                             ai_setup::verify_with_model_confirmation
                         } else {
                             ai_setup::verify

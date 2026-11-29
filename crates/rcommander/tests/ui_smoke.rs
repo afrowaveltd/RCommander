@@ -52,7 +52,14 @@ fn app(left: &std::path::Path, right: &std::path::Path) -> RCommanderApp {
     )
 }
 
-fn harness(mut app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> {
+fn harness(app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> {
+    harness_with_max_steps(app, 16)
+}
+
+fn harness_with_max_steps(
+    mut app: RCommanderApp,
+    max_steps: u64,
+) -> egui_kittest::Harness<'static, RCommanderApp> {
     let profile = app
         .model
         .config_dir_override
@@ -79,7 +86,7 @@ fn harness(mut app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderA
         .with_accessibility_check(false)
         // A dialog that changes its height (a tab row that wraps, a scroll area that
         // re-lays out) needs a few frames to settle; the default budget is four.
-        .with_max_steps(16)
+        .with_max_steps(max_steps)
         .build_ui_state(
             move |ui, app: &mut RCommanderApp| {
                 let _profile = &profile;
@@ -3717,10 +3724,16 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
     fn wait_for(harness: &mut egui_kittest::Harness<'_, RCommanderApp>, label: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while harness.root().query_all_by_label(label).count() == 0 {
-            assert!(std::time::Instant::now() < deadline, "missing {label}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing {label}; dialog: {:?}",
+                harness.state().model.dialogs.last()
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
-            harness.run();
+            harness.step();
         }
+        // The requested page exists; settle its new layout before clicking.
+        harness.run();
     }
 
     let (left, right) = fixture();
@@ -3730,13 +3743,13 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
         app.model.execute("cm_QuickAiSetup"),
         rcommander::model::CommandOutcome::Ok
     );
-    let mut harness = harness(app);
+    let mut harness = harness_with_max_steps(app, 64);
     harness.run();
     harness.root().get_by_label("ai.wizard.next").click();
-    harness.run();
+    harness.step();
     wait_for(&mut harness, "ai.quick.choose");
     harness.root().get_by_label("ai.wizard.next").click();
-    harness.run();
+    harness.step();
     wait_for(&mut harness, "ai.wizard.review");
     assert!(
         harness
@@ -3762,10 +3775,10 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
     harness.state_mut().model.execute("cm_QuickAiSetup");
     harness.run();
     harness.root().get_by_label("ai.wizard.next").click();
-    harness.run();
+    harness.step();
     wait_for(&mut harness, "ai.quick.choose");
     harness.root().get_by_label("ai.wizard.next").click();
-    harness.run();
+    harness.step();
     wait_for(&mut harness, "ai.wizard.review");
     harness.root().get_by_label("ai.wizard.cancel").click();
     harness.run();
@@ -3785,19 +3798,69 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
     harness.state_mut().model.execute("cm_QuickAiSetup");
     harness.run();
     harness.root().get_by_label("ai.wizard.next").click();
-    harness.run();
+    harness.step();
     wait_for(&mut harness, "ai.quick.choose");
     harness.root().get_by_label("ai.wizard.next").click();
-    harness.run();
+    harness.step();
     wait_for(&mut harness, "ai.quick.confirm_local");
     assert!(!harness.state().model.settings.agent.model_catalog.models[0].enabled);
     harness
         .root()
         .get_by_label("ai.quick.confirm_local")
         .click();
-    harness.run();
+    harness.step();
     wait_for(&mut harness, "ai.wizard.review");
     assert!(!harness.state().model.settings.agent.model_catalog.models[0].enabled);
+    harness.root().get_by_label("ai.wizard.cancel").click();
+    harness.run();
+    harness
+        .state_mut()
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .connections[0]
+        .enabled = false;
+    harness.state_mut().model.execute("cm_QuickAiSetup");
+    harness.run();
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.step();
+    wait_for(&mut harness, "ai.quick.choose");
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.step();
+    wait_for(&mut harness, "ai.quick.confirm_connection");
+    harness
+        .root()
+        .get_by_label("ai.quick.open_settings")
+        .click();
+    harness.run();
+    assert!(matches!(
+        harness.state().model.dialogs.last(),
+        Some(rcommander::model::Dialog::Options(state))
+            if state.tab == rcommander::model::dialogs::OptionsTab::Models
+    ));
+    harness.root().get_by_label("dialog.config.cancel").click();
+    harness.step();
+    wait_for(&mut harness, "ai.quick.choose");
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.step();
+    wait_for(&mut harness, "ai.quick.confirm_connection");
+    harness
+        .root()
+        .get_by_label("ai.quick.confirm_connection")
+        .click();
+    harness.step();
+    wait_for(&mut harness, "ai.wizard.review");
+    assert!(
+        !harness
+            .state()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .connections[0]
+            .enabled
+    );
     harness.root().get_by_label("ai.wizard.apply").click();
     harness.run();
     assert!(harness.state().model.settings.agent.model_catalog.models[0].enabled);

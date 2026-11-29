@@ -86,6 +86,8 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
                 Some(SetupError::Disabled | SetupError::RemoteBinding)
             ) {
                 "ai.quick.confirm_local"
+            } else if state.error == Some(SetupError::DisabledConnection) {
+                "ai.quick.confirm_connection"
             } else {
                 "ai.wizard.next"
             };
@@ -95,6 +97,9 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
             ui.heading(model.t("ai.wizard.review"));
             ui.label(model.tf("ai.quick.verified", &[("model", &plan.selected_model)]));
             ui.label(model.tf("ai.quick.provider", &[("address", &plan.provider_url)]));
+            if plan.connection_enabled {
+                ui.label(model.t("ai.quick.review_connection"));
+            }
             if plan.model_reclassified {
                 ui.label(model.t("ai.quick.review_local"));
             }
@@ -117,6 +122,18 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
     };
     if let Some(error) = state.error {
         ui.colored_label(ui.visuals().error_fg_color, model.t(setup_error_key(error)));
+        if matches!(
+            error,
+            SetupError::Disabled
+                | SetupError::RemoteBinding
+                | SetupError::DisabledConnection
+                | SetupError::AmbiguousConnection
+                | SetupError::InvalidCatalogue
+        ) && ui.button(model.t("ai.quick.open_settings")).clicked()
+        {
+            state.error = None;
+            return DialogAction::OpenOptions(crate::model::dialogs::OptionsTab::Models);
+        }
     }
     match controls(ui, model, back, next, cancel) {
         WizardAction::Back => state.back(),
