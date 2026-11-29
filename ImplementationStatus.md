@@ -56,6 +56,7 @@ cargo test --workspace
 | 35 | Backup, Synchronization and Recovery | **pending** — provider adapters, comparison/sync previews, verified backup and restore drills |
 | 36 | Developer Toolchain and Software Integrity | **pending** — SDK/toolchain inventory, optional LSP/DAP, dependency/license review, SBOM and artifact verification |
 | 37 | Research and Internet Workbench | **pending** — early shared HTTPS/proxy, GitHub/Learn/search adapters, staged downloads and cited evidence |
+| 38 | Afrowave Academy / Prompt Engineering Lab | **pending** — versioned instruction curriculum, behavioral examinations, controlled experiments, review and shared GUI/TUI |
 
 
 ---
@@ -3752,6 +3753,51 @@ through the saved, reloaded Chat route. The receipt reported local execution.
 The harness and sanitized output are in `target/ai-diagnostics-evidence/`.
 The actual graphical path was checked with deterministic egui fixtures.
 
+
+## 2026-11-29 — integrated AI setup baseline and owner roadmap update
+
+The coding collaborator merged PRs #13 (routed Chat and locale synchronization),
+#14 (legacy configuration migration), #15 (Quick AI Setup), and #16 (AI
+Environment Diagnostics). The resulting main revision
+`31a140bb8121f808370576bd19ff79b97c069e0e` was independently checked on GitHub:
+[Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46257201125)
+passed the Linux workspace and Windows authentication jobs; real SFTP and
+headless snapshots were opt-in and skipped.
+[Linux UI regressions](https://github.com/afrowaveltd/RCommander/actions/runs/46257201155)
+passed both regression groups at the same revision. No open PRs were listed
+at the handoff check.
+
+The collaborator's recorded local evidence above is 1,941 workspace and
+1,919 all-target tests passed, zero failures in either suite, two ignored
+in each, formatting/strict Clippy/release build successful. The live isolated
+Ollama setup and saved/reloaded routed Chat exchange are the collaborator's
+recorded local acceptance, not a second independent live run by the
+documentation author. Panel metadata fixtures cover placement, navigation,
+selection and existing policy; the broader provider-neutral WorkspaceContext
+remains planned. Windows full GUI, Android and unexecuted live checks
+are not implied by these passes.
+
+Owner-approved plan-only changes:
+- Functional foundation first; progressive discoverability, wizards and
+  GUI/TUI parity through common headless contracts.
+- 29.2/37.1 shared proxy support, safe autodetection, integrated identity,
+  enterprise TLS trust, credential handling and diagnostics; implementation
+  and platform-specific authentication verification pending.
+- 16.20/16.27–30/25.5–10 persistent logical team members independent of model
+  residency, chat-assisted recruitment, shared readiness events and
+  deterministic waiting/recovery; scheduler and integrated tests pending.
+- RCHarness developer acceptance: cohesive source organization, separate
+  maintainability review and layered local/live evidence. AGENTS.md now
+  documents the contributor standard; no retroactive code audit is claimed.
+- Phase 38 Afrowave Academy: versioned prompt curriculum, measurable
+  behavioral examinations, controlled experiments and Lab GUI/TUI after
+  relevant functional foundations; all five steps pending.
+
+These changes modify documentation only. No Rust source, settings,
+dependencies, workflows or implementation tests were changed; the baseline
+CI and local test counts refer to the stated earlier source revision, not
+a new execution by the documentation author. The plan specifies acceptance
+gates rather than claiming their completion.
 
 ## Next steps (dependency-ordered)
 
