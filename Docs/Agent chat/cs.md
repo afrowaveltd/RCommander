@@ -30,9 +30,27 @@ adresář, stejný řádek kurzoru i stejné označení, takže otázka na „te
 soubor" vás nepřipraví o místo. Okno i panel mohou být otevřené současně; sdílejí
 jeden rozhovor a jeden model.
 
+## Automatický kontext panelů
+
+Místní model na loopback připojení dostává s každým novým dotazem aktuální
+metadata místního adresáře: protější panel při odeslání z panelu, oba panely
+při odeslání ze samostatného okna. Kontext zahrnuje adresář, kurzor, označené
+názvy a nejvýše 24 viditelných položek na panel (název, druh a velikost).
+Dlouhé názvy se zkracují. Kontext jsou data, nikoli příkazy; není ukládán do
+transkriptu, nečte obsah souborů a neuděluje oprávnění k operacím. Vzdáleným
+modelům a nemístním poskytovatelům adresářů se zatím automaticky nepředává.
+Historie rozhovoru nadále podléhá existujícím pravidlům odesílání dat.
+
 ## Modely
 
-Chat používá model vybraný v nabídce modelů (viz téma *Konfigurace*). RCommander
+Při nastaveném katalogu modelů chat používá trasu Chat (nebo Default) nezávisle
+na původní nabídce jediného modelu. Pokud trasa neobsahuje povolený místní
+textový model s použitelným připojením, první takový model z katalogu se
+přidá jako záložní kandidát bez změny uložené trasy. Ostatní úlohy i pořadí
+výslovně uvedených modelů zůstávají beze změny. Zakázané modely se nezapínají
+a odesílání vzdáleným modelům stále vyžaduje povolení.
+
+Bez katalogu chat používá model vybraný v nabídce modelů (viz téma *Konfigurace*). RCommander
 má zabudovanou podporu **Ollamy** a ve výchozím nastavení používá místní model.
 Adresa poskytovatele určuje, kam se dotazy posílají. Poskytovatel, adresa a model
 jsou v souboru nastavení:
