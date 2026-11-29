@@ -653,11 +653,12 @@ impl Model {
             return Err(self.tf("ai.route.unknown_model", &[("model", &chosen)]));
         };
         // Only an explicitly local model on a loopback connection receives implicit filenames.
-        if entry.local
-            && catalogue.connections.iter().any(|connection| {
-                connection.id == entry.connection_id && connection.looks_local()
-            })
-        {
+        let loopback = catalogue
+            .connections
+            .iter()
+            .find(|connection| connection.id == entry.connection_id)
+            .is_some_and(|connection| connection.looks_local());
+        if entry.local && loopback {
             self.attach_panel_context(&mut messages, placement);
         }
         let prompt_tokens = estimate_prompt_tokens(&messages);
@@ -1426,9 +1427,10 @@ mod tests {
             self.calls.lock().unwrap().push(
                 request
                     .messages
-                    .last()
-                    .map(|m| m.content.clone())
-                    .unwrap_or_default(),
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
             );
             Ok(ChatReply {
                 content: self.content.clone(),
@@ -1938,6 +1940,64 @@ mod tests {
             assert_eq!(text.contains("right-fixture.txt"), right);
             assert!(!text.contains("private file bytes"));
         }
+    }
+
+    #[test]
+    fn remote_routed_chat_does_not_receive_implicit_local_panel_metadata() {
+        use super::*;
+        use crate::model::Panel;
+        let (mut model, calls, _dir) = routed_model(false, 1_000);
+        let files = tempfile::tempdir().unwrap();
+        std::fs::write(files.path().join("private-panel-fixture.txt"), b"private").unwrap();
+        model.right = Panel::new(Location::local(files.path()), &model.settings);
+        model.settings.agent.allow_remote_models = true;
+        model.chat_session.input = "hello".into();
+        assert_eq!(model.chat_send_from(None), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = calls.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].contains("private-panel-fixture.txt"));
+        assert!(!requests[0].contains("Current RCommander panel metadata"));
+    }
+
+    #[test]
+    fn pane_send_uses_actual_placement_even_with_the_window_open() {
+        use crate::model::{Panel, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["answer"], None);
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("left-private.txt"), b"x").unwrap();
+        std::fs::write(right.path().join("right-first.txt"), b"x").unwrap();
+        model.left = Panel::new(Location::local(left.path()), &model.settings);
+        model.right = Panel::new(Location::local(right.path()), &model.settings);
+        model.show_chat_panel = true;
+        model.set_panel_chat(Side::Left, true);
+        model.chat().input = "first".into();
+        model.chat_send_from(Some(Side::Left));
+        settle(&mut model);
+        std::fs::remove_file(right.path().join("right-first.txt")).unwrap();
+        std::fs::write(right.path().join("right-second.txt"), b"x").unwrap();
+        model.right = Panel::new(Location::local(right.path()), &model.settings);
+        model.chat().input = "second".into();
+        model.chat_send_from(Some(Side::Left));
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let request_text = |index: usize| {
+            requests[index]
+                .messages
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let first = request_text(0);
+        let second = request_text(1);
+        assert!(first.contains("right-first.txt"));
+        assert!(!first.contains("left-private.txt"));
+        assert!(second.contains("right-second.txt"));
+        assert!(!second.contains("right-first.txt"));
+        assert!(!second.contains("left-private.txt"));
     }
 
     #[test]
