@@ -3640,6 +3640,49 @@ routed Chat. No background probes or config writes are required to open
 legacy settings. The quick setup and diagnostics wizards have separate
 acceptance criteria in the plan.
 
+PR #14 passed [hosted Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46250264465)
+on head `f6043aecf4aeb56d8fddd0870e3fd4280d355524`. The Linux workspace and
+Windows authentication jobs passed. SFTP and UI snapshots remained opt-in.
+The merge on main is `02765f842a5722e8645b5169c3492d7fc89957d7`. The fully
+merged PR #13 and #14 feature branches were removed locally and remotely.
+
+### Quick AI Setup
+
+Source `8d40254dec280dee6c5c21605e69eba580a3d713`. Agent and Configuration
+menus open the same wizard. It lists models through the Ollama adapter,
+checks the selected model's local weights and advertised capabilities, and
+verifies an actual exchange with a short fixed message through the ledger
+and dispatcher. Review displays the tested model, provider and Chat order.
+Apply checks for concurrent catalogue edits and preserves other settings.
+Cancel leaves settings intact. A completed probe is accounted for in the
+ledger. The review opens Chat after confirmation. New UI strings are
+available in English, Czech and Arabic. Setup help is in English and Czech,
+which the current bundled help fonts draw without an extra system font.
+
+The GUI regression first failed at the missing command. The initial workspace
+run stopped at the duplicate menu command (1,801 passed, 1 failed, 1 ignored).
+The next run stopped at the bundled help glyph check for the proposed Arabic
+help (1,913 passed, 1 failed, 2 ignored). The Arabic UI pack remains available.
+Strict Clippy also identified test style and the size of the review variant.
+The verified runs include the fixes and retain the existing gate assertions.
+
+Linux x86_64, Rust and Cargo 1.97.1. Logs are in `target/quick-ai-evidence/`.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | 0 |
+| `cargo test --locked -p rc-runtime --test ai_setup` | 2 passed |
+| `cargo test --locked -p rcommander --test ui_smoke quick_ai_setup_reviews_before_applying_and_can_open_chat` | 1 passed |
+| `cargo test --locked --workspace` | 1,936 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 1,914 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 |
+| `cargo build --locked --workspace --release` | 0 |
+
+Workspace tests used temporary profiles and skipped the SFTP and UI snapshot
+opt-ins. Mock providers establish wizard behavior, including the no-generation
+path for cloud and disabled bindings. Acceptance on a live Ollama installation
+remains open. Hosted verification applies to the review PR for this slice.
+
 
 ## Next steps (dependency-ordered)
 
