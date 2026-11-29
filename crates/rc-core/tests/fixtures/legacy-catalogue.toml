@@ -1,0 +1,38 @@
+[agent]
+provider_kind = "ollama"
+provider_url = "http://127.0.0.1:11434"
+model = "tulip:3b"
+profile = "sandbox"
+deny_paths = ["/fixture/secrets"]
+allow_remote_models = false
+
+[[agent.model_catalog.models]]
+id = "selected"
+connection_id = "ollama-home"
+model_id = "tulip:3b"
+enabled = true
+local = true
+price_class = 0
+context_tokens = 8192
+max_output_tokens = 512
+capabilities = ["text"]
+quota_ids = ["local-hour"]
+
+[[agent.model_catalog.models]]
+id = "disabled"
+connection_id = "ollama-home"
+model_id = "disabled:latest"
+enabled = false
+local = true
+capabilities = ["text"]
+
+[[agent.model_catalog.quotas]]
+id = "local-hour"
+tokens = 10000
+period = "hour"
+window = "rolling"
+
+[[agent.model_catalog.routes]]
+task = "coding"
+model_ids = ["selected", "disabled"]
+on_exhausted = "wait"

@@ -897,6 +897,37 @@ refusal at the transport layer are still open. Preserve existing single-model
 settings and behavior until a user enables the new routing. No new numbered
 phase.
 
+#### Chat compatibility and guided AI configuration (16.2 / 16.20)
+
+An existing single-provider loopback selection stays usable while the owner
+configures unrelated providers or roles. For pre-registry catalogues, bind the
+old connection ID only when the saved profile identifies one local connection
+and its selected text model is explicitly enabled and local. Preserve saved
+preferences, limits and permission decisions. An explicit Chat or Default
+preference and an existing binding's disabled state govern routed chat. Profiles
+without enough evidence to migrate keep their stored choices. Fixtures cover
+parsing, idempotence, opening and saving advanced options, and actual sending.
+
+Quick AI Setup guides the user from Ollama discovery to a verified local
+conversation. Show advertised capabilities, verify the selected model with a
+short actual exchange, review provider, catalogue and Chat changes, and apply
+only after confirmation. A loopback URL alone is insufficient locality evidence.
+Recheck the reviewed draft against current settings, keep advanced controls
+available, and provide an action to open chat after applying.
+
+AI Environment Diagnostics works independently of model generation. Its
+findings record status, explanation, sanitized evidence, suggested repair
+and whether confirmation is required. Check provider and model availability,
+legacy compatibility, catalogue and Chat/Default routes, capability and token
+limits, ledger and permissions, and MCP server and tool availability. Offer
+individual changes and a reviewed batch of safe repairs, then run verification
+again. Report unavailable evidence explicitly and keep diagnosis read-only.
+
+Use the same configuration, provider, routing, quota and policy services for
+both wizards. Back, Next, Cancel, Review and Apply share draft semantics.
+Perform bounded network probes away from the UI thread. Preserve drafts and
+repair contracts for later provider, role, MCP, RCHarness and team setup.
+
 ### The "process with agent" handoff (16.10a) and the prompt manager (16.16–16.17)
 
 Two features grow out of the same observation: an agent is only useful when the

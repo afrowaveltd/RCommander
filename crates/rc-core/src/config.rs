@@ -1100,7 +1100,13 @@ pub struct McpServerConfig {
 impl Settings {
     /// Parse settings from TOML text, filling in defaults for missing keys.
     pub fn from_toml(text: &str) -> CoreResult<Self> {
-        toml::from_str(text).map_err(|e| CoreError::Config(e.to_string()))
+        let mut settings: Self =
+            toml::from_str(text).map_err(|e| CoreError::Config(e.to_string()))?;
+        if let Some(catalogue) = crate::ai_configuration::migrate_legacy_catalogue(&settings.agent)
+        {
+            settings.agent.model_catalog = catalogue;
+        }
+        Ok(settings)
     }
 
     /// Serialise settings to TOML text.

@@ -10,6 +10,7 @@
 //! app, the Android front-end and the MCP server.
 
 pub mod admission;
+pub mod ai_configuration;
 pub mod audit;
 pub mod auth_guard;
 pub mod branch;

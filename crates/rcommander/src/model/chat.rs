@@ -2002,6 +2002,26 @@ mod tests {
     }
 
     #[test]
+    fn a_role_only_connection_leaves_the_previous_local_chat_model_in_service() {
+        use super::*;
+        let (_dir, mut model, requests) = chat_model(vec!["legacy answer"], None);
+        model.settings.agent = Settings::from_toml(include_str!(
+            "../../../rc-core/tests/fixtures/legacy-single-model.toml"
+        ))
+        .unwrap()
+        .agent;
+        model.settings.agent.model_catalog.connections.push(
+            rc_core::providers::ProviderConnection::new("role", "https://role.example"),
+        );
+        model.chat().input = "continued conversation".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].model, "tulip:3b");
+    }
+
+    #[test]
     fn chat_can_use_an_enabled_local_model_without_a_route() {
         use super::*;
         let (mut model, calls, _dir) = routed_model(true, 1_000);

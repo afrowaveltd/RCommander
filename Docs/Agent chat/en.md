@@ -54,8 +54,12 @@ added as an effective fallback, without modifying the saved route. Other
 workloads and the owner's explicit preference order are unchanged. Disabled
 models are not enabled automatically and remote egress still requires permission.
 
-Without a catalogue, the chat uses the model selected in the model picker
-(see the *Configuration* topic). RCommander ships with **Ollama** support and defaults to a local model.
+When only the earlier single-provider settings are configured for Chat, the
+model picker still controls the conversation. Adding a connection for another
+workload keeps the selected local model in service. A catalogue from before
+the connection registry can adopt its saved local connection and use the
+selected text model in Chat while keeping the earlier model limits and choices.
+RCommander ships with **Ollama** support and defaults to a local endpoint.
 The provider address determines where model requests go. Provider, address and
 model live in the settings file:
 

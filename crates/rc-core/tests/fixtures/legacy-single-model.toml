@@ -1,0 +1,7 @@
+[agent]
+provider_kind = "ollama"
+provider_url = "http://127.0.0.1:11434"
+model = "tulip:3b"
+profile = "sandbox"
+sandbox_roots = ["/fixture/project"]
+allow_remote_models = false

@@ -1254,12 +1254,9 @@ impl Model {
             .unwrap_or_else(rc_core::config::config_dir)
     }
 
-    /// True when the owner configured model routing, so a chat request must be admitted first.
-    ///
-    /// An installation that has not migrated declares no connections and keeps the legacy
-    /// single-provider path, exactly as before this feature existed.
+    /// True when the Chat workload uses metered catalogue routing.
     pub fn routing_enabled(&self) -> bool {
-        !self.settings.agent.model_catalog.connections.is_empty()
+        rc_core::ai_configuration::uses_routed_chat(&self.settings.agent)
     }
 
     /// The durable token ledger for this profile, loaded once and shared with workers.

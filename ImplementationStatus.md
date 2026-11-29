@@ -3559,6 +3559,87 @@ routing, and text-only routed models received MCP tool definitions.
   can still be refused. Actual server availability and the screenshot's exact
   error remain unverified.
 
+### PR #13 repair and verification
+
+Reviewed head `874b959cb032e35e13ded735fde6f6f29c8a6230`. Its
+[hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/46247407280)
+failed the Arabic and Czech locale mirror assertions and skipped Clippy and
+the release build. The same two failures reproduced locally with
+`cargo test --locked -p rc-i18n pack_` (3 passed, 2 failed). The locale
+mirrors were synchronized for English, Czech and Arabic without changing the
+bundled translations. The English mirror now has a parity assertion.
+
+Repair head `6a647b006c0d3e24ce531d1143a4efb20698f770` skips unusable
+connections during route selection and omits optional metadata when the
+chosen model lacks context or quota headroom. Tests for both defects failed
+before the repair (23 passed, 2 failed). The read-policy regression also
+failed before the repair (0 passed, 1 failed). Panel metadata comes from
+the actual send surface and current navigation and selection state. It
+requires the active read policy and positive local-weights evidence from
+Ollama's `/api/show` on a loopback connection. Replies that may repeat the
+snapshot stay in local model requests. Snapshots create no write grants.
+
+Linux x86_64, Rust and Cargo 1.97.1, repair head above. Test suites used new
+`RCOMMANDER_CONFIG_DIR` profiles and local fixtures. The first sandboxed
+workspace and all-target runs stopped at three bridge tests because socket
+binding was denied. An escalated run permitted the existing loopback fixtures.
+Logs and exit codes are in `target/pr13-evidence/`.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | 0 |
+| `cargo test --locked -p rcommander --lib model::chat::tests` | 27 passed |
+| `cargo test --locked --workspace` | 1,928 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 1,906 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 |
+| `cargo build --locked --workspace --release` | 0 |
+
+The two opt-ins were `sftp_against_a_real_server` and `render_snapshots`.
+[Hosted Quality gates for the repair](https://github.com/afrowaveltd/RCommander/actions/runs/46249378518)
+passed the mandatory Linux workspace and Windows authentication jobs. The
+SFTP and snapshot opt-ins were skipped. PR #13 was merged into main as
+`70a0f473d609a632a09b7b783c9e9d3fbe5e27e1`. Verification used one
+implementation reviewer, scripted chat providers and a loopback HTTP metadata
+fixture. Live Ollama acceptance and provider-neutral WorkspaceContext remain
+open.
+
+### Compatibility and legacy AI settings migration
+
+The migration in `3b0c0b5fc46ae264d835dea547b44c4d2e5a3ab5` loads a
+pre-registry catalogue with its original connection ID when a previously
+selected, enabled local text model and unambiguous loopback settings identify
+one server. The effective Chat route retains applicable existing preferences
+and can use the previous selection. A single-model installation keeps its
+legacy Chat path when an unrelated advanced connection is saved. The
+compatibility path respects an existing matching registry binding and its
+disabled state. Remote or ambiguous profiles are never migrated by inference.
+
+Before the fix, the old catalogue fixture failed to get its legacy connection
+(1 passed, 1 failed in `cargo test --locked -p rc-core --test ai_migration`).
+The egui regression failed when saving a new connection turned routing on
+for the legacy chat. The isolated chat fixture now checks the provider receives
+the same selected model after a role-only connection is added.
+
+Linux x86_64, Rust and Cargo 1.97.1. Logs for the verified source revision are
+under `target/ai-migration-evidence/`. The two existing opt-ins were ignored
+in both workspace runs.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | 0 |
+| `cargo test --locked -p rc-core --test ai_migration` | 3 passed |
+| `cargo test --locked -p rcommander --test ui_smoke saving_an_unrelated_advanced_connection_keeps_legacy_chat_usable` | 1 passed |
+| `cargo test --locked -p rcommander --lib model::chat::tests` | 28 passed |
+| `cargo test --locked --workspace` | 1,933 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 1,911 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | 0 |
+| `cargo build --locked --workspace --release` | 0 |
+
+The original single-provider settings keep working until the owner configures
+routed Chat. No background probes or config writes are required to open
+legacy settings. The quick setup and diagnostics wizards have separate
+acceptance criteria in the plan.
+
 
 ## Next steps (dependency-ordered)
 
