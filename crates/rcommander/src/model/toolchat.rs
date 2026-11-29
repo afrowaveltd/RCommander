@@ -1629,6 +1629,69 @@ mod tests {
     }
 
     #[test]
+    fn a_printed_tool_call_is_not_executed_or_reported_as_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Deny);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::system("assistant"), Message::user("read")];
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                assert!(specs.is_empty());
+                assert!(history[0].content.contains("No callable tools"));
+                let mut reply = answer();
+                reply.content =
+                    "Looking. <tool_call><function=readFile></function></tool_call>".into();
+                Ok(reply)
+            },
+        );
+        assert!(matches!(result, Err(RoundError::Message(_))));
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn printed_markup_can_only_retry_through_the_structured_tool_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::system("assistant"), Message::user("make a note")];
+        let mut rounds = 0;
+        let reply = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                rounds += 1;
+                assert_eq!(specs.len(), 1);
+                assert!(history[0].content.contains("structured tool"));
+                Ok(match rounds {
+                    1 => {
+                        let mut reply = answer();
+                        reply.content = "<tool_call><function=notes__create_note></function></tool_call>".into();
+                        reply
+                    }
+                    2 => {
+                        assert_eq!(transport.call_count(), 0);
+                        assert!(history.last().unwrap().content.contains("No tool was executed"));
+                        ask("notes__create_note")
+                    }
+                    _ => answer(),
+                })
+            },
+        )
+        .expect("structured call and final answer");
+        assert_eq!(reply.content, "done");
+        assert_eq!(rounds, 3);
+        assert_eq!(transport.call_count(), 1);
+    }
+
+    #[test]
     fn an_unknown_tool_name_is_reported_without_a_call() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Allow);
