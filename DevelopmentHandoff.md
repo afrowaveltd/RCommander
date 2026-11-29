@@ -12,6 +12,8 @@ canonical `main`:
 | `c340ef2` | Typed network diagnostics and the reviewed proxy setup model |
 | `4afbc04` | Rust minimum supported versions corrected (independent task) |
 | `5c47e0f` | Headless research service (`rc-research`) and the `web.*` broker tools |
+| `fd427a8` | Status and handoff evidence for the slice above |
+| `7cda662` | Staged artifact downloads with checksums and safe placement |
 
 Previous evidence: [PR #20](https://github.com/afrowaveltd/RCommander/pull/20) ·
 [PR #21](https://github.com/afrowaveltd/RCommander/pull/21) ·
@@ -127,11 +129,15 @@ items 1 and 4 and the headless half of item 2; item 3 and the rest are open.
    documented direction is a WinHTTP/SSPI adapter (no new Rust dependency); on
    Linux an opt-in libcurl adapter behind `CURL_VERSION_NTLM`. Neither is
    implemented, and no NTLM code should be written by hand.
-3. **Milestone H — staged artifact download.** `web.download` over the same egress
-   broker: a scoped destination directory, safe filenames, explicit overwrite
-   handling, streaming to a temporary file, cancellation with partial-file
-   cleanup, SHA-256 and expected-checksum comparison, and final placement. The
-   local write is a separate `Operation::Write` policy check from the network read.
+3. **Milestone H — done in this slice, with one gap.** `ResearchService::download`
+   implements the scoped directory, safe names, explicit overwrite policy,
+   streaming to a partial file, cancellation cleanup, SHA-256 and expected-checksum
+   comparison, and safe final placement. The gap: the service performs the network
+   read through the egress broker but does **not** run a separate
+   `Operation::Write` policy check for the local destination. Add that check at the
+   call site that chooses the directory (the interface that offers the download),
+   so the write permission is the user's decision and not implied by the network
+   grant.
 4. **Milestone F — GitHub adapter.** Read-only, over `rc-research` and the egress
    broker, with `OriginScope` for `https://api.github.com/…` only; resolve mutable
    branches to commit SHAs in evidence; paginate; handle rate limits and missing

@@ -55,7 +55,7 @@ cargo test --workspace
 | 34 | Directory Services and Identity | **pending** — AD/Samba/OpenLDAP panels, access diagnostics, reviewed object management and typed provisioning templates |
 | 35 | Backup, Synchronization and Recovery | **pending** — provider adapters, comparison/sync previews, verified backup and restore drills |
 | 36 | Developer Toolchain and Software Integrity | **pending** — SDK/toolchain inventory, optional LSP/DAP, dependency/license review, SBOM and artifact verification |
-| 37 | Research and Internet Workbench | **partial** — 37.1 egress broker with destination validation, budgets and audit evidence and 37.2 research contracts, extraction, `web.*` tools and a revocation-aware cache are implemented and tested. GitHub (37.3), Learn/SearXNG (37.4), staged downloads (37.5), the research interface and cache controls (37.6) and the version-aware developer workflow (37.7) are not implemented |
+| 37 | Research and Internet Workbench | **partial** — 37.1 egress broker with destination validation, budgets and audit evidence, 37.2 research contracts, extraction, `web.*` tools and a revocation-aware cache, and 37.5 staged artifact download are implemented and tested. GitHub (37.3), Learn/SearXNG (37.4), the research interface and cache controls (37.6) and the version-aware developer workflow (37.7) are not implemented |
 | 38 | Afrowave Academy / Prompt Engineering Lab | **pending** — versioned instruction curriculum, behavioral examinations, controlled experiments, review and shared GUI/TUI |
 
 
@@ -4001,7 +4001,7 @@ the ordered continuation are in the handoff.
 
 ## Shared egress broker, MCP HTTP migration and research service (2026-11-29)
 
-Revision `5c47e0f`. This slice extends the shared network transport with the
+Revisions `ed579ab` … `7cda662`. This slice extends the shared network transport with the
 authorization layer above it, moves the MCP client onto that transport, and adds
 the first headless research service. All of it is verified locally on Linux
 x86_64 with Rust/Cargo 1.97.1; every test run used an isolated
@@ -4098,6 +4098,24 @@ descriptions that state their limits. Search snippets are marked
 provider is bundled yet: without one, `web.search` reports unavailability
 instead of pretending to have searched.
 
+### Phase 37.5 — staged artifact downloads (`rc-research::download`)
+
+`web.download` is available as a service operation. The destination directory is
+canonicalised and the final path must be a single component inside it, so a
+server-supplied name, `..` or an absolute path cannot escape. The name is reduced
+to a safe component (`CON`, control characters, separators and leading dots are
+handled), the bytes stream into a hidden `.partial` sibling, SHA-256 is computed
+while they arrive, an optionally supplied checksum is compared, and only then is
+the file renamed into place. `Overwrite::Refuse` is the default;
+`Replace` and `Rename` are explicit. A cancelled, oversized or mismatched
+transfer removes its partial file, and the evidence record says the artifact was
+not inspected, installed, extracted or executed.
+
+Fixtures cover placement, a matching and a mismatching checksum, refusal of an
+existing file, a rename collision, a hostile file name, a destination that is not
+a directory, cancellation, an unauthorized origin (zero connections, empty
+directory) and an oversized body.
+
 ### Independent task — Rust toolchain alignment
 
 The declared workspace MSRV was wrong: the application's egui stack requires
@@ -4112,7 +4130,7 @@ the verification commands and the recommendation. No dependency was downgraded.
 | Command | Result |
 | --- | --- |
 | `cargo fmt --all --check` | exit 0 |
-| `cargo test --locked --workspace` | 2,088 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace` | 2,104 passed, 0 failed, 2 ignored, exit 0 |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 | `cargo build --locked --workspace` | exit 0 |
 | `cargo +1.88.0 check --locked -p rc-core -p rc-network -p rc-llm -p rc-agent -p rc-runtime -p rc-help -p rc-i18n -p rc-remote -p rc-viewer -p rc-git` | exit 0 |
@@ -4132,9 +4150,11 @@ fixtures.
   certificate acceptance (Milestone C).
 - No proxy wizard interface, no localized strings for it, and no GUI for the
   research service (Milestone B interface and I).
-- No GitHub adapter, no Microsoft Learn MCP adapter, no SearXNG adapter
-  (Milestones F and G), no artifact download service (Milestone H) and no
-  version-aware developer workflow (J).
+- No GitHub adapter, no Microsoft Learn MCP adapter and no SearXNG adapter
+  (Milestones F and G), and no version-aware developer workflow (J).
+- `web.download` is a service operation and a broker tool name, but it is not yet
+  offered in an interface or in tool descriptions a registry publishes; a GUI
+  download workflow is part of Milestone I.
 
 ## Next steps (dependency-ordered)
 
