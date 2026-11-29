@@ -25,11 +25,11 @@ cargo test --workspace
 | 5 | Archive engine (`rc-archive`) | **baseline done; extensions pending** — 5.5–5.6 / issue #1 |
 | 6 | Help system (`rc-help`, `Docs/`) | **done** |
 | 7 | Remote file systems (`rc-remote`) | **partial** — FTP/SFTP panels and saved sessions implemented with recorded live SFTP verification; interactive prompt for missing credentials remains unfinished |
-| 8 | MCP integration (`rc-agent`) | **done** — server + client tested, host bridge wired, `rcommander mcp` subcommand, and an agent panel in the UI for connecting to external servers and running their tools |
+| 8 | MCP integration (`rc-agent`) | **done** — server + client tested, host bridge wired, `rcommander mcp` subcommand, and an agent panel in the UI for connecting to external servers and running their tools. HTTP transport now runs on the shared `rc-network` stack with session identity, event-stream answers, cancellation and distinct 401/407 failures; stdio unchanged |
 | 9 | Application model | **done** — including background job control (start, poll, cancel, aggregate progress) |
 | 10 | egui user interface | **partial** — dual panels, thumbnails, dialogs, configurable button bar, editor/viewer/help, Git UI and background jobs are reported working; inline tree, search result views and thumbnail controls still need refinement |
 | 11 | Platforms | **partial** — historical live Linux and Windows checks; Windows MSVC portable build #7 succeeded at 351baeaa; Linux UI regression #1 succeeded at 482618a; #8 is a separate revision; current Android APK unverified |
-| 12 | Verification | **partial** — Linux: `cargo test --workspace --all-targets` 1687 passed / 0 failed / 2 ignored, `cargo clippy --workspace --all-targets` and `cargo fmt --all --check` clean, `cargo build --release --workspace` green (2026-11-27, local, newly available toolchain; the previously failing `connecting_runs_in_the_background_and_reports_the_failure` is fixed and now registered in CI). Windows/Android and live-server acceptance still need their own evidence |
+| 12 | Verification | **partial** — Linux at `5c47e0f`: `cargo test --locked --workspace` 2,088 passed / 0 failed / 2 ignored, strict Clippy and `cargo fmt --check` clean, `cargo build --workspace` green; the library crates also check on Rust 1.88. An earlier revision recorded `--all-targets` 1,947 passed and a release build. Windows/Android, live external services and the hosted gates still need their own evidence for this revision |
 | 13 | Secure remote access (SFTP/SSH, sessions, credentials) | **partial** — 13.1 (host keys), 13.2 (key file / agent / password), 13.4 (encrypted store, migration) and 13.3 (saved session profiles with `ssh_config` import), 13.5 (SFTP in the panel, verified against a real OpenSSH server) and 13.7 (the confirmed factory-reset page that makes a lost passphrase recoverable) are done; focused saved-session password prompt, existing-wallet unlock and interactive authentication retry implemented; verification and live acceptance remain |
 | 14 | Colour themes and surface controls | **partial** — base themes/editor, fonts/chrome and surface-aware F-key row recorded; modifier row implemented, menu audit and advanced effects remain |
 | 15 | Git repositories as panels | **partial** — repository panels, revision copy-out, clone, branch switching, staging/committing, fetch/pull/push/merge have recorded implementation; remaining credential and live-integration coverage needs review |
@@ -47,7 +47,7 @@ cargo test --workspace
 | 26 | External Agent Runtimes | **pending** — optional DeepSeek Harness SDK adapter, native chat, scoped MCP, independent Git/release roles and multi-runtime teams |
 | 27 | Capability Discovery and Plugin Workshop | **pending** — semantic category contracts, reusable panels, discovery across RC/Harness/MCP and independently reviewed plugin creation/activation |
 | 28 | Virtual Hardware Laboratory | **pending** — virtualization providers, independent host and guest controls, exclusive approved USB, driver test/recovery and lab workspaces |
-| 29 | Network Workbench | **pending** — scoped DNS/routes/proxy/TLS/VPN/firewall diagnostics, optional packet capture and evidence-based diagnosis |
+| 29 | Network Workbench | **partial** — 29.2 proxy diagnostics and the reviewed proxy setup *model* exist headlessly with typed results and corrective actions; the interface, SOCKS support, packet capture and the wider diagnostic surface are pending |
 | 30 | Browser and API Workbench | **pending** — HTTP/API collections and contract tests, browser adapter, end-to-end visual/functional acceptance |
 | 31 | Local Knowledge Engine | **pending** — private local full-text index, optional OCR/embeddings and source-linked retrieval |
 | 32 | Workflow Studio | **pending** — versioned reusable graphs, deterministic steps, agent handoffs, checkpoints and optional personal triggers |
@@ -55,7 +55,7 @@ cargo test --workspace
 | 34 | Directory Services and Identity | **pending** — AD/Samba/OpenLDAP panels, access diagnostics, reviewed object management and typed provisioning templates |
 | 35 | Backup, Synchronization and Recovery | **pending** — provider adapters, comparison/sync previews, verified backup and restore drills |
 | 36 | Developer Toolchain and Software Integrity | **pending** — SDK/toolchain inventory, optional LSP/DAP, dependency/license review, SBOM and artifact verification |
-| 37 | Research and Internet Workbench | **pending** — early shared HTTPS/proxy, GitHub/Learn/search adapters, staged downloads and cited evidence |
+| 37 | Research and Internet Workbench | **partial** — 37.1 egress broker with destination validation, budgets and audit evidence and 37.2 research contracts, extraction, `web.*` tools and a revocation-aware cache are implemented and tested. GitHub (37.3), Learn/SearXNG (37.4), staged downloads (37.5), the research interface and cache controls (37.6) and the version-aware developer workflow (37.7) are not implemented |
 | 38 | Afrowave Academy / Prompt Engineering Lab | **pending** — versioned instruction curriculum, behavioral examinations, controlled experiments, review and shared GUI/TUI |
 
 
@@ -3998,6 +3998,143 @@ MCP HTTP, public research egress, PAC/WPAD, and wallet-backed proxy
 authentication have separate acceptance criteria. Platform details and
 the ordered continuation are in the handoff.
 [Development handoff](DevelopmentHandoff.md)
+
+## Shared egress broker, MCP HTTP migration and research service (2026-11-29)
+
+Revision `5c47e0f`. This slice extends the shared network transport with the
+authorization layer above it, moves the MCP client onto that transport, and adds
+the first headless research service. All of it is verified locally on Linux
+x86_64 with Rust/Cargo 1.97.1; every test run used an isolated
+`RCOMMANDER_CONFIG_DIR`.
+
+### Phase 37.1 / 16.36 — egress authorization (`rc-network::egress`)
+
+Every outbound request now passes one decision point that combines, in order:
+the authenticated caller (`CallerSession`, issued by the runtime, never
+constructed by a caller), the **existing** `rc_core::policy` engine (no second
+policy engine was introduced), a registered `EgressGrant` (origin scopes, path
+scope, zones, expiry, revocation, request count, per-request and total byte
+budgets, per-request deadline), and validation of the addresses the name
+actually resolves to before anything dials.
+
+- Destination validation covers IPv4 and IPv6, loopback, RFC 1918, link-local,
+  unique-local, shared/CGNAT, documentation, benchmark, multicast, broadcast,
+  unspecified, reserved and protocol-assignment space, with IPv4-mapped and NAT64
+  forms classified by the address they carry.
+- Alternate numeric host spellings (`2130706433`, `127.1`, `0177.0.0.1`,
+  `0x7f000001`) are reduced to the address they name, so a loopback destination
+  cannot be disguised as a name. A numeric-looking host that is not a valid
+  address is refused rather than resolved.
+- A mixed DNS answer is refused as a whole; `AddressScope::Pinned` re-checks the
+  transport's own resolution against the approved set, so a changed answer
+  between authorization and dial fails closed. A pinned name over an HTTP proxy
+  still fails closed, and no public-network restriction was weakened.
+- Redirects remain unsupported. The transport now reports the sanitized
+  `Location` (scheme/host/port/path, never a query or credentials), the refusal
+  is recorded, and the fixture proves the redirect target is never contacted.
+- `rc-network::dns` replaces the per-request resolver thread with a shared pool
+  (four workers, bounded queue, typed `Busy`), keeps the caller's deadline and
+  cancellation, and refuses a late answer that arrives after either.
+- Denials carry a stable code and a viable `Remedy` (ask the user, request a
+  scoped grant, change the destination, fix the destination, review policy,
+  review limits, stop) and are written to the existing hash-chained audit log.
+
+Acceptance fixtures assert **zero** network effect for refusals: a counting
+resolver stays at zero calls and a listening socket records no connection for a
+policy denial, a missing grant, an unknown caller, an unpermitted operation, an
+expired or revoked grant, a mixed/denied address set, a changed answer, a
+cancellation and malformed input. Evidence never contains a query string or a
+credential.
+
+### Phase 29.2 / 37.1 — proxy diagnostics and reviewed setup
+
+`rc-network::diagnostics` provides typed results (invalid configuration, DNS,
+connection, protocol mismatch, proxy authentication required, unsupported
+mechanism, TLS trust, TLS name mismatch, destination failure, policy refusal,
+timeout, cancellation, verified) each with a `Corrective` action, an
+`explain` function that derives the effective route from the same
+`proxy::resolve` call the transport uses, and a `Probe` that reports an open TCP
+port separately from a working proxy. `rc_runtime::proxy_setup` adds the
+discovery → draft → test → review steps, stops at the first verified port,
+tests only the ports an explicit choice names (or 3128/3129/8080 for one named
+host), and refuses to apply a review whose baseline settings have moved.
+Platform proxy inspection now reports static settings and PAC/WPAD presence
+honestly without executing either. TLS failures are classified as trust or name
+mismatch for diagnostics without echoing platform text.
+
+The proxy setup **interface** (wizard pages, localized strings) is not built;
+only its headless model and diagnostics exist. See the handoff.
+
+### Phase 8 / 16.31–32 / 37.1 — MCP HTTP on the shared transport
+
+`rc-agent`'s own TCP, HTTP and chunked-framing implementation was removed;
+`Transport::Http` now runs on `rc_network::http`. The MCP layer keeps only its
+protocol work: `Mcp-Session-Id` captured from `initialize` and echoed on every
+later request, the negotiated `MCP-Protocol-Version` header, JSON and
+`text/event-stream` answers parsed as a bounded stream of events (an event that
+is not a valid JSON-RPC message is skipped, never taken as the answer), and
+distinct endpoint (`401`/`403`) versus proxy (`407`) authentication failures.
+`McpClient::control()` cancels an exchange; a server that refused the handshake
+receives no farewell. The saved proxy route now applies to MCP endpoints, the
+agent panel and plugin MCP callers. The stdio transport is unchanged apart from
+polling cancellation every 40 ms.
+
+### Phase 37.2 — research service (`rc-research`)
+
+New crate with the contracts (`SearchProvider`, `SearchRequest`,
+`SearchResponse`, `SearchResult`, `SourceReference`, `FetchRequest` inputs,
+`FetchedDocument`, `DocumentExcerpt`, `Link`, `CacheState`, `ResearchLimits`,
+`ResearchError`), deterministic HTML/Markdown/text extraction that treats the
+body as data (script, styles, frames and `javascript:`/`data:`/`file:`/`mailto:`
+targets are dropped; text, title, anchors, publication date and license are
+kept), and a bounded least-recently-used cache whose reuse re-checks the grant
+that authorized the original retrieval, so revocation also withdraws a cached
+record.
+
+`web.search`, `web.fetch`, `web.extract` and `web.links` are exposed through
+`rc_runtime::ResearchTransport` for the existing broker, with published
+descriptions that state their limits. Search snippets are marked
+`snippet_is_retrieved: false` and never mixed with retrieved content. No search
+provider is bundled yet: without one, `web.search` reports unavailability
+instead of pretending to have searched.
+
+### Independent task — Rust toolchain alignment
+
+The declared workspace MSRV was wrong: the application's egui stack requires
+1.95 and `rc-archive` requires 1.93 while the workspace claimed 1.88. The
+workspace now declares 1.95 and each GUI-free library crate states its own
+measured minimum (1.88; `rc-archive` 1.93). See
+[Docs/toolchain-msrv.md](Docs/toolchain-msrv.md) for the per-crate measurement,
+the verification commands and the recommendation. No dependency was downgraded.
+
+### Local verification
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 2,088 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` | exit 0 |
+| `cargo +1.88.0 check --locked -p rc-core -p rc-network -p rc-llm -p rc-agent -p rc-runtime -p rc-help -p rc-i18n -p rc-remote -p rc-viewer -p rc-git` | exit 0 |
+| `cargo +1.88.0 check --locked -p rc-archive` | refused with "requires rustc 1.93", as declared |
+
+The ignored tests remain `sftp_against_a_real_server` and `render_snapshots`.
+`cargo test --all-targets` and `cargo build --release` were not re-run for this
+revision; the hosted CI gates were not run either. One implementation reviewer
+(reduced independence: same agent that wrote the code) reviewed the source and
+fixtures.
+
+### Not verified / not implemented in this slice
+
+- No native Windows or macOS run: the WinHTTP inspection path compiles only on
+  Windows and has never executed there.
+- No real workplace proxy, no NTLM/Negotiate authentication, no enterprise
+  certificate acceptance (Milestone C).
+- No proxy wizard interface, no localized strings for it, and no GUI for the
+  research service (Milestone B interface and I).
+- No GitHub adapter, no Microsoft Learn MCP adapter, no SearXNG adapter
+  (Milestones F and G), no artifact download service (Milestone H) and no
+  version-aware developer workflow (J).
 
 ## Next steps (dependency-ordered)
 

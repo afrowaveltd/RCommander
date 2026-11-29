@@ -2,154 +2,188 @@
 
 ## Revisions and evidence
 
-Shared AI model verification is on canonical `main` at merge
-`7d3b2676151ccacd9ddeb842142e1a5bbf516491` from PR #20. The shared network
-transport source is `c665e1fd0902366774c430da7161237b8c060a0d` on
-`feature/shared-network-transport`, reviewed in PR #21. See the pull request
-for its verified integration state and the implementation status for the
-local gates and exact test counts.
-[PR #20](https://github.com/afrowaveltd/RCommander/pull/20) ·
+This handoff continues from the PR #21 transport slice. Everything below is on
+canonical `main`:
+
+| Commit | Slice |
+| --- | --- |
+| `ed579ab` | Shared egress broker: authorization, destination validation, bounded DNS, audit evidence |
+| `92ee48e` | MCP HTTP moved onto the shared transport |
+| `c340ef2` | Typed network diagnostics and the reviewed proxy setup model |
+| `4afbc04` | Rust minimum supported versions corrected (independent task) |
+| `5c47e0f` | Headless research service (`rc-research`) and the `web.*` broker tools |
+
+Previous evidence: [PR #20](https://github.com/afrowaveltd/RCommander/pull/20) ·
 [PR #21](https://github.com/afrowaveltd/RCommander/pull/21) ·
-[Quality Gates on main](https://github.com/afrowaveltd/RCommander/actions/runs/46297953881) ·
-[Linux UI regressions on main](https://github.com/afrowaveltd/RCommander/actions/runs/46297953745) ·
-[Implementation status](ImplementationStatus.md)
+[Implementation status](ImplementationStatus.md).
+The hosted gates were not run for any commit in this handoff; local Linux
+verification is recorded in [ImplementationStatus.md](ImplementationStatus.md).
 
 ## Owners and contracts
 
-- `rc-runtime::model_verification` owns discovery, inspection, residency
-  evidence, controlled generation and typed terminal results.
-  `VerificationGate` owns cancellation and the single active test. The
-  dispatcher still owns admission, reservations, unknown-outcome accounting
-  and reconciliation. `ai_setup` still applies a reviewed catalogue. Ollama
-  metadata uses a short deadline. Generation uses the configured response
-  wait and bounded extensions on real provider activity.
-- `rc-core::network` owns persisted proxy modes and validates proxy endpoint
-  syntax. Older settings get `System` mode. No provider credentials or
-  proxy identity are stored by these settings.
-- `rc-network::proxy` picks the physical hop. `rc-network::http` owns
-  connection, framing, TLS, cancellation and bounded I/O. It consumes one
-  caller-approved origin. It returns typed transport kinds and keeps
-  untrusted error-response bodies out of its diagnostic representation.
-  Use a fresh `StreamControl` for each independently cancellable request.
-- `rc-llm::OllamaProvider` owns Ollama paths, payloads and parsing.
-  Runtime and application construction pass through the same proxy
-  preferences for discovery, test, diagnostics and chat. Provider registry
-  validation and explicit legacy endpoint permission still apply. MCP
-  client HTTP currently lives in `rc-agent::client` and retains its own
-  session, handshake and tool-descriptor validation.
+- `rc-network::egress` is the single authorization point for outbound network
+  access. It consumes the existing `rc_core::policy` decision and a registered
+  `EgressGrant`, validates the resolved addresses, pins them for the transport
+  and records evidence in the existing audit log. **Do not add a second policy
+  engine, grant store or audit sink below it.**
+- `rc-network::dns` owns name resolution: one shared bounded pool, a polled
+  lookup handle, and a late answer that can never be dialed.
+- `rc-network::http` still owns connection, TLS, framing, deadlines and bounded
+  I/O; it now also exposes request header options, bounded response headers and a
+  response stream a protocol adapter can stop early.
+- `rc-network::diagnostics` owns typed network results and corrective actions.
+  `rc_runtime::proxy_setup` owns the reviewed proxy workflow model. The settings
+  interface is not built yet.
+- `rc-agent::http` owns MCP's HTTP protocol specifics only (session id, protocol
+  version header, JSON versus event stream, 401/407 distinction). It has **no**
+  TCP or framing code, and it should not regain any.
+- `rc-research` owns research contracts, extraction, evidence and the cache.
+  `rc_runtime::ResearchTransport` is the only seam to the tool broker.
 
-A UI starts a probe using the same gate used by its other verification
-entry points. Supply the existing scoped provider, the saved settings
-snapshot and the applicable isolated or persisted quota ledger.
+A caller pattern that matters:
 
-```rust,ignore
-let task = gate.start(response_wait, move |run| {
-    let mut ledger = ledger.try_lock().map_err(|_| VerificationError::Busy)?;
-    model_verification::test_highlighted(
-        provider.as_ref(), &agent, &highlighted_model, Some(&mut ledger), now, run,
-    )
-})?;
-// Each frame can read task.progress() and poll task.poll().
+```rust
+// 1. The runtime admits the caller; a caller can never mint its own session.
+let session = broker.admit(
+    CallerScope::new("agent:researcher")
+        .with_task("task-42")
+        .allowing(&[WebOperation::Fetch, WebOperation::Search]),
+);
+// 2. A human (or a reviewed default) registers a bounded grant.
+broker.grant(
+    EgressGrant::new("docs", "read the official documentation", &[WebOperation::Fetch])
+        .origin_url("https://doc.rust-lang.org/book/")
+        .zones(&[Zone::Public])
+        .requests(20)
+        .response_bytes(2 * 1024 * 1024)
+        .deadline(Duration::from_secs(15)),
+)?;
+// 3. Every request is authorized, bounded and recorded.
+let authorized = broker.authorize(
+    &session,
+    EgressRequest::parse(WebOperation::Fetch, "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html")?,
+)?;
+let response = authorized.get(settings.proxy.clone(), &control)?;
 ```
 
-An integration builds a destination scope only after the existing policy
-decision. The network client consumes the decision and enforces the
-provided address scope. An approved proxy is still just the physical hop.
+`authorize` returns before any DNS lookup when the policy, the caller scope or a
+grant refuses. A denial carries `code()`, `reason` and `remedy()`; use the remedy
+to offer an action instead of a dead end.
 
-```rust,ignore
-let target = Target::parse(&approved_url)?;
-let scope = Scope::authorize(target, AddressScope::Pinned(approved_ips), |origin| {
-    existing_grant.permits(origin)
-})?;
-let response = Client::new(scope, settings.proxy.clone())
-    .get("/api/tags", Budget::new(Duration::from_secs(4)), &control)?;
-```
+## What this slice decided
 
-A pinned hostname over an HTTP proxy fails closed because the adapter
-cannot inspect the proxy's DNS result. Use `AddressScope::Configured` only
-for an origin explicitly configured and authorized by the existing
-workflow. Request paths come from the adapter. The base URL's prefix
-composes those paths and does not act as a server-side path permission.
-The public-network broker still needs its own origin, path and public IP
-checks before exposing arbitrary URLs.
+1. **Redirects stay unsupported.** The transport reports the sanitized target
+   (`scheme://host[:port]/path`, never a query or credentials) and the egress
+   layer records the refusal. Following a redirect would let a server choose a
+   destination the user never approved. If redirects are ever added, they belong
+   *above* the egress boundary with a fresh authorization per hop.
+2. **A grant is a separate object from a policy grant.** The policy decides who
+   may use the network at all; the egress grant decides which destinations, in
+   which zones, for how many requests and bytes. Removing the egress grant is how
+   a research action is bounded; it is not a policy replacement.
+3. **`WebOperation::Search` maps to `Operation::Publish`.** A query leaves the
+   machine, so the existing policy asks the user. Fetch and probe map to
+   `Operation::Network`. This is why `web.search` needs an approval the other
+   tools do not.
+4. **Addresses are validated and then pinned.** `AddressScope::Pinned` still
+   re-checks the transport's own resolution, so a changed answer fails closed; a
+   pinned name over a proxy still fails closed.
+5. **`rc-archive` at 1.93 and the application at 1.95 are real.** The measured
+   dependency-closure maxima are in [Docs/toolchain-msrv.md](Docs/toolchain-msrv.md).
+   Do not "fix" a toolchain complaint by editing a version string without
+   re-measuring.
+6. **Search snippets are never retrieved content.** The contract says so
+   (`snippet_is_retrieved`, `limitations`, and the tool description text). Keep it
+   that way when adapters are added.
 
 ## Verification boundaries
 
-Linux fixtures cover HTTP forwarding, rejected destinations with zero
-socket activity, proxy failure without fallback, 407 challenge redaction,
-cancellation, malformed and oversized responses, redirects with zero
-follow-up connections and TLS CONNECT with a trusted fixture CA, a wrong
-name and an untrusted chain. The trust test adds the CA for one client
-only. Windows build/link checks and Windows hosted authentication guard
-test different contracts from a native Windows proxy acceptance test.
+Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`: 2,088 tests
+pass (2 ignored), strict Clippy and `cargo fmt --check` are clean, the workspace
+builds, and the GUI-free crates still check on Rust 1.88.
 
-System mode reads static WinHTTP machine and user settings on Windows.
-On other platforms it falls back to the process environment. Windows PAC
-and remote WPAD are explicitly unsupported here. Desktop TLS uses
-platform trust roots. Connect is bounded, response cancellation closes
-the active socket and an OS DNS worker may finish after cancellation. Its
-late answer cannot lead to dialing. A production DNS resolver for public
-research should add bounded shared concurrency. A network timeout can
-leave the server-side outcome unknown, so dispatch keeps its existing
-conservative accounting.
+Not verified: any native Windows or macOS run (the WinHTTP inspection path
+compiles only on Windows and has never executed), live external services, an
+enterprise proxy, NTLM/Negotiate, `cargo test --all-targets` and
+`cargo build --release` for this revision, and the hosted CI gates.
 
-## Implementation order and acceptance
+## Implementation order and acceptance (next collaborator)
 
-1. **Integrate the transport with existing egress decisions and audit.**
-   Bind the existing permit to a normalized origin, approved address set,
-   expiry and budgets. Denied operations emit the existing audit event
-   and have zero DNS, proxy or destination activity. Public DNS answers
-   containing any unauthorized address fail closed. A redirect gets a
-   fresh authorization and cannot forward credentials across origins.
-   Bind proxy identity and trust to managed settings. Keep these checks
-   below all adapters, including future read-only research tools.
-2. **Finish managed proxy configuration and diagnostics.** Add the
-   reviewed wizard using the existing workflow. Display effective source
-   and distinguish configuration, DNS, connection, CONNECT, TLS and
-   destination results. A preview does not change settings or grant
-   egress. Evaluate native automatic proxy resolution with an explicit
-   PAC/WPAD threat model. Test managed precedence and loopback policy on
-   actual Windows. Test fallback on Linux and the macOS desktop.
-3. **Add authenticated workplace proxies.** Bind a credential reference
-   to the approved proxy's canonical scheme, host, port and mechanism
-   using `rc_core::secrets::SecretStore` and existing authentication
-   guards. Keep raw challenges and authorization headers inside the
-   connection. On cancellation or rejection, stop without a retry,
-   respect identity/proxy lockout, and emit only sanitized audit evidence.
-   Require separate consent to use the current OS identity. Confirm
-   HTTPS CONNECT with real NTLM on an approved Windows domain client
-   and a supported Linux build. Include wrong credentials, proxy change,
-   revocation, and independent proof no direct or downgraded attempt
-   occurs.
-4. **Adapt MCP HTTP before adding new network consumers.** Preserve
-   session headers, live handshake, tools/list, descriptor verification
-   and the existing broker. Exercise allowed and revoked calls, streaming
-   where supported, 401 versus 407, and credential isolation with
-   independent HTTP and stdio fixtures. Preserve registry HTTPS gating
-   until endpoint and credential binding are verified. Add research and
-   downloads only after those policy gates.
-5. **Independent work.** Toolchain alignment can proceed separately
-   against the existing Rust 1.88 workspace dependency mismatch. Native
-   workplace test preparation and an isolated proxy fixture can also
-   proceed before the auth adapter changes. Keep their changes in their
-   own manifests and fixtures to avoid conflicts with broker and GUI work.
+The dependency order from the previous handoff still holds. This slice completed
+items 1 and 4 and the headless half of item 2; item 3 and the rest are open.
 
-### NTLM implementation recommendation
+1. **Milestone B interface and localization (next).** Add the proxy page and the
+   guided setup to the application using `rc_runtime::proxy_setup` and
+   `rc_network::diagnostics` as the only sources of truth. The workflow the model
+   already supports: `discover` → show the effective source and precedence →
+   `Draft::parse` → `test` (bounded ports, cancellation) → show the typed result
+   and its `Corrective` → `review` → `apply` (stale-safe). Every new string needs
+   English, Czech and Arabic, and `rc-i18n`'s parity test will fail the build if a
+   pack is incomplete.
+2. **Milestone C — authenticated workplace proxies.** `rc_core::secrets::SecretStore`
+   exists and the 407 challenge is already classified. Bind a credential reference
+   to the canonical proxy endpoint and mechanism, require consent before using the
+   current OS identity, and never retry rejected credentials. On Windows the
+   documented direction is a WinHTTP/SSPI adapter (no new Rust dependency); on
+   Linux an opt-in libcurl adapter behind `CURL_VERSION_NTLM`. Neither is
+   implemented, and no NTLM code should be written by hand.
+3. **Milestone H — staged artifact download.** `web.download` over the same egress
+   broker: a scoped destination directory, safe filenames, explicit overwrite
+   handling, streaming to a temporary file, cancellation with partial-file
+   cleanup, SHA-256 and expected-checksum comparison, and final placement. The
+   local write is a separate `Operation::Write` policy check from the network read.
+4. **Milestone F — GitHub adapter.** Read-only, over `rc-research` and the egress
+   broker, with `OriginScope` for `https://api.github.com/…` only; resolve mutable
+   branches to commit SHAs in evidence; paginate; handle rate limits and missing
+   refs. Add write tools never.
+5. **Milestone G — Microsoft Learn MCP and SearXNG.** Learn goes through
+   `rc-agent`'s MCP client (the endpoint and its real schemas must be discovered,
+   not remembered). SearXNG is one `SearchProvider` implementation with a
+   configurable base URL and an explicit "JSON output disabled" failure.
+6. **Milestone I — research interface.** A search entry, a structured result list,
+   a source preview with the evidence fields, a source notebook and
+   `research.save`/`research.cite`. Reuse the existing previewer and panels. If the
+   canonical `SessionStore` is not ready, add only the bounded slice that is
+   approved — do not create a second history database.
+7. **Milestone J — version-aware developer reference.** Inspect the installed
+   toolchain, find the official documentation, retrieve the authoritative source at
+   a pinned revision, run a minimal compiler experiment in an isolated workspace,
+   and report the compiler's actual output. A model's training cutoff is not a
+   compatibility statement.
 
-On Windows, evaluate a thin WinHTTP adapter using SSPI under the platform's
-identity controls. WinHTTP distinguishes NTLM and Negotiate. Test domain
-identity, policy delegation, the exact proxy tier and real CONNECT behavior
-on a managed Windows host. The OS API requires no new Rust dependency.
-[WinHTTP authentication](https://learn.microsoft.com/en-us/windows/win32/winhttp/authentication-in-winhttp)
+### Known gaps worth fixing early
 
-For Linux, evaluate an opt-in in-process libcurl adapter. Require the
-runtime `CURL_VERSION_NTLM` feature before offering NTLM. GSS-API/SPNEGO
-supports a separate Negotiate path. The Rust `curl` wrapper is MIT licensed
-and libcurl uses the curl license. Pin and check the wrapper and `curl-sys`
-against Rust 1.88 before adding them, and document TLS, distro feature and
-linking requirements. No new proxy-authentication library was added in
-this slice. Challenge fixture coverage exercises classification only.
-[libcurl proxy authentication](https://curl.se/libcurl/c/CURLOPT_PROXYAUTH.html) ·
-[libcurl feature reporting](https://curl.se/libcurl/c/curl_version_info.html) ·
-[Rust wrapper manifest](https://github.com/sagebind/curl-rust/blob/main/Cargo.toml) ·
-[curl license](https://curl.se/docs/copyright.html)
+- `EgressBroker::authorize` counts a request against the grant when it authorizes,
+  not when the exchange starts. A caller that authorizes and drops the request
+  still consumes one request from the grant. That is conservative (it never grants
+  more than intended) but it is worth a `release()` path when the UI starts
+  offering "cancel before sending".
+- `diagnostics::Probe` authorizes its own explicit destination
+  (`Scope::authorize(..., |_| true)`) because the wizard's approval *is* the
+  click. Do not reuse `Probe` for unattended work; use the egress broker.
+- The research cache keys on the exact URL. A normalized key (sorted query
+  parameters) would improve hit rates; it must not merge two different requests.
+- `rc-network::http` still caps `MAX_BODY` at 64 MiB and stream lines at 1 MiB.
+  A larger artifact download will need a streaming sink rather than a bigger
+  buffer.
+
+## Observations kept from unsuccessful approaches
+
+- Removing the `head` element from HTML extraction (because it usually holds no
+  prose) loses the `<title>`, the publication date and the license — all evidence.
+  Skip only the elements that carry no evidence.
+- A small HTML state machine must compare the character *after* `<` to decide
+  whether a tag is a closing tag or a comment; comparing the `<` itself silently
+  turns every closing tag into an opening one and loses links and headings.
+- Holding the cache mutex across the grant re-check deadlocks against the broker.
+  Release the cache guard before any other call.
+- `Result<T, E>` with a rich `E` trips `clippy::result_large_err`. Boxing the
+  error (`Box<Diagnostic>`, `Option<Box<ResponseNotice>>`) keeps the hot path small
+  and is the pattern the workspace now uses.
+
+## Integration state
+
+All five commits are local commits on `main` in the owner's checkout. Nothing was
+pushed, no pull request was opened and no release was published. Preserve them as
+reviewable commits; the previous PR #20/#21 workflow is the model to follow if the
+owner wants review branches.
