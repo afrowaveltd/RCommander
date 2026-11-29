@@ -6,11 +6,9 @@ description = "Language-model providers for RCommander (Ollama first, OpenAI-com
 license = "MIT"
 
 [dependencies]
+rc-network = { path = "../rc-network" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
-native-tls = "0.2"
 
 [dev-dependencies]
 tempfile = { workspace = true }

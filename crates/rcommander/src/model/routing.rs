@@ -206,6 +206,7 @@ impl Model {
         let built = rc_runtime::LlmBackend {
             // Listing models is a small request; a dead server must not freeze the page.
             timeout: Some(std::time::Duration::from_secs(5)),
+            proxy: self.settings.proxy.clone(),
         }
         .provider_for_connection(connection);
         Ok(std::sync::Arc::from(built))

@@ -10,7 +10,7 @@ use rc_core::config::Agent;
 use rc_core::model_catalog::ModelCatalog;
 use rc_core::providers::{ProviderConnection, ResolveError, ResolvedModel};
 use rc_core::quota::QuotaLedger;
-use rc_llm::http::Target;
+use rc_llm::http::{HttpErrorKind, Target};
 use rc_llm::{
     ChatReply, ChatRequest, LlmError, Message, Model, ModelDetails, Provider, ProviderNotice,
     StreamControl, StreamEvent,
@@ -36,6 +36,10 @@ pub enum VerificationError {
     Busy,
     UnsupportedEndpoint,
     ProviderUnavailable,
+    ProxyConfiguration,
+    ProxyUnavailable,
+    ProxyAuthentication,
+    Tls,
     ModelUnavailable,
     MetadataUnavailable,
     LocalityUnknown,
@@ -75,9 +79,10 @@ pub struct Run<'a> {
 
 /// An empty successful listing still establishes provider reachability.
 pub fn list_models(provider: &dyn Provider) -> Result<Vec<Model>, VerificationError> {
-    provider
-        .list_models()
-        .map_err(|_| VerificationError::ProviderUnavailable)
+    provider.list_models().map_err(|error| {
+        transport_failure(error.transport.as_ref())
+            .unwrap_or(VerificationError::ProviderUnavailable)
+    })
 }
 
 pub fn inspect_model(
@@ -85,6 +90,9 @@ pub fn inspect_model(
     model: &str,
 ) -> Result<Option<ModelDetails>, VerificationError> {
     provider.model_details(model).map_err(|error| {
+        if let Some(failure) = transport_failure(error.transport.as_ref()) {
+            return failure;
+        }
         match error.notice.as_ref().map(|notice| notice.status) {
             Some(404) => VerificationError::ModelUnavailable,
             Some(429) => VerificationError::RateLimited,
@@ -214,7 +222,7 @@ pub fn test_highlighted(
     let reply = timed_generation(provider, model, run, |control, event| {
         provider
             .chat_stream_controlled(&request, control, event)
-            .map_err(|error| provider_failure(error.notice.as_ref()))
+            .map_err(|error| provider_failure(error.notice.as_ref(), error.transport.as_ref()))
     })?;
     verified_reply(model, reply, None)
 }
@@ -279,7 +287,9 @@ pub(crate) fn test_routed(
         DispatchOutcome::Unresolvable { error } => Err(resolve_failure(error)),
         DispatchOutcome::NotReserved { .. } => Err(VerificationError::Quota),
         DispatchOutcome::RateLimited { .. } => Err(VerificationError::RateLimited),
-        DispatchOutcome::Failed { notice, .. } => Err(provider_failure(notice.as_ref())),
+        DispatchOutcome::Failed {
+            notice, transport, ..
+        } => Err(provider_failure(notice.as_ref(), transport.as_ref())),
     }
 }
 
@@ -342,7 +352,23 @@ fn resolve_failure(reason: ResolveError) -> VerificationError {
     }
 }
 
-fn provider_failure(notice: Option<&ProviderNotice>) -> VerificationError {
+fn transport_failure(kind: Option<&HttpErrorKind>) -> Option<VerificationError> {
+    match kind? {
+        HttpErrorKind::ProxyConfiguration(_) => Some(VerificationError::ProxyConfiguration),
+        HttpErrorKind::ProxyConnection => Some(VerificationError::ProxyUnavailable),
+        HttpErrorKind::ProxyAuthentication { .. } => Some(VerificationError::ProxyAuthentication),
+        HttpErrorKind::Tls => Some(VerificationError::Tls),
+        _ => None,
+    }
+}
+
+fn provider_failure(
+    notice: Option<&ProviderNotice>,
+    transport: Option<&HttpErrorKind>,
+) -> VerificationError {
+    if let Some(failure) = transport_failure(transport) {
+        return failure;
+    }
     match notice.map(|notice| notice.status) {
         Some(404) => VerificationError::ModelUnavailable,
         Some(429) => VerificationError::RateLimited,

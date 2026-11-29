@@ -25,6 +25,7 @@ pub struct AiTestJob {
     task: VerificationTask<VerifiedReply, VerificationError>,
     model: String,
     baseline: rc_core::config::Agent,
+    proxy: rc_core::network::ProxySettings,
 }
 
 pub fn verification_error_key(error: VerificationError) -> &'static str {
@@ -32,6 +33,10 @@ pub fn verification_error_key(error: VerificationError) -> &'static str {
         VerificationError::Busy => "ai.busy",
         VerificationError::UnsupportedEndpoint => "ai.test.endpoint",
         VerificationError::ProviderUnavailable => "ai.quick.unreachable",
+        VerificationError::ProxyConfiguration => "ai.test.proxy_config",
+        VerificationError::ProxyUnavailable => "ai.test.proxy_unavailable",
+        VerificationError::ProxyAuthentication => "ai.test.proxy_auth",
+        VerificationError::Tls => "ai.test.tls",
         VerificationError::ModelUnavailable => "ai.test.unavailable",
         VerificationError::MetadataUnavailable => "ai.test.metadata",
         VerificationError::LocalityUnknown => "ai.quick.locality",
@@ -97,7 +102,8 @@ impl Model {
         {
             "ollama" | "" => Some(std::sync::Arc::new(
                 rc_llm::OllamaProvider::new(self.settings.agent.provider_url.clone())
-                    .with_timeout(std::time::Duration::from_secs(5)),
+                    .with_timeout(std::time::Duration::from_secs(5))
+                    .with_proxy(self.settings.proxy.clone()),
             )),
             // Only Ollama is built in so far; an unknown kind is reported by the caller.
             _ => None,
@@ -219,7 +225,8 @@ impl Model {
                 let provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(
                     rc_llm::OllamaProvider::new(provider.base_url())
                         .with_timeout(model_verification::METADATA_TIMEOUT)
-                        .with_generation_timeout(wait),
+                        .with_generation_timeout(wait)
+                        .with_proxy(self.settings.proxy.clone()),
                 );
                 provider
             })
@@ -278,6 +285,7 @@ impl Model {
             task,
             model: model.clone(),
             baseline,
+            proxy: self.settings.proxy.clone(),
         });
         self.report(self.tf("ai.testing", &[("model", &model)]));
         CommandOutcome::Ok
@@ -303,7 +311,8 @@ impl Model {
         let stale = agent.provider_kind != job.baseline.provider_kind
             || agent.provider_url != job.baseline.provider_url
             || agent.model_catalog != job.baseline.model_catalog
-            || agent.allow_remote_models != job.baseline.allow_remote_models;
+            || agent.allow_remote_models != job.baseline.allow_remote_models
+            || self.settings.proxy != job.proxy;
         self.ai_test_job = None;
         match outcome {
             _ if stale => {

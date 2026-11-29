@@ -152,6 +152,7 @@ fn collect_probes(
     if checks.models {
         let backend = rc_runtime::LlmBackend {
             timeout: Some(Duration::from_secs(2)),
+            proxy: settings.proxy.clone(),
         };
         let list = |connection: &ProviderConnection| {
             if connection.validate().is_err() {

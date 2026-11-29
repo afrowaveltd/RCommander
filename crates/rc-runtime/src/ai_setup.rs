@@ -98,7 +98,10 @@ pub fn local_connection(agent: &Agent) -> ProviderConnection {
 
 pub fn discover(provider: &dyn Provider) -> Result<Vec<Model>, SetupError> {
     endpoint(provider)?;
-    let models = model_verification::list_models(provider).map_err(|_| SetupError::Unreachable)?;
+    let models = model_verification::list_models(provider).map_err(|error| match error {
+        VerificationError::ProviderUnavailable => SetupError::Unreachable,
+        other => other.into(),
+    })?;
     if models.is_empty() {
         return Err(SetupError::NoModels);
     }
