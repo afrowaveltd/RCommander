@@ -3930,6 +3930,75 @@ configuration. This was headless acceptance of the application model.
 The egui workflow was exercised separately by deterministic tests. Native
 Windows GUI and paid/external provider checks remain unexecuted.
 
+PR #20's final head `e5dd7c755c3e4d36d82998d758c8023f24af554f`
+passed the Linux workspace and Windows authentication gates. The optional
+SFTP and snapshot jobs were skipped. The merge on main is
+`7d3b2676151ccacd9ddeb842142e1a5bbf516491`. Its separate Quality Gates and
+Linux UI regressions passed.
+[PR Quality Gates](https://github.com/afrowaveltd/RCommander/actions/runs/46297090415) ·
+[main Quality Gates](https://github.com/afrowaveltd/RCommander/actions/runs/46297953881) ·
+[main Linux UI regressions](https://github.com/afrowaveltd/RCommander/actions/runs/46297953745)
+
+## Shared network transport for Ollama
+
+Phase 37.1 / 29.2 initial source `b063142ce241400f6474608d9493c89c0f79f137`
+and redaction follow-up `c665e1fd0902366774c430da7161237b8c060a0d`, based
+on the PR #20 merge. The exact pull request head and hosted results are
+tracked in [PR #21](https://github.com/afrowaveltd/RCommander/pull/21/checks).
+The HTTP framing, native desktop TLS and streaming
+control moved from `rc-llm` into `rc-network`. Ollama discovery, metadata,
+verification and chat use that crate through the existing provider.
+The existing admission, remote permission and registry HTTPS checks
+remain authoritative. Provider tests now surface localized proxy and TLS
+failures in English, Czech and Arabic. The root and bundled translations
+are byte-identical.
+
+Static WinHTTP settings take precedence on Windows. System mode elsewhere
+uses the process environment. Manual and direct modes preserve required
+proxy policy. The transport rejects redirects and unresolved pinned
+destinations, verifies TLS certificates and names, and reports a 407
+challenge without its token or a credential retry. The isolated TLS
+fixture verifies CONNECT with a client-only CA, a wrong destination
+name and an untrusted chain. The original proxy integration regression
+failed before the shared API existed. A credential-redaction regression
+then isolated malformed TOML that quoted the rejected line, and passed
+after the error stopped including file contents. An earlier focused
+run caught a lost connection error message, which was restored.
+
+Local Linux x86_64, Rust/Cargo 1.97.1. All tests used isolated
+`RCOMMANDER_CONFIG_DIR` directories. Logs and exit codes are under
+`target/shared-transport-evidence/`.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked -p rc-network -p rc-llm -p rc-runtime` | 88 passed, exit 0 |
+| `cargo test --locked -p rc-core config::tests` | 22 passed, exit 0 |
+| `cargo test --locked --workspace` | 1,969 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 1,947 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo +1.88.0 check --locked -p rc-network -p rc-llm -p rc-runtime` | exit 0 |
+| `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-network` | exit 0, cross-link only |
+
+The ignored tests were `sftp_against_a_real_server` and `render_snapshots`.
+One implementation reviewer performed the source and fixture review.
+The Windows cross-link and Linux fixtures provide no native workplace
+authentication evidence.
+
+Live Linux Ollama acceptance on the transport source listed 52 entries.
+Quick Setup generated text using a downloaded model with verified local
+weights and applied its reviewed local binding. A subsequent picker test
+generated text through that binding and preserved settings. The run used
+a temporary profile and bounded fixed prompts. See
+`target/shared-transport-evidence/live-ollama-current.log`.
+
+A native workplace proxy and integrated identity remain untested.
+MCP HTTP, public research egress, PAC/WPAD, and wallet-backed proxy
+authentication have separate acceptance criteria. Platform details and
+the ordered continuation are in the handoff.
+[Development handoff](DevelopmentHandoff.md)
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)

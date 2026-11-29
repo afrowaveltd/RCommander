@@ -5726,6 +5726,15 @@ login/credential APIs and RC Wallet references; redact URLs, headers,
 credentials and diagnostic reports. No proxy password in model context,
 plaintext settings, command line, raw logs or accidental subprocess env.
 
+The initial Ollama slice moves the existing HTTP framing and native TLS to
+`rc-network`, with connection-independent settings in `rc-core::network`.
+The application supplies an already authorized provider origin. The transport
+validates the route and addresses, bounds I/O and rejects redirects. Future
+public research must use the existing broker's authorization and audit and
+require address checks across the full destination lifecycle. Windows static
+proxy resolution and the environment fallback are usable here. Managed
+automatic proxy resolution and integrated credentials remain separate gates.
+
 Beginner-first Proxy Setup and Diagnostics (reuse Phase 16 wizard contracts):
 ask for proxy address, optional port and optionally identity/credentials.
 First inspect configured system/environment values; show their source.

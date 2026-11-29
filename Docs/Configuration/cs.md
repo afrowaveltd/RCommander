@@ -1,6 +1,6 @@
 # Konfigurace
 
-*Konfigurace → Možnosti* upravuje vše; změny se projevují živě a do
+*Konfigurace → Možnosti* upravuje hlavní nastavení. Změny se projevují živě a do
 `settings.toml` se zapíší po potvrzení.
 
 | Sekce | Co ovládá |
@@ -38,6 +38,41 @@ Zbytek je tam, kde se pracuje: souborové operace v *Soubory*, označování v
 `settings.toml` je určen i k ruční úpravě. Neznámé klíče se zachovají, takže se
 soubor z novější verze stále načte. Soubor vznikne při prvním spuštění a přepíše
 se po volbě *Konfigurace → Uložit nastavení*.
+
+### Proxy pro připojení k AI
+
+Toto nastavení používá RCommander při vyhledávání modelů v Ollamě, jejich
+ověřování a chatu. Po úpravě volitelné sekce `[proxy]` v souboru
+`settings.toml` restartujte RCommander.
+
+```toml
+[proxy]
+mode = "manual"
+endpoint = "http://proxy.example:8080"
+bypass = "localhost,.internal.example,[::1]:11434"
+```
+
+Použijte výchozí režim `system`, `environment` pro proměnné prostředí,
+`manual` pro ruční zadání HTTP proxy nebo `direct`, pokud pravidla dovolují
+přímé připojení. Windows kontroluje nastavení WinHTTP pro celý počítač i
+statickou proxy aktuálního uživatele. Na ostatních systémech čte režim
+`system` proměnné prostředí. Povinná proxy ve Windows má přednost. Povinná
+proxy z prostředí blokuje odlišné ruční nebo přímé nastavení. PAC a vzdálené
+vyhledání WPAD ve Windows zatím končí chybou. K místní Ollamě se RCommander
+připojuje přímo, pokud to pravidla dovolují.
+
+Názvy proměnných malými písmeny `http_proxy`, `https_proxy` a `no_proxy`
+mají přednost před velkými. V prostředí CGI se `HTTP_PROXY` ignoruje.
+`NO_PROXY` a ruční `bypass` přijímají názvy serverů a doménové přípony
+oddělené čárkami, přesné IP adresy, volitelné porty, `*` pro všechny servery
+a `<local>` pro názvy bez tečky. K IPv6 s portem použijte hranaté závorky.
+Rozsahy CIDR a jiné zástupné vzory než počáteční `*.` nejsou podporované.
+
+Zadejte adresu proxy bez uživatelského jména a hesla. Podporováno je
+předávání HTTP a tunel HTTPS přes CONNECT. Požadavek na ověření nebo selhání
+spojení pokus ukončí. TLS používá systémové důvěryhodné certifikáty včetně
+případné nainstalované firemní certifikační autority. Pokud proxy vyžaduje
+integrované přihlášení, obraťte se na správce.
 
 ## Stavový řádek, alerty a zvuky
 

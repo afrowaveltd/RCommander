@@ -1,6 +1,6 @@
 # Configuration
 
-*Configuration → Options* edits everything; the changes are previewed live and
+*Configuration → Options* edits the main settings. Changes are previewed live and
 written to `settings.toml` when you accept them.
 
 | Section | What it controls |
@@ -38,6 +38,41 @@ in *Mark*, and the tools that act on a whole directory in *Commands*.
 `settings.toml` is meant to be edited by hand as well. Unknown keys are kept, so a
 newer version's file still loads. The file is created on first start and rewritten
 when you choose *Configuration → Save Settings*.
+
+### AI connection proxy
+
+RCommander uses this setting for Ollama discovery, model verification and
+chat. Restart RCommander after editing the optional `[proxy]` table in
+`settings.toml`.
+
+```toml
+[proxy]
+mode = "manual"
+endpoint = "http://proxy.example:8080"
+bypass = "localhost,.internal.example,[::1]:11434"
+```
+
+Use `system` for the default, `environment` for the process proxy variables,
+`manual` for an HTTP proxy, or `direct` where policy permits. Windows checks
+the WinHTTP machine proxy and the current user's static proxy. On other
+systems, `system` uses the environment. A required Windows proxy takes
+precedence, and a required environment proxy blocks a conflicting manual or
+direct setting. Windows PAC and remote WPAD resolution currently return an
+error. Loopback Ollama uses a direct connection when permitted.
+
+Lowercase `http_proxy`, `https_proxy` and `no_proxy` take precedence over
+uppercase variants. In a CGI environment, uppercase `HTTP_PROXY` is ignored.
+`NO_PROXY` and manual `bypass` accept comma-separated hostnames or domain
+suffixes on label boundaries, exact IPs, optional ports, `*` for all hosts, and
+`<local>` for single-label names. Use brackets around IPv6 when adding a port.
+CIDR and wildcard patterns other than the leading `*.` domain form are
+unsupported.
+
+Enter a proxy address without a username or password. HTTP forwarding and
+HTTPS CONNECT are supported. An authentication challenge or connection
+failure ends the request. TLS uses the platform trust store, including any
+enterprise CA installed there. Contact your administrator if your proxy
+requires integrated sign-in.
 
 ## The status line, alerts and sounds
 
