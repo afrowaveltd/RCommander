@@ -3,10 +3,12 @@ use super::Model;
 use rc_core::config::BarButton;
 
 /// Localized menu groups and implemented command/label pairs.
+/// A command may occur in several groups for discoverability; each group is unique.
 pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "menu.file",
         &[
+            ("cm_Return", "cmd.open"),
             ("cm_List", "cmd.view"),
             ("cm_Edit", "cmd.edit"),
             ("cm_EditNewFile", "cmd.new_file"),
@@ -15,6 +17,8 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_MkDir", "cmd.mkdir"),
             ("cm_Delete", "cmd.delete"),
             ("cm_RenameOnly", "cmd.rename"),
+            ("cm_CopyNamesToClip", "cmd.copy_name"),
+            ("cm_CopyFullNamesToClip", "cmd.copy_path"),
             ("cm_PackFiles", "cmd.pack"),
             ("cm_UnpackFiles", "cmd.unpack"),
             ("cm_TestArchive", "cmd.test_archive"),
@@ -48,6 +52,9 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_MultiRename", "cmd.multi_rename"),
             ("cm_CRCcreate", "cmd.checksums"),
             ("cm_CRCcheck", "cmd.verify_checksums"),
+            ("cm_GoBack", "cmd.go_back"),
+            ("cm_GoForward", "cmd.go_forward"),
+            ("cm_GoToParent", "cmd.go_up"),
             ("cm_DirectoryHotlist", "cmd.hotlist"),
             ("cm_DirectoryHistory", "cmd.history"),
             ("cm_OpenTransferManager", "dialog.copy.background"),
@@ -67,6 +74,8 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_CustomColumnViewMenu", "cmd.custom_columns"),
             ("cm_NewTab", "cmd.new_tab"),
             ("cm_CloseTab", "cmd.close_tab"),
+            ("cm_PrevTab", "cmd.prev_tab"),
+            ("cm_NextTab", "cmd.next_tab"),
             ("cm_SrcByName", "col.name"),
             ("cm_SrcByExt", "cmd.sort_ext"),
             ("cm_SrcBySize", "col.size"),
@@ -74,6 +83,11 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_SrcUnsorted", "cmd.sort_unsorted"),
             ("cm_BranchView", "cmd.branch_view"),
             ("cm_SrcAllFiles", "cmd.all_files"),
+            ("cm_ChatPane", "agent.pane.menu"),
+            ("cm_AiChat", "ai.chat.title"),
+            ("cm_ChatFiles", "agent.pane.files"),
+            ("cm_ThemeToggle", "toolbar.theme_toggle"),
+            ("cm_ThemeNext", "cmd.themenext"),
         ],
     ),
     (
