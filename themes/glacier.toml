@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Color inspiration: AfrowaveWebPublic Id theme, adapted for desktop readability.
+
+[meta]
+name = "Glacier"
+base = "light"
+author = "Afrowave"
+version = "1"
+description = "Frost blue and deep ocean ink"
+
+[colors]
+background = "#d8f0f8"
+foreground = "#0a2b3d"
+cursor_background = "#1b4d5c"
+cursor_foreground = "#ffffff"
+selected_background = "#7f2626"
+selected_foreground = "#ffffff"
+directory = "#1b4d5c"
+hidden = "#435b67"
+readonly = "#7f2626"
+archive = "#21592e"
+symlink = "#1b5060"
+header_background = "#cbe7f1"
+panel_border = "#276b82"
+status_background = "#cbe7f1"
+accent = "#276b82"
+row_alternate = "#cbe7f1"
+warning = "#833b13"
+code_keyword = "#164f84"
+code_string = "#21592e"
+code_comment = "#435b67"
+code_number = "#833b13"
+code_type = "#573470"
+code_function = "#1b5060"

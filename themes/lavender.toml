@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Color inspiration: AfrowaveWebPublic Id theme, adapted for desktop readability.
+
+[meta]
+name = "Lavender"
+base = "light"
+author = "Afrowave"
+version = "1"
+description = "Soft lavender surfaces and dark plum text"
+
+[colors]
+background = "#f6f0fa"
+foreground = "#352144"
+cursor_background = "#5a3570"
+cursor_foreground = "#ffffff"
+selected_background = "#9a3050"
+selected_foreground = "#ffffff"
+directory = "#5a3570"
+hidden = "#66546e"
+readonly = "#8a2245"
+archive = "#285c37"
+symlink = "#245d66"
+header_background = "#eee6f6"
+panel_border = "#715786"
+status_background = "#eee6f6"
+accent = "#715786"
+row_alternate = "#eee6f6"
+warning = "#8a3920"
+code_keyword = "#573470"
+code_string = "#285c37"
+code_comment = "#66546e"
+code_number = "#8a3920"
+code_type = "#613875"
+code_function = "#245d66"

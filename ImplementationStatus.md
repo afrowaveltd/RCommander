@@ -1073,6 +1073,17 @@ branch and a tag that stay at the first commit, an ignored file, a nested direct
 a bare `file://` remote pushed from the fixture. `initial_head` is pinned to `main` so
 the suite does not depend on the machine's `init.defaultBranch`.
 
+## Phase 14.2 follow-up — additional shipped palettes (2026-11-29)
+
+Nine additive TOML themes: High Contrast Light, Mono, Gold, Forest, Glacier,
+Lavender, Sahara Night, Ocean and Ember. Existing themes/defaults unchanged.
+All 23 roles explicitly defined. Independent deterministic palette calculation
+checked text pairs and existing hover/pressed blends at 4.5:1 or above;
+main text in high-contrast variants exceeds 7:1. Added Rust regression test
+for discovery, complete roles, light/dark resolution and semantic contrast.
+EN/CS help updated. Hosted CI and actual desktop visual acceptance pending
+at authoring; no new native runtime verification claimed.
+
 ## Phase 14 — colour themes (done)
 
 `cargo test -p rc-core --lib theme` → **12 tests**, `cargo test -p rcommander --lib themes`

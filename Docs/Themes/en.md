@@ -99,6 +99,24 @@ file keeps working and simply gains colour.
 | **Windows Explorer** | light and calm, Windows-style accent blue and soft selection |
 | **Solarized Dark** | Schoonover's low-contrast palette, dark form |
 | **Amber Terminal** | the other monochrome terminal: amber on black |
+| **High Contrast Light** | white, dark navy cursor and red selection |
+| **High Contrast Mono** | black, white and gray; no hue needed to tell cursor from marking |
+| **High Contrast Gold** | black, gold cursor and blue marking |
+| **Forest** | woodland green and warm earth |
+| **Glacier** | icy blue and dark ink |
+| **Lavender** | soft lilac and dark plum |
+| **Sahara Night** | midnight blue, gold and violet |
+| **Ocean** | deep teal and pale aqua |
+| **Ember** | terracotta and peach |
+
+The nine additional palettes use all 23 semantic roles explicitly. Their normal
+and alternate-row text, file categories, syntax, cursor and marked text, header,
+status and accent pairs target at least 4.5:1; the three new high-contrast
+palettes target at least 7:1 for main text on both row backgrounds. These are
+palette-level checks, not a claim of complete application accessibility.
+Forest, Glacier, Lavender, Sahara Night, Ocean and Ember are inspired by
+[AfrowaveWebPublic Id](https://github.com/afrowaveltd/AfrowaveWebPublic/tree/924f29414b16597bb59f90484e1e11773c954f59/Id/wwwroot/css),
+adapted for file-manager readability rather than copied as CSS.
 
 Every shipped theme is checked by a test: all roles resolve, and the six pairs that
 decide whether the window can be used at all (text on background, cursor text on

@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Color inspiration: AfrowaveWebPublic Id theme, adapted for desktop readability.
+
+[meta]
+name = "Sahara Night"
+base = "dark"
+author = "Afrowave"
+version = "1"
+description = "Midnight blue, desert-star gold and violet"
+
+[colors]
+background = "#000033"
+foreground = "#f0e68c"
+cursor_background = "#f0e68c"
+cursor_foreground = "#000033"
+selected_background = "#4b2470"
+selected_foreground = "#ffffff"
+directory = "#c7a8ff"
+hidden = "#b6b6d8"
+readonly = "#ff9990"
+archive = "#a4e8ae"
+symlink = "#b1e5ff"
+header_background = "#1a1a4d"
+panel_border = "#a07ee8"
+status_background = "#1a1a4d"
+accent = "#a07ee8"
+row_alternate = "#0c0c3a"
+warning = "#ffd700"
+code_keyword = "#c7a8ff"
+code_string = "#a4e8ae"
+code_comment = "#b6b6d8"
+code_number = "#ffd700"
+code_type = "#f6c7ff"
+code_function = "#b1e5ff"

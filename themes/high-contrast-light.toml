@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Accessibility-oriented palette, designed for strong text contrast.
+
+[meta]
+name = "High Contrast Light"
+base = "light"
+author = "Afrowave"
+version = "1"
+description = "White background, strong navy cursor and dark red marking"
+
+[colors]
+background = "#ffffff"
+foreground = "#000000"
+cursor_background = "#004080"
+cursor_foreground = "#ffffff"
+selected_background = "#800000"
+selected_foreground = "#ffffff"
+directory = "#004080"
+hidden = "#444444"
+readonly = "#870000"
+archive = "#005500"
+symlink = "#005050"
+header_background = "#f0f0f0"
+panel_border = "#00508a"
+status_background = "#ffffff"
+accent = "#00508a"
+row_alternate = "#ffffff"
+warning = "#b00000"
+code_keyword = "#000080"
+code_string = "#005500"
+code_comment = "#444444"
+code_number = "#803500"
+code_type = "#602080"
+code_function = "#004060"
