@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Color inspiration: AfrowaveWebPublic Id theme, adapted for desktop readability.
+
+[meta]
+name = "Ember"
+base = "dark"
+author = "Afrowave"
+version = "1"
+description = "Warm terracotta and glowing peach accents"
+
+[colors]
+background = "#53140a"
+foreground = "#ffead8"
+cursor_background = "#ffbd93"
+cursor_foreground = "#42140e"
+selected_background = "#71312b"
+selected_foreground = "#ffffff"
+directory = "#ffbd93"
+hidden = "#ebc2ae"
+readonly = "#ffaaaa"
+archive = "#cce99b"
+symlink = "#b5e6eb"
+header_background = "#42140e"
+panel_border = "#e28268"
+status_background = "#42140e"
+accent = "#e28268"
+row_alternate = "#5b2016"
+warning = "#ffd38e"
+code_keyword = "#ffbd93"
+code_string = "#cce99b"
+code_comment = "#ebc2ae"
+code_number = "#ffd38e"
+code_type = "#f4c8ff"
+code_function = "#b5e6eb"

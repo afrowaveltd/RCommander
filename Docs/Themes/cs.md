@@ -98,6 +98,24 @@ funguje dál a jen získá barvy.
 | **Windows Explorer** | světlé a klidné, modrý akcent a jemné označení ve stylu Windows |
 | **Solarized Dark** | Schoonoverova nízkokontrastní paleta v tmavé podobě |
 | **Amber Terminal** | druhý monochromatický terminál: jantarová na černé |
+| **High Contrast Light** | bílé pozadí, tmavomodrý kurzor a červené označení |
+| **High Contrast Mono** | černá, bílá a šedá; kurzor a označení rozlišené i bez odstínu |
+| **High Contrast Gold** | černé pozadí, zlatý kurzor a modré označení |
+| **Forest** | lesní zeleň a teplé zemité tóny |
+| **Glacier** | ledová modř a tmavý inkoust |
+| **Lavender** | jemná levandulová a tmavá švestková |
+| **Sahara Night** | půlnoční modř, zlatá a fialová |
+| **Ocean** | hluboká tyrkysová a světlá akvamarínová |
+| **Ember** | terakota a broskvová |
+
+Devět nových motivů výslovně definuje všech 23 barevných rolí. Běžný text,
+typ souboru a syntaxe na obou pozadích řádků, kurzor, označení, záhlaví, stavový
+řádek a akcent mají cílový kontrast alespoň 4,5:1; tři nové vysokokontrastní
+motivy mají pro běžný text na obou pozadích řádků cíl alespoň 7:1. Jde o
+kontrolu palety, nikoli o potvrzení úplné přístupnosti aplikace.
+Šest barevných motivů vychází z inspirace v projektu
+[AfrowaveWebPublic Id](https://github.com/afrowaveltd/AfrowaveWebPublic/tree/924f29414b16597bb59f90484e1e11773c954f59/Id/wwwroot/css),
+palety jsou přizpůsobené správci souborů.
 
 Každé dodávané téma kontroluje test: všechny role se vyhodnotí a šest dvojic, které
 rozhodují o použitelnosti okna (text na pozadí, text kurzoru na pozadí kurzoru, text

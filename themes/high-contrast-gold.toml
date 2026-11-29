@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Accessibility-oriented palette, designed for strong text contrast.
+
+[meta]
+name = "High Contrast Gold"
+base = "dark"
+author = "Afrowave"
+version = "1"
+description = "Black, warm gold cursor and cool blue marking"
+
+[colors]
+background = "#000000"
+foreground = "#ffffff"
+cursor_background = "#ffda00"
+cursor_foreground = "#000000"
+selected_background = "#8ecbff"
+selected_foreground = "#000000"
+directory = "#ffe066"
+hidden = "#c0c0c0"
+readonly = "#ff9696"
+archive = "#a8ffb0"
+symlink = "#a0eaff"
+header_background = "#101010"
+panel_border = "#b69b00"
+status_background = "#101010"
+accent = "#b69b00"
+row_alternate = "#080808"
+warning = "#ffb060"
+code_keyword = "#ffe066"
+code_string = "#a8ffb0"
+code_comment = "#c0c0c0"
+code_number = "#ffb060"
+code_type = "#e5c0ff"
+code_function = "#a0eaff"

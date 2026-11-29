@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Accessibility-oriented palette, designed for strong text contrast.
+
+[meta]
+name = "High Contrast Mono"
+base = "dark"
+author = "Afrowave"
+version = "1"
+description = "Black and white with distinct gray marking; no color dependence"
+
+[colors]
+background = "#000000"
+foreground = "#ffffff"
+cursor_background = "#ffffff"
+cursor_foreground = "#000000"
+selected_background = "#a0a0a0"
+selected_foreground = "#000000"
+directory = "#ffffff"
+hidden = "#c0c0c0"
+readonly = "#ffffff"
+archive = "#e0e0e0"
+symlink = "#eeeeee"
+header_background = "#000000"
+panel_border = "#a0a0a0"
+status_background = "#000000"
+accent = "#a0a0a0"
+row_alternate = "#080808"
+warning = "#ffffff"
+code_keyword = "#ffffff"
+code_string = "#e0e0e0"
+code_comment = "#c0c0c0"
+code_number = "#ffffff"
+code_type = "#e0e0e0"
+code_function = "#ffffff"

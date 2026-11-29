@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Color inspiration: AfrowaveWebPublic Id theme, adapted for desktop readability.
+
+[meta]
+name = "Forest"
+base = "dark"
+author = "Afrowave"
+version = "1"
+description = "Deep woodland greens with warm earth accents"
+
+[colors]
+background = "#243e27"
+foreground = "#e7ffe7"
+cursor_background = "#a0e99c"
+cursor_foreground = "#102811"
+selected_background = "#70421d"
+selected_foreground = "#ffffff"
+directory = "#a0e99c"
+hidden = "#b9d4b8"
+readonly = "#ffadad"
+archive = "#b5efa0"
+symlink = "#9ee8dc"
+header_background = "#1f3920"
+panel_border = "#66ab67"
+status_background = "#1f3920"
+accent = "#66ab67"
+row_alternate = "#29452b"
+warning = "#ffcf8a"
+code_keyword = "#b9dbff"
+code_string = "#a0e99c"
+code_comment = "#b9d4b8"
+code_number = "#ffcf8a"
+code_type = "#e0bbff"
+code_function = "#9ee8dc"

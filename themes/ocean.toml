@@ -1,0 +1,34 @@
+# RCommander theme, complete semantic palette.
+# Color inspiration: AfrowaveWebPublic Id theme, adapted for desktop readability.
+
+[meta]
+name = "Ocean"
+base = "dark"
+author = "Afrowave"
+version = "1"
+description = "Deep teal sea with pale aqua text"
+
+[colors]
+background = "#033b4a"
+foreground = "#eef7fa"
+cursor_background = "#69d2e7"
+cursor_foreground = "#022b36"
+selected_background = "#702d40"
+selected_foreground = "#ffffff"
+directory = "#91e3ef"
+hidden = "#b5d3dc"
+readonly = "#ffaaaa"
+archive = "#a5edbe"
+symlink = "#a9e8ff"
+header_background = "#022b36"
+panel_border = "#52adc0"
+status_background = "#022b36"
+accent = "#52adc0"
+row_alternate = "#084151"
+warning = "#ffd08a"
+code_keyword = "#a9d9ff"
+code_string = "#a5edbe"
+code_comment = "#b5d3dc"
+code_number = "#ffd08a"
+code_type = "#e8caff"
+code_function = "#91e3ef"
