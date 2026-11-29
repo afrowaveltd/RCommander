@@ -8,8 +8,9 @@ use crate::{Backend, DispatchOutcome, DispatchRequest, Dispatcher, Receipt};
 use rc_core::admission::Refusal;
 use rc_core::config::Agent;
 use rc_core::model_catalog::ModelCatalog;
-use rc_core::providers::{ProviderConnection, ResolveError, ResolvedModel, normalize_base_url};
+use rc_core::providers::{ProviderConnection, ResolveError, ResolvedModel};
 use rc_core::quota::QuotaLedger;
+use rc_llm::http::Target;
 use rc_llm::{
     ChatReply, ChatRequest, LlmError, Message, Model, ModelDetails, Provider, ProviderNotice,
     StreamControl, StreamEvent,
@@ -105,11 +106,11 @@ pub fn picker_binding<'a>(
     agent: &'a Agent,
     model: &str,
 ) -> Result<Option<&'a str>, VerificationError> {
-    let url = normalize_base_url(provider.base_url())
-        .map_err(|_| VerificationError::UnsupportedEndpoint)?;
+    let target =
+        Target::parse(provider.base_url()).map_err(|_| VerificationError::UnsupportedEndpoint)?;
     let mut connections = agent.model_catalog.connections.iter().filter(|connection| {
         connection.kind.label() == provider.kind()
-            && normalize_base_url(&connection.base_url).is_ok_and(|saved| saved == url)
+            && Target::parse(&connection.base_url).is_ok_and(|saved| same_target(&target, &saved))
     });
     let Some(connection) = connections.next() else {
         return Ok(None);
@@ -120,6 +121,9 @@ pub fn picker_binding<'a>(
     if !connection.enabled {
         return Err(VerificationError::DisabledConnection);
     }
+    connection
+        .validate()
+        .map_err(|_| VerificationError::UnsupportedEndpoint)?;
     let mut models = agent.model_catalog.models.iter().filter(|entry| {
         entry.connection_id == connection.id
             && entry
@@ -168,10 +172,6 @@ pub fn test_highlighted(
         })
         .is_some_and(|entry| entry.local);
     let require_local = !agent.allow_remote_models || (local_binding && loopback);
-    // Never use an off-device endpoint marked local to circumvent the egress setting.
-    if local_binding && !loopback {
-        return Err(VerificationError::LocalityUnknown);
-    }
     (run.progress)(Progress::Inspecting);
     ensure_active(run.control)?;
     let evidence = inspect_model(provider, model)?;
@@ -235,9 +235,12 @@ pub(crate) fn test_routed(
     run: &mut Run<'_>,
 ) -> Result<VerifiedReply, VerificationError> {
     let resolved = rc_core::providers::resolve(catalogue, test.binding).map_err(resolve_failure)?;
-    let provider_url = normalize_base_url(provider.base_url())
-        .map_err(|_| VerificationError::UnsupportedEndpoint)?;
-    if provider_url != resolved.base_url || provider.kind() != resolved.kind.label() {
+    let provider_target =
+        Target::parse(provider.base_url()).map_err(|_| VerificationError::UnsupportedEndpoint)?;
+    let resolved_target =
+        Target::parse(&resolved.base_url).map_err(|_| VerificationError::UnsupportedEndpoint)?;
+    if !same_target(&provider_target, &resolved_target) || provider.kind() != resolved.kind.label()
+    {
         return Err(VerificationError::Stale);
     }
     let output = catalogue
@@ -278,6 +281,16 @@ pub(crate) fn test_routed(
         DispatchOutcome::RateLimited { .. } => Err(VerificationError::RateLimited),
         DispatchOutcome::Failed { notice, .. } => Err(provider_failure(notice.as_ref())),
     }
+}
+
+fn same_target(first: &Target, second: &Target) -> bool {
+    first.is_tls() == second.is_tls()
+        && first.port == second.port
+        && first
+            .host
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(second.host.trim_end_matches('.'))
+        && first.prefix == second.prefix
 }
 
 fn verified_reply(

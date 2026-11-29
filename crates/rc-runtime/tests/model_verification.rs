@@ -297,6 +297,32 @@ fn disabled_ambiguous_or_remote_bindings_perform_zero_generation() {
 }
 
 #[test]
+fn an_authorized_legacy_https_probe_does_not_add_a_catalogue_endpoint() {
+    let provider = CountingProvider {
+        endpoint: "https://fixture.invalid",
+        text: "OK",
+        calls: Default::default(),
+    };
+    let mut agent = Agent {
+        allow_remote_models: true,
+        ..Agent::default()
+    };
+    let answer = test(&provider, &agent, None).unwrap();
+    assert_eq!(answer.reply.content, "OK");
+    assert!(answer.receipt.is_none());
+    assert!(agent.model_catalog.is_empty());
+    agent
+        .model_catalog
+        .connections
+        .push(ProviderConnection::new("unsupported", provider.endpoint));
+    assert_eq!(
+        test(&provider, &agent, None).unwrap_err(),
+        VerificationError::UnsupportedEndpoint
+    );
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
 fn empty_metered_answers_record_usage_and_are_never_success() {
     let provider = CountingProvider {
         endpoint: "http://127.0.0.1:11434",
