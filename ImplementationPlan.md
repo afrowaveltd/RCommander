@@ -956,6 +956,14 @@ both wizards. Back, Next, Cancel, Review and Apply share draft semantics.
 Perform bounded network probes away from the UI thread. Preserve drafts and
 repair contracts for later provider, role, MCP, RCHarness and team setup.
 
+Use a shared verification service with distinct listing, metadata, residency
+and generation results. Generation uses controlled streaming and the saved
+response-wait interval. The wizard tests its reviewed draft through the
+dispatcher. The picker applies the same admission and accounting when a
+saved catalogue binding exists, and keeps the bounded legacy probe for an
+unregistered selection. Diagnostics remain read-only. Verify these paths
+before altering the shared transport.
+
 ### The "process with agent" handoff (16.10a) and the prompt manager (16.16–16.17)
 
 Two features grow out of the same observation: an agent is only useful when the

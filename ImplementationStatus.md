@@ -3870,6 +3870,58 @@ snapshot opt-ins were skipped. PR #19 merged at
 `89a7e55b64d683d800c203f3f21d7ee5cc4bd55d`. Actual owner acceptance
 remains pending. No local Rust execution or live Ollama test is claimed.
 
+## Shared model verification
+
+Source `dfa610be1bed8b13114f1e5a629692e449ae6835` on
+`fix/shared-model-verification`, based on `0988afb7ab5735c106d219a0154610782a35f3a9`.
+Before the fix, the isolated picker fixture produced a successful reply
+through a disabled catalogue connection (0 passed, 1 failed). It now rejects
+that test before generation. The new service separates provider/model metadata
+and readiness from actual generation. Quick Setup and the picker share
+controlled generation, progress, cancellation and typed terminal results.
+Catalogue bindings use the dispatcher and ledger. The picker leaves the
+saved selection intact. Diagnostics remains read-only, and Chat reuses the
+readiness probe while retaining its conversational waiting behavior.
+
+Renderer and wizard workers use short metadata I/O separately from the
+configured generation silence deadline. Activity may extend generation up
+to twice that wait. The cancellation gate stays occupied until the worker
+returns. Progress reports actual residency and provider events.
+
+Linux x86_64, Rust/Cargo 1.97.1. Logs and exit codes are under
+`target/shared-verification-evidence/`. Workspace suites used separate
+temporary `RCOMMANDER_CONFIG_DIR` profiles.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked -p rc-runtime --test model_verification --test ai_setup` | 11 passed |
+| `cargo test --locked --workspace` | 1,954 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 1,932 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo +1.88.0 check --locked -p rc-runtime -p rc-llm` | exit 0 |
+| `cargo +1.88.0 check --locked --workspace` | exit 101 before compilation, identical at the baseline and on the verification branch |
+
+The existing full workspace lock includes egui/eframe requiring Rust 1.95
+and archive dependencies requiring at least Rust 1.93. The lock and the
+workspace's declared version were unchanged by this slice. The opt-ins
+`sftp_against_a_real_server` and `render_snapshots` were ignored.
+
+The loopback fixture held generation beyond the metadata timeout, then
+verified a successful reply and a separately shorter deadline. Other
+fixtures cover empty metered output, worker disconnect, cancellation without
+an overlapping test, stale settings, unavailable metadata, disabled and
+ambiguous bindings, and denied egress. No paid provider was used.
+
+Live Linux acceptance passed using the actual Quick Setup and picker model
+entry points, a downloaded text model with verified local weights, and
+bounded fixed prompts in an isolated profile. Quick Setup produced a reviewed
+binding and the picker generated through that binding while preserving the
+configuration. This was headless acceptance of the application model.
+The egui workflow was exercised separately by deterministic tests. Native
+Windows GUI and paid/external provider checks remain unexecuted.
+
 ## Next steps (dependency-ordered)
 
 The [authoritative delivery roadmap](ImplementationPlan.md#dependency-ordered-delivery-roadmap-authoritative-2026-11-27)
