@@ -159,7 +159,11 @@ pub fn chat_catalogue(catalog: &ModelCatalog) -> ModelCatalog {
     };
     route.task = "chat".into();
     route.model_ids.push(local.id.clone());
-    if let Some(existing) = effective.routes.iter_mut().find(|route| route.task == "chat") {
+    if let Some(existing) = effective
+        .routes
+        .iter_mut()
+        .find(|route| route.task == "chat")
+    {
         *existing = route;
     } else {
         effective.routes.push(route);
