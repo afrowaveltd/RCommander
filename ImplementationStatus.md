@@ -4189,3 +4189,15 @@ commands, revision and platform evidence after each accepted slice.
 Phase 37 and the new 16.0f–h/25.5–10 steps remain planned. The roadmap
 places research ahead of advanced Workshop. Verification for the current
 review and prior revisions is recorded above.
+
+
+## Independent review of network/research handoff (2026-11-29)
+
+Owner pushed all eight commits through `e8c86bb7b75e257a98bddbf03472b87af4c1bac8`.
+Author's local evidence remains as recorded above. Hosted checks started;
+no new local execution is claimed. Targeted static review found blocking
+follow-ups NET-01–04, DL-01–02 and RES-01–02; see
+[review and regression gates](Docs/NetworkResearchReview-2026-11-29.md).
+The shared transport and headless research work remain delivered slices;
+public research/download integration is not accepted yet. The owner-approved
+[R1–R9 roadmap addendum](Docs/OwnerDecisions-2026-11-29.md) is planned only.

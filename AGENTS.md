@@ -22,6 +22,20 @@ The project owner determines scope and accepts the final result.
   welcome corrections, and preserve unresolved objections. Do not claim work
   performed by someone else as your own. Prefer concise, durable handoffs.
 
+### Change governance (owner decision, 2026-11-29)
+
+- Before adding a request, inspect plan, status, architecture and dependencies.
+  Extend pending work or create a stable additive follow-up; preserve historical
+  completion and evidence. Mark actual regressions honestly.
+- Freeze accepted workload scope unless the human approves a versioned change.
+  New ideas go to backlog; no moving completion targets.
+- Prefer non-invasive compatible extension. Major refactoring requires a
+  separate reviewed RefactoringPlan with impact, migration, baseline and
+  regression tests, rollback and independent acceptance.
+- Follow [owner decisions R1–R9](Docs/OwnerDecisions-2026-11-29.md) and the
+  [network/research hardening queue](Docs/NetworkResearchReview-2026-11-29.md).
+  Distinguish planned, implemented and verified capability.
+
 ## 2. Developer preparation
 
 - Identify the actual language, edition, compiler, target, framework,

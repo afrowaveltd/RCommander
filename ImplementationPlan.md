@@ -39,7 +39,9 @@ using fixtures from earlier configuration formats.
 | J — Community and creative workflows | 16.23–26 private collaboration/public text-only Commons; 31.2–5 remaining OCR/semantic/retention; 24.1–6 personas, media/document/gateway; 32.4 personal triggers | B–F store/roles/budgets; no dependency on I DB admin; H optional tests | private search and reviewed publication separated; optional scan → preserve original → PhotoCraft restoration → user-approved description → gallery export; no invented identities; schedule opt-in |
 | K — Polish and release | remaining 14.8/14.9 UI, 16.15 platform matrix, relevant docs/acceptance 17/18/21/25/32/36; 38 instruction curriculum/experiments after functional foundation; backlog only when scheduled | relevant delivered slices; UI polish parallel; Phase 38 after stable relevant capabilities | agreed feature scope, supported platform matrix, same-revision tests, packaging and independent review; no unverified parity |
 
-**Version 1.0 scope:** verified file manager and demonstrated extensibility,
+**Owner decision, 2026-11-29:** [Controlled self-development and cross-phase extensions](Docs/OwnerDecisions-2026-11-29.md) defines the 1.0 end-to-end gate, additive work items R1–R9 and revised integration priorities. [Independent source review](Docs/NetworkResearchReview-2026-11-29.md) defines the blocking hardening queue before public research/download exposure. Preserve existing phase IDs and historical status; the addendum supersedes conflicting earlier release scope or ordering.
+
+**Version 1.0 scope:** verified file manager and demonstrated extensibility, including the controlled self-development gate above,
 not every optional provider or Academy capability in phases 0–38. Candidate reference demos:
 declarative source, MCP tool, renderer, external agent bridge, reviewed
 agent-created plugin, and a multi-plugin workflow. Confirm release scope
