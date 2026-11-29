@@ -3,10 +3,12 @@ use super::Model;
 use rc_core::config::BarButton;
 
 /// Localized menu groups and implemented command/label pairs.
+/// A command may occur in several groups for discoverability; each group is unique.
 pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "menu.file",
         &[
+            ("cm_Return", "cmd.open"),
             ("cm_List", "cmd.view"),
             ("cm_Edit", "cmd.edit"),
             ("cm_EditNewFile", "cmd.new_file"),
@@ -15,6 +17,8 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_MkDir", "cmd.mkdir"),
             ("cm_Delete", "cmd.delete"),
             ("cm_RenameOnly", "cmd.rename"),
+            ("cm_CopyNamesToClip", "cmd.copy_name"),
+            ("cm_CopyFullNamesToClip", "cmd.copy_path"),
             ("cm_PackFiles", "cmd.pack"),
             ("cm_UnpackFiles", "cmd.unpack"),
             ("cm_TestArchive", "cmd.test_archive"),
@@ -48,6 +52,9 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_MultiRename", "cmd.multi_rename"),
             ("cm_CRCcreate", "cmd.checksums"),
             ("cm_CRCcheck", "cmd.verify_checksums"),
+            ("cm_GoBack", "cmd.go_back"),
+            ("cm_GoForward", "cmd.go_forward"),
+            ("cm_GoToParent", "cmd.go_up"),
             ("cm_DirectoryHotlist", "cmd.hotlist"),
             ("cm_DirectoryHistory", "cmd.history"),
             ("cm_OpenTransferManager", "dialog.copy.background"),
@@ -67,6 +74,8 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_CustomColumnViewMenu", "cmd.custom_columns"),
             ("cm_NewTab", "cmd.new_tab"),
             ("cm_CloseTab", "cmd.close_tab"),
+            ("cm_PrevTab", "cmd.prev_tab"),
+            ("cm_NextTab", "cmd.next_tab"),
             ("cm_SrcByName", "col.name"),
             ("cm_SrcByExt", "cmd.sort_ext"),
             ("cm_SrcBySize", "col.size"),
@@ -74,6 +83,11 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_SrcUnsorted", "cmd.sort_unsorted"),
             ("cm_BranchView", "cmd.branch_view"),
             ("cm_SrcAllFiles", "cmd.all_files"),
+            ("cm_ChatPane", "agent.pane.menu"),
+            ("cm_AiChat", "ai.chat.title"),
+            ("cm_ChatFiles", "agent.pane.files"),
+            ("cm_ThemeToggle", "toolbar.theme_toggle"),
+            ("cm_ThemeNext", "cmd.themenext"),
         ],
     ),
     (
@@ -205,11 +219,43 @@ mod tests {
     }
 
     #[test]
-    fn action_catalogue_has_unique_commands() {
-        let mut seen = std::collections::HashSet::new();
-        for &(_, actions) in ACTION_GROUPS {
+    fn common_actions_are_discoverable_in_each_relevant_menu() {
+        for (group, command) in [
+            ("menu.show", "cm_ChatPane"),
+            ("menu.show", "cm_AiChat"),
+            ("menu.show", "cm_ChatFiles"),
+            ("menu.agent", "cm_ChatPane"),
+            ("menu.agent", "cm_AiChat"),
+            ("menu.agent", "cm_ChatFiles"),
+            ("menu.show", "cm_ThemeToggle"),
+            ("menu.configuration", "cm_ThemeToggle"),
+            ("menu.commands", "cm_GoBack"),
+            ("menu.commands", "cm_GoForward"),
+            ("menu.commands", "cm_GoToParent"),
+            ("menu.show", "cm_NextTab"),
+            ("menu.show", "cm_PrevTab"),
+            ("menu.file", "cm_Return"),
+            ("menu.file", "cm_CopyNamesToClip"),
+            ("menu.file", "cm_CopyFullNamesToClip"),
+        ] {
+            assert!(
+                ACTION_GROUPS.iter().any(|(name, actions)| {
+                    *name == group && actions.iter().any(|(action, _)| *action == command)
+                }),
+                "{group}: {command} is missing"
+            );
+        }
+    }
+
+    #[test]
+    fn action_catalogue_has_unique_commands_within_each_menu() {
+        for &(group, actions) in ACTION_GROUPS {
+            let mut seen = std::collections::HashSet::new();
             for &(command, key) in actions {
-                assert!(seen.insert(command.to_ascii_lowercase()), "{command}");
+                assert!(
+                    seen.insert(command.to_ascii_lowercase()),
+                    "{group}: {command}"
+                );
                 assert!(!key.is_empty());
             }
         }

@@ -46,6 +46,10 @@ impl Model {
 
     /// Put the chat in the panel that is *not* focused, so the current files stay visible.
     pub fn open_chat_beside_files(&mut self) -> CommandOutcome {
+        // Reopening from the chat itself must not hide the remaining file panel.
+        if self.panel_shows_chat(self.focus) {
+            return CommandOutcome::None;
+        }
         // The other panel is the passive one: the user asked to keep looking at these files.
         self.set_panel_chat(self.focus.other(), true)
     }
@@ -88,6 +92,20 @@ mod tests {
         );
         assert_eq!(model.focus, Side::Right, "the chat takes the focus");
         assert!(model.any_panel_shows_chat());
+    }
+
+    #[test]
+    fn opening_chat_beside_files_twice_keeps_one_file_panel() {
+        let files = tempfile::tempdir().unwrap();
+        let mut model = model(files.path());
+        for side in [Side::Left, Side::Right] {
+            model.focus = side;
+            assert_eq!(model.execute("cm_ChatPane"), CommandOutcome::Ok);
+            assert_eq!(model.execute("cm_ChatPane"), CommandOutcome::None);
+            assert!(!model.panel_shows_chat(side));
+            assert!(model.panel_shows_chat(side.other()));
+            assert_eq!(model.execute("cm_ChatFiles"), CommandOutcome::Ok);
+        }
     }
 
     #[test]

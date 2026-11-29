@@ -2,7 +2,7 @@
 
 The chat is a conversation with a language model *inside* the file manager, so you
 can ask about what you are looking at without switching windows. Open it from
-**Configuration → Agent chat** or with the `cm_AiChat` command.
+**Agent → Agent chat** or **Show → Agent chat**, or with the `cm_AiChat` command.
 
 ## What it does
 
@@ -18,11 +18,14 @@ can ask about what you are looking at without switching windows. Open it from
 The chat can live **in a panel** instead of in its own window, which is what you
 want when the conversation is about the directory you are looking at:
 
-- *Configuration → Chat in the other panel* (`cm_ChatPane`) puts the chat in the
+- *Agent → Chat in the other panel* or *Show → Chat in the other panel* (`cm_ChatPane`) puts the chat in the
   **passive** panel, so the files you were reading stay on screen. The panel that
-  showed the chat takes the focus.
+  showed the chat takes the focus. Both chat opening actions are also in the
+  file panel's background context menu. Repeating the panel action from the
+  chat itself keeps the file list visible.
 - `cm_SrcChat` / `cm_TrgChat` toggle it in one named panel.
-- **Show files** in the pane's header, or `cm_ChatFiles`, puts the listing back —
+- **Show files** in the pane's header, Agent or Show menu (while a pane shows
+  chat), or `cm_ChatFiles`, puts the listing back —
   in both panels at once, because two chat panes would leave no file list at all.
 
 The listing is never thrown away while the chat is shown: switching back restores

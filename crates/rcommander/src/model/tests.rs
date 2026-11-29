@@ -211,6 +211,24 @@ fn entering_a_regular_file_asks_the_system_to_open_it() {
 }
 
 #[test]
+fn open_menu_command_uses_the_same_default_action_as_enter() {
+    let (left, _r, mut model) = fixture();
+    let index = model.left.listing.find("alpha.txt").unwrap();
+    model.left.set_cursor(index);
+    assert_eq!(
+        model.execute("cm_Return"),
+        CommandOutcome::OpenExternally(left.path().join("alpha.txt"))
+    );
+    let index = model.left.listing.find("sub").unwrap();
+    model.left.set_cursor(index);
+    assert_eq!(model.execute("cm_Return"), CommandOutcome::Ok);
+    assert_eq!(
+        model.left.location().as_path().unwrap(),
+        left.path().join("sub")
+    );
+}
+
+#[test]
 fn entering_a_folder_still_navigates_instead_of_launching_it() {
     let (_left, _r, mut model) = fixture();
     let index = model.left.listing.find("sub").unwrap();

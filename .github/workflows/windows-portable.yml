@@ -2,6 +2,7 @@ name: Windows portable test build
 
 # Build on manual dispatch or packaging-workflow changes.
 # Frequent normal source commits do not launch expensive builds.
+# Owner-requested portable build for the menu discoverability update (PR #24).
 on:
   workflow_dispatch:
   push:

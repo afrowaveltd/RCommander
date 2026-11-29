@@ -858,6 +858,18 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
     );
     push(model.t("cmd.up"), "cm_GoToParent", Some(Icon::Up), false);
     push(
+        labelled(model.t("cmd.go_back"), "cm_GoBack"),
+        "cm_GoBack",
+        Some(Icon::History),
+        false,
+    );
+    push(
+        labelled(model.t("cmd.go_forward"), "cm_GoForward"),
+        "cm_GoForward",
+        Some(Icon::History),
+        false,
+    );
+    push(
         model.t("cmd.select_all"),
         "cm_SelectAll",
         Some(Icon::Check),
@@ -882,6 +894,32 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
         Some(Icon::History),
         false,
     );
+    push(
+        labelled(model.t("cmd.hotlist"), "cm_DirectoryHotlist"),
+        "cm_DirectoryHotlist",
+        Some(Icon::Bookmark),
+        false,
+    );
+    push(
+        model.t("agent.pane.menu"),
+        "cm_ChatPane",
+        Some(Icon::Robot),
+        true,
+    );
+    push(
+        model.t("ai.chat.title"),
+        "cm_AiChat",
+        Some(Icon::Robot),
+        false,
+    );
+    if model.any_panel_shows_chat() {
+        push(
+            model.t("agent.pane.files"),
+            "cm_ChatFiles",
+            Some(Icon::List),
+            false,
+        );
+    }
     push(model.t("cmd.secrets"), "cm_Secrets", Some(Icon::Lock), true);
     push(
         model.t("cmd.config"),
@@ -1635,7 +1673,16 @@ mod menu_tests {
         );
         let items = folder_menu_items(&model, Side::Left);
         let commands: Vec<&str> = items.iter().map(|item| item.command.as_str()).collect();
-        for expected in ["cm_MkDir", "cm_RereadSource", "cm_Config"] {
+        for expected in [
+            "cm_MkDir",
+            "cm_RereadSource",
+            "cm_Config",
+            "cm_GoBack",
+            "cm_GoForward",
+            "cm_DirectoryHotlist",
+            "cm_ChatPane",
+            "cm_AiChat",
+        ] {
             assert!(commands.contains(&expected), "{expected} in {commands:?}");
         }
         assert!(items.iter().filter(|item| item.separator).count() >= 2);

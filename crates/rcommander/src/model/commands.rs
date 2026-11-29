@@ -285,7 +285,7 @@ impl Model {
                 self.switch_focus();
                 CommandOutcome::Ok
             }
-            "cm_enter" => self.enter(),
+            "cm_enter" | "cm_return" => self.enter(),
 
             // ---- view modes -------------------------------------------
             "cm_srcshort" => self.set_view_mode(ViewMode::Brief),
