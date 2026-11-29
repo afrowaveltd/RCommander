@@ -3800,7 +3800,14 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
     assert!(!harness.state().model.settings.agent.model_catalog.models[0].enabled);
     harness.root().get_by_label("ai.wizard.cancel").click();
     harness.run();
-    harness.state_mut().model.settings.agent.model_catalog.connections[0].enabled = false;
+    harness
+        .state_mut()
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .connections[0]
+        .enabled = false;
     harness.state_mut().model.execute("cm_QuickAiSetup");
     harness.run();
     harness.root().get_by_label("ai.wizard.next").click();
@@ -3819,10 +3826,7 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
         Some(rcommander::model::Dialog::Options(state))
             if state.tab == rcommander::model::dialogs::OptionsTab::Models
     ));
-    harness
-        .root()
-        .get_by_label("dialog.config.cancel")
-        .click();
+    harness.root().get_by_label("dialog.config.cancel").click();
     harness.run();
     wait_for(&mut harness, "ai.quick.choose");
     harness.root().get_by_label("ai.wizard.next").click();
@@ -3834,7 +3838,16 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
         .click();
     harness.run();
     wait_for(&mut harness, "ai.wizard.review");
-    assert!(!harness.state().model.settings.agent.model_catalog.connections[0].enabled);
+    assert!(
+        !harness
+            .state()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .connections[0]
+            .enabled
+    );
     harness.root().get_by_label("ai.wizard.apply").click();
     harness.run();
     assert!(harness.state().model.settings.agent.model_catalog.models[0].enabled);
