@@ -6116,6 +6116,47 @@ reviewed changes and Phase 36 evidence, approved excerpts only for remote
 models. Promote shared text via Phase 16.25; distribute reviewed executable
 packages via Phase 27, not text-only Agent Commons.
 
+### Agent Feedback Registry — improvement requests and grievances (owner decision, 2026-11-29)
+
+Give participating agents a structured, durable channel to report deficiencies
+and propose improvements to their working environment, without requiring a
+failed task or human-authored ticket. Reuse the Blackboard, task/evidence
+ledger, Workshop and Academy; do not create a competing task scheduler.
+A feedback record includes stable ID, origin role/session and relevant
+task/attempt, category, observed symptom, sanitized evidence and provenance,
+proposed remedy, expected benefit, uncertainty and optional measured impact
+(e.g. extra tokens, repeated calls, duplicate work or blocked tasks).
+Distinguish evidence from an agent's interpretation. Keep the default
+registry local and project-scoped; no secret or raw private context in
+exported records.
+
+Categories include missing tools or capability, contradictory or inefficient
+instructions, insufficient context, runtime/transport deficiencies, assignment
+conflicts, redundant work, cost/latency and maintainability suggestions.
+Agents may submit or endorse a concern, disagree with the Manager and request
+review. Preserve distinct objections and minority reports rather than treating
+agent consensus as evidence. The registry is a collaboration mechanism, not
+a claim of model consciousness or legal employment.
+
+Deduplicate related records without losing origins and evidence; summarize
+frequency, impact, affected workloads and reproducibility. Give users a
+searchable queue with open, under-review, accepted, deferred, rejected,
+implemented and independently verified states, ownership, disposition and
+reason. Route accepted proposals to the appropriate existing plan/workload,
+Prompt Manager/Academy or Workshop; approval for investigation is not
+approval for installation, permission expansion, prompt activation or
+publication. Agents cannot change their own grants, safety rules or budgets
+by submitting feedback. A human controls cross-project promotion and
+external issue creation. Deterministic event capture and bounded submission
+avoid repeated LLM polling or feedback loops.
+
+DoD: isolated fixtures demonstrate submission from distinct roles, duplicate
+grouping with preserved provenance, manager disagreement without suppression,
+redaction, user review and disposition, bounded noise, restart recovery,
+denial of self-escalation, and an accepted suggestion linked to a verified
+improvement. Compare before/after evidence instead of assuming a reported
+benefit. GUI and future TUI reuse the same registry API.
+
 ## Phase 38 — Afrowave Academy / RCHarness Prompt Engineering Lab (planned, owner decision, 2026-11-29)
 
 A second major development program after a stable functional foundation:
