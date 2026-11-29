@@ -83,6 +83,7 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_AiChat", "ai.chat.title"),
             ("cm_ChatFiles", "agent.pane.files"),
             ("cm_AiModel", "cmd.aimodel"),
+            ("cm_QuickAiSetup", "ai.quick.title"),
             ("cm_Prompts", "prompt.page.manage"),
             ("cm_PromptPicker", "prompt.pick"),
             ("cm_ProcessWithAgent", "toolbar.process_agent"),
@@ -116,6 +117,7 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "menu.configuration",
         &[
             ("cm_Config", "cmd.config"),
+            ("cm_ConfigQuickAiSetup", "ai.quick.title"),
             ("cm_Language", "dialog.config.language"),
             ("cm_ButtonConfig", "cmd.button_bar"),
             ("cm_Plugins", "dialog.config.plugins"),

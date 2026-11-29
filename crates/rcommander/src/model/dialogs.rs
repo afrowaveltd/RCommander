@@ -41,6 +41,7 @@ pub enum Dialog {
     Hotlist(HotlistState),
     /// Options (`Configuration > Options`), one tab at a time.
     Options(OptionsState),
+    QuickAiSetup(super::ai_wizard::QuickSetup),
     /// FTP quick connect (`Ctrl+F`).
     FtpConnect(FtpConnectState),
     /// Synchronise directories.

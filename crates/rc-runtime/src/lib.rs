@@ -22,6 +22,7 @@
 //!    announced is recorded, so the next request waits instead of retrying into the wall;
 //! 6. if the intent cannot be persisted, the request is not sent at all.
 
+pub mod ai_setup;
 pub mod broker;
 pub mod dispatch;
 

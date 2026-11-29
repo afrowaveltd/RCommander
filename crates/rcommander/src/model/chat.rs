@@ -698,9 +698,10 @@ impl Model {
             allow_remote,
         };
         let decision = {
-            let guard = match ledger.lock() {
+            let guard = match ledger.try_lock() {
                 Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Err(self.t("ai.chat.busy")),
             };
             rc_core::routing::choose(
                 &catalogue,
@@ -747,14 +748,15 @@ impl Model {
                 max_output,
             );
             requirement.task.clone_from(&workload.task);
-            let guard = ledger.lock().unwrap_or_else(|error| error.into_inner());
-            let admitted = rc_core::admission::admit(
-                &catalogue,
-                &guard,
-                &requirement,
-                chrono::Local::now().timestamp(),
-            )
-            .is_admitted();
+            let admitted = ledger.try_lock().is_ok_and(|guard| {
+                rc_core::admission::admit(
+                    &catalogue,
+                    &guard,
+                    &requirement,
+                    chrono::Local::now().timestamp(),
+                )
+                .is_admitted()
+            });
             let snapshot = history.messages.remove(index);
             context = admitted.then_some(snapshot);
         }
