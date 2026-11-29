@@ -1262,7 +1262,7 @@ mod tests {
             "ollama"
         }
         fn base_url(&self) -> &str {
-            "http://stub"
+            "http://127.0.0.1:11434"
         }
         fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
             Ok(vec![LlmModel {
@@ -1752,7 +1752,7 @@ mod tests {
     #[test]
     fn a_catalogue_with_no_route_refuses_instead_of_guessing() {
         use super::*;
-        let (mut model, calls, _dir) = routed_model(true, 1_000);
+        let (mut model, calls, _dir) = routed_model(false, 1_000);
         model.settings.agent.model_catalog.routes.clear();
         model.chat_session.input = "hello".into();
         let outcome = model.chat_send();
@@ -1767,6 +1767,92 @@ mod tests {
             error.contains("no route"),
             "the sentence names the missing route: {error}"
         );
+    }
+
+    #[test]
+    fn routed_chat_does_not_require_a_legacy_model_or_provider() {
+        use super::*;
+        let (mut model, calls, _dir) = routed_model(true, 1_000);
+        model.settings.agent.model.clear();
+        model.settings.agent.provider_kind = "unsupported-fixture".into();
+        model.chat_session.input = "hello".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(model.chat_session.model, "tiny:1b");
+    }
+
+    #[test]
+    fn chat_can_use_an_enabled_local_model_without_a_route() {
+        use super::*;
+        let (mut model, calls, _dir) = routed_model(true, 1_000);
+        model.settings.agent.model_catalog.routes.clear();
+        model.chat_session.input = "hello".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(model.chat_session.model, "tiny:1b");
+    }
+
+    #[test]
+    fn chat_includes_an_unlisted_local_fallback_without_authorizing_remote() {
+        use super::*;
+        let (mut model, calls, _dir) = routed_model(true, 1_000);
+        let mut remote = model.settings.agent.model_catalog.models[0].clone();
+        remote.id = "remote".into();
+        remote.local = false;
+        model.settings.agent.model_catalog.models.push(remote);
+        model.settings.agent.model_catalog.routes[0].model_ids = vec!["remote".into()];
+        model.chat_session.input = "hello".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            model.chat_session.last_receipt.as_ref().unwrap().model_id,
+            "tiny"
+        );
+    }
+
+    #[test]
+    fn local_chat_snapshots_the_other_panel_or_both_panels_on_each_turn() {
+        use crate::model::{Panel, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["answer"], None);
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("left-fixture.txt"), b"private file bytes").unwrap();
+        std::fs::write(right.path().join("right-fixture.txt"), b"private file bytes").unwrap();
+        model.left = Panel::new(Location::local(left.path()), &model.settings);
+        model.right = Panel::new(Location::local(right.path()), &model.settings);
+        model.set_panel_chat(Side::Left, true);
+        model.chat().input = "first".into();
+        model.chat_send();
+        settle(&mut model);
+        model.set_panel_chat(Side::Left, false);
+        model.set_panel_chat(Side::Right, true);
+        model.chat().input = "second".into();
+        model.chat_send();
+        settle(&mut model);
+        model.set_panel_chat(Side::Right, false);
+        model.show_chat_panel = true;
+        model.chat().input = "third".into();
+        model.chat_send();
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (index, (left, right)) in [(false, true), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
+        {
+            let text = requests[index]
+                .messages
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(text.contains("left-fixture.txt"), left);
+            assert_eq!(text.contains("right-fixture.txt"), right);
+            assert!(!text.contains("private file bytes"));
+        }
     }
 
     #[test]
