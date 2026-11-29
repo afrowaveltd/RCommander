@@ -1146,7 +1146,7 @@ fn resolve_and_validate(
         // A literal needs no resolver, so an address destination produces no DNS
         // traffic at all.
         Host::Address(address) => vec![SocketAddr::new(*address, port)],
-        Host::Name(name) if destination.host().is_localhost() => vec![
+        Host::Name(_) if destination.host().is_localhost() => vec![
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
             SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
         ],

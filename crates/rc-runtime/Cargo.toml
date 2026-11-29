@@ -2,7 +2,7 @@
 name = "rc-runtime"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.88"
 license.workspace = true
 description = "Headless execution boundary for RCommander: admitted, ledger-backed model dispatch without a window system"
 

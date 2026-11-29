@@ -2,7 +2,7 @@
 name = "rc-network"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.88"
 license.workspace = true
 description = "Scoped HTTP transport and shared proxy resolution for RCommander"
 

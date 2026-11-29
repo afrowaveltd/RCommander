@@ -2,6 +2,7 @@
 name = "rc-llm"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Language-model providers for RCommander (Ollama first, OpenAI-compatible later)"
 license = "MIT"
 

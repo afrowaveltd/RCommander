@@ -7,7 +7,10 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+# The application must build with the version its dependencies demand; the
+# GUI-free library crates state their own, lower minimum so they stay reusable
+# from an older toolchain. See ImplementationStatus.md for the measured closure.
+rust-version = "1.95"
 license = "MIT"
 authors = ["RCommander contributors"]
 repository = "https://example.invalid/rcommander"

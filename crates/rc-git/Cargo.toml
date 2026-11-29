@@ -2,6 +2,7 @@
 name = "rc-git"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Read-only Git repository access for RCommander (branches, tags and commits as folders)"
 license = "MIT"
 

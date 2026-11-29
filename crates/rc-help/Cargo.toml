@@ -2,7 +2,7 @@
 name = "rc-help"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.88"
 license.workspace = true
 
 description = "In-application help system for RCommander: Docs tree scanning, markdown model, search"

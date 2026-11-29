@@ -26,8 +26,11 @@ The project owner determines scope and accepts the final result.
 
 - Identify the actual language, edition, compiler, target, framework,
   dependencies and supported minimum versions from project files and toolchain
-  output. The current Rust workspace declares edition 2024 and Rust 1.88 as
-  its minimum; the toolchain tracks stable. Recheck these values when working.
+  output. The current Rust workspace declares edition 2024 and Rust 1.95 as its
+  minimum (the `egui`/`eframe` requirement of the application crate); the GUI-free
+  library crates declare their own measured 1.88 minimum, and `rc-archive` 1.93.
+  See [Docs/toolchain-msrv.md](Docs/toolchain-msrv.md) before changing any of
+  them. The toolchain tracks stable. Recheck these values when working.
 - Before implementing in a new language/version/toolchain combination, study
   its semantics, standard library, idioms, tooling, compatibility, error
   handling, ownership/resource and concurrency rules, and applicable safety
