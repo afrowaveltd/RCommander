@@ -17,6 +17,15 @@ ponecháte stávající nastavení. Dokončený test se může započítat do kv
 modelu. Průvodce respektuje stávající oprávnění, limity a zakázané položky.
 Pokročilé nastavení najdete v **Konfigurace → Možnosti → Modely a směrování**.
 
+V nabídce modelů můžete před uložením otestovat zvýrazněný model. Vyhledání
+potvrdí, že ho Ollama uvádí v seznamu. Test ověří podrobnosti, zobrazí stav
+načtení do paměti, pokud ho Ollama zná, a počká na textovou odpověď. Průvodce
+i nabídka modelů používají pro generování nastavený interval čekání.
+Aktivita poskytovatele může prodloužit čekání až na dvojnásobek intervalu.
+Test zastavíte v nabídce modelů nebo zrušením průvodce. Test uložené položky
+katalogu se započítá do její kvóty. U modelu mimo katalog se použije
+původní zkušební dotaz.
+
 ## Diagnostika prostředí AI
 
 Otevřete **Agent → Diagnostika prostředí AI** nebo **Konfigurace → Diagnostika

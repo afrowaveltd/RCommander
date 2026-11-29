@@ -3,7 +3,8 @@
 use super::{CommandOutcome, Dialog, Model};
 use rc_core::providers::ProviderConnection;
 use rc_llm::{OllamaProvider, StreamControl};
-use rc_runtime::ai_setup::{self, LocalSetupPlan, SetupError};
+use rc_runtime::ai_setup::{self, LocalSetupPlan, SetupConfirmation, SetupError};
+use rc_runtime::model_verification::{self, VerificationError, VerificationTask};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -79,7 +80,7 @@ pub enum SetupPage {
     Detect,
     Detecting(WizardTask<Vec<rc_llm::Model>>),
     Select,
-    Verifying(WizardTask<LocalSetupPlan>),
+    Verifying(VerificationTask<LocalSetupPlan, SetupError>),
     Review(Arc<LocalSetupPlan>),
     Applied,
 }
@@ -142,11 +143,13 @@ impl Model {
             setup.error,
             Some(SetupError::Disabled | SetupError::RemoteBinding)
         );
+        let wait = super::ai::response_wait(self.settings.agent.response_wait_seconds);
         setup.error = None;
         let provider = self.ai_provider.clone().unwrap_or_else(|| {
             Arc::new(
                 OllamaProvider::new(&setup.connection.base_url)
-                    .with_timeout(Duration::from_secs(4)),
+                    .with_timeout(model_verification::METADATA_TIMEOUT)
+                    .with_generation_timeout(wait),
             )
         });
         match &setup.page {
@@ -160,8 +163,11 @@ impl Model {
                 let Some(selected) = setup.models.get(setup.selected).cloned() else {
                     return;
                 };
-                if self.chat_is_running() {
-                    setup.error = Some(SetupError::TestFailed);
+                if self.chat_is_running()
+                    || self.is_testing_model()
+                    || self.verification_gate.is_busy()
+                {
+                    setup.error = Some(VerificationError::Busy.into());
                     return;
                 }
                 let Ok(ledger) = self.load_quota_ledger() else {
@@ -169,27 +175,29 @@ impl Model {
                     return;
                 };
                 let catalogue = self.settings.agent.model_catalog.clone();
-                setup.page = SetupPage::Verifying(WizardTask::start(
-                    Duration::from_secs(90),
-                    move |control| {
-                        let mut ledger = ledger.lock().unwrap_or_else(|error| error.into_inner());
-                        let verify = if confirm_connection {
-                            ai_setup::verify_with_connection_confirmation
-                        } else if confirm_model {
-                            ai_setup::verify_with_model_confirmation
-                        } else {
-                            ai_setup::verify
-                        };
-                        verify(
-                            provider.as_ref(),
-                            &catalogue,
-                            &selected,
-                            &mut ledger,
-                            control,
-                            chrono::Local::now().timestamp(),
-                        )
-                    },
-                ));
+                let task = self.verification_gate.start(wait, move |run| {
+                    let mut ledger = ledger.try_lock().map_err(|_| VerificationError::Busy)?;
+                    let confirmation = if confirm_connection {
+                        SetupConfirmation::Connection
+                    } else if confirm_model {
+                        SetupConfirmation::Model
+                    } else {
+                        SetupConfirmation::None
+                    };
+                    ai_setup::verify_with_progress(
+                        provider.as_ref(),
+                        &catalogue,
+                        &selected,
+                        &mut ledger,
+                        chrono::Local::now().timestamp(),
+                        confirmation,
+                        run,
+                    )
+                });
+                match task {
+                    Ok(task) => setup.page = SetupPage::Verifying(task),
+                    Err(error) => setup.error = Some(error.into()),
+                }
             }
             _ => {}
         }

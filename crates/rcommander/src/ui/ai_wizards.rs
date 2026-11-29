@@ -62,6 +62,22 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
                 ui.spinner();
                 ui.label(model.t(key));
             });
+            if let SetupPage::Verifying(task) = &state.page {
+                let (progress, elapsed) = task.progress();
+                let target = state
+                    .models
+                    .get(state.selected)
+                    .map(|model| model.id.as_str())
+                    .unwrap_or("");
+                ui.label(model.tf(
+                    "ai.test.progress",
+                    &[
+                        ("model", target),
+                        ("seconds", &elapsed.as_secs().to_string()),
+                    ],
+                ));
+                ui.label(model.t(crate::model::ai::verification_progress_key(progress)));
+            }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(40));
             (true, None, "ai.wizard.cancel")
@@ -129,6 +145,7 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
                 | SetupError::DisabledConnection
                 | SetupError::AmbiguousConnection
                 | SetupError::InvalidCatalogue
+                | SetupError::Verification(_)
         ) && ui.button(model.t("ai.quick.open_settings")).clicked()
         {
             state.error = None;
@@ -165,6 +182,7 @@ fn setup_error_key(error: SetupError) -> &'static str {
         SetupError::TestFailed => "ai.quick.test_failed",
         SetupError::Cancelled | SetupError::TimedOut => "ai.quick.timeout",
         SetupError::Stale => "ai.quick.stale",
+        SetupError::Verification(error) => crate::model::ai::verification_error_key(error),
     }
 }
 

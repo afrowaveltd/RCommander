@@ -161,9 +161,11 @@ fn collect_probes(
                 provider.base_url().trim_end_matches('/')
                     == connection.base_url.trim_end_matches('/')
             }) {
-                provider.list_models()
+                rc_runtime::model_verification::list_models(provider)
             } else {
-                backend.provider_for_connection(connection).list_models()
+                rc_runtime::model_verification::list_models(
+                    backend.provider_for_connection(connection).as_ref(),
+                )
             };
             match result {
                 Ok(models) => Probe::Reached(models.into_iter().map(|model| model.id).collect()),

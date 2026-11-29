@@ -442,6 +442,7 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
 pub struct OllamaProvider {
     base_url: String,
     timeout: Duration,
+    generation_timeout: Option<Duration>,
 }
 
 impl Default for OllamaProvider {
@@ -455,11 +456,19 @@ impl OllamaProvider {
         OllamaProvider {
             base_url: base_url.into(),
             timeout: DEFAULT_TIMEOUT,
+            generation_timeout: None,
         }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Separate generation connection and write timeouts from metadata.
+    /// Controlled streaming leaves response deadlines to the caller.
+    pub fn with_generation_timeout(mut self, timeout: Duration) -> Self {
+        self.generation_timeout = Some(timeout);
         self
     }
 
@@ -713,7 +722,13 @@ impl Provider for OllamaProvider {
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
         validate_output_limit(request)?;
         let body = chat_body(request);
-        let response = self.post("/api/chat", &body)?;
+        let response = http::post_json(
+            &self.target()?,
+            "/api/chat",
+            &body,
+            self.generation_timeout.unwrap_or(self.timeout),
+        )
+        .map_err(LlmError::from_http)?;
         if !response.is_success() {
             return Err(LlmError::from_response(response, "/api/chat"));
         }
@@ -832,11 +847,17 @@ impl OllamaProvider {
                 &target,
                 "/api/chat",
                 &body,
-                self.timeout,
+                self.generation_timeout.unwrap_or(self.timeout),
                 control,
                 &mut on_line,
             ),
-            None => http::post_json_stream(&target, "/api/chat", &body, self.timeout, &mut on_line),
+            None => http::post_json_stream(
+                &target,
+                "/api/chat",
+                &body,
+                self.generation_timeout.unwrap_or(self.timeout),
+                &mut on_line,
+            ),
         };
         if control.is_some_and(StreamControl::is_cancelled) {
             return Err(LlmError::new("request cancelled"));

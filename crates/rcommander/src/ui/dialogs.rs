@@ -4337,6 +4337,7 @@ fn ai_model(ui: &mut egui::Ui, model: &mut Model, state: &mut AiModelState) -> D
     });
     let models = model.ai_models().to_vec();
     let current = model.ai_model().map(|name| name.to_string());
+    ui.label(model.t("ai.test.description"));
     if let Some(error) = model.ai_models.error.clone() {
         ui.label(egui::RichText::new(error).color(palette.warning));
     }
@@ -4372,7 +4373,7 @@ fn ai_model(ui: &mut egui::Ui, model: &mut Model, state: &mut AiModelState) -> D
                 .color(palette.foreground),
         );
     }
-    if let Some((target, seconds)) = model.ai_test_progress() {
+    if let Some((target, progress, seconds)) = model.ai_test_progress() {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(model.tf(
@@ -4380,6 +4381,7 @@ fn ai_model(ui: &mut egui::Ui, model: &mut Model, state: &mut AiModelState) -> D
                 &[("model", target), ("seconds", &seconds.to_string())],
             ));
         });
+        ui.label(model.t(crate::model::ai::verification_progress_key(progress)));
     } else if let Some(error) = &model.last_ai_test_error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
@@ -4417,6 +4419,11 @@ fn ai_model(ui: &mut egui::Ui, model: &mut Model, state: &mut AiModelState) -> D
         }
         if model.is_testing_model() && ui.button(model.t("ai.test.cancel")).clicked() {
             model.cancel_ai_test();
+        }
+        if model.last_ai_test_error.is_some()
+            && ui.button(model.t("ai.quick.open_settings")).clicked()
+        {
+            action = DialogAction::OpenOptions(OptionsTab::Models);
         }
         if ui.button(model.t("dialog.config.ok")).clicked() {
             action = DialogAction::Close;

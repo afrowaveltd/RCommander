@@ -7,7 +7,11 @@
 //! a worker thread and is collected by [`Model::poll_ai_test`].
 
 use super::{CommandOutcome, Model};
-use rc_llm::{ChatRequest, Message, Model as LlmModel, Provider, StreamControl};
+use rc_llm::{Model as LlmModel, Provider};
+use rc_runtime::model_verification::{
+    self, Progress, VerificationError, VerificationTask, VerifiedReply,
+};
+use std::time::Duration;
 
 /// One answer from the model, shown in the dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,10 +22,53 @@ pub struct AiTestResult {
 
 /// A model test running on a worker thread.
 pub struct AiTestJob {
-    receiver: std::sync::mpsc::Receiver<Result<AiTestResult, String>>,
-    control: StreamControl,
-    started: std::time::Instant,
+    task: VerificationTask<VerifiedReply, VerificationError>,
     model: String,
+    baseline: rc_core::config::Agent,
+}
+
+pub fn verification_error_key(error: VerificationError) -> &'static str {
+    match error {
+        VerificationError::Busy => "ai.busy",
+        VerificationError::UnsupportedEndpoint => "ai.test.endpoint",
+        VerificationError::ProviderUnavailable => "ai.quick.unreachable",
+        VerificationError::ModelUnavailable => "ai.test.unavailable",
+        VerificationError::MetadataUnavailable => "ai.test.metadata",
+        VerificationError::LocalityUnknown => "ai.quick.locality",
+        VerificationError::RemoteDenied => "ai.test.remote_denied",
+        VerificationError::AmbiguousConnection | VerificationError::AmbiguousModel => {
+            "ai.test.ambiguous"
+        }
+        VerificationError::DisabledConnection => "ai.quick.disabled_connection",
+        VerificationError::DisabledModel => "ai.test.disabled",
+        VerificationError::NoTextCapability => "ai.quick.no_text",
+        VerificationError::ContextLimit => "ai.test.context",
+        VerificationError::Quota => "ai.test.quota",
+        VerificationError::LedgerUnavailable => "ai.quick.ledger",
+        VerificationError::RateLimited => "ai.test.rate_limit",
+        VerificationError::GenerationFailed => "ai.test.generation_failed",
+        VerificationError::EmptyResponse => "ai.test.empty",
+        VerificationError::Cancelled => "ai.stopped",
+        VerificationError::TimedOut => "ai.test.timeout",
+        VerificationError::Interrupted => "ai.test.interrupted",
+        VerificationError::Stale => "ai.quick.stale",
+    }
+}
+
+pub fn verification_progress_key(progress: Progress) -> &'static str {
+    match progress {
+        Progress::Inspecting | Progress::CheckingReadiness => "ai.test.inspecting",
+        Progress::Waiting {
+            loaded: Some(false),
+        } => "ai.test.loading",
+        Progress::Waiting { .. } => "ai.test.waiting",
+        Progress::Responding => "ai.test.responding",
+        Progress::Generating => "ai.test.generating",
+    }
+}
+
+pub fn response_wait(seconds: u64) -> Duration {
+    Duration::from_secs(seconds.clamp(1, 3600))
 }
 
 /// Cache of the model list, so the dialog does not hit the server on every frame.
@@ -59,6 +106,8 @@ impl Model {
 
     /// Replace the provider (tests and future provider selection).
     pub fn set_ai_provider(&mut self, provider: Option<std::sync::Arc<dyn Provider>>) {
+        self.verification_gate.cancel();
+        self.cancel_ai_test();
         self.ai_provider = provider;
         self.ai_models = AiModelCache::default();
     }
@@ -149,16 +198,14 @@ impl Model {
     /// Ask the selected model a trivial question in the background.
     pub fn test_ai_model(&mut self) -> CommandOutcome {
         let Some(model) = self.ai_model().map(|name| name.to_string()) else {
-            let message = self.t("ai.model.none");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
+            return self.fail_ai_test("ai.model.none");
         };
         self.test_ai_model_named(&model)
     }
 
     /// Test a highlighted model without changing the persisted selection.
     pub fn test_ai_model_named(&mut self, model: &str) -> CommandOutcome {
-        if self.ai_test_job.is_some() {
+        if self.is_testing_model() || self.verification_gate.is_busy() || self.chat_is_running() {
             let message = self.t("ai.busy");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
@@ -166,22 +213,19 @@ impl Model {
         let model = model.trim().to_string();
         self.last_ai_reply = None;
         self.last_ai_test_error = None;
+        let wait = response_wait(self.settings.agent.response_wait_seconds);
         let provider = self.ai_provider.clone().or_else(|| {
             self.ai_provider().map(|provider| {
-                let timeout = std::time::Duration::from_secs(
-                    self.settings.agent.response_wait_seconds.clamp(3, 3600),
-                );
                 let provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(
-                    rc_llm::OllamaProvider::new(provider.base_url()).with_timeout(timeout),
+                    rc_llm::OllamaProvider::new(provider.base_url())
+                        .with_timeout(model_verification::METADATA_TIMEOUT)
+                        .with_generation_timeout(wait),
                 );
                 provider
             })
         });
         let Some(provider) = provider else {
-            let message = self.t("ai.provider.unknown");
-            self.last_ai_test_error = Some(message.clone());
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
+            return self.fail_ai_test("ai.provider.unknown");
         };
         if model.is_empty()
             || (!self.ai_models.models.is_empty()
@@ -192,57 +236,59 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        let request = ChatRequest::new(
-            model.clone(),
-            vec![
-                Message::system("Answer with one short sentence."),
-                Message::user("Reply with the word OK and the language you understand best."),
-            ],
-        )
-        .temperature(0.0)
-        .max_output_tokens(1024);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let control = StreamControl::default();
-        let worker_control = control.clone();
-        let allow_remote = self.settings.agent.allow_remote_models;
-        let denied = self.t("ai.refusal.remote");
-        let empty = self.t("ai.test.empty");
-        std::thread::spawn(move || {
-            let local_endpoint =
-                rc_core::providers::ProviderConnection::new("probe", provider.base_url())
-                    .looks_local();
-            if !allow_remote
-                && (!local_endpoint
-                    || !provider
-                        .model_details(&request.model)
-                        .is_ok_and(|details| details.is_some_and(|details| details.local_weights)))
-            {
-                let _ = sender.send(Err(denied));
-                return;
-            }
-            let result = provider
-                .chat_stream_controlled(&request, &worker_control, &mut |_| {})
-                .map_err(|error| error.to_string())
-                .and_then(|reply| {
-                    if reply.content.trim().is_empty() {
-                        Err(empty)
-                    } else {
-                        Ok(AiTestResult {
-                            model: reply.model,
-                            content: reply.content,
-                        })
-                    }
-                });
-            let _ = sender.send(result);
+        let ledger = match model_verification::picker_binding(
+            provider.as_ref(),
+            &self.settings.agent,
+            &model,
+        ) {
+            Ok(Some(_)) => match self.load_quota_ledger() {
+                Ok(ledger) => Some(ledger),
+                Err(_) => {
+                    return self.fail_ai_test(verification_error_key(
+                        VerificationError::LedgerUnavailable,
+                    ));
+                }
+            },
+            Ok(None) => None,
+            Err(error) => return self.fail_ai_test(verification_error_key(error)),
+        };
+        let baseline = self.settings.agent.clone();
+        let agent = baseline.clone();
+        let selected = model.clone();
+        let task = self.verification_gate.start(wait, move |run| {
+            let mut ledger = ledger
+                .as_ref()
+                .map(|ledger| ledger.try_lock())
+                .transpose()
+                .map_err(|_| VerificationError::Busy)?;
+            model_verification::test_highlighted(
+                provider.as_ref(),
+                &agent,
+                &selected,
+                ledger.as_deref_mut(),
+                chrono::Local::now().timestamp(),
+                run,
+            )
         });
+        let task = match task {
+            Ok(task) => task,
+            Err(error) => return self.fail_ai_test(verification_error_key(error)),
+        };
         self.ai_test_job = Some(AiTestJob {
-            receiver,
-            control,
-            started: std::time::Instant::now(),
+            task,
             model: model.clone(),
+            baseline,
         });
         self.report(self.tf("ai.testing", &[("model", &model)]));
         CommandOutcome::Ok
+    }
+
+    fn fail_ai_test(&mut self, key: &str) -> CommandOutcome {
+        let message = self.t(key);
+        self.last_ai_reply = None;
+        self.last_ai_test_error = Some(message.clone());
+        self.report_error(&message);
+        CommandOutcome::Failed(message)
     }
 
     /// Collect a finished test; returns true when the state changed.
@@ -250,48 +296,48 @@ impl Model {
         let Some(job) = self.ai_test_job.as_ref() else {
             return false;
         };
-        let outcome = match job.receiver.try_recv() {
-            Ok(result) => result,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("the model call stopped unexpectedly".to_string())
-            }
+        let Some(outcome) = job.task.poll() else {
+            return false;
         };
-        let cancelled = job.control.is_cancelled();
+        let agent = &self.settings.agent;
+        let stale = agent.provider_kind != job.baseline.provider_kind
+            || agent.provider_url != job.baseline.provider_url
+            || agent.model_catalog != job.baseline.model_catalog
+            || agent.allow_remote_models != job.baseline.allow_remote_models;
         self.ai_test_job = None;
-        if cancelled {
-            let message = self.t("ai.stopped");
-            self.last_ai_test_error = Some(message.clone());
-            self.report(message);
-            return true;
-        }
         match outcome {
+            _ if stale => {
+                self.fail_ai_test(verification_error_key(VerificationError::Stale));
+            }
             Ok(result) => {
-                self.last_ai_reply = Some(result.clone());
+                let result = AiTestResult {
+                    model: result.model,
+                    content: result.reply.content,
+                };
                 let content = result.content.trim().replace('\n', " ");
                 let message = self.tf("ai.test.ok", &[("reply", &content)]);
+                self.last_ai_reply = Some(result);
                 self.report(message);
             }
             Err(error) => {
-                self.last_ai_reply = None;
-                self.last_ai_test_error = Some(error.clone());
-                self.report_error(error);
+                self.fail_ai_test(verification_error_key(error));
             }
         }
         true
     }
 
-    /// Current probe target and elapsed time, not an invented loading percentage.
-    pub fn ai_test_progress(&self) -> Option<(&str, u64)> {
-        self.ai_test_job
-            .as_ref()
-            .map(|job| (job.model.as_str(), job.started.elapsed().as_secs()))
+    /// Current probe target, observed phase, and elapsed time.
+    pub fn ai_test_progress(&self) -> Option<(&str, Progress, u64)> {
+        self.ai_test_job.as_ref().map(|job| {
+            let (progress, elapsed) = job.task.progress();
+            (job.model.as_str(), progress, elapsed.as_secs())
+        })
     }
 
-    /// Cancel the transport; retain the job until its worker actually returns.
+    /// Cancel the transport and retain the job until its worker exits.
     pub fn cancel_ai_test(&self) {
         if let Some(job) = &self.ai_test_job {
-            job.control.cancel();
+            job.task.cancel();
         }
     }
 
@@ -307,7 +353,7 @@ mod tests {
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
-    use rc_llm::ChatReply;
+    use rc_llm::{ChatReply, ChatRequest};
 
     /// A provider that answers from a fixed list, so the wiring can be tested offline.
     struct FakeProvider {
@@ -481,6 +527,54 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_binding_invalidates_a_picker_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        model.set_ai_provider(Some(std::sync::Arc::new(FakeProvider {
+            models: two_models(),
+            fail: None,
+        })));
+        assert_eq!(model.test_ai_model_named("chat:3b"), CommandOutcome::Ok);
+        model.settings.agent.provider_url = "http://127.0.0.1:1".into();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while model.is_testing_model() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_ai_test();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(model.last_ai_test_error.as_deref(), Some("ai.quick.stale"));
+        assert!(model.last_ai_reply.is_none());
+    }
+
+    #[test]
+    fn the_picker_cannot_test_through_a_disabled_catalogue_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        model.set_ai_provider(Some(std::sync::Arc::new(FakeProvider {
+            models: two_models(),
+            fail: None,
+        })));
+        let mut connection =
+            rc_core::providers::ProviderConnection::new("home", "http://127.0.0.1:11434");
+        connection.enabled = false;
+        model
+            .settings
+            .agent
+            .model_catalog
+            .connections
+            .push(connection);
+        model.test_ai_model_named("chat:3b");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while model.is_testing_model() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_ai_test();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(model.last_ai_reply.is_none());
+        assert!(model.last_ai_test_error.is_some());
+    }
+
+    #[test]
     fn failed_model_test_clears_old_reply_and_keeps_the_error() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_in(dir.path());
@@ -503,7 +597,7 @@ mod tests {
         assert!(model.last_ai_reply.is_none());
         assert_eq!(
             model.last_ai_test_error.as_deref(),
-            Some("fixture request failed")
+            Some("ai.test.generation_failed")
         );
     }
 

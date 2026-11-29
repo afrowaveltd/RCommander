@@ -3825,7 +3825,7 @@ owner's profile is claimed.
 The owner also approved Agent Feedback Registry in the implementation plan
 (commit `8f6580d`); it remains planned.
 
-## Quick AI Setup — actionable recovery (verification pending)
+## Quick AI Setup — actionable recovery (hosted verification passed, 2026-11-29)
 
 Owner acceptance found that the disabled-binding message still required a
 manual trip to settings. The proposed follow-up offers direct navigation to
@@ -3835,8 +3835,17 @@ The review warns that other previously enabled models on a shared connection
 may become available. Local weights must be verified; ambiguous connections,
 cloud weights, quotas and existing egress policy are not bypassed. Added
 headless and GUI regression cases and matching EN/CS/AR locale copies.
-Hosted checks and live owner acceptance remain pending; no local execution
-is claimed.
+PR #18 head `cba2c1b7fa1a8d98a9ff6fdb2f1cf9d1f6f7d5d9` passed
+[Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46268444295).
+Linux used Rust 1.100.1. Formatting, focused model/tool and authentication
+tests, strict Clippy and the release build passed. The hosted workspace log
+records 1,946 passed, 0 failed and 2 ignored. Windows authentication passed.
+The real SFTP and headless snapshot opt-ins were skipped. The merge
+`0988afb7ab5735c106d219a0154610782a35f3a9` passed
+[main Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/46282038324)
+and [Linux UI regressions](https://github.com/afrowaveltd/RCommander/actions/runs/46282038342).
+This entry records hosted evidence. Owner acceptance in the original profile
+remains separate.
 
 ## Model picker test feedback (hosted verification passed, 2026-11-29)
 
