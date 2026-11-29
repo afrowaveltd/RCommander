@@ -3591,6 +3591,42 @@ allow = ["view"]
 }
 
 #[test]
+fn saving_an_unrelated_advanced_connection_keeps_legacy_chat_usable() {
+    use rcommander::model::dialogs::OptionsTab;
+    let (left, right) = fixture();
+    let settings = Settings::from_toml(include_str!(
+        "../../rc-core/tests/fixtures/legacy-single-model.toml"
+    ))
+    .unwrap();
+    let app = RCommanderApp::with_strings(
+        settings,
+        Box::new(KeyEchoStrings::default()),
+        Location::local(left.path()),
+        Location::local(right.path()),
+    );
+    let mut harness = harness(app);
+    assert!(!harness.state().model.routing_enabled());
+    harness
+        .state_mut()
+        .model
+        .open_options_on(OptionsTab::Models);
+    harness.run();
+    harness
+        .root()
+        .get_by_label_contains("ai.route.add_connection")
+        .click();
+    harness.run();
+    harness.root().get_by_label("dialog.config.ok").click();
+    harness.run();
+    assert!(harness.state().dialog().is_none());
+    let model = &harness.state().model;
+    assert_eq!(model.settings.agent.model, "tulip:3b");
+    assert_eq!(model.catalogue_connections().len(), 1);
+    assert!(!model.routing_enabled());
+    assert!(!model.settings.agent.allow_remote_models);
+}
+
+#[test]
 fn the_models_page_adds_a_connection_and_shows_the_egress_switch() {
     let (left, right) = fixture();
     let app = app(left.path(), right.path());

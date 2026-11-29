@@ -136,15 +136,15 @@ impl Decision {
 /// resolvable local text model can serve chat when no such model was listed.
 /// Never add a remote model, enable a disabled model, or alter saved settings.
 pub fn chat_catalogue(catalog: &ModelCatalog) -> ModelCatalog {
+    chat_catalogue_with_fallback(catalog, None)
+}
+
+pub(crate) fn chat_catalogue_with_fallback(
+    catalog: &ModelCatalog,
+    preferred: Option<&str>,
+) -> ModelCatalog {
     let mut effective = catalog.clone();
-    let usable_local = |model: &ModelProfile| {
-        model.local
-            && model.enabled
-            && model
-                .effective_capabilities()
-                .contains(&crate::model_catalog::Capability::Text)
-            && crate::providers::resolve(catalog, &model.id).is_ok()
-    };
+    let usable_local = |model: &ModelProfile| is_local_chat_candidate(catalog, model);
     let mut route = route_for(catalog, "chat").cloned().unwrap_or_default();
     if route.model_ids.iter().any(|id| {
         catalog
@@ -154,7 +154,11 @@ pub fn chat_catalogue(catalog: &ModelCatalog) -> ModelCatalog {
     }) {
         return effective;
     }
-    let Some(local) = catalog.models.iter().find(|model| usable_local(model)) else {
+    let candidates = || catalog.models.iter().filter(|model| usable_local(model));
+    let Some(local) = preferred
+        .and_then(|id| candidates().find(|model| model.id == id))
+        .or_else(|| candidates().next())
+    else {
         return effective;
     };
     route.task = "chat".into();
@@ -169,6 +173,15 @@ pub fn chat_catalogue(catalog: &ModelCatalog) -> ModelCatalog {
         effective.routes.push(route);
     }
     effective
+}
+
+pub(crate) fn is_local_chat_candidate(catalog: &ModelCatalog, model: &ModelProfile) -> bool {
+    model.local
+        && model.enabled
+        && model
+            .effective_capabilities()
+            .contains(&crate::model_catalog::Capability::Text)
+        && crate::providers::resolve(catalog, &model.id).is_ok()
 }
 
 /// Choose the model for `workload` at `now`.

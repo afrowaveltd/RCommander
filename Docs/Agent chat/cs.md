@@ -53,8 +53,12 @@ přidá jako záložní kandidát bez změny uložené trasy. Ostatní úlohy i 
 výslovně uvedených modelů zůstávají beze změny. Zakázané modely se nezapínají
 a odesílání vzdáleným modelům stále vyžaduje povolení.
 
-Bez katalogu chat používá model vybraný v nabídce modelů (viz téma *Konfigurace*). RCommander
-má zabudovanou podporu **Ollamy** a ve výchozím nastavení používá místní model.
+Pokud jsou pro chat k dispozici jen původní nastavení jediného poskytovatele,
+konverzace používá model vybraný v nabídce. Přidáním připojení pro jinou úlohu
+zůstává vybraný místní model v provozu. Starší katalog může převzít uložené
+místní připojení a používat vybraný textový model v chatu při zachování limitů
+a dřívějších voleb. RCommander podporuje **Ollamu** a ve výchozím nastavení
+používá místní adresu.
 Adresa poskytovatele určuje, kam se dotazy posílají. Poskytovatel, adresa a model
 jsou v souboru nastavení:
 
