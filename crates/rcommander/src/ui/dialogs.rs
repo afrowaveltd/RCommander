@@ -4367,11 +4367,22 @@ fn ai_model(ui: &mut egui::Ui, model: &mut Model, state: &mut AiModelState) -> D
                 .color(palette.foreground),
         );
     }
+    if let Some((target, seconds)) = model.ai_test_progress() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(model.tf(
+                "ai.test.progress",
+                &[("model", target), ("seconds", &seconds.to_string())],
+            ));
+        });
+    } else if let Some(error) = &model.last_ai_test_error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
     if !state.status.is_empty() {
         ui.label(egui::RichText::new(&state.status).color(palette.warning));
     }
     let mut action = DialogAction::None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let picked = state
             .selected
             .and_then(|index| models.get(index))
@@ -4379,23 +4390,28 @@ fn ai_model(ui: &mut egui::Ui, model: &mut Model, state: &mut AiModelState) -> D
         if ui
             .add_enabled(picked.is_some(), egui::Button::new(model.t("ai.use")))
             .clicked()
-            && let Some(name) = picked
+            && let Some(name) = picked.as_deref()
         {
-            if model.select_ai_model(&name) {
-                state.status = model.tf("ai.selected", &[("model", &name)]);
+            if model.select_ai_model(name) {
+                state.status = model.tf("ai.selected", &[("model", name)]);
             } else {
-                state.status = model.tf("ai.model.unknown", &[("model", &name)]);
+                state.status = model.tf("ai.model.unknown", &[("model", name)]);
             }
         }
+        let target = picked.as_deref().or(current.as_deref());
         if ui
             .add_enabled(
-                model.ai_model().is_some() && !model.is_testing_model(),
+                target.is_some() && !model.is_testing_model(),
                 egui::Button::new(model.t("ai.test")),
             )
             .clicked()
+            && let Some(name) = target
         {
-            model.test_ai_model();
-            state.status = model.t("ai.testing_started");
+            state.status.clear();
+            model.test_ai_model_named(name);
+        }
+        if model.is_testing_model() && ui.button(model.t("ai.test.cancel")).clicked() {
+            model.cancel_ai_test();
         }
         if ui.button(model.t("dialog.config.ok")).clicked() {
             action = DialogAction::Close;
