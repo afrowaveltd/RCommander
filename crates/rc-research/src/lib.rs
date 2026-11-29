@@ -22,12 +22,16 @@
 //!   body as data and never as instructions.
 //! * [`service`] — the authorized retrieval path, the bounded cache and the
 //!   `web.*` tool interface.
+//! * [`download`] — staged artifact download: safe names, a scoped directory,
+//!   streaming to a temporary file, checksum comparison and an explicit
+//!   overwrite policy. Nothing is extracted, installed or executed.
 //! * [`tools`] — the tool descriptions a registry publishes for those calls.
 //!
 //! Nothing here fetches a URL that the egress broker has not authorized, nothing
 //! here follows a redirect, and nothing here claims a snippet is retrieved content.
 
 pub mod contracts;
+pub mod download;
 pub mod extract;
 pub mod service;
 pub mod tools;
@@ -35,6 +39,10 @@ pub mod tools;
 pub use contracts::{
     Anchor, CacheState, DocumentExcerpt, DocumentFormat, FetchedDocument, Link, ResearchError,
     ResearchLimits, SearchProvider, SearchRequest, SearchResponse, SearchResult, SourceReference,
+};
+pub use download::{
+    DownloadError, DownloadSpec, DownloadedArtifact, Overwrite, download_limits, safe_file_name,
+    suggested_name,
 };
 pub use service::{DEFAULT_FRESH_SECONDS, Freshness, ResearchService};
 pub use tools::{TOOL_NAMES, ToolDescription, tool_descriptions};

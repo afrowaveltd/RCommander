@@ -1070,7 +1070,7 @@ pub enum LineAction {
 }
 
 /// Refuse more body than the consumer asked for.
-fn over_limit() -> HttpError {
+pub(crate) fn over_limit() -> HttpError {
     HttpError::classified(HttpErrorKind::Budget, "HTTP response body exceeds limit")
 }
 

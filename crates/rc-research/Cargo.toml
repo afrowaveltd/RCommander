@@ -9,6 +9,7 @@ description = "Headless research service: authorized retrieval, source evidence 
 [dependencies]
 rc-core = { path = "../rc-core" }
 rc-network = { path = "../rc-network" }
+sha2 = "0.10"
 serde = { workspace = true }
 serde_json = { workspace = true }
 

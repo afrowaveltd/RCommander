@@ -553,6 +553,43 @@ impl ResponseStream<'_> {
         stream_lines(&mut self.reader, self.head.framing, limit, on_line).map(|_| ())
     }
 
+    /// Deliver the body as raw bytes, in blocks, until the callback stops or the
+    /// body ends.
+    ///
+    /// Used by a download sink: the bytes are written as they arrive, so a large
+    /// artifact never has to fit in memory at once.
+    pub fn for_each_chunk(
+        &mut self,
+        limit: usize,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<LineAction, HttpError>,
+    ) -> Result<(), HttpError> {
+        if !self.head.is_success() {
+            return Err(HttpError::new(format!(
+                "the server answered HTTP {}",
+                self.head.status
+            )));
+        }
+        let stopped = std::cell::Cell::new(false);
+        let outcome = read_body(
+            &mut self.reader,
+            self.head.framing,
+            limit,
+            false,
+            &mut |part| {
+                if on_chunk(part)? == LineAction::Stop {
+                    stopped.set(true);
+                    return Err(super::over_limit());
+                }
+                Ok(())
+            },
+        );
+        match (outcome, stopped.get()) {
+            (Ok(()), _) => Ok(()),
+            (Err(_), true) => Ok(()),
+            (Err(error), false) => Err(error),
+        }
+    }
+
     /// Deliver body lines into a caller that reads text.
     fn lines(mut self, limit: usize, on_line: &mut dyn FnMut(&str)) -> Result<(), HttpError> {
         if self.head.is_success() {

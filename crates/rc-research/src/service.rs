@@ -217,6 +217,26 @@ impl ResearchService {
         &self.limits
     }
 
+    /// The broker this service authorizes through, for sibling modules in this crate.
+    pub(crate) fn broker_ref(&self) -> &EgressBroker {
+        &self.broker
+    }
+
+    /// The admitted caller, for sibling modules in this crate.
+    pub(crate) fn session_ref(&self) -> &CallerSession {
+        &self.session
+    }
+
+    /// The configured proxy route.
+    pub(crate) fn proxy_settings(&self) -> ProxySettings {
+        self.proxy.clone()
+    }
+
+    /// Current time on the injected clock.
+    pub(crate) fn now_public(&self) -> i64 {
+        self.now()
+    }
+
     fn now(&self) -> i64 {
         (self.clock)()
     }
