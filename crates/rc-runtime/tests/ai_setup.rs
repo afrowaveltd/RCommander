@@ -185,9 +185,15 @@ fn setup_repairs_only_the_confirmed_local_model_in_a_reviewed_draft() {
     let model = &agent.model_catalog.models[0];
     assert!(model.enabled && model.local);
     assert_eq!(model.id, "existing");
-    assert_eq!(model.specialties, original.model_catalog.models[0].specialties);
+    assert_eq!(
+        model.specialties,
+        original.model_catalog.models[0].specialties
+    );
     assert_eq!(model.context_tokens, Some(8192));
-    assert_eq!(agent.model_catalog.connections, original.model_catalog.connections);
+    assert_eq!(
+        agent.model_catalog.connections,
+        original.model_catalog.connections
+    );
     assert!(!agent.allow_remote_models);
 }
 
