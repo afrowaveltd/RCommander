@@ -1729,6 +1729,34 @@ mod tests {
     }
 
     #[test]
+    fn a_second_printed_call_ends_the_turn_and_code_examples_stay_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::user("read")];
+        let mut rounds = 0;
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[ToolSpec]| {
+                rounds += 1;
+                let mut reply = answer();
+                reply.content = "<tool_call><function=readFile></function></tool_call>".into();
+                Ok(reply)
+            },
+        );
+        assert!(matches!(result, Err(RoundError::Message(_))));
+        assert_eq!(rounds, 2);
+        assert_eq!(transport.call_count(), 0);
+        assert!(!looks_like_printed_tool_call(
+            "```xml\n<tool_call><function=readFile></function></tool_call>\n```"
+        ));
+    }
+
+    #[test]
     fn an_unknown_tool_name_is_reported_without_a_call() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Allow);
