@@ -252,7 +252,10 @@ mod tests {
         for &(group, actions) in ACTION_GROUPS {
             let mut seen = std::collections::HashSet::new();
             for &(command, key) in actions {
-                assert!(seen.insert(command.to_ascii_lowercase()), "{group}: {command}");
+                assert!(
+                    seen.insert(command.to_ascii_lowercase()),
+                    "{group}: {command}"
+                );
                 assert!(!key.is_empty());
             }
         }
