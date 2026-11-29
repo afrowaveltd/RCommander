@@ -27,6 +27,7 @@ pub mod ai_setup;
 pub mod broker;
 pub mod dispatch;
 pub mod model_verification;
+pub mod proxy_setup;
 
 pub use broker::{
     AuditSink, ToolBroker, ToolCallRequest, ToolOutcome, ToolReceipt, ToolTransport,

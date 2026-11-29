@@ -9,6 +9,7 @@ description = "Headless execution boundary for RCommander: admitted, ledger-back
 [dependencies]
 rc-core = { path = "../rc-core" }
 rc-llm = { path = "../rc-llm" }
+rc-network = { path = "../rc-network" }
 serde_json = { workspace = true }
 
 [dev-dependencies]

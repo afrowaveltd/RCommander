@@ -98,6 +98,12 @@ impl TryFrom<String> for ProxyEndpoint {
     }
 }
 
+impl std::fmt::Display for ProxyEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from(self.clone()))
+    }
+}
+
 impl From<ProxyEndpoint> for String {
     fn from(endpoint: ProxyEndpoint) -> Self {
         if endpoint.host.contains(':') {

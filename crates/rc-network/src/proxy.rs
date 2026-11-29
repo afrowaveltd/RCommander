@@ -7,6 +7,8 @@ use std::net::IpAddr;
 
 mod system;
 
+pub use system::{AutoProxy, SystemProxyReport, inspect_system};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProxyError {
     InvalidEndpoint,
@@ -78,6 +80,39 @@ impl Environment {
         })
     }
 
+    /// A sanitized view of the proxy environment, for the settings page.
+    ///
+    /// A value that cannot be parsed is reported as present but invalid, never
+    /// echoed: it may carry credentials that the user mistyped.
+    pub fn report(&self) -> EnvironmentReport {
+        let describe = |value: &Option<String>| match value {
+            None => None,
+            Some(text) if text.trim().is_empty() => None,
+            Some(text) => Some(match parse_endpoint(text) {
+                Ok(endpoint) => format!("{}:{}", endpoint.host(), endpoint.port()),
+                Err(_) => "(invalid; hidden)".to_string(),
+            }),
+        };
+        let valid = self
+            .http
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| parse_endpoint(value).is_ok())
+            .unwrap_or(true)
+            && self
+                .https
+                .as_ref()
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| parse_endpoint(value).is_ok())
+                .unwrap_or(true);
+        EnvironmentReport {
+            http: describe(&self.http),
+            https: describe(&self.https),
+            bypass: self.bypass.clone(),
+            valid,
+        }
+    }
+
     fn select(&self, target: &Target) -> Result<Option<ProxyEndpoint>, ProxyError> {
         let value = if target.is_tls() {
             &self.https
@@ -90,6 +125,26 @@ impl Environment {
         // Validate even when a bypass was configured. Invalid settings are explicit errors.
         let endpoint = parse_endpoint(value)?;
         Ok((!matches_bypass(target, &self.bypass)?).then_some(endpoint))
+    }
+}
+
+/// A sanitized view of the proxy environment variables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvironmentReport {
+    /// `http_proxy`/`HTTP_PROXY`, as `host:port` when valid.
+    pub http: Option<String>,
+    /// `https_proxy`/`HTTPS_PROXY`, as `host:port` when valid.
+    pub https: Option<String>,
+    /// The `no_proxy` bypass rules as configured.
+    pub bypass: String,
+    /// False when a value is present but cannot be used.
+    pub valid: bool,
+}
+
+impl EnvironmentReport {
+    /// True when no proxy variable is set at all.
+    pub fn is_empty(&self) -> bool {
+        self.http.is_none() && self.https.is_none() && self.bypass.trim().is_empty()
     }
 }
 
@@ -168,6 +223,68 @@ pub fn resolve(
             }
         }
     }
+}
+
+/// Validate a bypass rule list without matching it against a destination.
+pub fn validate_bypass(rules: &str) -> Result<(), ProxyError> {
+    for rule in rules
+        .split(',')
+        .map(str::trim)
+        .filter(|rule| !rule.is_empty())
+    {
+        if rule == "*" || rule.eq_ignore_ascii_case("<local>") {
+            continue;
+        }
+        let stripped = rule
+            .strip_prefix("*.")
+            .or_else(|| rule.strip_prefix('.'))
+            .unwrap_or(rule);
+        bypass_authority(stripped)?;
+    }
+    Ok(())
+}
+
+/// Split a Windows-style `scheme=host:port;…` list into its HTTP and HTTPS
+/// endpoints. A repeated or ambiguous entry is refused rather than guessed.
+#[cfg(any(windows, test))]
+fn parse_named_all(
+    raw: &str,
+) -> Result<(Option<ProxyEndpoint>, Option<ProxyEndpoint>), ProxyError> {
+    let mut http = None;
+    let mut https = None;
+    let mut generic = None;
+    for entry in raw
+        .split(';')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        match entry.split_once('=') {
+            Some((protocol, endpoint)) => {
+                let protocol = protocol.trim();
+                if !protocol.eq_ignore_ascii_case("http") && !protocol.eq_ignore_ascii_case("https")
+                {
+                    // A SOCKS or FTP entry cannot be used by this transport.
+                    continue;
+                }
+                let endpoint = parse_endpoint(endpoint.trim())?;
+                let slot = if protocol.eq_ignore_ascii_case("http") {
+                    &mut http
+                } else {
+                    &mut https
+                };
+                if slot.replace(endpoint).is_some() {
+                    return Err(ProxyError::InvalidEndpoint);
+                }
+            }
+            None => {
+                if generic.replace(parse_endpoint(entry)?).is_some() {
+                    return Err(ProxyError::InvalidEndpoint);
+                }
+            }
+        }
+    }
+    let generic: Option<ProxyEndpoint> = generic;
+    Ok((http.or(generic.clone()), https.or(generic)))
 }
 
 fn parse_endpoint(value: &str) -> Result<ProxyEndpoint, ProxyError> {

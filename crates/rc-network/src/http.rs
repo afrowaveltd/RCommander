@@ -278,11 +278,65 @@ impl std::fmt::Debug for ResponseNotice {
     }
 }
 
+/// Why a TLS handshake failed, as far as the platform reports it.
+///
+/// The distinction matters to a user: a trust failure needs an enterprise root,
+/// a name mismatch needs a different address. The classification is a hint for
+/// diagnostics — the handshake already failed, so nothing depends on it for
+/// security.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlsFailure {
+    /// The chain did not end in a trusted root.
+    Trust,
+    /// The certificate is valid but does not name this host.
+    Name,
+    /// The handshake failed for another reason.
+    Handshake,
+    /// TLS is not available on this platform or build.
+    Unsupported,
+}
+
+impl TlsFailure {
+    /// Classify a platform TLS error message.
+    fn classify(message: &str) -> TlsFailure {
+        let text = message.to_ascii_lowercase();
+        if text.contains("not valid for")
+            || text.contains("hostname")
+            || text.contains("does not match")
+        {
+            TlsFailure::Name
+        } else if text.contains("certificate")
+            || text.contains("verify")
+            || text.contains("self signed")
+            || text.contains("unknown ca")
+            || text.contains("issuer")
+        {
+            TlsFailure::Trust
+        } else {
+            TlsFailure::Handshake
+        }
+    }
+
+    /// Stable machine-readable code for diagnostics.
+    pub fn code(self) -> &'static str {
+        match self {
+            TlsFailure::Trust => "tls.trust",
+            TlsFailure::Name => "tls.name",
+            TlsFailure::Handshake => "tls.handshake",
+            TlsFailure::Unsupported => "tls.unsupported",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpError {
     pub kind: HttpErrorKind,
     pub message: String,
-    pub notice: Option<ResponseNotice>,
+    /// Bounded sample of an error response body, boxed so the common `Ok` path and
+    /// every `Result<_, HttpError>` stays small.
+    pub notice: Option<Box<ResponseNotice>>,
+    /// TLS failure classification, when the failure was in TLS.
+    pub tls: Option<TlsFailure>,
     /// Sanitized redirect target when the server answered with a redirect.
     ///
     /// The transport never follows it. It reports the destination so the caller
@@ -296,13 +350,25 @@ impl HttpError {
         Self::classified(HttpErrorKind::Protocol, message)
     }
 
-    fn classified(kind: HttpErrorKind, message: impl Into<String>) -> Self {
+    /// Build an error with a specific kind, for adapters and fixtures.
+    pub fn classified(kind: HttpErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
             notice: None,
             redirect: None,
+            tls: None,
         }
+    }
+
+    /// A TLS handshake failure with its classification.
+    fn tls(failure: TlsFailure) -> Self {
+        let mut error = Self::classified(
+            HttpErrorKind::Tls,
+            "TLS connection or certificate verification failed",
+        );
+        error.tls = Some(failure);
+        error
     }
 
     /// A refused redirect: the transport refuses, and reports where it pointed.
@@ -321,11 +387,11 @@ impl HttpError {
 
     fn with_notice(response: Response) -> Self {
         let mut error = Self::new(format!("the server answered HTTP {}", response.status));
-        error.notice = Some(ResponseNotice {
+        error.notice = Some(Box::new(ResponseNotice {
             status: response.status,
             retry_after_seconds: response.retry_after_seconds,
             body: response.body,
-        });
+        }));
         error
     }
 }
@@ -545,26 +611,33 @@ fn open_wire(target: &Target, stream: BudgetSocket, roots: &[Vec<u8>]) -> Result
             })?;
             builder.add_root_certificate(root);
         }
-        let connector = builder
-            .build()
-            .map_err(|_| HttpError::classified(HttpErrorKind::Tls, "TLS initialization failed"))?;
+        let connector = builder.build().map_err(|_| {
+            let mut error = HttpError::classified(HttpErrorKind::Tls, "TLS initialization failed");
+            error.tls = Some(TlsFailure::Handshake);
+            error
+        })?;
         connector
             .connect(&target.host, stream)
             .map(Wire::Tls)
-            .map_err(|_| {
-                HttpError::classified(
-                    HttpErrorKind::Tls,
-                    "TLS connection or certificate verification failed",
-                )
+            .map_err(|error| {
+                // The platform message is classified, never echoed: diagnostics get
+                // a typed reason, and the raw text stays out of the report.
+                use native_tls::HandshakeError;
+                let message = match error {
+                    HandshakeError::Failure(error) => error.to_string(),
+                    HandshakeError::WouldBlock(_) => String::new(),
+                };
+                HttpError::tls(if message.is_empty() {
+                    TlsFailure::Handshake
+                } else {
+                    TlsFailure::classify(&message)
+                })
             })
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = roots;
-        Err(HttpError::classified(
-            HttpErrorKind::Tls,
-            "HTTPS is not supported on this platform",
-        ))
+        Err(HttpError::tls(TlsFailure::Unsupported))
     }
 }
 

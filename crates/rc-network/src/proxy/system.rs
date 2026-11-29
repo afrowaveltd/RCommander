@@ -2,14 +2,65 @@ use super::ProxyError;
 use crate::http::Target;
 use rc_core::network::ProxyEndpoint;
 
-/// None denotes a platform without a system route. Some(None) is a system bypass.
-#[cfg(not(windows))]
-pub(super) fn route(_: &Target) -> Result<Option<Option<ProxyEndpoint>>, ProxyError> {
-    Ok(None)
+/// Whether the platform asks for automatic proxy resolution.
+///
+/// Reported so the settings page can say so honestly. Neither is executed:
+/// a PAC script is remote code and WPAD is an unauthenticated discovery
+/// protocol, and both would decide destinations outside this application's
+/// authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoProxy {
+    /// No automatic configuration was found.
+    None,
+    /// A PAC script URL is configured.
+    PacConfigured,
+    /// Automatic discovery (WPAD/DHCP) is enabled.
+    WpadEnabled,
 }
 
+/// What the platform's static proxy settings say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemProxyReport {
+    /// True when this platform exposes static proxy settings to us.
+    pub supported: bool,
+    /// Automatic configuration that is reported but never executed.
+    pub auto: AutoProxy,
+    /// Static HTTP proxy, when one is configured.
+    pub http: Option<ProxyEndpoint>,
+    /// Static HTTPS proxy, when one is configured.
+    pub https: Option<ProxyEndpoint>,
+    /// Static bypass list.
+    pub bypass: String,
+    /// Plain-language notes for the settings page.
+    pub notes: Vec<String>,
+}
+
+impl SystemProxyReport {
+    /// A platform without readable static settings.
+    fn unsupported() -> Self {
+        SystemProxyReport {
+            supported: false,
+            auto: AutoProxy::None,
+            http: None,
+            https: None,
+            bypass: String::new(),
+            notes: vec![
+                "this platform's static proxy settings are not read here; the proxy environment values are used instead"
+                    .to_string(),
+            ],
+        }
+    }
+}
+
+/// Read the platform's static proxy settings.
+#[cfg(not(windows))]
+pub fn inspect_system() -> Result<SystemProxyReport, ProxyError> {
+    Ok(SystemProxyReport::unsupported())
+}
+
+/// Read WinHTTP's machine settings and the current user's static settings.
 #[cfg(windows)]
-pub(super) fn route(target: &Target) -> Result<Option<Option<ProxyEndpoint>>, ProxyError> {
+pub fn inspect_system() -> Result<SystemProxyReport, ProxyError> {
     use std::ffi::c_void;
     use std::ptr::null_mut;
 
@@ -62,17 +113,27 @@ pub(super) fn route(target: &Target) -> Result<Option<Option<ProxyEndpoint>>, Pr
         bypass: null_mut(),
     };
     let read = unsafe { WinHttpGetDefaultProxyConfiguration(&mut machine) };
-    let proxy = take(machine.proxy);
-    let bypass = take(machine.bypass);
+    let machine_proxy = take(machine.proxy);
+    let machine_bypass = take(machine.bypass);
     if read == 0 {
         return Err(ProxyError::SystemUnavailable);
     }
+    let mut report = SystemProxyReport {
+        supported: true,
+        auto: AutoProxy::None,
+        http: None,
+        https: None,
+        bypass: machine_bypass.clone().unwrap_or_default(),
+        notes: Vec::new(),
+    };
     match machine.access_type {
         1 => {} // WINHTTP_ACCESS_TYPE_NO_PROXY
         3 => {
             // WINHTTP_ACCESS_TYPE_NAMED_PROXY
-            let proxy = proxy.ok_or(ProxyError::SystemUnavailable)?;
-            return parse_named(&proxy, bypass.as_deref(), target).map(Some);
+            let proxy = machine_proxy.ok_or(ProxyError::SystemUnavailable)?;
+            let named = super::parse_named_all(&proxy)?;
+            report.http = named.0;
+            report.https = named.1;
         }
         _ => return Err(ProxyError::SystemUnavailable),
     }
@@ -86,75 +147,108 @@ pub(super) fn route(target: &Target) -> Result<Option<Option<ProxyEndpoint>>, Pr
     let read = unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut user) };
     let reason = std::io::Error::last_os_error().raw_os_error();
     let pac = take(user.pac);
-    let proxy = take(user.proxy);
-    let bypass = take(user.bypass);
-    if read == 0 {
-        return if reason == Some(2) {
-            Ok(None)
-        } else {
-            Err(ProxyError::SystemUnavailable)
-        };
+    let user_proxy = take(user.proxy);
+    let user_bypass = take(user.bypass);
+    if read == 0 && reason != Some(2) {
+        return Err(ProxyError::SystemUnavailable);
     }
     if pac.is_some_and(|url| !url.trim().is_empty()) {
-        return Err(ProxyError::SystemAutoProxyUnsupported);
+        report.auto = AutoProxy::PacConfigured;
+        report.notes.push(
+            "an automatic configuration script (PAC) is configured; RCommander does not run scripts, so configure a proxy address here instead"
+                .to_string(),
+        );
     }
-    if let Some(proxy) = proxy.filter(|proxy| !proxy.trim().is_empty()) {
-        return parse_named(&proxy, bypass.as_deref(), target).map(Some);
-    }
-    if user.auto_detect != 0 && !target.is_loopback() {
-        return Err(ProxyError::SystemAutoProxyUnsupported);
-    }
-    Ok(None)
-}
-
-#[cfg(any(windows, test))]
-fn parse_named(
-    raw: &str,
-    bypass: Option<&str>,
-    target: &Target,
-) -> Result<Option<ProxyEndpoint>, ProxyError> {
-    if super::matches_bypass(target, &bypass.unwrap_or_default().replace(';', ","))? {
-        return Ok(None);
-    }
-    let scheme = if target.is_tls() { "https" } else { "http" };
-    let mut selected = None;
-    let mut generic = None;
-    for entry in raw
-        .split(';')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    if read != 0
+        && let Some(proxy) = user_proxy.filter(|proxy| !proxy.trim().is_empty())
+        && report.http.is_none()
+        && report.https.is_none()
     {
-        if let Some((protocol, endpoint)) = entry.split_once('=') {
-            if protocol.trim().eq_ignore_ascii_case(scheme)
-                && selected.replace(endpoint.trim()).is_some()
-            {
-                return Err(ProxyError::InvalidEndpoint);
-            }
-        } else if generic.replace(entry).is_some() {
-            return Err(ProxyError::InvalidEndpoint);
+        let named = super::parse_named_all(&proxy)?;
+        report.http = named.0;
+        report.https = named.1;
+        if let Some(bypass) = user_bypass.filter(|bypass| !bypass.trim().is_empty()) {
+            report.bypass = bypass;
         }
     }
-    let endpoint = selected.or(generic).ok_or(ProxyError::SystemUnavailable)?;
-    super::parse_endpoint(endpoint).map(Some)
+    if read != 0 && user.auto_detect != 0 {
+        report.auto = AutoProxy::WpadEnabled;
+        report.notes.push(
+            "automatic proxy discovery is enabled; RCommander does not perform discovery, so enter the proxy address explicitly"
+                .to_string(),
+        );
+    }
+    if !report.supported {
+        report
+            .notes
+            .push("no static proxy setting was found".to_string());
+    }
+    Ok(report)
+}
+
+/// The route the static settings produce for one destination.
+pub(super) fn route(target: &Target) -> Result<Option<Option<ProxyEndpoint>>, ProxyError> {
+    let report = inspect_system()?;
+    if !report.supported {
+        return Ok(None);
+    }
+    if super::matches_bypass(target, &report.bypass.replace(';', ","))? {
+        return Ok(Some(None));
+    }
+    let endpoint = if target.is_tls() {
+        report.https.or(report.http)
+    } else {
+        report.http.or(report.https)
+    };
+    match endpoint {
+        Some(endpoint) => Ok(Some(Some(endpoint))),
+        None => match report.auto {
+            // An automatic configuration decides destinations outside this
+            // application; refuse instead of silently going direct.
+            AutoProxy::PacConfigured | AutoProxy::WpadEnabled if !target.is_loopback() => {
+                Err(ProxyError::SystemAutoProxyUnsupported)
+            }
+            _ => Ok(None),
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::matches_bypass;
 
     #[test]
-    fn windows_named_proxy_is_scheme_specific_and_has_label_bypass() {
-        let target = Target::parse("https://internal.example").unwrap();
-        let value = "http=web-proxy.example:8080;https=tunnel.example:81";
+    fn a_named_proxy_is_scheme_specific_and_supports_label_bypass() {
+        let (http, https) =
+            super::super::parse_named_all("http=web-proxy.example:8080;https=tunnel.example:81")
+                .unwrap();
+        assert_eq!(http.unwrap().host(), "web-proxy.example");
+        assert_eq!(https.unwrap().host(), "tunnel.example");
+
+        let (generic, _) = super::super::parse_named_all("only.example:3128").unwrap();
+        assert_eq!(generic.unwrap().port(), 3128);
+
+        // Two generic entries and a repeated scheme are ambiguous, not a coin toss.
+        assert!(super::super::parse_named_all("a.example:1;b.example:2").is_err());
+        assert!(super::super::parse_named_all("http=a.example:1;http=b.example:2").is_err());
         assert!(
-            parse_named(value, Some("*.example"), &target)
-                .unwrap()
-                .is_none()
-        );
-        let proxy = parse_named(value, Some("*.other"), &target)
+            matches_bypass(
+                &Target::parse("https://internal.example").unwrap(),
+                "*.example"
+            )
             .unwrap()
-            .unwrap();
-        assert_eq!(proxy.host(), "tunnel.example");
-        assert_eq!(proxy.port(), 81);
+        );
+    }
+
+    #[test]
+    fn this_platform_reports_its_system_settings_honestly() {
+        let report = inspect_system().expect("a report, not a failure");
+        if cfg!(windows) {
+            assert!(report.supported);
+        } else {
+            assert!(!report.supported);
+            assert!(!report.notes.is_empty());
+        }
     }
 }
