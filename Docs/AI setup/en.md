@@ -16,3 +16,23 @@ Use **Back** to change the selection or **Cancel** to close the wizard and
 keep your settings. A completed test may count towards the selected model's
 quota. Existing permissions, limits and disabled entries are respected.
 Use **Configuration → Options → Models and routing** for advanced settings.
+
+## AI Environment Diagnostics
+
+Open **Agent → AI Environment Diagnostics** or **Configuration → AI Environment
+Diagnostics**. The wizard can inspect settings, limits and the quota ledger
+with no model available. Provider checks request installed model lists.
+Enable MCP checks to verify each eligible server's handshake and advertised
+tools. This can start configured MCP programs. Enable remote checks to include
+permitted endpoints. These checks use the configured transports and do not
+send a chat message or call an MCP tool.
+
+Each finding shows its status, evidence and a repair or manual next step.
+Select individual repairs or **Select safe repairs**, then select **Next**.
+After reviewing the changes, select **Apply** to save them and run
+verification again. **Verify again** also runs the checks without making
+changes. Unchecked endpoints are reported as unknown when evidence is missing.
+
+Use **Copy sanitized report** to share the findings. The copied report contains
+status labels and counts. Provider addresses, model and server names, commands,
+credentials and server error messages are omitted.

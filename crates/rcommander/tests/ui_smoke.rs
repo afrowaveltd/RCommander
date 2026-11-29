@@ -3591,6 +3591,88 @@ allow = ["view"]
 }
 
 #[test]
+fn ai_diagnostics_review_safe_repairs_and_verify_without_a_provider() {
+    use rc_core::model_catalog::{Capability, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    let catalogue = &mut app.model.settings.agent.model_catalog;
+    catalogue
+        .connections
+        .push(ProviderConnection::new("home", "http://127.0.0.1:11434"));
+    catalogue.models.push(ModelProfile {
+        id: "model".into(),
+        connection_id: "home".into(),
+        model_id: "fixture".into(),
+        enabled: true,
+        local: true,
+        capabilities: [Capability::Text].into_iter().collect(),
+        ..ModelProfile::default()
+    });
+    assert_eq!(
+        app.model.execute("cm_AiDiagnostics"),
+        rcommander::model::CommandOutcome::Ok
+    );
+    let mut harness = harness(app);
+    harness.run();
+    harness.root().get_by_label("ai.diag.probe_models").click();
+    harness.run();
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while harness.root().query_all_by_label("ai.diag.copy").count() == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.run();
+    }
+    assert!(
+        harness
+            .state()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .routes
+            .is_empty()
+    );
+    harness.root().get_by_label("ai.diag.select_safe").click();
+    harness.run();
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .routes
+            .is_empty()
+    );
+    harness.root().get_by_label("ai.wizard.apply").click();
+    harness.run();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while harness
+        .root()
+        .query_all_by_label("ai.diag.verified")
+        .count()
+        == 0
+    {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.run();
+    }
+    let routes = &harness.state().model.settings.agent.model_catalog.routes;
+    assert_eq!(routes.len(), 2);
+    assert!(
+        routes
+            .iter()
+            .any(|route| route.task == "chat" && route.model_ids == ["model"])
+    );
+    assert!(!harness.state().model.settings.agent.allow_remote_models);
+}
+
+#[test]
 fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
     use rc_llm::{ChatReply, ChatRequest, LlmError, Model, ModelDetails, Provider};
     use std::sync::Arc;

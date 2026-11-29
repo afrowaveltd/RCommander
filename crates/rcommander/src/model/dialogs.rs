@@ -42,6 +42,7 @@ pub enum Dialog {
     /// Options (`Configuration > Options`), one tab at a time.
     Options(OptionsState),
     QuickAiSetup(super::ai_wizard::QuickSetup),
+    AiDiagnostics(super::ai_diagnostics::AiDiagnostics),
     /// FTP quick connect (`Ctrl+F`).
     FtpConnect(FtpConnectState),
     /// Synchronise directories.

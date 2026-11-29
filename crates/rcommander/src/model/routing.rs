@@ -510,7 +510,10 @@ impl Model {
     ) -> rc_core::routing::Decision {
         let effective;
         let catalogue = if task == "chat" {
-            effective = rc_core::routing::chat_catalogue(catalogue);
+            effective = rc_core::ai_configuration::effective_chat_catalogue(
+                &self.settings.agent,
+                catalogue,
+            );
             &effective
         } else {
             catalogue

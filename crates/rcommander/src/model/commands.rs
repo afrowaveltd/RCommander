@@ -616,6 +616,7 @@ impl Model {
             "cm_gitcommit" => self.open_git_commit(),
             "cm_gitclone" => self.open_git_clone(),
             "cm_quickaisetup" | "cm_configquickaisetup" => self.open_quick_ai_setup(),
+            "cm_aidiagnostics" | "cm_configaidiagnostics" => self.open_ai_diagnostics(),
             "cm_aimodel" | "cm_aimodels" | "cm_model" => {
                 let _ = self.refresh_ai_models();
                 self.open_dialog(Dialog::AiModel(
