@@ -278,6 +278,73 @@ mod tests {
     }
 
     #[test]
+    fn the_new_shipped_palettes_are_complete_and_contrasting() {
+        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("themes");
+        let set = rc_core::theme::ThemeSet::load_dir(&shipped);
+        assert!(set.problems.is_empty(), "{:?}", set.problems);
+        for (name, dark, high_contrast) in [
+            ("High Contrast Light", false, true),
+            ("High Contrast Mono", true, true),
+            ("High Contrast Gold", true, true),
+            ("Forest", true, false),
+            ("Glacier", false, false),
+            ("Lavender", false, false),
+            ("Sahara Night", true, false),
+            ("Ocean", true, false),
+            ("Ember", true, false),
+        ] {
+            let theme = set.get(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(theme.colors.len(), Role::ALL.len(), "{name}");
+            let resolved = set.resolve(name);
+            assert!(resolved.is_complete(), "{name}");
+            assert_eq!(resolved.is_dark(), dark, "{name}");
+            for role in [
+                Role::Foreground,
+                Role::Directory,
+                Role::Hidden,
+                Role::Readonly,
+                Role::Archive,
+                Role::Symlink,
+                Role::Warning,
+                Role::CodeKeyword,
+                Role::CodeString,
+                Role::CodeComment,
+                Role::CodeNumber,
+                Role::CodeType,
+                Role::CodeFunction,
+            ] {
+                for background in [Role::Background, Role::RowAlternate] {
+                    let ratio = resolved.get(role).contrast(resolved.get(background));
+                    assert!(ratio >= 4.5, "{name}: {role:?}/{background:?} = {ratio}");
+                }
+            }
+            for (front, back) in [
+                (Role::Foreground, Role::HeaderBackground),
+                (Role::Foreground, Role::StatusBackground),
+                (Role::CursorForeground, Role::CursorBackground),
+                (Role::SelectedForeground, Role::SelectedBackground),
+                (Role::Accent, Role::HeaderBackground),
+            ] {
+                let ratio = resolved.get(front).contrast(resolved.get(back));
+                assert!(ratio >= 4.5, "{name}: {front:?}/{back:?} = {ratio}");
+            }
+            if high_contrast {
+                for background in [Role::Background, Role::RowAlternate] {
+                    let ratio = resolved
+                        .get(Role::Foreground)
+                        .contrast(resolved.get(background));
+                    assert!(ratio >= 7.0, "{name}: main text = {ratio}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_theme_dropped_into_the_directory_appears_without_recompiling() {
         let dir = std::env::temp_dir().join(format!("rc-themes-drop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
