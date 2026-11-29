@@ -3767,8 +3767,41 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
     harness.root().get_by_label("ai.wizard.next").click();
     harness.run();
     wait_for(&mut harness, "ai.wizard.review");
+    harness.root().get_by_label("ai.wizard.cancel").click();
+    harness.run();
+    let catalog = &mut harness.state_mut().model.settings.agent.model_catalog;
+    catalog
+        .connections
+        .push(rc_core::providers::ProviderConnection::new(
+            "home",
+            "http://127.0.0.1:11434",
+        ));
+    catalog.models.push(rc_core::model_catalog::ModelProfile {
+        id: "existing".into(),
+        connection_id: "home".into(),
+        model_id: "local-chat:1b".into(),
+        ..Default::default()
+    });
+    harness.state_mut().model.execute("cm_QuickAiSetup");
+    harness.run();
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    wait_for(&mut harness, "ai.quick.choose");
+    harness.root().get_by_label("ai.wizard.next").click();
+    harness.run();
+    wait_for(&mut harness, "ai.quick.confirm_local");
+    assert!(!harness.state().model.settings.agent.model_catalog.models[0].enabled);
+    harness
+        .root()
+        .get_by_label("ai.quick.confirm_local")
+        .click();
+    harness.run();
+    wait_for(&mut harness, "ai.wizard.review");
+    assert!(!harness.state().model.settings.agent.model_catalog.models[0].enabled);
     harness.root().get_by_label("ai.wizard.apply").click();
     harness.run();
+    assert!(harness.state().model.settings.agent.model_catalog.models[0].enabled);
+    assert!(harness.state().model.settings.agent.model_catalog.models[0].local);
     assert!(harness.state().model.routing_enabled());
     harness.root().get_by_label("ai.quick.open_chat").click();
     harness.run();

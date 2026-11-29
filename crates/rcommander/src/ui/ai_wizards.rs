@@ -72,16 +72,32 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
                 .max_height(200.0)
                 .show(ui, |ui| {
                     for (index, entry) in state.models.iter().enumerate() {
-                        ui.radio_value(&mut state.selected, index, entry.describe());
+                        if ui
+                            .radio_value(&mut state.selected, index, entry.describe())
+                            .changed()
+                        {
+                            state.error = None;
+                        }
                     }
                 });
             ui.label(model.t("ai.quick.test_note"));
-            (true, Some("ai.wizard.next"), "ai.wizard.cancel")
+            let next = if matches!(
+                state.error,
+                Some(SetupError::Disabled | SetupError::RemoteBinding)
+            ) {
+                "ai.quick.confirm_local"
+            } else {
+                "ai.wizard.next"
+            };
+            (true, Some(next), "ai.wizard.cancel")
         }
         SetupPage::Review(plan) => {
             ui.heading(model.t("ai.wizard.review"));
             ui.label(model.tf("ai.quick.verified", &[("model", &plan.selected_model)]));
             ui.label(model.tf("ai.quick.provider", &[("address", &plan.provider_url)]));
+            if plan.model_reclassified {
+                ui.label(model.t("ai.quick.review_local"));
+            }
             if !plan.capabilities.is_empty() {
                 ui.label(model.tf(
                     "ai.quick.capabilities",
@@ -123,9 +139,9 @@ fn setup_error_key(error: SetupError) -> &'static str {
         SetupError::UnsupportedEndpoint | SetupError::Unreachable => "ai.quick.unreachable",
         SetupError::NoModels => "ai.quick.no_models",
         SetupError::LocalityUnknown => "ai.quick.locality",
-        SetupError::Disabled | SetupError::RemoteBinding | SetupError::AmbiguousConnection => {
-            "ai.quick.explicit_binding"
-        }
+        SetupError::Disabled | SetupError::RemoteBinding => "ai.quick.repair_local",
+        SetupError::DisabledConnection => "ai.quick.disabled_connection",
+        SetupError::AmbiguousConnection => "ai.quick.explicit_binding",
         SetupError::NoText => "ai.quick.no_text",
         SetupError::InvalidCatalogue => "ai.quick.catalogue",
         SetupError::LedgerUnavailable => "ai.quick.ledger",

@@ -18,6 +18,7 @@ pub enum SetupError {
     NoModels,
     LocalityUnknown,
     Disabled,
+    DisabledConnection,
     RemoteBinding,
     NoText,
     AmbiguousConnection,
@@ -37,6 +38,8 @@ pub struct LocalSetupPlan {
     pub selected_model: String,
     pub capabilities: Vec<String>,
     pub chat_order: Vec<String>,
+    /// Existing model's enabled/local flags changed with explicit consent.
+    pub model_reclassified: bool,
 }
 
 impl LocalSetupPlan {
@@ -139,6 +142,31 @@ pub fn verify(
     control: &StreamControl,
     now: i64,
 ) -> Result<LocalSetupPlan, SetupError> {
+    verify_inner(provider, baseline, selected, ledger, control, now, false)
+}
+
+/// Explicit owner approval for the selected existing model only. A disabled
+/// connection or unverifiable/cloud weights still prevent generation.
+pub fn verify_with_model_confirmation(
+    provider: &dyn Provider,
+    baseline: &ModelCatalog,
+    selected: &Model,
+    ledger: &mut QuotaLedger,
+    control: &StreamControl,
+    now: i64,
+) -> Result<LocalSetupPlan, SetupError> {
+    verify_inner(provider, baseline, selected, ledger, control, now, true)
+}
+
+fn verify_inner(
+    provider: &dyn Provider,
+    baseline: &ModelCatalog,
+    selected: &Model,
+    ledger: &mut QuotaLedger,
+    control: &StreamControl,
+    now: i64,
+    confirm_model: bool,
+) -> Result<LocalSetupPlan, SetupError> {
     if control.is_cancelled() {
         return Err(SetupError::Cancelled);
     }
@@ -174,7 +202,8 @@ pub fn verify(
                 .unwrap_or(&model.model_id)
                 == selected.id.strip_suffix(":latest").unwrap_or(&selected.id)
     });
-    if let Some(model) = existing {
+    let model_reclassified = existing.is_some_and(|model| !model.enabled || !model.local);
+    if !confirm_model && let Some(model) = existing {
         if !model.enabled {
             return Err(SetupError::Disabled);
         }
@@ -206,6 +235,9 @@ pub fn verify(
         model.local = true;
         model.enabled = true;
         model.price_class = Some(0);
+    } else if model_reclassified {
+        model.local = true;
+        model.enabled = true;
     }
     // The plan is returned only after the test has established text support.
     if !model.effective_capabilities().contains(&Capability::Text) {
@@ -259,6 +291,7 @@ pub fn verify(
         selected_model: provider_model,
         capabilities,
         chat_order: order,
+        model_reclassified,
     })
 }
 
@@ -271,7 +304,7 @@ fn setup_connection_id(catalogue: &mut ModelCatalog, url: &str) -> Result<String
             return Err(SetupError::AmbiguousConnection);
         }
         if !connection.enabled {
-            return Err(SetupError::Disabled);
+            return Err(SetupError::DisabledConnection);
         }
         return Ok(connection.id.clone());
     }

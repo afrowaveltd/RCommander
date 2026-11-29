@@ -3,7 +3,7 @@ use rc_core::model_catalog::{Capability, ModelProfile, RoutingPreference};
 use rc_core::providers::ProviderConnection;
 use rc_core::quota::QuotaLedger;
 use rc_llm::{ChatReply, ChatRequest, LlmError, Model, ModelDetails, Provider, StreamControl};
-use rc_runtime::ai_setup::{SetupError, discover, verify};
+use rc_runtime::ai_setup::{SetupError, discover, verify, verify_with_model_confirmation};
 use std::sync::Mutex;
 
 #[derive(Debug)]
@@ -143,5 +143,90 @@ fn setup_never_generates_with_cloud_or_an_existing_disabled_binding() {
         );
         assert!(provider.requests.lock().unwrap().is_empty());
         assert!(!ledger.path().unwrap().exists());
+    }
+}
+
+#[test]
+fn setup_repairs_only_the_confirmed_local_model_in_a_reviewed_draft() {
+    let provider = LocalOllama {
+        local: true,
+        requests: Mutex::default(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::default();
+    let catalog = &mut agent.model_catalog;
+    catalog
+        .connections
+        .push(ProviderConnection::new("home", provider.base_url()));
+    catalog.models.push(ModelProfile {
+        id: "existing".into(),
+        connection_id: "home".into(),
+        model_id: "fixture:latest".into(),
+        specialties: ["coding".into()].into_iter().collect(),
+        context_tokens: Some(8192),
+        ..ModelProfile::default()
+    });
+    let original = agent.clone();
+    let selected = discover(&provider).unwrap().remove(0);
+    let mut ledger = QuotaLedger::load_in(dir.path(), &original.model_catalog).unwrap();
+    let plan = verify_with_model_confirmation(
+        &provider,
+        &original.model_catalog,
+        &selected,
+        &mut ledger,
+        &StreamControl::default(),
+        100,
+    )
+    .unwrap();
+    assert!(plan.model_reclassified);
+    assert_eq!(agent, original);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    plan.apply(&mut agent).unwrap();
+    let model = &agent.model_catalog.models[0];
+    assert!(model.enabled && model.local);
+    assert_eq!(model.id, "existing");
+    assert_eq!(
+        model.specialties,
+        original.model_catalog.models[0].specialties
+    );
+    assert_eq!(model.context_tokens, Some(8192));
+    assert_eq!(
+        agent.model_catalog.connections,
+        original.model_catalog.connections
+    );
+    assert!(!agent.allow_remote_models);
+}
+
+#[test]
+fn confirming_a_model_never_enables_a_disabled_connection_or_cloud_weights() {
+    for local in [false, true] {
+        let provider = LocalOllama {
+            local,
+            requests: Mutex::default(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = Agent::default().model_catalog;
+        let mut connection = ProviderConnection::new("home", provider.base_url());
+        connection.enabled = false;
+        catalog.connections.push(connection);
+        let selected = discover(&provider).unwrap().remove(0);
+        let mut ledger = QuotaLedger::load_in(dir.path(), &catalog).unwrap();
+        let result = verify_with_model_confirmation(
+            &provider,
+            &catalog,
+            &selected,
+            &mut ledger,
+            &StreamControl::default(),
+            100,
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            if local {
+                SetupError::DisabledConnection
+            } else {
+                SetupError::LocalityUnknown
+            }
+        );
+        assert!(provider.requests.lock().unwrap().is_empty());
     }
 }
