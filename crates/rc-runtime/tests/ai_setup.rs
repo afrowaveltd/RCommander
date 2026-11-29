@@ -4,7 +4,8 @@ use rc_core::providers::ProviderConnection;
 use rc_core::quota::QuotaLedger;
 use rc_llm::{ChatReply, ChatRequest, LlmError, Model, ModelDetails, Provider, StreamControl};
 use rc_runtime::ai_setup::{
-    SetupError, discover, verify, verify_with_connection_confirmation, verify_with_model_confirmation,
+    SetupError, discover, verify, verify_with_connection_confirmation,
+    verify_with_model_confirmation,
 };
 use std::sync::Mutex;
 
