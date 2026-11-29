@@ -89,6 +89,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Prompt picker UI test failed' }
           cargo test --locked -p rc-llm
           if ($LASTEXITCODE -ne 0) { throw 'LLM transport tests failed' }
+          # Validate the shipped TOML palettes on the native Windows runner as well.
+          cargo test --locked -p rcommander --lib model::themes::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Theme discovery and contrast tests failed' }
           cargo test --locked -p rcommander --lib model::chat::tests
           if ($LASTEXITCODE -ne 0) { throw 'Chat model tests failed' }
           # Keep duplicate-ID validation active on case-insensitive Windows filesystems.
