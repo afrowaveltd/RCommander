@@ -8,8 +8,8 @@ can ask about what you are looking at without switching windows. Open it from
 
 - The answer is **streamed**: text appears while the model is still generating.
   *Stop* keeps what already arrived instead of throwing it away.
-- The transcript is the request history, so a follow-up question ("and the second
-  one?") sees everything said before it.
+- Follow-up questions use the conversation history. Answers that may contain
+  automatic panel metadata stay in local model requests.
 - *New conversation* clears the transcript and starts from scratch.
 - `Enter` sends, `Shift+Enter` adds a line — so multi-line questions work.
 
@@ -30,10 +30,32 @@ the same directory, the same cursor row and the same selection, so a question
 about "the third file" does not cost you your place. Both arrangements can be
 open at once; the window and the pane share one conversation and one model.
 
+## Automatic panel context
+
+For an Ollama model with local weights on a loopback connection, each question
+can include a fresh snapshot of the opposite panel, or both panels from the
+separate window. It covers permitted local directories, the cursor and marked
+names, plus up to 24 visible entries per panel with name, kind and size.
+RCommander checks the active read policy, skips links and shortens long names.
+When the snapshot would exceed the routed model's context or quota, the
+question can still go through on its own. The snapshot uses metadata from the
+listing and grants no file permissions.
+
+If Ollama cannot confirm local weights, or the provider runs elsewhere,
+RCommander withholds the snapshot and earlier answers that might contain its
+metadata. If you share a chat export, review its replies for sensitive names.
+
 ## Models
 
-The chat uses the model selected in the model picker (see the *Configuration*
-topic). RCommander ships with **Ollama** support and defaults to a local model.
+With a configured model catalogue, the chat uses the Chat route (or the
+Default route), independently of the legacy model picker. If no enabled,
+resolvable local text model is listed, the first such configured local model is
+added as an effective fallback, without modifying the saved route. Other
+workloads and the owner's explicit preference order are unchanged. Disabled
+models are not enabled automatically and remote egress still requires permission.
+
+Without a catalogue, the chat uses the model selected in the model picker
+(see the *Configuration* topic). RCommander ships with **Ollama** support and defaults to a local model.
 The provider address determines where model requests go. Provider, address and
 model live in the settings file:
 
@@ -50,6 +72,8 @@ picker, press *Look for models again* and pick one.
 ## MCP tools in chat
 
 A model that supports tool calling can request tools from the MCP catalogue.
+In routed chat, only a model with the ToolCalling capability receives tool
+schemas; a text-only model can still answer ordinary questions.
 RCommander checks tool trust and policy, asks for approval when needed, and
 records the decision. Before sending a tool call, it checks the configured
 server, compares the live tool definition with the catalogue, and validates

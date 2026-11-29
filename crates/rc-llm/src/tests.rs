@@ -95,6 +95,35 @@ fn models_are_listed_with_their_capabilities() {
 }
 
 #[test]
+fn ollama_details_distinguish_local_weights_from_cloud_and_unknown() {
+    for (body, local) in [
+        (
+            r#"{"capabilities":["completion"],"details":{"format":"gguf"}}"#,
+            true,
+        ),
+        (
+            r#"{"capabilities":["completion"],"details":{"format":"gguf"},"remote_host":"https://ollama.com"}"#,
+            false,
+        ),
+        (
+            r#"{"capabilities":["completion"],"remote_model":"upstream"}"#,
+            false,
+        ),
+        (r#"{"capabilities":["completion"]}"#, false),
+    ] {
+        let server = FakeServer::start(vec![("/api/show".into(), 200, body.into())]);
+        let provider = OllamaProvider::new(&server.base_url);
+        let details = provider.model_details("selected:1b").unwrap().unwrap();
+        assert_eq!(details.capabilities, ["completion"]);
+        assert_eq!(details.local_weights, local);
+        assert_eq!(
+            server.requests.lock().unwrap().as_slice(),
+            [r#"/api/show {"model":"selected:1b"}"#]
+        );
+    }
+}
+
+#[test]
 fn a_question_is_answered_and_the_request_shape_is_right() {
     let server = FakeServer::start(vec![("/api/chat".to_string(), 200, CHAT.to_string())]);
     let provider = OllamaProvider::new(&server.base_url);

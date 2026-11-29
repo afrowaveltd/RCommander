@@ -226,6 +226,7 @@ authors = ["Somebody"]
 
     #[test]
     fn bundled_packs_validate() {
+        assert_eq!(BUILTIN_EN, include_str!("../../../locales/en.toml"));
         let english_meta = validate_pack(BUILTIN_EN).expect("built-in English is valid");
         assert_eq!(english_meta.code, "en");
         assert!(english_meta.string_count >= 120);

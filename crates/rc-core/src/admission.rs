@@ -67,6 +67,8 @@ impl Requirement {
 pub enum Refusal {
     UnknownModel(String),
     Disabled(String),
+    /// The catalogue binding cannot be dispatched.
+    Unresolvable(crate::providers::ResolveError),
     /// The model does not declare a capability the workload needs.
     MissingCapability(Capability),
     /// Sending this data to a remote provider was not authorized.
@@ -103,6 +105,7 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::UnknownModel(id) => write!(f, "the model “{id}” is not in the catalogue"),
             Refusal::Disabled(id) => write!(f, "the model “{id}” is switched off"),
+            Refusal::Unresolvable(error) => write!(f, "{error}"),
             Refusal::MissingCapability(capability) => {
                 write!(
                     f,

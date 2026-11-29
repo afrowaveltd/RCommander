@@ -132,6 +132,45 @@ impl Decision {
     }
 }
 
+/// Effective chat preferences. Preserve the owner's order, but ensure an enabled,
+/// resolvable local text model can serve chat when no such model was listed.
+/// Never add a remote model, enable a disabled model, or alter saved settings.
+pub fn chat_catalogue(catalog: &ModelCatalog) -> ModelCatalog {
+    let mut effective = catalog.clone();
+    let usable_local = |model: &ModelProfile| {
+        model.local
+            && model.enabled
+            && model
+                .effective_capabilities()
+                .contains(&crate::model_catalog::Capability::Text)
+            && crate::providers::resolve(catalog, &model.id).is_ok()
+    };
+    let mut route = route_for(catalog, "chat").cloned().unwrap_or_default();
+    if route.model_ids.iter().any(|id| {
+        catalog
+            .models
+            .iter()
+            .any(|model| model.id == *id && usable_local(model))
+    }) {
+        return effective;
+    }
+    let Some(local) = catalog.models.iter().find(|model| usable_local(model)) else {
+        return effective;
+    };
+    route.task = "chat".into();
+    route.model_ids.push(local.id.clone());
+    if let Some(existing) = effective
+        .routes
+        .iter_mut()
+        .find(|route| route.task == "chat")
+    {
+        *existing = route;
+    } else {
+        effective.routes.push(route);
+    }
+    effective
+}
+
 /// Choose the model for `workload` at `now`.
 ///
 /// This is a decision, not a reservation: nothing is held and nothing is dialed. A caller that
@@ -153,8 +192,7 @@ pub fn choose(
     let mut recoveries: Vec<i64> = Vec::new();
     for candidate in &order {
         let entry = candidate.model;
-        let requirement = candidate_requirement(entry, workload);
-        match admission::admit(catalog, ledger, &requirement, now) {
+        match candidate_admission(catalog, ledger, entry, workload, now) {
             Admission::Admitted(grant) => {
                 return Decision::Chosen {
                     model_id: entry.id.clone(),
@@ -275,13 +313,29 @@ fn eligible(
     workload: &Workload,
     now: i64,
 ) -> bool {
-    admission::admit(
+    candidate_admission(catalog, ledger, model, workload, now).is_admitted()
+}
+
+fn candidate_admission(
+    catalog: &ModelCatalog,
+    ledger: &QuotaLedger,
+    model: &ModelProfile,
+    workload: &Workload,
+    now: i64,
+) -> Admission {
+    let verdict = admission::admit(
         catalog,
         ledger,
         &candidate_requirement(model, workload),
         now,
-    )
-    .is_admitted()
+    );
+    if verdict.is_admitted()
+        && !catalog.connections.is_empty()
+        && let Err(error) = crate::providers::resolve(catalog, &model.id)
+    {
+        return Admission::Refused(Refusal::Unresolvable(error));
+    }
+    verdict
 }
 
 /// The route the owner wrote for `task`, or the `default` route when there is no exact match.

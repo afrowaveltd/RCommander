@@ -508,6 +508,13 @@ impl Model {
         task: &str,
         prompt_tokens: u64,
     ) -> rc_core::routing::Decision {
+        let effective;
+        let catalogue = if task == "chat" {
+            effective = rc_core::routing::chat_catalogue(catalogue);
+            &effective
+        } else {
+            catalogue
+        };
         let workload = rc_core::routing::Workload {
             task: task.to_string(),
             prompt_tokens,
@@ -980,8 +987,10 @@ mod tests {
         assert!(catalogue.routes[0].prefer_equivalent);
         assert!(Model::remove_route(&mut catalogue, "chat"));
         assert!(!Model::remove_route(&mut catalogue, "chat"));
-        // With no route there is nothing to preview, and the line says so.
+        // Chat has a safe local default, but other unlisted workloads do not.
         let preview = model.preview_line(&catalogue, None, "chat");
+        assert!(preview.contains("first"), "{preview}");
+        let preview = model.preview_line(&catalogue, None, "coding");
         assert!(
             preview.contains("no route"),
             "the line names the missing route: {preview}"

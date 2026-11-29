@@ -30,9 +30,30 @@ adresář, stejný řádek kurzoru i stejné označení, takže otázka na „te
 soubor" vás nepřipraví o místo. Okno i panel mohou být otevřené současně; sdílejí
 jeden rozhovor a jeden model.
 
+## Automatický kontext panelů
+
+Model Ollama s místními vahami na smyčkovém připojení může s každým dotazem
+dostat aktuální snímek protějšího panelu nebo obou panelů ze samostatného
+okna. Snímek zahrnuje povolené místní adresáře, kurzor, označené názvy a nejvýše
+24 viditelných položek na panel s názvem, druhem a velikostí. RCommander ověří
+oprávnění ke čtení, vynechá odkazy a zkrátí dlouhé názvy. Když by snímek
+překročil limit kontextu nebo kvótu modelu, lze odeslat samotný dotaz. Snímek
+využívá metadata z výpisu a neuděluje oprávnění k souborům.
+
+Pokud Ollama nepotvrdí místní váhy nebo poskytovatel běží jinde, RCommander
+vynechá snímek i dřívější odpovědi, které by mohly obsahovat jeho metadata.
+Před sdílením exportu chatu zkontrolujte citlivé názvy v odpovědích.
+
 ## Modely
 
-Chat používá model vybraný v nabídce modelů (viz téma *Konfigurace*). RCommander
+Při nastaveném katalogu modelů chat používá trasu Chat (nebo Default) nezávisle
+na původní nabídce jediného modelu. Pokud trasa neobsahuje povolený místní
+textový model s použitelným připojením, první takový model z katalogu se
+přidá jako záložní kandidát bez změny uložené trasy. Ostatní úlohy i pořadí
+výslovně uvedených modelů zůstávají beze změny. Zakázané modely se nezapínají
+a odesílání vzdáleným modelům stále vyžaduje povolení.
+
+Bez katalogu chat používá model vybraný v nabídce modelů (viz téma *Konfigurace*). RCommander
 má zabudovanou podporu **Ollamy** a ve výchozím nastavení používá místní model.
 Adresa poskytovatele určuje, kam se dotazy posílají. Poskytovatel, adresa a model
 jsou v souboru nastavení:
@@ -50,6 +71,8 @@ nabídku modelů, stiskněte *Znovu vyhledat modely* a nějaký vyberte.
 ## Nástroje MCP v chatu
 
 Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.
+Při směrování dostane schémata nástrojů pouze model se schopností ToolCalling;
+textový model může dál odpovídat na běžné otázky.
 RCommander zkontroluje oprávnění a důvěru k nástroji, v případě potřeby si vyžádá
 schválení a rozhodnutí zapíše do auditu. Před odesláním volání zkontroluje
 nastavení serveru, porovná aktuální definici nástroje s katalogem a ověří

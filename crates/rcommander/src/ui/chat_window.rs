@@ -85,7 +85,7 @@ pub fn show(
         palette,
         &chrome_labels,
         |ui| {
-            body(ui, model, ui_state, palette, false);
+            body(ui, model, ui_state, palette, None);
         },
     );
     ui_state.chrome = chrome;
@@ -125,7 +125,7 @@ pub fn pane(
                 });
             });
             ui.separator();
-            let inner = body(ui, model, ui_state, palette, true);
+            let inner = body(ui, model, ui_state, palette, Some(side));
             actions.close |= inner.close;
         });
     actions
@@ -137,14 +137,23 @@ fn body(
     model: &mut Model,
     ui_state: &mut ChatUi,
     palette: &Palette,
-    compact: bool,
+    placement: Option<crate::model::Side>,
 ) -> ChatActions {
+    let compact = placement.is_some();
     let actions = ChatActions::default();
     let running = model.chat_is_running();
-    let model_name = model
-        .ai_model()
-        .map(|name| name.to_string())
-        .unwrap_or_else(|| model.t("ai.model.none"));
+    let model_name = if model.routing_enabled() {
+        if model.chat_session.model.is_empty() {
+            model.t("ai.chat.routed")
+        } else {
+            model.chat_session.model.clone()
+        }
+    } else {
+        model
+            .ai_model()
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| model.t("ai.model.none"))
+    };
     // Strings are resolved up front: the body borrows the model mutably for the input field.
     let label_model = model.t("ai.chat.model");
     let label_clear = model.t("ai.chat.clear");
@@ -307,7 +316,7 @@ fn body(
         model.chat_stop();
     }
     if send {
-        model.chat_send();
+        model.chat_send_from(placement);
         ui_state.follow = true;
     }
     actions
