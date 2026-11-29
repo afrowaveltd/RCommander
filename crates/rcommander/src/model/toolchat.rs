@@ -734,6 +734,25 @@ where
     R: Into<RoundReply>,
 {
     let specs: Vec<ToolSpec> = round.tools.iter().map(OfferedTool::spec).collect();
+    // The actual offered schema, not the model's training or a custom prompt, defines
+    // what can be called on this turn. Panel metadata is not a file-reading tool.
+    if let Some(system) = messages.first_mut()
+        && system.role == rc_llm::Role::System
+    {
+        system.content.push_str(
+            "\nRCommander is a file manager, not an R language runtime. Panel metadata \
+             contains names, not file contents. Do not claim filesystem, shell or network \
+             access unless a real tool result establishes it.",
+        );
+        system.content.push_str(if specs.is_empty() {
+            "\nNo callable tools are offered for this turn. Explain this limitation; \
+             do not invent calls or claim to have read a file."
+        } else {
+            "\nUse only the offered structured tool schemas. Never print a tool call as \
+             text or XML, and do not claim success until an actual tool result arrives."
+        });
+    }
+    let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
         broker.call_with_clock(
@@ -766,7 +785,33 @@ where
             return Err(RoundError::Message("request cancelled".to_string()));
         }
         if !reply.wants_tools() {
-            return Ok(reply);
+            if !looks_like_printed_tool_call(&reply.content) {
+                return Ok(reply);
+            }
+            // Never parse or execute text as arguments: only a provider's structured call
+            // may reach the broker. One corrective round is allowed, with the same schemas.
+            if specs.is_empty() {
+                return Err(RoundError::Message(
+                    "The model printed a tool call, but no callable tools are available. No tool was executed."
+                        .into(),
+                ));
+            }
+            if retried_printed_call {
+                return Err(RoundError::Message(
+                    "The model printed another tool call instead of using the structured protocol. No printed call was executed."
+                        .into(),
+                ));
+            }
+            retried_printed_call = true;
+            emit(ChatEvent::Tool(ToolNote::Failed {
+                label: "tool protocol".into(),
+                error: "Printed call ignored; retrying with the structured protocol.".into(),
+            }));
+            messages.push(Message::assistant(reply.content));
+            messages.push(Message::user(
+                "No tool was executed. Use the offered structured tool-call interface, not XML or text. If no appropriate tool exists, explain the limitation.",
+            ));
+            continue;
         }
         if rounds >= MAX_TOOL_ROUNDS {
             return Err(RoundError::Message(format!(
@@ -908,6 +953,17 @@ where
             }
         }
     }
+}
+
+/// Recognize the trailing non-fenced pseudo-call emitted by some chat models.
+/// It is a protocol diagnostic only, not a parser or a source of authorization.
+fn looks_like_printed_tool_call(content: &str) -> bool {
+    let content = content.trim_end();
+    !content.contains("```")
+        && content.ends_with("</tool_call>")
+        && content
+            .rsplit_once("<tool_call>")
+            .is_some_and(|(_, call)| call.trim_start().starts_with("<function="))
 }
 
 /// A short, provider-readable description of what the model asked for.
@@ -1673,7 +1729,8 @@ mod tests {
                 Ok(match rounds {
                     1 => {
                         let mut reply = answer();
-                        reply.content = "<tool_call><function=notes__create_note></function></tool_call>".into();
+                        reply.content =
+                            "<tool_call><function=notes__create_note></function></tool_call>".into();
                         reply
                     }
                     2 => {
