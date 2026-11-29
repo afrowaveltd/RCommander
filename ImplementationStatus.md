@@ -4212,3 +4212,28 @@ follow-ups NET-01–04, DL-01–02 and RES-01–02; see
 The shared transport and headless research work remain delivered slices;
 public research/download integration is not accepted yet. The owner-approved
 [R1–R9 roadmap addendum](Docs/OwnerDecisions-2026-11-29.md) is planned only.
+
+
+## Handoff — menu discoverability and shared Open command (2026-11-29)
+
+Phase 14.9 / 10.10 usability slice; full menu parity and native context
+menus remain open. The same action ID and locale key can now occur in
+different top-level menus; duplicates within a single group remain prohibited.
+Show and Agent both offer the floating/panel chat and return to files, Show
+also offers themes and previous/next tab, Commands exposes chronological
+navigation and parent, and File exposes Open and clipboard name/path actions.
+The file-panel background menu offers back/forward, hotlist and chat actions
+through the existing originating-panel dispatch and capability filter.
+
+Two adjacent defects were addressed: repeated Chat in the other panel from
+the chat pane no longer replaces the remaining file list, and `cm_Return`
+(the existing F11/context Open action) dispatches through the same Enter
+implementation. Regression tests cover both cases and menu coverage. EN/CS/AR
+label presence was checked against the locale sources; EN/CS chat help was
+updated. No new dependencies, shortcut changes or native-menu integration.
+
+Verification pending: test changes were committed before production changes,
+but the editing environment has no Cargo/Rust toolchain or direct GitHub git
+network access. No red/green execution, formatting, native UI smoke, independent
+review or full workspace gates are claimed. Hosted PR checks must be reviewed
+on the final revision before integration. Phase 14.9 stays partial.
