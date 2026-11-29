@@ -3908,6 +3908,14 @@ and archive dependencies requiring at least Rust 1.93. The lock and the
 workspace's declared version were unchanged by this slice. The opt-ins
 `sftp_against_a_real_server` and `render_snapshots` were ignored.
 
+Follow-up source `3c3a620dad9c7a7d2324db8b1f14e4517c3f56f6` preserves
+explicitly authorized legacy HTTPS probing while keeping the catalogue's
+HTTPS gate. Its test failed before the correction with an unsupported-endpoint
+result. The final local suites recorded 1,955 workspace and 1,933 all-target
+tests passed, zero failures and the same two opt-ins ignored. The focused
+runtime fixtures recorded 12 passes. Strict Clippy, formatting and the
+Rust 1.88.0 runtime/LLM check passed again.
+
 The loopback fixture held generation beyond the metadata timeout, then
 verified a successful reply and a separately shorter deadline. Other
 fixtures cover empty metered output, worker disconnect, cancellation without
