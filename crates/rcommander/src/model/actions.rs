@@ -205,11 +205,40 @@ mod tests {
     }
 
     #[test]
-    fn action_catalogue_has_unique_commands() {
-        let mut seen = std::collections::HashSet::new();
-        for &(_, actions) in ACTION_GROUPS {
+    fn common_actions_are_discoverable_in_each_relevant_menu() {
+        for (group, command) in [
+            ("menu.show", "cm_ChatPane"),
+            ("menu.show", "cm_AiChat"),
+            ("menu.show", "cm_ChatFiles"),
+            ("menu.agent", "cm_ChatPane"),
+            ("menu.agent", "cm_AiChat"),
+            ("menu.agent", "cm_ChatFiles"),
+            ("menu.show", "cm_ThemeToggle"),
+            ("menu.configuration", "cm_ThemeToggle"),
+            ("menu.commands", "cm_GoBack"),
+            ("menu.commands", "cm_GoForward"),
+            ("menu.commands", "cm_GoToParent"),
+            ("menu.show", "cm_NextTab"),
+            ("menu.show", "cm_PrevTab"),
+            ("menu.file", "cm_Return"),
+            ("menu.file", "cm_CopyNamesToClip"),
+            ("menu.file", "cm_CopyFullNamesToClip"),
+        ] {
+            assert!(
+                ACTION_GROUPS.iter().any(|(name, actions)| {
+                    *name == group && actions.iter().any(|(action, _)| *action == command)
+                }),
+                "{group}: {command} is missing"
+            );
+        }
+    }
+
+    #[test]
+    fn action_catalogue_has_unique_commands_within_each_menu() {
+        for &(group, actions) in ACTION_GROUPS {
+            let mut seen = std::collections::HashSet::new();
             for &(command, key) in actions {
-                assert!(seen.insert(command.to_ascii_lowercase()), "{command}");
+                assert!(seen.insert(command.to_ascii_lowercase()), "{group}: {command}");
                 assert!(!key.is_empty());
             }
         }
