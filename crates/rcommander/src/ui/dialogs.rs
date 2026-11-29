@@ -12,6 +12,7 @@ pub enum DialogAction {
     Close,
     Run,
     Command(String),
+    OpenOptions(OptionsTab),
 }
 
 /// Draw the topmost dialog, if any, and apply the user's decision.
@@ -112,6 +113,10 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
         DialogAction::Close => {
             model.dialogs.pop();
             DialogAction::Close
+        }
+        DialogAction::OpenOptions(tab) => {
+            model.open_options_on(tab);
+            DialogAction::None
         }
         other => other,
     }
