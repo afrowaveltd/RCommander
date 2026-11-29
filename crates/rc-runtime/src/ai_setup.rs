@@ -239,8 +239,11 @@ fn verify_inner(
     }
 
     let mut catalogue = baseline.clone();
-    let (connection_id, connection_enabled) =
-        setup_connection_id(&mut catalogue, &url, confirmation == Confirmation::Connection)?;
+    let (connection_id, connection_enabled) = setup_connection_id(
+        &mut catalogue,
+        &url,
+        confirmation == Confirmation::Connection,
+    )?;
     let existing = catalogue.models.iter().find(|model| {
         model.connection_id == connection_id
             && model
@@ -250,7 +253,9 @@ fn verify_inner(
                 == selected.id.strip_suffix(":latest").unwrap_or(&selected.id)
     });
     let model_reclassified = existing.is_some_and(|model| !model.enabled || !model.local);
-    if confirmation == Confirmation::None && let Some(model) = existing {
+    if confirmation == Confirmation::None
+        && let Some(model) = existing
+    {
         if !model.enabled {
             return Err(SetupError::Disabled);
         }
