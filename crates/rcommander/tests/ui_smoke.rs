@@ -58,7 +58,7 @@ fn harness(app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> 
 
 fn harness_with_max_steps(
     mut app: RCommanderApp,
-    max_steps: usize,
+    max_steps: u64,
 ) -> egui_kittest::Harness<'static, RCommanderApp> {
     let profile = app
         .model
