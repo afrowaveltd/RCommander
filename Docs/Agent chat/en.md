@@ -68,6 +68,8 @@ picker, press *Look for models again* and pick one.
 ## MCP tools in chat
 
 A model that supports tool calling can request tools from the MCP catalogue.
+In routed chat, only a model with the ToolCalling capability receives tool
+schemas; a text-only model can still answer ordinary questions.
 RCommander checks tool trust and policy, asks for approval when needed, and
 records the decision. Before sending a tool call, it checks the configured
 server, compares the live tool definition with the catalogue, and validates
