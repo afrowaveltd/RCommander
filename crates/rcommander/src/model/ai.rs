@@ -200,17 +200,32 @@ impl Model {
             ],
         )
         .temperature(0.0)
-        .max_output_tokens(256);
+        .max_output_tokens(1024);
         let (sender, receiver) = std::sync::mpsc::channel();
         let control = StreamControl::default();
         let worker_control = control.clone();
+        let allow_remote = self.settings.agent.allow_remote_models;
+        let denied = self.t("ai.refusal.remote");
+        let empty = self.t("ai.test.empty");
         std::thread::spawn(move || {
+            let local_endpoint =
+                rc_core::providers::ProviderConnection::new("probe", provider.base_url())
+                    .looks_local();
+            if !allow_remote
+                && (!local_endpoint
+                    || !provider
+                        .model_details(&request.model)
+                        .is_ok_and(|details| details.is_some_and(|details| details.local_weights)))
+            {
+                let _ = sender.send(Err(denied));
+                return;
+            }
             let result = provider
                 .chat_stream_controlled(&request, &worker_control, &mut |_| {})
                 .map_err(|error| error.to_string())
                 .and_then(|reply| {
                     if reply.content.trim().is_empty() {
-                        Err("empty model response".to_string())
+                        Err(empty)
                     } else {
                         Ok(AiTestResult {
                             model: reply.model,
@@ -311,13 +326,22 @@ mod tests {
             "ollama"
         }
         fn base_url(&self) -> &str {
-            "http://fake"
+            "http://127.0.0.1:11434"
         }
         fn list_models(&self) -> Result<Vec<LlmModel>, rc_llm::LlmError> {
             match &self.fail {
                 Some(error) => Err(rc_llm::LlmError::new(error.clone())),
                 None => Ok(self.models.clone()),
             }
+        }
+        fn model_details(
+            &self,
+            _model: &str,
+        ) -> Result<Option<rc_llm::ModelDetails>, rc_llm::LlmError> {
+            Ok(Some(rc_llm::ModelDetails {
+                capabilities: vec!["completion".into()],
+                local_weights: true,
+            }))
         }
         fn chat(&self, request: &ChatRequest) -> Result<ChatReply, rc_llm::LlmError> {
             if let Some(error) = &self.fail {
