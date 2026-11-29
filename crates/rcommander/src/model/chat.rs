@@ -1916,7 +1916,11 @@ mod tests {
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
         std::fs::write(left.path().join("left-fixture.txt"), b"private file bytes").unwrap();
-        std::fs::write(right.path().join("right-fixture.txt"), b"private file bytes").unwrap();
+        std::fs::write(
+            right.path().join("right-fixture.txt"),
+            b"private file bytes",
+        )
+        .unwrap();
         model.left = Panel::new(Location::local(left.path()), &model.settings);
         model.right = Panel::new(Location::local(right.path()), &model.settings);
         model.set_panel_chat(Side::Left, true);
@@ -1988,9 +1992,13 @@ mod tests {
         model.chat_session.input = "hello".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         settle(&mut model);
-        assert!(model.chat_session.lines.iter().any(|line| {
-            line.speaker == Speaker::Model && line.text == "text-only answer"
-        }));
+        assert!(
+            model
+                .chat_session
+                .lines
+                .iter()
+                .any(|line| { line.speaker == Speaker::Model && line.text == "text-only answer" })
+        );
     }
 
     #[test]
