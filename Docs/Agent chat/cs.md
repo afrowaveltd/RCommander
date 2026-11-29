@@ -2,7 +2,7 @@
 
 Chat je rozhovor s jazykovým modelem přímo ve správci souborů, takže se můžete
 zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete ho v
-**Konfigurace → Chat s agentem** nebo příkazem `cm_AiChat`.
+**Agent → Chat s agentem** nebo **Zobrazení → Chat s agentem**, případně příkazem `cm_AiChat`.
 
 ## Co umí
 
@@ -18,11 +18,13 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 Chat může být **v panelu** místo ve vlastním okně — to se hodí, když se rozhovor
 týká adresáře, na který se díváte:
 
-- *Konfigurace → Chat v druhém panelu* (`cm_ChatPane`) dá chat do **pasivního**
+- *Agent → Chat v druhém panelu* nebo *Zobrazení → Chat v druhém panelu* (`cm_ChatPane`) dá chat do **pasivního**
   panelu, takže soubory, které jste četli, zůstanou na obrazovce. Panel s chatem
-  převezme fokus.
+  převezme fokus. Obě volby najdete také v kontextové nabídce prázdné plochy
+  souborového panelu. Opakování příkazu z panelu chatu ponechá soubory viditelné.
 - `cm_SrcChat` / `cm_TrgChat` ho přepnou v konkrétním panelu.
-- **Zobrazit soubory** v hlavičce panelu nebo `cm_ChatFiles` vrátí seznam — v obou
+- **Zobrazit soubory** v hlavičce panelu, v nabídce Agent nebo Zobrazení (pokud
+  je chat v panelu otevřený) nebo příkaz `cm_ChatFiles` vrátí seznam — v obou
   panelech najednou, protože dva chat panely by nezbyly žádný seznam souborů.
 
 Seznam se při zobrazení chatu nikam nezahazuje: přepnutí zpět vrátí stejný
