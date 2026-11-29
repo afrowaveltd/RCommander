@@ -366,6 +366,56 @@ mod tests {
     }
 
     #[test]
+    fn testing_a_highlighted_model_does_not_change_the_saved_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        model.set_ai_provider(Some(std::sync::Arc::new(FakeProvider {
+            models: two_models(),
+            fail: None,
+        })));
+        model.refresh_ai_models();
+        assert_eq!(model.ai_model(), Some("coder:7b"));
+        assert_eq!(model.test_ai_model_named("chat:3b"), CommandOutcome::Ok);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while model.is_testing_model() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_ai_test();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let reply = model.last_ai_reply.as_ref().unwrap();
+        assert_eq!(reply.model, "chat:3b");
+        assert_eq!(model.ai_model(), Some("coder:7b"));
+        assert!(model.last_ai_test_error.is_none());
+    }
+
+    #[test]
+    fn failed_model_test_clears_old_reply_and_keeps_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        model.set_ai_provider(Some(std::sync::Arc::new(FakeProvider {
+            models: two_models(),
+            fail: Some("fixture request failed".into()),
+        })));
+        model.last_ai_reply = Some(AiTestResult {
+            model: "old".into(),
+            content: "old answer".into(),
+        });
+        assert_eq!(model.test_ai_model_named("chat:3b"), CommandOutcome::Ok);
+        assert!(model.last_ai_reply.is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while model.is_testing_model() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_ai_test();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(model.last_ai_reply.is_none());
+        assert_eq!(
+            model.last_ai_test_error.as_deref(),
+            Some("fixture request failed")
+        );
+    }
+
+    #[test]
     fn testing_without_a_model_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_in(dir.path());
