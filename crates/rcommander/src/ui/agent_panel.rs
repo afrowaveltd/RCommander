@@ -18,6 +18,9 @@ pub fn configs_from_settings(settings: &Settings) -> Vec<rc_agent::McpClientConf
         .clients
         .iter()
         .filter_map(config_from_entry)
+        // The saved proxy route applies to every HTTP endpoint, so a managed
+        // workplace proxy is used by the agent panel too.
+        .map(|config| config.with_proxy(settings.proxy.clone()))
         .collect()
 }
 

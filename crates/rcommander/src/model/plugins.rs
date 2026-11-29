@@ -191,6 +191,7 @@ impl ManifestSource {
             }
             rc_core::plugin::Backend::Mcp => {
                 let wanted = manifest.source.server.as_str();
+                let proxy = settings.proxy.clone();
                 let config = settings
                     .agent
                     .clients
@@ -203,7 +204,8 @@ impl ManifestSource {
                         };
                         name.eq_ignore_ascii_case(wanted)
                     })
-                    .and_then(crate::ui::agent_panel::config_from_entry);
+                    .and_then(crate::ui::agent_panel::config_from_entry)
+                    .map(|config| config.with_proxy(proxy.clone()));
                 let Some(config) = config else {
                     return Err(rc_core::plugin::ManifestError::NeedsServer(
                         wanted.to_string(),

@@ -3,7 +3,7 @@
 mod client;
 
 pub use crate::proxy::ProxySettings;
-pub use client::{AddressScope, Budget, Client, Scope};
+pub use client::{AddressScope, Budget, Client, ResponseStream, Scope};
 
 use crate::proxy::ProxyError;
 use std::io::{BufRead, Read, Write};
@@ -12,12 +12,216 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Bounded, lower-cased response headers kept for protocol adapters.
+///
+/// The transport does not interpret these; an adapter such as the MCP client needs
+/// a session id and a content type to speak its protocol. The set is bounded so a
+/// hostile server cannot grow it without limit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Headers {
+    entries: Vec<(String, String)>,
+}
+
+/// Most headers a response may carry before the head is refused.
+pub const MAX_HEADERS: usize = 100;
+
+impl Headers {
+    /// Record one header value, lower-casing the name.
+    ///
+    /// Public so an adapter or a fixture can build the small set of headers it
+    /// needs without the transport inventing an HTTP model for it.
+    pub fn push(&mut self, name: &str, value: &str) {
+        self.entries
+            .push((name.to_ascii_lowercase(), value.to_string()));
+    }
+
+    /// One value by case-insensitive name.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Every header, lower-cased names first.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// One HTTP response, decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     pub body: String,
     pub retry_after_seconds: Option<u64>,
+    /// Response headers, bounded and lower-cased.
+    pub headers: Headers,
+}
+
+/// The status line and headers of a response whose body is read separately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseHead {
+    pub status: u16,
+    pub retry_after_seconds: Option<u64>,
+    pub headers: Headers,
+}
+
+impl ResponseHead {
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+/// Extra request headers an adapter needs, validated before they are sent.
+///
+/// The transport owns `Host`, `Connection`, `Content-Length`, `Transfer-Encoding`
+/// and the proxy hop, so an adapter cannot set them: a duplicated framing header
+/// or a proxy credential injected by an adapter would break the transport's
+/// invariants rather than extend them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RequestOptions {
+    accept: String,
+    content_type: Option<String>,
+    headers: Vec<(String, String)>,
+}
+
+impl RequestOptions {
+    /// The defaults: JSON in, JSON out.
+    pub fn new() -> Self {
+        RequestOptions {
+            accept: "application/json".to_string(),
+            content_type: None,
+            headers: Vec::new(),
+        }
+    }
+
+    /// The `Accept` value to request.
+    pub fn accept(mut self, value: &str) -> Result<Self, HttpError> {
+        validate_header_value(value)?;
+        self.accept = value.to_string();
+        Ok(self)
+    }
+
+    /// The `Content-Type` of the request body, when one is sent.
+    pub fn content_type(mut self, value: &str) -> Result<Self, HttpError> {
+        validate_header_value(value)?;
+        self.content_type = Some(value.to_string());
+        Ok(self)
+    }
+
+    /// Add one header. Returns the error instead of silently dropping it.
+    pub fn header(mut self, name: &str, value: &str) -> Result<Self, HttpError> {
+        if self.headers.len() >= MAX_HEADERS {
+            return Err(HttpError::new("too many request headers"));
+        }
+        if is_reserved_header(name) {
+            return Err(HttpError::new(
+                "the transport owns that request header and will not accept it",
+            ));
+        }
+        validate_header_name(name)?;
+        validate_header_value(value)?;
+        self.headers.push((name.to_string(), value.to_string()));
+        Ok(self)
+    }
+
+    /// Build the full header block for one request.
+    fn header_block(
+        &self,
+        method: &str,
+        request_target: &str,
+        authority: &str,
+        body: Option<&str>,
+    ) -> String {
+        let mut headers = format!(
+            "{method} {request_target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept: {}\r\n",
+            self.accept
+        );
+        if let Some(body) = body {
+            headers.push_str(&format!(
+                "Content-Type: {}\r\nContent-Length: {}\r\n",
+                self.content_type.as_deref().unwrap_or("application/json"),
+                body.len()
+            ));
+        }
+        for (name, value) in &self.headers {
+            headers.push_str(&format!("{name}: {value}\r\n"));
+        }
+        headers.push_str("\r\n");
+        headers
+    }
+}
+
+/// Header names the transport manages itself.
+fn is_reserved_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "connection"
+            | "content-length"
+            | "transfer-encoding"
+            | "proxy-authorization"
+            | "proxy-authenticate"
+            | "accept"
+            | "content-type"
+    )
+}
+
+/// A header name must be an RFC 9110 token.
+fn validate_header_name(name: &str) -> Result<(), HttpError> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+    {
+        return Err(HttpError::new("invalid request header name"));
+    }
+    Ok(())
+}
+
+/// A header value must not carry CR, LF or other control characters.
+fn validate_header_value(value: &str) -> Result<(), HttpError> {
+    if value.len() > MAX_HEADER_LINE {
+        return Err(HttpError::new("request header value is too long"));
+    }
+    if value
+        .bytes()
+        .any(|byte| byte < 0x20 && byte != b'\t' || byte == 0x7f)
+    {
+        return Err(HttpError::new(
+            "request header value contains a control character",
+        ));
+    }
+    Ok(())
 }
 
 impl Response {
@@ -533,6 +737,7 @@ struct Head {
     framing: Framing,
     proxy_auth: Vec<ProxyAuthScheme>,
     location: Option<String>,
+    headers: Headers,
 }
 
 impl Head {
@@ -574,6 +779,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
     let mut retry_after_seconds = None;
     let mut proxy_auth = Vec::new();
     let mut location = None;
+    let mut headers = Headers::default();
     loop {
         let line = protocol_line(reader)?;
         total += line.len() + 2;
@@ -591,6 +797,10 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
             return Err(HttpError::new("invalid HTTP header name"));
         }
         let value = value.trim();
+        if headers.len() >= MAX_HEADERS {
+            return Err(HttpError::new("HTTP response carries too many headers"));
+        }
+        headers.push(name, value);
         if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(HttpError::new("ambiguous or invalid Content-Length"));
@@ -658,6 +868,7 @@ fn read_head(reader: &mut impl BufRead) -> Result<Head, HttpError> {
         framing,
         proxy_auth,
         location,
+        headers,
     })
 }
 
@@ -776,45 +987,89 @@ fn read_fixed(
     Ok(())
 }
 
-fn read_stream(
+/// What a line consumer wants next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineAction {
+    /// Keep reading.
+    Continue,
+    /// The consumer has what it needs; the transport stops and closes the socket.
+    Stop,
+}
+
+/// Refuse more body than the consumer asked for.
+fn over_limit() -> HttpError {
+    HttpError::classified(HttpErrorKind::Budget, "HTTP response body exceeds limit")
+}
+
+/// Deliver decoded body text one line at a time, stopping as soon as the consumer
+/// says it is done. Empty lines are delivered too, because an event-stream message
+/// ends with one; a trailing partial line is delivered at the end.
+fn stream_lines(
     reader: &mut impl BufRead,
     framing: Framing,
     limit: usize,
-    on_line: &mut dyn FnMut(&str),
-) -> Result<(), HttpError> {
-    let mut pending = Vec::new();
-    let mut deliver = |bytes: &[u8]| {
-        let line = std::str::from_utf8(bytes)
-            .map_err(|_| HttpError::new("invalid UTF-8 in model stream"))?
-            .trim_end();
-        if !line.is_empty() {
-            on_line(line);
-        }
-        Ok(())
-    };
-    read_body(reader, framing, limit, false, &mut |part| {
+    on_line: &mut dyn FnMut(&str) -> Result<LineAction, HttpError>,
+) -> Result<bool, HttpError> {
+    let stopped = std::cell::Cell::new(false);
+    let mut pending: Vec<u8> = Vec::new();
+    let mut tail: Option<String> = None;
+    let outcome = read_body(reader, framing, limit, false, &mut |part| {
         for segment in part.split_inclusive(|byte| *byte == b'\n') {
             if pending.len() + segment.len() > MAX_STREAM_LINE {
-                return Err(HttpError::new("model stream line exceeds limit"));
+                return Err(HttpError::new("protocol stream line exceeds limit"));
             }
             pending.extend_from_slice(segment);
             if segment.ends_with(b"\n") {
-                deliver(&pending)?;
+                let text = std::str::from_utf8(&pending)
+                    .map_err(|_| HttpError::new("invalid UTF-8 in protocol stream"))?
+                    .trim_end()
+                    .to_string();
                 pending.clear();
+                if on_line(&text)? == LineAction::Stop {
+                    stopped.set(true);
+                    // Nothing after the consumer's message matters; refuse the
+                    // rest of the body instead of decoding it.
+                    return Err(over_limit());
+                }
             }
         }
         Ok(())
-    })?;
-    if !pending.is_empty() {
-        deliver(&pending)?;
+    });
+    if let Err(error) = outcome
+        && !stopped.get()
+    {
+        return Err(error);
     }
-    Ok(())
+    if !stopped.get() && !pending.is_empty() {
+        tail = std::str::from_utf8(&pending)
+            .ok()
+            .map(|text| text.trim_end().to_string());
+    }
+    if let Some(text) = tail
+        && on_line(&text)? == LineAction::Stop
+    {
+        stopped.set(true);
+    }
+    Ok(stopped.get())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::BufReader;
+
+    /// Collect every delivered line, which is what the streaming tests assert on.
+    fn collect_lines(
+        reader: &mut impl BufRead,
+        framing: Framing,
+        lines: &mut Vec<String>,
+    ) -> Result<(), HttpError> {
+        stream_lines(reader, framing, MAX_BODY, &mut |line| {
+            lines.push(line.to_owned());
+            Ok(LineAction::Continue)
+        })
+        .map(|_| ())
+    }
 
     #[test]
     fn silent_stream_can_be_cancelled() {
@@ -932,10 +1187,7 @@ mod tests {
         let mut body =
             std::io::Cursor::new(b"2;test=yes\r\nA\xc5\r\n3\r\n\xbe!\n\r\n0\r\nX-End: yes\r\n\r\n");
         let mut lines = Vec::new();
-        read_stream(&mut body, Framing::Chunked, MAX_BODY, &mut |line| {
-            lines.push(line.to_owned())
-        })
-        .unwrap();
+        collect_lines(&mut body, Framing::Chunked, &mut lines).unwrap();
         assert_eq!(lines, vec!["Až!"]);
     }
 
@@ -943,10 +1195,7 @@ mod tests {
     fn fixed_length_stream_stops_at_the_declared_boundary() {
         let mut body = std::io::Cursor::new(b"ok\nextra");
         let mut lines = Vec::new();
-        read_stream(&mut body, Framing::Length(3), MAX_BODY, &mut |line| {
-            lines.push(line.to_owned())
-        })
-        .unwrap();
+        collect_lines(&mut body, Framing::Length(3), &mut lines).unwrap();
         assert_eq!(lines, vec!["ok"]);
         assert_eq!(body.position(), 3);
     }
@@ -964,21 +1213,19 @@ mod tests {
         }
         for body in ["2\r\na", "1\r\naXX0\r\n\r\n", "1\r\na\r\n", "0\r\n"] {
             assert!(
-                read_stream(
+                collect_lines(
                     &mut std::io::Cursor::new(body.as_bytes()),
                     Framing::Chunked,
-                    MAX_BODY,
-                    &mut |_| {},
+                    &mut Vec::new(),
                 )
                 .is_err()
             );
         }
         assert!(
-            read_stream(
+            collect_lines(
                 &mut std::io::Cursor::new(b"a"),
                 Framing::Length(2),
-                MAX_BODY,
-                &mut |_| {},
+                &mut Vec::new(),
             )
             .is_err()
         );
@@ -1000,7 +1247,7 @@ mod tests {
             .is_err()
         );
         let mut line = std::io::Cursor::new(vec![b'a'; MAX_STREAM_LINE + 1]);
-        assert!(read_stream(&mut line, Framing::UntilEof, MAX_BODY, &mut |_| {}).is_err());
+        assert!(collect_lines(&mut line, Framing::UntilEof, &mut Vec::new()).is_err());
         let mut head = std::io::Cursor::new(vec![b'a'; MAX_HEADER_LINE + 1]);
         assert!(read_head(&mut head).is_err());
     }

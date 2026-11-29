@@ -109,6 +109,7 @@ pub trait McpConnector: Send + Sync {
 #[derive(Default)]
 pub struct ClientConnector {
     entries: Vec<rc_core::config::McpServerConfig>,
+    proxy: rc_core::network::ProxySettings,
 }
 
 impl ClientConnector {
@@ -116,6 +117,7 @@ impl ClientConnector {
     pub fn from_settings(settings: &rc_core::config::Settings) -> ClientConnector {
         ClientConnector {
             entries: settings.agent.clients.clone(),
+            proxy: settings.proxy.clone(),
         }
     }
 
@@ -133,7 +135,9 @@ impl ClientConnector {
         if matches.next().is_some() {
             return Err("MCP server configuration is ambiguous");
         }
-        config_from_entry(entry).ok_or("MCP server configuration is invalid")
+        config_from_entry(entry)
+            .map(|config| config.with_proxy(self.proxy.clone()))
+            .ok_or("MCP server configuration is invalid")
     }
 }
 

@@ -10,34 +10,39 @@
 //!
 //! # Documented limitations
 //!
-//! * **HTTP**: plain `http://` only — there is no TLS stack in this crate, so
-//!   `https://` URLs are rejected. Streaming is not implemented: when the
-//!   response is a `text/event-stream`, the first `data:` payload is used and
-//!   the rest of the stream is discarded. Only one response per request is
-//!   understood, so server-initiated sampling/elicitation cannot work.
+//! * **HTTP**: `http://` and, on desktop platforms, `https://` endpoints are
+//!   supported; TLS verification, framing, deadlines and the proxy hop belong to
+//!   `rc_network::http`. A `text/event-stream` answer is parsed as a stream of
+//!   events and the client stops at its own response, so a live stream is bounded
+//!   rather than discarded. Only one response per request is understood, so
+//!   server-initiated sampling/elicitation cannot work.
 //! * **Timeouts**: `timeout_ms` is enforced per request. The stdio transport
 //!   reads on a helper thread and uses `recv_timeout`, so a silent server
 //!   produces [`McpError::Timeout`] instead of hanging; the helper thread is
 //!   detached and ends when the child closes its stdout.
-//! * **Cancellation**: `call_tool` cannot be cancelled once a request has been
-//!   written; the client sends no `notifications/cancelled`.
+//! * **Cancellation**: the client exposes [`McpClient::control`]; cancelling it
+//!   stops the current exchange. The client does not send
+//!   `notifications/cancelled`, so a server may keep working on a request whose
+//!   answer will be discarded.
 //! * Server-to-client traffic (notifications and requests such as
 //!   `sampling/createMessage`) is ignored: while waiting for a response the
 //!   client skips anything that carries a `method`, and answers nothing.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rc_network::http::{ProxySettings, StreamControl};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
+use crate::http::HttpChannel;
 use crate::jsonrpc::{self, RpcError, RpcResponse};
 use crate::server::ToolDescriptor;
 
@@ -61,7 +66,7 @@ pub enum Transport {
     },
     /// POST JSON-RPC messages to an HTTP endpoint.
     Http {
-        /// Endpoint URL; only `http://` is supported, see the module docs.
+        /// Endpoint URL (`http://`, or `https://` on desktop platforms).
         url: String,
         /// Optional bearer token sent as `Authorization: Bearer …`.
         #[serde(default)]
@@ -79,6 +84,13 @@ pub struct McpClientConfig {
     /// Per-request timeout in milliseconds.
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+    /// Proxy route for an HTTP endpoint.
+    ///
+    /// Excluded from [`McpClientConfig::fingerprint`]: the proxy decides where the
+    /// connection physically goes, not which server is being approved, so changing
+    /// it must not silently invalidate the owner's tool approvals.
+    #[serde(skip)]
+    pub proxy: ProxySettings,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -95,6 +107,7 @@ impl Default for McpClientConfig {
                 env: BTreeMap::new(),
             },
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            proxy: ProxySettings::default(),
         }
     }
 }
@@ -119,6 +132,7 @@ impl McpClientConfig {
                 env: BTreeMap::new(),
             },
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            proxy: ProxySettings::default(),
         }
     }
 
@@ -131,7 +145,15 @@ impl McpClientConfig {
                 token: None,
             },
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            proxy: ProxySettings::default(),
         }
+    }
+
+    /// Route an HTTP endpoint through the configured proxy.
+    #[must_use]
+    pub fn with_proxy(mut self, proxy: ProxySettings) -> Self {
+        self.proxy = proxy;
+        self
     }
 
     /// Add a command line argument to a stdio transport.
@@ -196,6 +218,27 @@ pub enum McpError {
     /// The connection ended before a response arrived.
     #[error("the MCP server closed the connection")]
     Closed,
+    /// The endpoint refused the credentials (`401`/`403`).
+    ///
+    /// Kept apart from [`McpError::ProxyAuthentication`]: endpoint credentials and
+    /// proxy credentials are fixed in different places.
+    #[error("the MCP endpoint refused authentication (HTTP {status})")]
+    Authentication {
+        /// HTTP status of the refusal.
+        status: u16,
+    },
+    /// An HTTP proxy demanded credentials (`407`).
+    #[error("the HTTP proxy requires authentication: {}", mechanisms.join(", "))]
+    ProxyAuthentication {
+        /// Mechanisms the challenge offered, by name.
+        mechanisms: Vec<String>,
+    },
+    /// The configured proxy could not be used.
+    #[error("the HTTP proxy could not be used: {0}")]
+    Proxy(String),
+    /// The exchange was cancelled by the caller.
+    #[error("the MCP exchange was cancelled")]
+    Cancelled,
     /// An underlying I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -213,6 +256,12 @@ impl McpError {
             McpError::Timeout(ms) => McpError::Timeout(ms),
             McpError::Io(error) => McpError::Io(error),
             McpError::Closed => McpError::Closed,
+            McpError::Authentication { status } => McpError::Authentication { status },
+            McpError::Cancelled => McpError::Cancelled,
+            McpError::ProxyAuthentication { mechanisms } => {
+                McpError::ProxyAuthentication { mechanisms }
+            }
+            McpError::Proxy(message) => McpError::Proxy(format!("{message} ({context})")),
             McpError::Rpc { code, message } => McpError::Rpc {
                 code,
                 message: format!("{message} ({context})"),
@@ -222,7 +271,7 @@ impl McpError {
         }
     }
 
-    fn from_rpc(error: RpcError) -> Self {
+    pub(crate) fn from_rpc(error: RpcError) -> Self {
         McpError::Rpc {
             code: error.code,
             message: error.message,
@@ -238,10 +287,14 @@ impl McpError {
 pub struct McpClient {
     config: McpClientConfig,
     channel: Channel,
+    control: StreamControl,
     next_id: u64,
     server_info: Option<ServerInfo>,
     published_tools: Result<Vec<Value>, String>,
     closed: bool,
+    /// Whether the handshake completed, so a farewell is only sent to a server
+    /// that accepted us. A refused connection is never retried or chatted to.
+    established: bool,
 }
 
 impl std::fmt::Debug for McpClient {
@@ -267,16 +320,25 @@ fn transport_kind(transport: &Transport) -> &'static str {
 impl McpClient {
     /// Connect, run the `initialize` handshake and fetch the tool list.
     pub fn connect(config: &McpClientConfig) -> Result<Self, McpError> {
+        // One cancellation handle for the whole session, shared with the transport
+        // so that cancelling it stops the request that is actually running.
+        let control = StreamControl::default();
         let channel = match &config.transport {
             Transport::Stdio { command, args, env } => {
                 Channel::Io(IoChannel::spawn(command, args, env)?)
             }
             Transport::Http { url, token } => {
                 let timeout = Duration::from_millis(config.timeout_ms.max(1));
-                Channel::Http(HttpChannel::new(url, token.clone(), timeout)?)
+                Channel::Http(Box::new(HttpChannel::new(
+                    url,
+                    token.clone(),
+                    config.proxy.clone(),
+                    timeout,
+                    control.clone(),
+                )?))
             }
         };
-        Self::finish_connect(config.clone(), channel)
+        Self::finish_connect(config.clone(), channel, control)
     }
 
     /// Connect over an arbitrary reader/writer pair that carries
@@ -301,19 +363,26 @@ impl McpClient {
             None,
             Arc::new(Mutex::new(String::new())),
         )?);
-        Self::finish_connect(config.clone(), channel)
+        Self::finish_connect(config.clone(), channel, StreamControl::default())
     }
 
-    fn finish_connect(config: McpClientConfig, channel: Channel) -> Result<Self, McpError> {
+    fn finish_connect(
+        config: McpClientConfig,
+        channel: Channel,
+        control: StreamControl,
+    ) -> Result<Self, McpError> {
         let mut client = McpClient {
             config,
             channel,
+            control,
             next_id: 1,
             server_info: None,
             published_tools: Ok(Vec::new()),
             closed: false,
+            established: false,
         };
         client.handshake()?;
+        client.established = true;
         Ok(client)
     }
 
@@ -370,6 +439,31 @@ impl McpClient {
     /// The exact configured connection used to discover and invoke tools.
     pub fn configuration(&self) -> &McpClientConfig {
         &self.config
+    }
+
+    /// A handle that stops the current exchange when cancelled.
+    ///
+    /// The HTTP transport closes its socket; the stdio transport stops waiting for
+    /// its reader. A cancelled request may still be running on the server, which is
+    /// why the client never retries it silently.
+    pub fn control(&self) -> StreamControl {
+        self.control.clone()
+    }
+
+    /// The session id the HTTP transport received, for diagnostics and evidence.
+    pub fn session_id(&self) -> Option<&str> {
+        match &self.channel {
+            Channel::Http(http) => http.session_id(),
+            Channel::Io(_) => None,
+        }
+    }
+
+    /// The protocol revision the HTTP transport negotiated, when it reported one.
+    pub fn protocol_version(&self) -> Option<&str> {
+        match &self.channel {
+            Channel::Http(http) => http.protocol_version(),
+            Channel::Io(_) => None,
+        }
     }
 
     /// Complete wire definitions, with discovery errors distinguished from an empty list.
@@ -466,7 +560,9 @@ impl McpClient {
     }
 
     fn shutdown_best_effort(&mut self) {
-        if self.closed {
+        // A server that refused the handshake must not receive further traffic:
+        // rejected credentials are never replayed, and no farewell is invented.
+        if self.closed || !self.established {
             return;
         }
         let id = self.next_id;
@@ -479,8 +575,9 @@ impl McpClient {
         self.next_id += 1;
         let request = jsonrpc::request(id, method, params);
         let timeout = Duration::from_millis(self.config.timeout_ms.max(1));
+        let control = self.control.clone();
         self.channel
-            .transact(&request, timeout)
+            .transact(&request, timeout, &control)
             .map_err(|error| error.with_context(&format!("while calling `{method}`")))
     }
 }
@@ -598,14 +695,19 @@ fn shorten(text: &str) -> String {
 /// One live transport.
 enum Channel {
     Io(IoChannel),
-    Http(HttpChannel),
+    Http(Box<HttpChannel>),
 }
 
 impl Channel {
-    fn transact(&mut self, request: &Value, timeout: Duration) -> Result<Value, McpError> {
+    fn transact(
+        &mut self,
+        request: &Value,
+        timeout: Duration,
+        control: &StreamControl,
+    ) -> Result<Value, McpError> {
         match self {
-            Channel::Io(io) => io.transact(request, timeout),
-            Channel::Http(http) => http.transact(request, timeout),
+            Channel::Io(io) => io.transact(request, timeout, control),
+            Channel::Http(http) => http.transact(request),
         }
     }
 
@@ -619,7 +721,7 @@ impl Channel {
     fn close(&mut self) {
         match self {
             Channel::Io(io) => io.close(),
-            Channel::Http(_) => {}
+            Channel::Http(http) => http.cancel(),
         }
     }
 }
@@ -760,20 +862,30 @@ impl IoChannel {
         }
     }
 
-    fn transact(&mut self, request: &Value, timeout: Duration) -> Result<Value, McpError> {
+    fn transact(
+        &mut self,
+        request: &Value,
+        timeout: Duration,
+        control: &StreamControl,
+    ) -> Result<Value, McpError> {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         self.write_message(request)?;
         let deadline = Instant::now()
             .checked_add(timeout)
             .unwrap_or_else(Instant::now);
         loop {
+            if control.is_cancelled() {
+                return Err(McpError::Cancelled);
+            }
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return Err(McpError::Timeout(timeout.as_millis() as u64));
             };
             if remaining.is_zero() {
                 return Err(McpError::Timeout(timeout.as_millis() as u64));
             }
-            match self.events.recv_timeout(remaining) {
+            // Poll in short slices so a cancellation is noticed while the server
+            // is silent, not only when the request timeout expires.
+            match self.events.recv_timeout(remaining.min(POLL_INTERVAL)) {
                 Ok(ReadEvent::Line(line)) => {
                     let Some(response) = decode_response_line(&line)? else {
                         continue;
@@ -791,9 +903,7 @@ impl IoChannel {
                     )));
                 }
                 Ok(ReadEvent::Eof) => return Err(McpError::Closed),
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err(McpError::Timeout(timeout.as_millis() as u64));
-                }
+                Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return Err(McpError::Closed),
             }
         }
@@ -837,356 +947,12 @@ fn drain_stderr(mut stderr: impl Read + Send + 'static, tail: Arc<Mutex<String>>
 /// How many bytes of the child's stderr are kept for error messages.
 const STDERR_TAIL_LIMIT: usize = 4096;
 
-/// One JSON-RPC message per HTTP POST.
-struct HttpChannel {
-    host: String,
-    port: u16,
-    path: String,
-    token: Option<String>,
-    timeout: Duration,
-}
-
-impl HttpChannel {
-    fn new(url: &str, token: Option<String>, timeout: Duration) -> Result<Self, McpError> {
-        let (host, port, path) = parse_http_url(url)?;
-        if let Some(token) = &token
-            && (token.contains('\r') || token.contains('\n'))
-        {
-            return Err(McpError::Transport(
-                "the bearer token must not contain CR or LF".to_string(),
-            ));
-        }
-        Ok(HttpChannel {
-            host,
-            port,
-            path,
-            token,
-            timeout,
-        })
-    }
-
-    fn transact(&mut self, request: &Value, _timeout: Duration) -> Result<Value, McpError> {
-        let body = serde_json::to_string(request).map_err(|error| {
-            McpError::Transport(format!("could not encode a JSON-RPC message: {error}"))
-        })?;
-        let response_body = self.post(&body)?;
-        let value: Value = serde_json::from_str(&response_body).map_err(|error| {
-            McpError::Protocol(format!(
-                "the MCP server answered with invalid JSON `{}`: {error}",
-                shorten(&response_body)
-            ))
-        })?;
-        let Some(response) = decode_response_value(&value)? else {
-            return Err(McpError::Protocol(
-                "the MCP server answered with a notification instead of a response".to_string(),
-            ));
-        };
-        if response.id.as_ref() != request.get("id") {
-            return Err(McpError::Protocol(format!(
-                "the MCP server answered with id {} instead of {}",
-                response
-                    .id
-                    .as_ref()
-                    .map(|id| id.to_string())
-                    .unwrap_or_else(|| "null".to_string()),
-                request
-                    .get("id")
-                    .map(|id| id.to_string())
-                    .unwrap_or_default(),
-            )));
-        }
-        response.into_result().map_err(McpError::from_rpc)
-    }
-
-    fn notify(&mut self, message: &Value) -> Result<(), McpError> {
-        let body = serde_json::to_string(message).map_err(|error| {
-            McpError::Transport(format!("could not encode a JSON-RPC message: {error}"))
-        })?;
-        // A notification has no response; do not wait for one.
-        self.send(&body).map(|_stream| ())
-    }
-
-    fn post(&self, body: &str) -> Result<String, McpError> {
-        let stream = self.send(body)?;
-        let mut reader = BufReader::new(stream);
-        read_http_response(&mut reader, self.timeout)
-    }
-
-    fn send(&self, body: &str) -> Result<TcpStream, McpError> {
-        let stream = connect_tcp(&self.host, self.port, self.timeout)?;
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
-            .map_err(|error| {
-                McpError::Transport(format!("could not configure the HTTP socket: {error}"))
-            })?;
-        let mut writer = stream.try_clone().map_err(|error| {
-            McpError::Transport(format!("could not duplicate the HTTP socket: {error}"))
-        })?;
-
-        let mut request = String::with_capacity(body.len() + 256);
-        request.push_str(&format!("POST {} HTTP/1.1\r\n", self.path));
-        request.push_str(&format!("Host: {}:{}\r\n", self.host, self.port));
-        request.push_str("Content-Type: application/json\r\n");
-        request.push_str("Accept: application/json, text/event-stream\r\n");
-        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
-        if let Some(token) = &self.token {
-            request.push_str(&format!("Authorization: Bearer {token}\r\n"));
-        }
-        request.push_str("Connection: close\r\n\r\n");
-        request.push_str(body);
-
-        writer.write_all(request.as_bytes()).map_err(|error| {
-            McpError::Transport(format!("could not send the HTTP request: {error}"))
-        })?;
-        writer.flush().map_err(|error| {
-            McpError::Transport(format!("could not flush the HTTP request: {error}"))
-        })?;
-        drop(writer);
-        Ok(stream)
-    }
-}
-
-/// Turn a socket error into a timeout or a transport failure.
-fn http_io_error(error: std::io::Error, timeout: Duration, context: &str) -> McpError {
-    match error.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-            McpError::Timeout(timeout.as_millis() as u64)
-        }
-        _ => McpError::Transport(format!("{context}: {error}")),
-    }
-}
-
-/// Read one HTTP response and return its body as text.
-fn read_http_response(reader: &mut impl BufRead, timeout: Duration) -> Result<String, McpError> {
-    let mut status_line = String::new();
-    if reader
-        .read_line(&mut status_line)
-        .map_err(|error| http_io_error(error, timeout, "could not read the HTTP status line"))?
-        == 0
-    {
-        return Err(McpError::Closed);
-    }
-    let status_text = status_line.trim_end().to_string();
-    let mut parts = status_text.split_whitespace();
-    let version = parts.next().unwrap_or_default();
-    let status = parts
-        .next()
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| {
-            McpError::Transport(format!("malformed HTTP status line `{status_text}`"))
-        })?;
-    if !version.starts_with("HTTP/") {
-        return Err(McpError::Transport(format!(
-            "malformed HTTP status line `{status_text}`"
-        )));
-    }
-
-    let mut headers: BTreeMap<String, String> = BTreeMap::new();
-    loop {
-        let mut line = String::new();
-        if reader
-            .read_line(&mut line)
-            .map_err(|error| http_io_error(error, timeout, "could not read HTTP headers"))?
-            == 0
-        {
-            break;
-        }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
-        }
-    }
-
-    let chunked = headers
-        .get("transfer-encoding")
-        .map(|value| value.to_ascii_lowercase().contains("chunked"))
-        .unwrap_or(false);
-    let body = if chunked {
-        read_chunked(reader)?
-    } else if let Some(length) = headers
-        .get("content-length")
-        .and_then(|value| value.parse::<usize>().ok())
-    {
-        let mut buffer = vec![0u8; length];
-        reader
-            .read_exact(&mut buffer)
-            .map_err(|error| http_io_error(error, timeout, "truncated HTTP body"))?;
-        buffer
-    } else {
-        let mut buffer = Vec::new();
-        reader
-            .read_to_end(&mut buffer)
-            .map_err(|error| http_io_error(error, timeout, "could not read the HTTP body"))?;
-        buffer
-    };
-    let text = String::from_utf8_lossy(&body).to_string();
-    if !(200..300).contains(&status) {
-        return Err(McpError::Transport(format!(
-            "the MCP server answered with HTTP {status}: {}",
-            shorten(&text)
-        )));
-    }
-    let event_stream = headers
-        .get("content-type")
-        .map(|value| value.to_ascii_lowercase().contains("event-stream"))
-        .unwrap_or(false);
-    Ok(if event_stream {
-        first_event_payload(&text).unwrap_or(text)
-    } else {
-        text
-    })
-}
-
-/// Decode a `Transfer-Encoding: chunked` body.
-fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>, McpError> {
-    let mut body = Vec::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).map_err(|error| {
-            McpError::Transport(format!("could not read a chunk header: {error}"))
-        })? == 0
-        {
-            break;
-        }
-        let size_text = line
-            .trim()
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let size = usize::from_str_radix(&size_text, 16)
-            .map_err(|_| McpError::Protocol(format!("malformed HTTP chunk size `{size_text}`")))?;
-        if size == 0 {
-            // Skip the (usually empty) trailer section.
-            loop {
-                let mut trailer = String::new();
-                if reader.read_line(&mut trailer).unwrap_or(0) == 0 || trailer.trim().is_empty() {
-                    break;
-                }
-            }
-            break;
-        }
-        let mut chunk = vec![0u8; size];
-        reader
-            .read_exact(&mut chunk)
-            .map_err(|error| McpError::Transport(format!("truncated HTTP chunk: {error}")))?;
-        body.extend_from_slice(&chunk);
-        let mut crlf = String::new();
-        let _ = reader.read_line(&mut crlf);
-    }
-    Ok(body)
-}
-
-/// First `data:` payload of a server-sent-event response.
-fn first_event_payload(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find_map(|line| line.strip_prefix("data:"))
-        .map(|payload| payload.trim().to_string())
-}
-
-/// Split `http://host:port/path` into its parts.
-fn parse_http_url(url: &str) -> Result<(String, u16, String), McpError> {
-    let trimmed = url.trim();
-    let Some(rest) = trimmed.strip_prefix("http://") else {
-        let hint = if trimmed.starts_with("https://") {
-            " (TLS is not implemented by rc-agent; terminate HTTPS in a local proxy and point the client at http://127.0.0.1)"
-        } else {
-            ""
-        };
-        return Err(McpError::Transport(format!(
-            "unsupported MCP endpoint `{trimmed}`: expected `http://host[:port]/path`{hint}"
-        )));
-    };
-    let (authority, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, "/"),
-    };
-    if authority.is_empty() {
-        return Err(McpError::Transport(format!(
-            "the MCP endpoint `{trimmed}` has no host"
-        )));
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => {
-            let port = port
-                .parse::<u16>()
-                .ok()
-                .ok_or_else(|| McpError::Transport(format!("invalid port in `{trimmed}`")))?;
-            (host.to_string(), port)
-        }
-        None => (authority.to_string(), 80u16),
-    };
-    if host.is_empty() || host.starts_with('[') {
-        return Err(McpError::Transport(format!(
-            "unsupported host in `{trimmed}`: IPv6 literals are not supported"
-        )));
-    }
-    Ok((host, port, path.to_string()))
-}
-
-/// Connect a TCP socket with a connect timeout, trying every resolved address.
-fn connect_tcp(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, McpError> {
-    let addresses = (host, port).to_socket_addrs().map_err(|error| {
-        McpError::Transport(format!("could not resolve `{host}:{port}`: {error}"))
-    })?;
-    let mut last: Option<std::io::Error> = None;
-    for address in addresses {
-        match TcpStream::connect_timeout(&address, timeout) {
-            Ok(stream) => return Ok(stream),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                return Err(McpError::Timeout(timeout.as_millis() as u64));
-            }
-            Err(error) => last = Some(error),
-        }
-    }
-    Err(McpError::Transport(format!(
-        "could not connect to `{host}:{port}`: {}",
-        last.map(|error| error.to_string())
-            .unwrap_or_else(|| "no address resolved".to_string())
-    )))
-}
+/// How long the stdio transport waits before it re-checks cancellation.
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn urls_are_split_into_host_port_and_path() {
-        assert_eq!(
-            parse_http_url("http://127.0.0.1:8931/mcp").expect("parses"),
-            ("127.0.0.1".to_string(), 8931, "/mcp".to_string())
-        );
-        assert_eq!(
-            parse_http_url("http://localhost").expect("parses"),
-            ("localhost".to_string(), 80, "/".to_string())
-        );
-        assert_eq!(
-            parse_http_url("  http://example.invalid:8080/a/b  ").expect("parses"),
-            ("example.invalid".to_string(), 8080, "/a/b".to_string())
-        );
-    }
-
-    #[test]
-    fn unsupported_urls_are_rejected_with_a_hint() {
-        let error = parse_http_url("https://example.invalid/mcp").expect_err("no TLS");
-        let message = error.to_string();
-        assert!(message.contains("TLS"), "{message}");
-        assert!(parse_http_url("/tmp/socket").is_err());
-        assert!(parse_http_url("http://").is_err());
-        assert!(parse_http_url("http://host:notaport/").is_err());
-        assert!(parse_http_url("http://[::1]:80/").is_err());
-    }
 
     #[test]
     fn tool_results_join_text_blocks_and_keep_raw() {
@@ -1276,61 +1042,6 @@ mod tests {
             McpError::Timeout(5).with_context("x"),
             McpError::Timeout(5)
         ));
-    }
-
-    #[test]
-    fn event_stream_payloads_are_extracted() {
-        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n";
-        assert_eq!(
-            first_event_payload(body).expect("payload"),
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"
-        );
-        assert!(first_event_payload("no payload here").is_none());
-    }
-
-    #[test]
-    fn chunked_bodies_are_decoded() {
-        let raw = "4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n";
-        let mut reader = BufReader::new(raw.as_bytes());
-        let body = read_chunked(&mut reader).expect("decodes");
-        assert_eq!(String::from_utf8_lossy(&body), "{\"a\":1}");
-    }
-
-    #[test]
-    fn http_responses_are_parsed_with_and_without_length() {
-        let timeout = Duration::from_secs(5);
-        let raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
-        let mut reader = BufReader::new(raw.as_bytes());
-        assert_eq!(
-            read_http_response(&mut reader, timeout).expect("body"),
-            "{}"
-        );
-
-        let raw = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {}\n\n";
-        let mut reader = BufReader::new(raw.as_bytes());
-        assert_eq!(
-            read_http_response(&mut reader, timeout).expect("body"),
-            "{}"
-        );
-
-        let raw = "HTTP/1.1 500 Boom\r\nContent-Length: 4\r\n\r\nnope";
-        let mut reader = BufReader::new(raw.as_bytes());
-        let error = read_http_response(&mut reader, timeout).expect_err("status");
-        assert!(error.to_string().contains("HTTP 500"), "{error}");
-
-        let mut reader = BufReader::new("garbage\r\n\r\n".as_bytes());
-        assert!(read_http_response(&mut reader, timeout).is_err());
-
-        // A socket timeout becomes McpError::Timeout, not a generic failure.
-        let timed_out = http_io_error(
-            std::io::Error::new(std::io::ErrorKind::WouldBlock, "again"),
-            Duration::from_millis(1234),
-            "reading",
-        );
-        assert!(
-            matches!(timed_out, McpError::Timeout(1234)),
-            "{timed_out:?}"
-        );
     }
 
     #[test]

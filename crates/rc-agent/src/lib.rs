@@ -9,7 +9,8 @@
 //!   running RCommander instance. The GUI only has to implement
 //!   [`FileManagerHost`] and, optionally, [`Confirmer`] and [`LanguageHost`].
 //! * **Client** ([`McpClient`]) consumes external MCP servers for the built-in
-//!   agent panel, over a child process (stdio) or a plain JSON-RPC HTTP POST.
+//!   agent panel, over a child process (stdio) or Streamable HTTP (JSON or
+//!   server-sent events), through the shared `rc-network` transport.
 //!
 //! Protocol version: **2025-06-18** ([`PROTOCOL_VERSION`]).
 //!
@@ -45,9 +46,11 @@
 //!
 //! # Documented limitations
 //!
-//! * The client's HTTP transport speaks plain `http://` only — no TLS — and
-//!   expects one JSON-RPC response per POST. Server-sent-event streaming is
-//!   reduced to "use the first payload of the stream".
+//! * The client's HTTP transport speaks `http://` and, on desktop platforms,
+//!   `https://`; TLS verification, framing, deadlines, cancellation and the proxy
+//!   hop belong to `rc_network::http`. A `text/event-stream` answer is parsed as a
+//!   stream of bounded events and the client stops at its own response. One
+//!   response per request is understood, so server-initiated sampling cannot work.
 //! * Transports are synchronous and blocking; there is no async runtime.
 //! * Cancellation (`notifications/cancelled`) is accepted but ignored: tool
 //!   calls are not interruptible once started, because they run synchronously on
@@ -68,6 +71,8 @@ pub mod confirm;
 pub mod host;
 pub mod jsonrpc;
 pub mod server;
+
+pub(crate) mod http;
 
 pub use bridge::{ApprovalServer, BridgeConfirmer, BridgeDecision, Endpoint};
 pub use client::{McpClient, McpClientConfig, McpError, ServerInfo, ToolResult, Transport};

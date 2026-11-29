@@ -1,6 +1,7 @@
 use super::{
-    BudgetSocket, ERROR_SAMPLE, Framing, Head, HttpError, HttpErrorKind, MAX_BODY, Response,
-    SocketGuard, StreamControl, Target, Wire, open_wire, read_body, read_head, read_stream,
+    BudgetSocket, ERROR_SAMPLE, Framing, Head, HttpError, HttpErrorKind, LineAction, MAX_BODY,
+    RequestOptions, Response, ResponseHead, SocketGuard, StreamControl, Target, Wire, open_wire,
+    read_body, read_head, stream_lines,
 };
 use crate::dns::{Resolver, SystemResolver};
 use crate::proxy::{self, Environment, ProxySettings, Route};
@@ -65,6 +66,14 @@ impl Budget {
             response_bytes: MAX_BODY,
         }
     }
+}
+
+/// The parts of one request, so the exchange keeps a readable signature.
+struct Request<'r> {
+    method: &'r str,
+    path: &'r str,
+    body: Option<&'r str>,
+    options: &'r RequestOptions,
 }
 
 /// The HTTP adapter accepts only a previously authorized logical destination.
@@ -157,20 +166,16 @@ impl Client {
         on_line: &mut dyn FnMut(&str),
     ) -> Result<(), HttpError> {
         let expires = deadline(budget.timeout);
+        let options = RequestOptions::new();
+        let request = Request {
+            method: "POST",
+            path,
+            body: Some(body),
+            options: &options,
+        };
         let result = self
-            .exchange("POST", path, Some(body), &budget, expires, control)
-            .and_then(|mut exchange| {
-                if exchange.head.is_success() {
-                    return read_stream(
-                        &mut exchange.reader,
-                        exchange.head.framing,
-                        budget.response_bytes.min(MAX_BODY),
-                        on_line,
-                    );
-                }
-                let response = exchange.complete(ERROR_SAMPLE.min(budget.response_bytes))?;
-                Err(HttpError::with_notice(response))
-            });
+            .exchange(&request, &budget, expires, control)
+            .and_then(|stream| stream.lines(budget.response_bytes.min(MAX_BODY), on_line));
         check_exit(result, expires, control)
     }
 
@@ -183,21 +188,55 @@ impl Client {
         control: &StreamControl,
     ) -> Result<Response, HttpError> {
         let expires = deadline(budget.timeout);
+        let request = Request {
+            method,
+            path,
+            body,
+            options: &RequestOptions::new(),
+        };
         let result = self
-            .exchange(method, path, body, &budget, expires, control)
-            .and_then(|exchange| exchange.complete(budget.response_bytes.min(MAX_BODY)));
+            .exchange(&request, &budget, expires, control)
+            .and_then(|stream| stream.complete(budget.response_bytes.min(MAX_BODY)));
+        check_exit(result, expires, control)
+    }
+
+    /// Perform one request and return the response head plus a body reader.
+    ///
+    /// Adapters that speak a protocol above HTTP use this to inspect the status and
+    /// headers before reading a framed body (an event stream, for example).
+    pub fn send<'a>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        options: &RequestOptions,
+        budget: Budget,
+        control: &'a StreamControl,
+    ) -> Result<ResponseStream<'a>, HttpError> {
+        let expires = deadline(budget.timeout);
+        let request = Request {
+            method,
+            path,
+            body,
+            options,
+        };
+        let result = self.exchange(&request, &budget, expires, control);
         check_exit(result, expires, control)
     }
 
     fn exchange<'a>(
         &self,
-        method: &str,
-        path: &str,
-        body: Option<&str>,
+        request: &Request<'_>,
         budget: &Budget,
         expires: Instant,
         control: &'a StreamControl,
-    ) -> Result<Exchange<'a>, HttpError> {
+    ) -> Result<ResponseStream<'a>, HttpError> {
+        let Request {
+            method,
+            path,
+            body,
+            options,
+        } = *request;
         let target = &self.scope.target;
         let path = target.request_path(path)?;
         if path.len().saturating_add(body.map_or(0, str::len)) > budget.request_bytes {
@@ -242,16 +281,7 @@ impl Client {
         } else {
             path
         };
-        let mut headers = format!(
-            "{method} {request_target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept: application/json\r\n",
-        );
-        if let Some(body) = body {
-            headers.push_str(&format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n",
-                body.len()
-            ));
-        }
-        headers.push_str("\r\n");
+        let headers = options.header_block(method, &request_target, &authority, body);
         wire.write_all(headers.as_bytes())
             .and_then(|()| wire.write_all(body.unwrap_or_default().as_bytes()))
             .map_err(|_| HttpError::new("could not write the HTTP request"))?;
@@ -263,7 +293,7 @@ impl Client {
         if (300..400).contains(&head.status) && head.status != 304 {
             return Err(HttpError::redirect(head.location.as_deref()));
         }
-        Ok(Exchange {
+        Ok(ResponseStream {
             head,
             reader,
             _guard: guard,
@@ -440,14 +470,36 @@ fn proxy_authentication(head: Head) -> HttpError {
     )
 }
 
-struct Exchange<'a> {
+/// A response whose body has not been read yet.
+///
+/// The caller decides how to consume it: whole, or line by line while it looks for
+/// its own protocol message. Dropping it closes the socket.
+pub struct ResponseStream<'a> {
     head: Head,
     reader: BufReader<Wire>,
     _guard: SocketGuard<'a>,
 }
 
-impl Exchange<'_> {
-    fn complete(mut self, limit: usize) -> Result<Response, HttpError> {
+impl ResponseStream<'_> {
+    /// The status line and headers.
+    pub fn head(&self) -> ResponseHead {
+        ResponseHead {
+            status: self.head.status,
+            retry_after_seconds: self.head.retry_after_seconds,
+            headers: self.head.headers.clone(),
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        self.head.status
+    }
+
+    pub fn is_success(&self) -> bool {
+        self.head.is_success()
+    }
+
+    /// Read the whole body, bounded by `limit`.
+    pub fn complete(mut self, limit: usize) -> Result<Response, HttpError> {
         let mut bytes = Vec::new();
         let mut append = |part: &[u8]| {
             bytes.extend_from_slice(part);
@@ -479,6 +531,38 @@ impl Exchange<'_> {
             status: self.head.status,
             body,
             retry_after_seconds: self.head.retry_after_seconds,
+            headers: self.head.headers.clone(),
         })
+    }
+
+    /// Deliver body lines until the callback stops or the body ends.
+    ///
+    /// An unsuccessful response is collected as a bounded notice instead, so an
+    /// error body is never streamed as if it were protocol output.
+    pub fn for_each_line(
+        &mut self,
+        limit: usize,
+        on_line: &mut dyn FnMut(&str) -> Result<LineAction, HttpError>,
+    ) -> Result<(), HttpError> {
+        if !self.head.is_success() {
+            return Err(HttpError::new(format!(
+                "the server answered HTTP {}",
+                self.head.status
+            )));
+        }
+        stream_lines(&mut self.reader, self.head.framing, limit, on_line).map(|_| ())
+    }
+
+    /// Deliver body lines into a caller that reads text.
+    fn lines(mut self, limit: usize, on_line: &mut dyn FnMut(&str)) -> Result<(), HttpError> {
+        if self.head.is_success() {
+            return stream_lines(&mut self.reader, self.head.framing, limit, &mut |line| {
+                on_line(line);
+                Ok(LineAction::Continue)
+            })
+            .map(|_| ());
+        }
+        let response = self.complete(ERROR_SAMPLE.min(limit))?;
+        Err(HttpError::with_notice(response))
     }
 }

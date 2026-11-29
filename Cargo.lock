@@ -3467,6 +3467,7 @@ name = "rc-agent"
 version = "0.1.0"
 dependencies = [
  "rc-core",
+ "rc-network",
  "serde",
  "serde_json",
  "tempfile",

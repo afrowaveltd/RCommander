@@ -27,6 +27,7 @@ fn io_config(timeout_ms: u64) -> McpClientConfig {
             token: None,
         },
         timeout_ms,
+        ..Default::default()
     }
 }
 
@@ -598,9 +599,23 @@ fn the_http_transport_reports_timeouts_and_bad_urls() {
     let error = McpClient::connect(&config).expect_err("must time out");
     assert!(matches!(error, McpError::Timeout(150)), "{error:?}");
 
-    let config = McpClientConfig::http("tls", "https://example.invalid/mcp");
-    let error = McpClient::connect(&config).expect_err("TLS is unsupported");
-    assert!(error.to_string().contains("TLS"), "{error}");
+    // TLS endpoints are supported on desktop platforms now; a refused connection
+    // is a transport failure, not a rejected scheme.
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        let config = McpClientConfig::http("tls", "https://127.0.0.1:1/mcp").with_timeout_ms(300);
+        let error = McpClient::connect(&config).expect_err("nothing listens on port 1");
+        assert!(
+            !error.to_string().contains("unsupported MCP endpoint"),
+            "{error}"
+        );
+    }
+    let config = McpClientConfig::http("scheme", "ftp://example.invalid/mcp");
+    let error = McpClient::connect(&config).expect_err("only HTTP is supported");
+    assert!(
+        error.to_string().contains("unsupported MCP endpoint"),
+        "{error}"
+    );
 
     let config = McpClientConfig::http("closed", "http://127.0.0.1:1/mcp").with_timeout_ms(300);
     assert!(McpClient::connect(&config).is_err());

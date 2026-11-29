@@ -10,6 +10,7 @@ description = "Model Context Protocol (MCP) server and client for RCommander: ex
 
 [dependencies]
 rc-core = { path = "../rc-core" }
+rc-network = { path = "../rc-network" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
