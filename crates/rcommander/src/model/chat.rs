@@ -695,7 +695,13 @@ impl Model {
                 value
             })
         );
-        let round = self.tool_round();
+        let mut round = self.tool_round();
+        if !entry
+            .effective_capabilities()
+            .contains(&rc_core::model_catalog::Capability::ToolCalling)
+        {
+            round.tools.clear();
+        }
         let dispatch_request = DispatchRequest {
             request_id,
             model_id: entry.id.clone(),
