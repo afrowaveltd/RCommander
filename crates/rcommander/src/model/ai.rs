@@ -7,7 +7,7 @@
 //! a worker thread and is collected by [`Model::poll_ai_test`].
 
 use super::{CommandOutcome, Model};
-use rc_llm::{ChatRequest, Message, Model as LlmModel, Provider};
+use rc_llm::{ChatRequest, Message, Model as LlmModel, Provider, StreamControl};
 
 /// One answer from the model, shown in the dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +19,9 @@ pub struct AiTestResult {
 /// A model test running on a worker thread.
 pub struct AiTestJob {
     receiver: std::sync::mpsc::Receiver<Result<AiTestResult, String>>,
+    control: StreamControl,
+    started: std::time::Instant,
+    model: String,
 }
 
 /// Cache of the model list, so the dialog does not hit the server on every frame.
@@ -150,13 +153,42 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         };
-        let Some(provider) = self.ai_provider() else {
+        self.test_ai_model_named(&model)
+    }
+
+    /// Test a highlighted model without changing the persisted selection.
+    pub fn test_ai_model_named(&mut self, model: &str) -> CommandOutcome {
+        if self.ai_test_job.is_some() {
+            let message = self.t("ai.busy");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let model = model.trim().to_string();
+        self.last_ai_reply = None;
+        self.last_ai_test_error = None;
+        let provider = self.ai_provider.clone().or_else(|| {
+            self.ai_provider().map(|provider| {
+                let timeout = std::time::Duration::from_secs(
+                    self.settings.agent.response_wait_seconds.clamp(3, 3600),
+                );
+                let provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(
+                    rc_llm::OllamaProvider::new(provider.base_url()).with_timeout(timeout),
+                );
+                provider
+            })
+        });
+        let Some(provider) = provider else {
             let message = self.t("ai.provider.unknown");
+            self.last_ai_test_error = Some(message.clone());
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         };
-        if self.ai_test_job.is_some() {
-            let message = self.t("ai.busy");
+        if model.is_empty()
+            || (!self.ai_models.models.is_empty()
+                && !self.ai_models.models.iter().any(|entry| entry.id == model))
+        {
+            let message = self.tf("ai.model.unknown", &[("model", &model)]);
+            self.last_ai_test_error = Some(message.clone());
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
@@ -167,19 +199,33 @@ impl Model {
                 Message::user("Reply with the word OK and the language you understand best."),
             ],
         )
-        .temperature(0.0);
+        .temperature(0.0)
+        .max_output_tokens(256);
         let (sender, receiver) = std::sync::mpsc::channel();
+        let control = StreamControl::default();
+        let worker_control = control.clone();
         std::thread::spawn(move || {
             let result = provider
-                .chat(&request)
-                .map(|reply| AiTestResult {
-                    model: reply.model.clone(),
-                    content: reply.content,
-                })
-                .map_err(|error| error.to_string());
+                .chat_stream_controlled(&request, &worker_control, &mut |_| {})
+                .map_err(|error| error.to_string())
+                .and_then(|reply| {
+                    if reply.content.trim().is_empty() {
+                        Err("empty model response".to_string())
+                    } else {
+                        Ok(AiTestResult {
+                            model: reply.model,
+                            content: reply.content,
+                        })
+                    }
+                });
             let _ = sender.send(result);
         });
-        self.ai_test_job = Some(AiTestJob { receiver });
+        self.ai_test_job = Some(AiTestJob {
+            receiver,
+            control,
+            started: std::time::Instant::now(),
+            model: model.clone(),
+        });
         self.report(self.tf("ai.testing", &[("model", &model)]));
         CommandOutcome::Ok
     }
@@ -196,7 +242,14 @@ impl Model {
                 Err("the model call stopped unexpectedly".to_string())
             }
         };
+        let cancelled = job.control.is_cancelled();
         self.ai_test_job = None;
+        if cancelled {
+            let message = self.t("ai.stopped");
+            self.last_ai_test_error = Some(message.clone());
+            self.report(message);
+            return true;
+        }
         match outcome {
             Ok(result) => {
                 self.last_ai_reply = Some(result.clone());
@@ -206,10 +259,25 @@ impl Model {
             }
             Err(error) => {
                 self.last_ai_reply = None;
+                self.last_ai_test_error = Some(error.clone());
                 self.report_error(error);
             }
         }
         true
+    }
+
+    /// Current probe target and elapsed time, not an invented loading percentage.
+    pub fn ai_test_progress(&self) -> Option<(&str, u64)> {
+        self.ai_test_job
+            .as_ref()
+            .map(|job| (job.model.as_str(), job.started.elapsed().as_secs()))
+    }
+
+    /// Cancel the transport; retain the job until its worker actually returns.
+    pub fn cancel_ai_test(&self) {
+        if let Some(job) = &self.ai_test_job {
+            job.control.cancel();
+        }
     }
 
     /// True while a model test is running.
