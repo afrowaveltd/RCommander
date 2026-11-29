@@ -52,11 +52,19 @@ impl Environment {
     }
 
     pub fn current() -> Result<Self, ProxyError> {
+        // Windows environment lookup is case-insensitive. Enumerate the names to
+        // enforce the same CGI exclusion and precedence as the Unix implementation.
+        let values = std::env::vars_os().collect::<std::collections::HashMap<_, _>>();
         let read = |lower: &str, upper: &str, use_upper: bool| {
-            let value = std::env::var_os(lower)
-                .or_else(|| use_upper.then(|| std::env::var_os(upper)).flatten());
-            value
-                .map(|value| value.into_string().map_err(|_| ProxyError::InvalidEndpoint))
+            let get = |name: &str| values.get(std::ffi::OsStr::new(name));
+            get(lower)
+                .or_else(|| use_upper.then(|| get(upper)).flatten())
+                .map(|value| {
+                    value
+                        .to_str()
+                        .map(str::to_owned)
+                        .ok_or(ProxyError::InvalidEndpoint)
+                })
                 .transpose()
         };
         Ok(Self {

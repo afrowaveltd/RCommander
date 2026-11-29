@@ -67,9 +67,14 @@ pub(super) fn route(target: &Target) -> Result<Option<Option<ProxyEndpoint>>, Pr
     if read == 0 {
         return Err(ProxyError::SystemUnavailable);
     }
-    if machine.access_type == 3 {
-        let proxy = proxy.ok_or(ProxyError::SystemUnavailable)?;
-        return parse_named(&proxy, bypass.as_deref(), target).map(Some);
+    match machine.access_type {
+        1 => {} // WINHTTP_ACCESS_TYPE_NO_PROXY
+        3 => {
+            // WINHTTP_ACCESS_TYPE_NAMED_PROXY
+            let proxy = proxy.ok_or(ProxyError::SystemUnavailable)?;
+            return parse_named(&proxy, bypass.as_deref(), target).map(Some);
+        }
+        _ => return Err(ProxyError::SystemUnavailable),
     }
 
     let mut user = User {

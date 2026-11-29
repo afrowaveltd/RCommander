@@ -1104,8 +1104,19 @@ pub struct McpServerConfig {
 impl Settings {
     /// Parse settings from TOML text, filling in defaults for missing keys.
     pub fn from_toml(text: &str) -> CoreResult<Self> {
-        let mut settings: Self =
-            toml::from_str(text).map_err(|e| CoreError::Config(e.to_string()))?;
+        let mut settings: Self = toml::from_str(text).map_err(|error: toml::de::Error| {
+            // TOML diagnostics can quote the rejected line, including an invalid credential URL.
+            let location = error.span().map(|span| {
+                let line = text.as_bytes()[..span.start.min(text.len())]
+                    .split(|byte| *byte == b'\n')
+                    .count();
+                format!(" at line {line}")
+            });
+            CoreError::Config(format!(
+                "invalid settings TOML{}",
+                location.as_deref().unwrap_or_default()
+            ))
+        })?;
         if let Some(catalogue) = crate::ai_configuration::migrate_legacy_catalogue(&settings.agent)
         {
             settings.agent.model_catalog = catalogue;
@@ -1258,6 +1269,8 @@ mod tests {
         };
         s.display.show_hidden = true;
         s.copy.verify = true;
+        s.proxy = crate::network::ProxySettings::manual("proxy.invalid:8080", ".internal.invalid")
+            .unwrap();
         s.shortcuts
             .insert("ctrl+f3".to_string(), "cm_SrcByName".to_string());
         let text = s.to_toml().unwrap();
@@ -1287,6 +1300,18 @@ mod tests {
     fn invalid_toml_reports_a_config_error() {
         let err = Settings::from_toml("this is not toml = = =").unwrap_err();
         assert!(matches!(err, CoreError::Config(_)));
+    }
+
+    #[test]
+    fn invalid_proxy_toml_never_echoes_credentials() {
+        for settings in [
+            "[proxy]\nmode = \"manual\"\nendpoint = \"http://proxy-user:proxy-secret@proxy.invalid\"",
+            "[proxy]\nmode = \"manual\"\nendpoint = \"http://proxy-user:proxy-secret@proxy.invalid",
+        ] {
+            let error = Settings::from_toml(settings).unwrap_err().to_string();
+            assert!(!error.contains("proxy-user"));
+            assert!(!error.contains("proxy-secret"));
+        }
     }
 
     #[test]
