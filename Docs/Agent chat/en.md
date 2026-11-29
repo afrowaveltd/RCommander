@@ -30,10 +30,28 @@ the same directory, the same cursor row and the same selection, so a question
 about "the third file" does not cost you your place. Both arrangements can be
 open at once; the window and the pane share one conversation and one model.
 
+## Automatic panel context
+
+For a local loopback model, each new question includes a fresh snapshot of
+local directory metadata: the opposite panel when sent from a pane, or both
+panels when sent from the separate window. This includes the directory, cursor,
+marked names and up to 24 visible entries per panel (name, kind and size).
+Long names are shortened. The snapshot is data, not instructions, is not kept
+in the transcript, and does not read file contents or grant file operations.
+Remote model connections and non-local directory providers do not receive this
+automatic snapshot yet. The existing egress policy still governs chat history.
+
 ## Models
 
-The chat uses the model selected in the model picker (see the *Configuration*
-topic). RCommander ships with **Ollama** support and defaults to a local model.
+With a configured model catalogue, the chat uses the Chat route (or the
+Default route), independently of the legacy model picker. If no enabled,
+resolvable local text model is listed, the first such configured local model is
+added as an effective fallback, without modifying the saved route. Other
+workloads and the owner's explicit preference order are unchanged. Disabled
+models are not enabled automatically and remote egress still requires permission.
+
+Without a catalogue, the chat uses the model selected in the model picker
+(see the *Configuration* topic). RCommander ships with **Ollama** support and defaults to a local model.
 The provider address determines where model requests go. Provider, address and
 model live in the settings file:
 
