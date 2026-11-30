@@ -1,17 +1,18 @@
 //! Bounded original-file text reads for explicit agent analysis.
 use crate::policy::{Decision, Policy, Request};
 use std::fs::{File, Metadata};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::Mutex;
 use std::path::{Path, PathBuf};
 
 pub const MAX_TEXT_BYTES: usize = 8192;
 
 /// The exact original selected for one turn, never a model-supplied arbitrary path.
-#[derive(Clone)]
 pub struct TextTarget {
     path: PathBuf,
     canonical: PathBuf,
     metadata: Metadata,
+    file: Mutex<File>,
 }
 
 pub struct TextRead {
@@ -114,10 +115,17 @@ impl TextTarget {
                 return Err("Linked parent directories are not supported for analysis.".into());
             }
         }
+        // Pin the authorized original's handle at send time; no content is read
+        // until the broker has obtained approval for the particular tool call.
+        let file = open_checked(&canonical)?;
+        if !same_metadata(&metadata, &file.metadata().map_err(|error| error.to_string())?) {
+            return Err("The selected original changed; send a new request.".into());
+        }
         Ok(Self {
             path: path.to_path_buf(),
             canonical,
             metadata,
+            file: Mutex::new(file),
         })
     }
 
@@ -134,12 +142,13 @@ impl TextTarget {
         {
             return Err("The selected original changed; send a new request.".into());
         }
-        let mut file = open_checked(&self.canonical)?;
+        let mut file = self.file.lock().map_err(|_| "The original reader is unavailable.")?;
         if !same_metadata(&self.metadata, &file.metadata().map_err(|error| error.to_string())?) {
             return Err("The selected original changed; send a new request.".into());
         }
+        file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
-        (&mut file)
+        (&mut *file)
             .take(MAX_TEXT_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
