@@ -1544,6 +1544,7 @@ mod tests {
         fail: Option<String>,
         seen: Arc<Mutex<Vec<ChatRequest>>>,
         local_weights: bool,
+        tool_support: bool,
     }
 
     impl std::fmt::Debug for StreamingProvider {
@@ -1569,7 +1570,11 @@ mod tests {
         }
         fn model_details(&self, _model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
             Ok(Some(rc_llm::ModelDetails {
-                capabilities: vec!["completion".into()],
+                capabilities: if self.tool_support {
+                    vec!["completion".into(), "tools".into()]
+                } else {
+                    vec!["completion".into()]
+                },
                 local_weights: self.local_weights,
             }))
         }
@@ -1623,6 +1628,7 @@ mod tests {
             fail: fail.map(|error| error.to_string()),
             seen: seen.clone(),
             local_weights: true,
+            tool_support: false,
         })));
         model.settings.agent.model = "stub:1b".to_string();
         (dir, model, seen)
@@ -2375,6 +2381,7 @@ mod tests {
             fail: None,
             seen: seen.clone(),
             local_weights: false,
+            tool_support: false,
         })));
         model.chat().input = "second".into();
         model.chat_send_from(Some(Side::Left));
@@ -2394,6 +2401,76 @@ mod tests {
                 .all(|message| !message.content.contains("local-only-echo.txt"))
         );
         assert_eq!(requests[1].messages.last().unwrap().content, "second");
+    }
+
+    #[test]
+    fn ordinary_local_chat_offers_reader_for_selected_and_named_files() {
+        use crate::model::{Panel, Side};
+        let (dir, mut model, seen) = chat_model(vec!["answer"], None);
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        for name in ["selected.txt", "named.ps1"] {
+            std::fs::write(files.join(name), b"private fixture bytes").unwrap();
+        }
+        model.left = Panel::new(Location::local(files), &model.settings);
+        model.left.selection.toggle("selected.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["answer".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: true,
+            tool_support: true,
+        })));
+        model.chat().input = "Explain the selected file".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        model.chat().input = "Explain named.ps1".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for (request, name) in requests.iter().zip(["selected.txt", "named.ps1"]) {
+            let tool = request
+                .tools
+                .iter()
+                .find(|tool| tool.name == "rcommander_builtin__read_selected_text")
+                .expect("ordinary chat should offer the guarded reader");
+            assert!(tool.parameters.to_string().contains(name));
+            assert!(!request.messages.iter().any(|message| {
+                message.content.contains("private fixture bytes")
+            }));
+        }
+    }
+
+    #[test]
+    fn ordinary_chat_does_not_offer_reader_to_loopback_cloud_model() {
+        use crate::model::{Panel, Side};
+        let (dir, mut model, seen) = chat_model(vec!["answer"], None);
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        std::fs::write(files.join("selected.txt"), b"private fixture").unwrap();
+        model.left = Panel::new(Location::local(files), &model.settings);
+        model.left.selection.toggle("selected.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["answer".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: false,
+            tool_support: true,
+        })));
+        model.chat().input = "Explain the selected file".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].tools.is_empty());
+        assert!(!requests[0].messages.iter().any(|message| {
+            message.content.contains("selected.txt")
+        }));
     }
 
     #[test]
@@ -2604,6 +2681,7 @@ mod tests {
             fail: None,
             seen: Arc::new(Mutex::new(Vec::new())),
             local_weights: true,
+            tool_support: false,
         })));
         model.settings.agent.model.clear();
         model.chat().input = "hi".to_string();
