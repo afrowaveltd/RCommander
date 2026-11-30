@@ -296,8 +296,8 @@ fn local_model_request_reaches_only_loopback_despite_system_proxy() {
     unused_proxy.set_nonblocking(true).unwrap();
     let (model, peer) = proxy("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
     let mut report = crate::proxy::fixture_no_system_proxy();
-    let settings = ProxySettings::manual(&unused_proxy.local_addr().unwrap().to_string(), "")
-        .unwrap();
+    let settings =
+        ProxySettings::manual(&unused_proxy.local_addr().unwrap().to_string(), "").unwrap();
     let ProxySettings::Manual { endpoint, .. } = &settings else {
         panic!("expected manual proxy");
     };
@@ -323,7 +323,11 @@ fn local_model_request_reaches_only_loopback_despite_system_proxy() {
         )
         .unwrap();
     assert_eq!(response.body, "OK");
-    assert!(peer.join().unwrap().starts_with("GET /api/tags HTTP/1.1\r\n"));
+    assert!(
+        peer.join()
+            .unwrap()
+            .starts_with("GET /api/tags HTTP/1.1\r\n")
+    );
     assert_eq!(
         unused_proxy.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
