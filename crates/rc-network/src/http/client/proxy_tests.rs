@@ -251,9 +251,7 @@ fn automatic_proxy_policy_blocks_manual_route_before_any_socket_effect() {
             .unwrap_err();
         assert_eq!(
             error.kind,
-            HttpErrorKind::ProxyConfiguration(
-                crate::proxy::ProxyError::SystemAutoProxyUnsupported
-            )
+            HttpErrorKind::ProxyConfiguration(crate::proxy::ProxyError::SystemAutoProxyUnsupported)
         );
         assert_eq!(
             peer.accept().unwrap_err().kind(),
