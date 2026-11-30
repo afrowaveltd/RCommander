@@ -1102,6 +1102,29 @@ pub struct ResearchScope {
     pub zone: String,
     /// Optional local download workspace. It must also be writable under policy.
     pub workspace: Option<PathBuf>,
+    /// Optional read-only GitHub research scope (Phase 37.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<GitHubScope>,
+}
+
+/// The owner-approved, read-only GitHub research scope.
+///
+/// It is deliberately narrower than the general research scope: an explicit list
+/// of repositories, no write capability, and an optional token *account name*
+/// rather than a token. The secret stays in the existing secret store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitHubScope {
+    /// Approved repositories, each `owner/name`.
+    pub repositories: Vec<String>,
+    /// API origin. The default is `https://api.github.com`; another value must
+    /// use HTTPS off this device, which is how a GitHub Enterprise install is
+    /// configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_base: Option<String>,
+    /// Account id in the existing secret store that holds a token, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_account: Option<String>,
 }
 
 /// Configuration of an MCP server the built-in client may connect to.

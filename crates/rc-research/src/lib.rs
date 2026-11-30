@@ -54,4 +54,7 @@ pub use github::{
     LineWindow, RepositoryEvidence, RepositoryRef,
 };
 pub use service::{DEFAULT_FRESH_SECONDS, Freshness, ResearchService};
-pub use tools::{TOOL_NAMES, ToolDescription, tool_descriptions};
+pub use tools::{
+    GITHUB_TOOL_NAMES, TOOL_NAMES, ToolDescription, all_tool_descriptions,
+    github_tool_descriptions, tool_descriptions,
+};

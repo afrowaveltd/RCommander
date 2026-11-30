@@ -86,6 +86,13 @@ pub const API_VERSION: &str = "2022-11-28";
 /// The media type the API documents for its JSON answers.
 pub const JSON_MEDIA_TYPE: &str = "application/vnd.github+json";
 
+/// The `User-Agent` GitHub requires on every API request.
+///
+/// The REST documentation states that a request without a valid `User-Agent` is
+/// rejected, and a live read confirms it: the service answers `403` with no body.
+/// The value names this application and its version and nothing about the user.
+pub const USER_AGENT: &str = concat!("RCommander/", env!("CARGO_PKG_VERSION"));
+
 /// How many items one page asks for.
 const PER_PAGE: usize = 30;
 
@@ -485,6 +492,8 @@ impl GitHubResearch {
             .accept(JSON_MEDIA_TYPE)
             .map_err(header_error)?
             .header("x-github-api-version", API_VERSION)
+            .map_err(header_error)?
+            .header("user-agent", USER_AGENT)
             .map_err(header_error)?;
         if let Some(token) = &self.token {
             options = options
@@ -1089,6 +1098,127 @@ impl GitHubResearch {
         }
         Ok((items, evidence, pages, incomplete, skipped))
     }
+
+    // ------------------------------------------------------------ tool catalogue
+
+    /// Call one `github.*` tool through its JSON interface.
+    ///
+    /// The same shape `ResearchService::call_tool` uses for `web.*`: arguments are
+    /// validated before anything is sent, and every failure is a JSON object with
+    /// a stable code so a caller can act on it instead of guessing.
+    pub fn call_tool(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        let control = StreamControl::default();
+        let name = tool.strip_prefix("github.").unwrap_or(tool);
+        self.call_tool_inner(name, arguments, &control)
+            .map_err(|error| error_json(&error))
+    }
+
+    fn call_tool_inner(
+        &self,
+        name: &str,
+        arguments: &Value,
+        control: &StreamControl,
+    ) -> Result<Value, GitHubError> {
+        match name {
+            "repository" => {
+                let repository = repository_arg(arguments)?;
+                to_json(self.repository(&repository, control)?)
+            }
+            "tree" => self.tree_tool(arguments, control),
+            "file" => self.file_tool(arguments, control),
+            "readme" => {
+                let repository = repository_arg(arguments)?;
+                let commit = self.resolve_arg(&repository, arguments, control)?;
+                to_json(self.readme(&repository, &commit, control)?)
+            }
+            "issues" => {
+                let repository = repository_arg(arguments)?;
+                let state = state_arg(arguments)?;
+                to_json(self.issues(&repository, state, control)?)
+            }
+            "pull_requests" => {
+                let repository = repository_arg(arguments)?;
+                let state = state_arg(arguments)?;
+                to_json(self.pull_requests(&repository, state, control)?)
+            }
+            "releases" => {
+                let repository = repository_arg(arguments)?;
+                to_json(self.releases(&repository, control)?)
+            }
+            "compare" => self.compare_tool(arguments, control),
+            "license" => {
+                let repository = repository_arg(arguments)?;
+                to_json(self.license(&repository, control)?)
+            }
+            other => Err(GitHubError::InvalidRequest(format!(
+                "unknown GitHub research tool `github.{other}`"
+            ))),
+        }
+    }
+
+    fn tree_tool(&self, arguments: &Value, control: &StreamControl) -> Result<Value, GitHubError> {
+        let repository = repository_arg(arguments)?;
+        match optional_string_arg(arguments, "path")? {
+            Some(path) if !path.is_empty() => {
+                let commit = self.resolve_arg(&repository, arguments, control)?;
+                let listing = self.list_directory(&repository, &commit, &path, control)?;
+                to_json(listing)
+            }
+            _ => {
+                let reference = reference_arg(arguments)?;
+                let tree = self.tree(&repository, &reference, control)?;
+                to_json(tree)
+            }
+        }
+    }
+
+    fn file_tool(&self, arguments: &Value, control: &StreamControl) -> Result<Value, GitHubError> {
+        let repository = repository_arg(arguments)?;
+        let path = string_arg(arguments, "path")?;
+        let commit = self.resolve_arg(&repository, arguments, control)?;
+        let window = match optional_u64_arg(arguments, "start_line")? {
+            Some(start) => {
+                let start = usize::try_from(start).map_err(|_| {
+                    GitHubError::InvalidRequest("`start_line` is too large".to_string())
+                })?;
+                let end = optional_u64_arg(arguments, "end_line")?
+                    .map(usize::try_from)
+                    .transpose()
+                    .map_err(|_| {
+                        GitHubError::InvalidRequest("`end_line` is too large".to_string())
+                    })?;
+                Some(Window::new(start, end))
+            }
+            None => None,
+        };
+        to_json(self.file(&repository, &commit, &path, window, control)?)
+    }
+
+    fn compare_tool(
+        &self,
+        arguments: &Value,
+        control: &StreamControl,
+    ) -> Result<Value, GitHubError> {
+        let repository = repository_arg(arguments)?;
+        let base = reference_from(string_arg(arguments, "base")?)?;
+        let head = reference_from(string_arg(arguments, "head")?)?;
+        // Both revisions are resolved first, so the comparison always describes two
+        // immutable commits even when the caller named mutable branches.
+        let base = self.resolve(&repository, &base, control)?.commit;
+        let head = self.resolve(&repository, &head, control)?.commit;
+        to_json(self.compare(&repository, &base, &head, control)?)
+    }
+
+    /// Resolve the optional `ref` argument, defaulting to the default branch.
+    fn resolve_arg(
+        &self,
+        repository: &RepositoryRef,
+        arguments: &Value,
+        control: &StreamControl,
+    ) -> Result<CommitId, GitHubError> {
+        let reference = reference_arg(arguments)?;
+        Ok(self.resolve(repository, &reference, control)?.commit)
+    }
 }
 
 /// Read one JSON body, refusing anything that is not a JSON document.
@@ -1125,6 +1255,75 @@ fn transport_error(error: EgressError) -> GitHubError {
         }
         _ => GitHubError::Transport(error),
     }
+}
+
+/// Serialize one resource for the tool interface.
+fn to_json<T: serde::Serialize>(value: T) -> Result<Value, GitHubError> {
+    serde_json::to_value(value).map_err(|error| {
+        GitHubError::MalformedResponse(format!("cannot encode the answer: {error}"))
+    })
+}
+
+fn string_arg(arguments: &Value, name: &str) -> Result<String, GitHubError> {
+    arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| GitHubError::InvalidRequest(format!("`{name}` must be a non-empty string")))
+}
+
+fn optional_string_arg(arguments: &Value, name: &str) -> Result<Option<String>, GitHubError> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.trim().to_string())),
+        Some(_) => Err(GitHubError::InvalidRequest(format!(
+            "`{name}` must be a string"
+        ))),
+    }
+}
+
+fn optional_u64_arg(arguments: &Value, name: &str) -> Result<Option<u64>, GitHubError> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| GitHubError::InvalidRequest(format!("`{name}` must be a whole number"))),
+    }
+}
+
+fn repository_arg(arguments: &Value) -> Result<RepositoryRef, GitHubError> {
+    RepositoryRef::parse(&string_arg(arguments, "repository")?)
+}
+
+fn state_arg(arguments: &Value) -> Result<IssueState, GitHubError> {
+    match optional_string_arg(arguments, "state")?.as_deref() {
+        None | Some("open") => Ok(IssueState::Open),
+        Some("closed") => Ok(IssueState::Closed),
+        Some("all") => Ok(IssueState::All),
+        Some(other) => Err(GitHubError::InvalidRequest(format!(
+            "`state` must be open, closed or all, not `{other}`"
+        ))),
+    }
+}
+
+/// The optional `ref` argument: a 40-character commit id, or a branch or tag name.
+fn reference_arg(arguments: &Value) -> Result<GitReference, GitHubError> {
+    match optional_string_arg(arguments, "ref")? {
+        None => Ok(GitReference::default_branch()),
+        Some(name) => reference_from(name),
+    }
+}
+
+fn reference_from(text: String) -> Result<GitReference, GitHubError> {
+    if let Ok(commit) = CommitId::parse(&text) {
+        return Ok(GitReference::commit(commit));
+    }
+    let reference = GitReference::branch(text);
+    reference.validate()?;
+    Ok(reference)
 }
 
 /// A stable JSON error object for the tool interface.
