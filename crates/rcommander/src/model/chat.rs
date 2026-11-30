@@ -679,7 +679,7 @@ impl Model {
         CommandOutcome::Ok
     }
 
-    /// Bind one file from visible local panels. An unambiguous literal filename
+    /// Bind one file from visible local panels. An unambiguous case-insensitive filename
     /// in the user's question takes precedence over the current selection.
     /// Never search the filesystem or resolve a model-supplied path.
     fn automatic_original_path(
@@ -692,6 +692,7 @@ impl Model {
             Some(Side::Right) => &[Side::Left][..],
             None => &[Side::Left, Side::Right][..],
         };
+        let input = input.to_lowercase();
         let mut named = std::collections::BTreeSet::new();
         for &side in sides {
             if self.panel_shows_chat(side) {
@@ -704,7 +705,7 @@ impl Model {
             for entry in panel.entries() {
                 if entry.kind == rc_core::entry::EntryKind::File
                     && !entry.name.is_empty()
-                    && input.contains(entry.name.as_str())
+                    && input.contains(entry.name.to_lowercase().as_str())
                 {
                     named.insert(entry.path.clone());
                 }
