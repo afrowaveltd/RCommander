@@ -84,6 +84,8 @@ pub struct Client {
     scope: Scope,
     proxy: ProxySettings,
     environment: Option<Environment>,
+    #[cfg(test)]
+    test_system_report: Option<proxy::SystemProxyReport>,
     roots: Vec<Vec<u8>>,
     resolver: Arc<dyn Resolver>,
 }
@@ -94,6 +96,8 @@ impl Client {
             scope,
             proxy,
             environment: None,
+            #[cfg(test)]
+            test_system_report: None,
             roots: Vec::new(),
             resolver: Arc::new(SystemResolver),
         }
@@ -108,6 +112,12 @@ impl Client {
     /// Supply a fixed environment, useful for embedders and isolated fixtures.
     pub fn with_environment(mut self, environment: Environment) -> Self {
         self.environment = Some(environment);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_test_system_report(mut self, report: proxy::SystemProxyReport) -> Self {
+        self.test_system_report = Some(report);
         self
     }
 
@@ -129,6 +139,17 @@ impl Client {
             current = Environment::current().map_err(HttpError::proxy)?;
             &current
         };
+        #[cfg(test)]
+        if let Some(report) = &self.test_system_report {
+            return proxy::resolve_with_test_report(
+                &self.proxy,
+                environment,
+                &self.scope.target,
+                self.scope.target.is_loopback(),
+                report.clone(),
+            )
+            .map_err(HttpError::proxy);
+        }
         proxy::resolve(
             &self.proxy,
             environment,
