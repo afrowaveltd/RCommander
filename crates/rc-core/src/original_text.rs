@@ -339,7 +339,13 @@ mod tests {
     fn ordinary_text_is_recognized_by_content_not_extension() {
         let dir = tempfile::tempdir().unwrap();
         let policy = Policy::for_user_profile(None);
-        for name in ["fstab", "hosts", "Makefile", "service.conf", "unknown.custom"] {
+        for name in [
+            "fstab",
+            "hosts",
+            "Makefile",
+            "service.conf",
+            "unknown.custom",
+        ] {
             let path = dir.path().join(name);
             std::fs::write(&path, "ordinary text\n").unwrap();
             let target = TextTarget::capture(&path, &policy, 0).unwrap();
