@@ -395,6 +395,130 @@ fn a_mixed_or_changed_answer_is_refused_and_no_socket_is_opened() {
 }
 
 #[test]
+fn one_grant_must_cover_the_entire_dns_answer() {
+    let socket = Socket::new();
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    let answers = vec![
+        SocketAddr::new(ip("127.0.0.1"), socket.port),
+        SocketAddr::new(ip("93.184.216.34"), socket.port),
+    ];
+    let (resolver, calls) = counting_resolver(answers);
+    let broker = EgressBroker::new(policy(), resolver);
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let request = || EgressRequest::parse(WebOperation::Fetch, &url).unwrap();
+    let grant = |id, zones: &[Zone]| {
+        EgressGrant::new(id, "fixture", &[WebOperation::Fetch])
+            .origin_url(&url)
+            .zones(zones)
+    };
+    broker.grant(grant("local", &[Zone::Loopback])).unwrap();
+    broker.grant(grant("public", &[Zone::Public])).unwrap();
+
+    let denied = broker.authorize(&caller, request()).unwrap_err();
+    assert_eq!(denied.code(), "egress.deny.zone");
+    assert!(broker.grants().iter().all(|grant| grant.requests == 0));
+    socket.assert_no_connection();
+
+    broker
+        .grant(grant("both", &[Zone::Loopback, Zone::Public]))
+        .unwrap();
+    let allowed = broker.authorize(&caller, request()).unwrap();
+    assert_eq!(allowed.grant_id(), "both");
+    assert_eq!(allowed.addresses(), &[ip("127.0.0.1"), ip("93.184.216.34")]);
+    assert_eq!(calls.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn grant_expiry_during_dns_is_checked_before_reserving_a_request() {
+    use std::sync::atomic::AtomicI64;
+
+    let socket = Socket::new();
+    let addr = SocketAddr::new(ip("127.0.0.1"), socket.port);
+    let clock = Arc::new(AtomicI64::new(100));
+    let pool = LookupPool::scripted(1, 4, {
+        let clock = clock.clone();
+        move |_, _| {
+            clock.store(101, Ordering::Release);
+            Ok(vec![addr])
+        }
+    })
+    .unwrap();
+    let broker = EgressBroker::new(policy(), Arc::new(pool))
+        .with_clock(Arc::new(move || clock.load(Ordering::Acquire)));
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    broker
+        .grant(
+            EgressGrant::new("expiring", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback])
+                .until(101),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let denial = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &url).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(denial.code(), "egress.deny.grant_expired");
+    assert_eq!(broker.grants()[0].requests, 0);
+    socket.assert_no_connection();
+}
+
+#[test]
+fn blocked_dns_does_not_hold_the_grant_lock() {
+    use std::sync::mpsc;
+
+    let socket = Socket::new();
+    let addr = SocketAddr::new(ip("127.0.0.1"), socket.port);
+    let (started, wait_started) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    let wait_release = Mutex::new(wait_release);
+    let pool = LookupPool::scripted(1, 4, move |_, _| {
+        started.send(()).unwrap();
+        wait_release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap();
+        Ok(vec![addr])
+    })
+    .unwrap();
+    let broker = Arc::new(EgressBroker::new(policy(), Arc::new(pool)));
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    broker
+        .grant(
+            EgressGrant::new("revocable", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    std::thread::scope(|scope| {
+        let lookup = scope.spawn(|| {
+            broker.authorize(
+                &caller,
+                EgressRequest::parse(WebOperation::Fetch, &url).unwrap(),
+            )
+        });
+        wait_started.recv_timeout(Duration::from_secs(4)).unwrap();
+        let (revoked, wait_revoked) = mpsc::channel();
+        let broker_ref = &broker;
+        scope.spawn(move || {
+            let _ = revoked.send(broker_ref.revoke("revocable"));
+        });
+        let result = wait_revoked.recv_timeout(Duration::from_secs(1));
+        release.send(()).unwrap();
+        assert_eq!(result, Ok(true), "revocation waited for DNS");
+        let denial = lookup.join().unwrap().unwrap_err();
+        assert_eq!(denial.code(), "egress.deny.grant_revoked");
+    });
+    assert_eq!(broker.grants()[0].requests, 0);
+    socket.assert_no_connection();
+}
+
+#[test]
 fn a_changed_answer_between_authorization_and_dial_still_fails_closed() {
     // The authoritative answer says 127.0.0.1, which is approved.
     let socket = Socket::new();
