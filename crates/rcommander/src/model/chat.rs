@@ -69,6 +69,8 @@ pub struct ChatSession {
     pub lines: Vec<ChatLine>,
     /// Text being typed.
     pub input: String,
+    /// Explicit local-only analysis of the currently selected original.
+    pub read_original: bool,
     /// The system prompt sent before the conversation.
     pub system: String,
     /// A running answer.
@@ -378,6 +380,27 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
+        let original_round = if self.chat_session.read_original {
+            let target = self
+                .selected_original_path(placement)
+                .ok_or_else(|| self.t("workspace.read_select"))
+                .and_then(|path| {
+                    rc_core::original_text::TextTarget::capture(
+                        &path,
+                        &self.policy,
+                        chrono::Utc::now().timestamp(),
+                    )
+                });
+            match target {
+                Ok(target) => Some(self.tool_round().with_original_reader(target)),
+                Err(message) => {
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            }
+        } else {
+            None
+        };
         let routed = self.routing_enabled();
         let model = if routed {
             // The catalogue, not the legacy picker, owns model selection in routed mode.
@@ -435,7 +458,7 @@ impl Model {
         // keys it on the single configured provider.
         let estimate_key;
         if routed {
-            match self.spawn_routed_chat(history, placement, &control, &sender) {
+            match self.spawn_routed_chat(history, placement, original_round, &control, &sender) {
                 Ok(key) => estimate_key = key,
                 Err(message) => {
                     self.abort_chat_request(&message);
@@ -458,7 +481,9 @@ impl Model {
                     .looks_local();
             let context = loopback.then(|| self.panel_context(placement)).flatten();
             let request_model = model.clone();
-            let round = self.tool_round();
+            let read_original = original_round.is_some();
+            let round = original_round.unwrap_or_else(|| self.tool_round());
+            let local_required = self.t("workspace.read_local_only");
             std::thread::spawn(move || {
                 let initial =
                     rc_runtime::model_verification::readiness(provider.as_ref(), &request_model);
@@ -505,6 +530,9 @@ impl Model {
                     },
                     &sender,
                 );
+                if read_original {
+                    let _ = sender.send(ChatEvent::LocalContext);
+                }
                 let mut emit = |event: ChatEvent| {
                     let _ = sender.send(event);
                 };
@@ -515,6 +543,17 @@ impl Model {
                     &worker_control,
                     &mut emit,
                     &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
+                        if read_original
+                            && (!loopback
+                                || !provider.model_details(&request_model).is_ok_and(|details| {
+                                    details.is_some_and(|details| {
+                                        details.local_weights
+                                            && details.capabilities.iter().any(|cap| cap == "tools")
+                                    })
+                                }))
+                        {
+                            return Err(super::toolchat::RoundError::Message(local_required.clone()));
+                        }
                         let mut request =
                             ChatRequest::new(request_model.clone(), messages.to_vec());
                         if !tools.is_empty() {
@@ -681,6 +720,7 @@ impl Model {
         &mut self,
         mut history: OutgoingHistory,
         placement: Option<Side>,
+        original_round: Option<super::toolchat::ToolRound>,
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<String, String> {
@@ -693,15 +733,18 @@ impl Model {
             // rather than silently falling back to unmetered sending.
             None => return Err(self.t("ai.ledger.unavailable")),
         };
-        let allow_remote = self.settings.agent.allow_remote_models;
+        let read_original = original_round.is_some();
+        let allow_remote = self.settings.agent.allow_remote_models && !read_original;
+        let mut requires = std::collections::BTreeSet::from([rc_core::model_catalog::Capability::Text]);
+        if read_original {
+            requires.insert(rc_core::model_catalog::Capability::ToolCalling);
+        }
         let prompt_tokens = estimate_prompt_tokens(&history.messages);
         let workload = rc_core::routing::Workload {
             task: "chat".into(),
             prompt_tokens,
             max_output_tokens: rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS,
-            requires: [rc_core::model_catalog::Capability::Text]
-                .into_iter()
-                .collect(),
+            requires: requires.clone(),
             allow_remote,
         };
         let decision = {
@@ -798,7 +841,7 @@ impl Model {
                 value
             })
         );
-        let mut round = self.tool_round();
+        let mut round = original_round.unwrap_or_else(|| self.tool_round());
         if !entry
             .effective_capabilities()
             .contains(&rc_core::model_catalog::Capability::ToolCalling)
@@ -813,14 +856,13 @@ impl Model {
             max_output_tokens: max_output,
             temperature: None,
             task: "chat".into(),
-            requires: [rc_core::model_catalog::Capability::Text]
-                .into_iter()
-                .collect(),
+            requires,
             allow_remote,
             tools: Vec::new(),
         };
         let worker_control = control.clone();
         let worker_sender = sender.clone();
+        let local_required = self.t("workspace.read_local_only");
         std::thread::spawn(move || {
             let mut history = history.into_messages(
                 context,
@@ -831,7 +873,10 @@ impl Model {
                 },
                 &worker_sender,
             );
-            let dispatcher = Dispatcher::new(backend);
+            if read_original {
+                let _ = worker_sender.send(ChatEvent::LocalContext);
+            }
+            let dispatcher = Dispatcher::new(backend.clone());
             let mut rounds = 0u64;
             let emit_sender = worker_sender.clone();
             let mut emit = move |event: ChatEvent| {
@@ -843,6 +888,13 @@ impl Model {
                 &worker_control,
                 &mut emit,
                 &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
+                    if read_original
+                        && !local_binding
+                            .as_ref()
+                            .is_some_and(|resolved| backend.has_local_weights(resolved))
+                    {
+                        return Err(super::toolchat::RoundError::Message(local_required.clone()));
+                    }
                     // Every round is a separate metered request: the ledger reserves, charges and
                     // records its own receipt for the tokens this round actually used.
                     rounds += 1;
@@ -1239,6 +1291,7 @@ impl Model {
     pub fn chat_clear(&mut self) -> CommandOutcome {
         self.cancel_chat_job();
         self.chat_session.lines.clear();
+        self.chat_session.read_original = false;
         CommandOutcome::Ok
     }
 
