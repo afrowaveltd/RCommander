@@ -704,7 +704,7 @@ impl Model {
             for entry in panel.entries() {
                 if entry.kind == rc_core::entry::EntryKind::File
                     && !entry.name.is_empty()
-                    && input.contains(&entry.name)
+                    && input.contains(entry.name.as_str())
                 {
                     named.insert(entry.path.clone());
                 }
@@ -2557,9 +2557,12 @@ mod tests {
                 .find(|tool| tool.name == "rcommander_builtin__read_selected_text")
                 .expect("ordinary chat should offer the guarded reader");
             assert!(tool.parameters.to_string().contains(name));
-            assert!(!request.messages.iter().any(|message| {
-                message.content.contains("private fixture bytes")
-            }));
+            assert!(
+                !request
+                    .messages
+                    .iter()
+                    .any(|message| message.content.contains("private fixture bytes"))
+            );
         }
     }
 
@@ -2587,9 +2590,12 @@ mod tests {
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].tools.is_empty());
-        assert!(!requests[0].messages.iter().any(|message| {
-            message.content.contains("selected.txt")
-        }));
+        assert!(
+            !requests[0]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("selected.txt"))
+        );
     }
 
     #[test]
