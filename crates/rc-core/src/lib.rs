@@ -39,6 +39,7 @@ pub mod mcptools;
 pub mod model_catalog;
 pub mod network;
 pub mod ops;
+pub mod original_text;
 pub mod plugin;
 pub mod policy;
 pub mod prompt;

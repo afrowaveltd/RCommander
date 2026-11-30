@@ -14,6 +14,54 @@ use super::{CommandOutcome, Model, Side};
 use rc_core::workspace::{Skipped, Workspace};
 
 impl Model {
+    /// A live selection reference: marks take precedence over the cursor, and a
+    /// detached chat uses the focused file panel. Never use a hidden chat listing.
+    pub fn selected_original_path(&self, placement: Option<Side>) -> Option<std::path::PathBuf> {
+        let side = placement.map_or_else(
+            || {
+                if self.panel_shows_chat(self.focus) {
+                    self.focus.other()
+                } else {
+                    self.focus
+                }
+            },
+            Side::other,
+        );
+        if self.panel_shows_chat(side)
+            || !matches!(
+                self.panel(side).location(),
+                rc_core::location::Location::Local(_)
+            )
+        {
+            return None;
+        }
+        let entries = self.panel(side).operation_targets();
+        let [entry] = entries.as_slice() else {
+            return None;
+        };
+        (entry.kind == rc_core::entry::EntryKind::File).then(|| entry.path.clone())
+    }
+
+    /// Open explicit, local-only original analysis without making a workspace.
+    pub fn analyze_original(&mut self) -> CommandOutcome {
+        if self.chat_is_running() || self.has_workspace() {
+            let message = self.t("workspace.busy");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        if self.selected_original_path(None).is_none() {
+            let message = self.t("workspace.read_select");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        self.chat_session.read_original = true;
+        if self.chat_session.input.trim().is_empty() {
+            self.chat_session.input = self.t("workspace.read_question");
+        }
+        self.open_chat_beside_files();
+        CommandOutcome::Ok
+    }
+
     /// The workspace that is currently open, if any.
     pub fn workspace(&self) -> Option<&Workspace> {
         self.agent_workspace.as_ref().map(|state| &state.workspace)
@@ -37,7 +85,7 @@ impl Model {
     /// The chat goes into the *other* panel, so the files the user was looking at stay visible —
     /// which is the arrangement the whole feature assumes.
     pub fn process_with_agent(&mut self) -> CommandOutcome {
-        if self.agent_workspace.is_some() {
+        if self.agent_workspace.is_some() || self.chat_is_running() {
             let message = self.t("workspace.busy");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
@@ -81,6 +129,7 @@ impl Model {
             &[("files", &summary), ("directory", &directory_text)],
         );
         self.chat_session.lines.clear();
+        self.chat_session.read_original = false;
         self.chat_note(note);
         for skip in &skipped {
             let line = self.tf(

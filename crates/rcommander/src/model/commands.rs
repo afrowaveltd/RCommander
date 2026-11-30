@@ -673,6 +673,7 @@ impl Model {
                 self.viewer_zoom(command == "cm_viewerzoomin")
             }
             // "Process with agent": the file-to-agent handoff (Phase 16.10a).
+            "cm_analyzewithagent" => self.analyze_original(),
             "cm_processwithagent" | "cm_agentworkspace" => self.process_with_agent(),
             "cm_discardworkspace" => self.discard_workspace(),
             "cm_reviewworkspace" | "cm_applyworkspace" => {

@@ -20,6 +20,8 @@
 //! The loop is bounded in rounds and in calls per round: a model that keeps asking for tools ends
 //! the turn with an explanation instead of running forever.
 
+mod original;
+
 use super::Model;
 use super::chat::ChatEvent;
 use super::mcpservers::ClientConnector;
@@ -84,10 +86,14 @@ impl OfferedTool {
     pub fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             self.offered_name.clone(),
-            format!(
-                "The tool “{}” of the MCP server “{}”",
-                self.tool, self.server
-            ),
+            if self.server == original::SERVER && self.tool == original::TOOL {
+                "Read the first 8192 bytes of the exact selected original as UTF-8 text. Read-only; no copies or writes. Ask the user before reading. A truncated result is not the complete file.".into()
+            } else {
+                format!(
+                    "The tool “{}” of the MCP server “{}”",
+                    self.tool, self.server
+                )
+            },
             serde_json::from_str(&self.definition.input_schema).unwrap_or(Value::Bool(false)),
         )
     }
@@ -379,6 +385,9 @@ impl Model {
         let mut servers: Vec<_> = self.settings.agent.mcp_servers.iter().collect();
         servers.sort_by(|left, right| left.server.cmp(&right.server));
         for record in servers {
+            if record.server == original::SERVER {
+                continue;
+            }
             let mut tools: Vec<_> = record
                 .tools
                 .iter()
@@ -857,7 +866,9 @@ where
                         }
                         request.trust = ToolTrust::Allow;
                         outcome = call_tool(&mut audit, &request);
-                        if answer.decision == ApprovalDecision::Always {
+                        if answer.decision == ApprovalDecision::Always
+                            && offered.server != original::SERVER
+                        {
                             permanent_confirmation = Some(answer.confirmation);
                         }
                     }
@@ -1094,6 +1105,90 @@ mod tests {
             answer_tokens: Some(5),
             tool_calls: Vec::new(),
         }
+    }
+
+    #[test]
+    fn original_reader_uses_the_existing_broker_and_returns_data_to_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.txt");
+        std::fs::write(&path, "sample original text").unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let target = rc_core::original_text::TextTarget::capture(
+            &path,
+            &model.policy,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        let mut round = model.tool_round().with_original_reader(target);
+        round.approval_timeout = std::time::Duration::from_millis(300);
+        let mut messages = vec![Message::user("read the selected file")];
+        let mut requests = 0;
+        let mut approved = 0;
+        let mut emit = |event: ChatEvent| {
+            if let ChatEvent::ToolQuestion { reply, .. } = event {
+                approved += 1;
+                assert!(reply.send(ApprovalDecision::Once, ""));
+            }
+        };
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut emit,
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                requests += 1;
+                assert_eq!(specs.len(), 1);
+                if requests == 1 {
+                    let mut reply = ask("rcommander_builtin__read_selected_text");
+                    reply.tool_calls[0].arguments = json!({"path": path.to_str()});
+                    Ok(reply)
+                } else {
+                    assert!(
+                        history
+                            .iter()
+                            .any(|message| message.role == rc_llm::Role::Tool
+                                && message.content.contains("sample original text"))
+                    );
+                    Ok(answer())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(result.content, "done");
+        assert_eq!(approved, 1);
+        assert_eq!(requests, 2);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "sample original text"
+        );
+        assert!(!dir.path().join("agent-workspaces").exists());
+    }
+
+    #[test]
+    fn original_reader_refuses_other_paths_even_after_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.txt");
+        let other = dir.path().join("other.txt");
+        std::fs::write(&path, "original").unwrap();
+        std::fs::write(&other, "outside selection").unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let target = rc_core::original_text::TextTarget::capture(
+            &path,
+            &model.policy,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        let round = model.tool_round().with_original_reader(target);
+        assert!(
+            round
+                .transport
+                .call(
+                    "rcommander_builtin",
+                    "read_selected_text",
+                    &json!({"path": other.to_str()}),
+                )
+                .is_err()
+        );
     }
 
     #[test]

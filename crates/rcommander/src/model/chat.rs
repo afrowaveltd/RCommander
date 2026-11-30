@@ -69,6 +69,8 @@ pub struct ChatSession {
     pub lines: Vec<ChatLine>,
     /// Text being typed.
     pub input: String,
+    /// Explicit local-only analysis of the currently selected original.
+    pub read_original: bool,
     /// The system prompt sent before the conversation.
     pub system: String,
     /// A running answer.
@@ -91,7 +93,7 @@ impl ChatSession {
             speaker,
             text: text.into(),
             streaming: false,
-            local_context: false,
+            local_context: self.read_original,
         });
         self.lines.len() - 1
     }
@@ -105,7 +107,7 @@ impl ChatSession {
             speaker: Speaker::Model,
             text: String::new(),
             streaming: true,
-            local_context,
+            local_context: local_context || self.read_original,
         });
         self.lines.len() - 1
     }
@@ -254,6 +256,7 @@ pub enum ChatRoutingFailure {
 pub(crate) enum ChatEvent {
     Probe(Option<bool>),
     LocalContext,
+    OriginalContext,
     Activity,
     LoadDuration(Duration),
     Chunk(String),
@@ -378,7 +381,66 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
+        let original_round = if self.chat_session.read_original {
+            let target = self
+                .selected_original_path(placement)
+                .ok_or_else(|| self.t("workspace.read_select"))
+                .and_then(|path| {
+                    rc_core::original_text::TextTarget::capture(
+                        &path,
+                        &self.policy,
+                        chrono::Utc::now().timestamp(),
+                    )
+                });
+            match target {
+                Ok(target) => Some(self.tool_round().with_original_reader(target)),
+                Err(message) => {
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            }
+        } else {
+            None
+        };
         let routed = self.routing_enabled();
+        // Automatic offering is optional: ordinary chat must still work with no
+        // selection, denied files, cloud models or an existing MCP tool catalogue.
+        let automatic_round = if original_round.is_none()
+            && !self.has_workspace()
+            && (routed
+                || self.ai_provider().is_some_and(|provider| {
+                    rc_core::providers::ProviderConnection::new("reader", provider.base_url())
+                        .looks_local()
+                })) {
+            let round = self.tool_round();
+            if round.tools.is_empty() {
+                self.automatic_original_path(placement, &input)
+                    .and_then(|path| {
+                        rc_core::original_text::TextTarget::capture(
+                            &path,
+                            &self.policy,
+                            chrono::Utc::now().timestamp(),
+                        )
+                        .ok()
+                    })
+                    .map(|target| round.with_original_reader(target))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if original_round.is_some()
+            && !routed
+            && !self.ai_provider().is_some_and(|provider| {
+                rc_core::providers::ProviderConnection::new("reader", provider.base_url())
+                    .looks_local()
+            })
+        {
+            let message = self.t("workspace.read_local_only");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
         let model = if routed {
             // The catalogue, not the legacy picker, owns model selection in routed mode.
             String::new()
@@ -406,7 +468,12 @@ impl Model {
         messages.push(Message::system(system));
         for line in &self.chat_session.lines {
             match line.speaker {
-                Speaker::User => messages.push(Message::user(line.text.clone())),
+                Speaker::User => {
+                    if line.local_context {
+                        local_only.insert(messages.len());
+                    }
+                    messages.push(Message::user(line.text.clone()));
+                }
                 Speaker::Model if !line.streaming && !line.text.is_empty() => {
                     if line.local_context {
                         local_only.insert(messages.len());
@@ -435,7 +502,14 @@ impl Model {
         // keys it on the single configured provider.
         let estimate_key;
         if routed {
-            match self.spawn_routed_chat(history, placement, &control, &sender) {
+            match self.spawn_routed_chat(
+                history,
+                placement,
+                original_round,
+                automatic_round,
+                &control,
+                &sender,
+            ) {
                 Ok(key) => estimate_key = key,
                 Err(message) => {
                     self.abort_chat_request(&message);
@@ -458,7 +532,10 @@ impl Model {
                     .looks_local();
             let context = loopback.then(|| self.panel_context(placement)).flatten();
             let request_model = model.clone();
-            let round = self.tool_round();
+            let explicit_reader = original_round.is_some();
+            let mut round = original_round.unwrap_or_else(|| self.tool_round());
+            round.model.clone_from(&model);
+            let local_required = self.t("workspace.read_local_only");
             std::thread::spawn(move || {
                 let initial =
                     rc_runtime::model_verification::readiness(provider.as_ref(), &request_model);
@@ -495,16 +572,37 @@ impl Model {
                 }
                 // The same tool loop as the routed path: offering tools, brokering each call and
                 // quoting the result is not a feature of metering, so both paths get it.
+                let mut read_original = explicit_reader;
+                if let Some(mut automatic) = automatic_round
+                    && loopback
+                    && provider.model_details(&request_model).is_ok_and(|details| {
+                        details.is_some_and(|details| {
+                            details.local_weights
+                                && details.capabilities.iter().any(|cap| cap == "tools")
+                        })
+                    })
+                {
+                    automatic.model.clone_from(&request_model);
+                    round = automatic;
+                    read_original = true;
+                }
                 let mut history = history.into_messages(
                     context,
                     || {
-                        loopback
+                        // An external tool may receive model-generated arguments.
+                        // Keep implicit private context out of those conversations
+                        // until there is an explicit disclosure contract.
+                        (read_original || round.tools.is_empty())
+                            && loopback
                             && provider.model_details(&request_model).is_ok_and(|details| {
                                 details.is_some_and(|details| details.local_weights)
                             })
                     },
                     &sender,
                 );
+                if read_original {
+                    let _ = sender.send(ChatEvent::OriginalContext);
+                }
                 let mut emit = |event: ChatEvent| {
                     let _ = sender.send(event);
                 };
@@ -515,6 +613,19 @@ impl Model {
                     &worker_control,
                     &mut emit,
                     &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
+                        if read_original
+                            && (!loopback
+                                || !provider.model_details(&request_model).is_ok_and(|details| {
+                                    details.is_some_and(|details| {
+                                        details.local_weights
+                                            && details.capabilities.iter().any(|cap| cap == "tools")
+                                    })
+                                }))
+                        {
+                            return Err(super::toolchat::RoundError::Message(
+                                local_required.clone(),
+                            ));
+                        }
                         let mut request =
                             ChatRequest::new(request_model.clone(), messages.to_vec());
                         if !tools.is_empty() {
@@ -571,6 +682,45 @@ impl Model {
         CommandOutcome::Ok
     }
 
+    /// Bind one file from visible local panels. An unambiguous case-insensitive filename
+    /// in the user's question takes precedence over the current selection.
+    /// Never search the filesystem or resolve a model-supplied path.
+    fn automatic_original_path(
+        &self,
+        placement: Option<Side>,
+        input: &str,
+    ) -> Option<std::path::PathBuf> {
+        let sides = match placement {
+            Some(Side::Left) => &[Side::Right][..],
+            Some(Side::Right) => &[Side::Left][..],
+            None => &[Side::Left, Side::Right][..],
+        };
+        let input = input.to_lowercase();
+        let mut named = std::collections::BTreeSet::new();
+        for &side in sides {
+            if self.panel_shows_chat(side) {
+                continue;
+            }
+            let panel = self.panel(side);
+            if !matches!(panel.location(), rc_core::location::Location::Local(_)) {
+                continue;
+            }
+            for entry in panel.entries() {
+                if entry.kind == rc_core::entry::EntryKind::File
+                    && !entry.name.is_empty()
+                    && input.contains(entry.name.to_lowercase().as_str())
+                {
+                    named.insert(entry.path.clone());
+                }
+            }
+        }
+        match named.len() {
+            0 => self.selected_original_path(placement),
+            1 => named.into_iter().next(),
+            _ => None,
+        }
+    }
+
     /// Snapshot only existing, visible local directory metadata. Never open a file,
     /// follow a link, list a new directory, or grant an operation on the user's behalf.
     fn panel_context(&self, placement: Option<Side>) -> Option<Message> {
@@ -592,6 +742,9 @@ impl Model {
         let panels: Vec<_> = sides
             .iter()
             .filter_map(|&side| {
+                if self.panel_shows_chat(side) {
+                    return None;
+                }
                 let panel = self.panel(side);
                 let rc_core::location::Location::Local(path) = panel.location() else {
                     return None;
@@ -681,6 +834,8 @@ impl Model {
         &mut self,
         mut history: OutgoingHistory,
         placement: Option<Side>,
+        original_round: Option<super::toolchat::ToolRound>,
+        automatic_round: Option<super::toolchat::ToolRound>,
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<String, String> {
@@ -693,15 +848,19 @@ impl Model {
             // rather than silently falling back to unmetered sending.
             None => return Err(self.t("ai.ledger.unavailable")),
         };
-        let allow_remote = self.settings.agent.allow_remote_models;
+        let read_original = original_round.is_some();
+        let allow_remote = self.settings.agent.allow_remote_models && !read_original;
+        let mut requires =
+            std::collections::BTreeSet::from([rc_core::model_catalog::Capability::Text]);
+        if read_original {
+            requires.insert(rc_core::model_catalog::Capability::ToolCalling);
+        }
         let prompt_tokens = estimate_prompt_tokens(&history.messages);
         let workload = rc_core::routing::Workload {
             task: "chat".into(),
             prompt_tokens,
             max_output_tokens: rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS,
-            requires: [rc_core::model_catalog::Capability::Text]
-                .into_iter()
-                .collect(),
+            requires: requires.clone(),
             allow_remote,
         };
         let decision = {
@@ -798,7 +957,8 @@ impl Model {
                 value
             })
         );
-        let mut round = self.tool_round();
+        let mut round = original_round.unwrap_or_else(|| self.tool_round());
+        round.model.clone_from(&entry.model_id);
         if !entry
             .effective_capabilities()
             .contains(&rc_core::model_catalog::Capability::ToolCalling)
@@ -813,25 +973,46 @@ impl Model {
             max_output_tokens: max_output,
             temperature: None,
             task: "chat".into(),
-            requires: [rc_core::model_catalog::Capability::Text]
-                .into_iter()
-                .collect(),
+            requires,
             allow_remote,
             tools: Vec::new(),
         };
         let worker_control = control.clone();
         let worker_sender = sender.clone();
+        let local_required = self.t("workspace.read_local_only");
+        let automatic_round = automatic_round.filter(|_| {
+            local_binding.is_some()
+                && context.is_some()
+                && entry
+                    .effective_capabilities()
+                    .contains(&rc_core::model_catalog::Capability::ToolCalling)
+        });
         std::thread::spawn(move || {
+            let mut read_original = read_original;
+            if let Some(mut automatic) = automatic_round
+                && local_binding
+                    .as_ref()
+                    .is_some_and(|resolved| backend.has_local_weights(resolved))
+            {
+                automatic.model.clone_from(&round.model);
+                round = automatic;
+                read_original = true;
+            }
             let mut history = history.into_messages(
                 context,
                 || {
-                    local_binding
-                        .as_ref()
-                        .is_some_and(|resolved| backend.has_local_weights(resolved))
+                    // Same disclosure boundary as the legacy chat path.
+                    (read_original || round.tools.is_empty())
+                        && local_binding
+                            .as_ref()
+                            .is_some_and(|resolved| backend.has_local_weights(resolved))
                 },
                 &worker_sender,
             );
-            let dispatcher = Dispatcher::new(backend);
+            if read_original {
+                let _ = worker_sender.send(ChatEvent::OriginalContext);
+            }
+            let dispatcher = Dispatcher::new(backend.clone());
             let mut rounds = 0u64;
             let emit_sender = worker_sender.clone();
             let mut emit = move |event: ChatEvent| {
@@ -843,6 +1024,13 @@ impl Model {
                 &worker_control,
                 &mut emit,
                 &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
+                    if read_original
+                        && !local_binding
+                            .as_ref()
+                            .is_some_and(|resolved| backend.has_local_weights(resolved))
+                    {
+                        return Err(super::toolchat::RoundError::Message(local_required.clone()));
+                    }
                     // Every round is a separate metered request: the ledger reserves, charges and
                     // records its own receipt for the tokens this round actually used.
                     rounds += 1;
@@ -1059,7 +1247,17 @@ impl Model {
         let mut failure: Option<String> = None;
         loop {
             match job.receiver.try_recv() {
-                Ok(ChatEvent::LocalContext) => {
+                Ok(event @ (ChatEvent::LocalContext | ChatEvent::OriginalContext)) => {
+                    if matches!(event, ChatEvent::OriginalContext)
+                        && let Some(line) = self
+                            .chat_session
+                            .lines
+                            .iter_mut()
+                            .rev()
+                            .find(|line| line.speaker == Speaker::User)
+                    {
+                        line.local_context = true;
+                    }
                     job.local_context = true;
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
@@ -1125,7 +1323,8 @@ impl Model {
                         }
                     }
                     let text = self.tool_note_message(&note);
-                    self.chat_session.push(Speaker::System, text);
+                    let index = self.chat_session.push(Speaker::System, text);
+                    self.chat_session.lines[index].local_context |= job.local_context;
                     self.chat_session.push_streaming(job.local_context);
                     changed = true;
                 }
@@ -1239,6 +1438,7 @@ impl Model {
     pub fn chat_clear(&mut self) -> CommandOutcome {
         self.cancel_chat_job();
         self.chat_session.lines.clear();
+        self.chat_session.read_original = false;
         CommandOutcome::Ok
     }
 
@@ -1374,6 +1574,7 @@ impl Model {
         }
         self.cancel_chat_job();
         self.chat_session.lines = lines;
+        self.chat_session.read_original = false;
         let count = self.chat_session.lines.len().to_string();
         let message = self.tf("prompt.import.done", &[("count", &count)]);
         self.report_done(message, None);
@@ -1391,11 +1592,16 @@ impl Model {
         text.push_str("format: rcommander-chat\n");
         text.push_str("version: 1\n");
         text.push_str(&format!("exported: {}\n", stamp.to_rfc3339()));
-        text.push_str(&format!("messages: {}\n", self.chat_session.lines.len()));
+        let shareable = self
+            .chat_session
+            .lines
+            .iter()
+            .filter(|line| !line.local_context);
+        text.push_str(&format!("messages: {}\n", shareable.clone().count()));
         text.push_str("---\n\n");
         text.push_str("# Conversation\n\n");
         text.push_str(&format!("_{}_\n\n", stamp.format("%Y-%m-%d %H:%M")));
-        for line in &self.chat_session.lines {
+        for line in shareable {
             match line.speaker {
                 Speaker::System => {
                     for part in line.text.lines() {
@@ -1463,6 +1669,7 @@ mod tests {
         fail: Option<String>,
         seen: Arc<Mutex<Vec<ChatRequest>>>,
         local_weights: bool,
+        tool_support: bool,
     }
 
     impl std::fmt::Debug for StreamingProvider {
@@ -1488,7 +1695,11 @@ mod tests {
         }
         fn model_details(&self, _model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
             Ok(Some(rc_llm::ModelDetails {
-                capabilities: vec!["completion".into()],
+                capabilities: if self.tool_support {
+                    vec!["completion".into(), "tools".into()]
+                } else {
+                    vec!["completion".into()]
+                },
                 local_weights: self.local_weights,
             }))
         }
@@ -1542,6 +1753,7 @@ mod tests {
             fail: fail.map(|error| error.to_string()),
             seen: seen.clone(),
             local_weights: true,
+            tool_support: false,
         })));
         model.settings.agent.model = "stub:1b".to_string();
         (dir, model, seen)
@@ -2294,6 +2506,7 @@ mod tests {
             fail: None,
             seen: seen.clone(),
             local_weights: false,
+            tool_support: false,
         })));
         model.chat().input = "second".into();
         model.chat_send_from(Some(Side::Left));
@@ -2313,6 +2526,174 @@ mod tests {
                 .all(|message| !message.content.contains("local-only-echo.txt"))
         );
         assert_eq!(requests[1].messages.last().unwrap().content, "second");
+    }
+
+    #[test]
+    fn external_tool_chat_cannot_receive_private_original_history() {
+        use super::*;
+        let (_dir, mut model, seen) = chat_model(vec!["answer"], None);
+        model.chat_session.read_original = true;
+        model
+            .chat_session
+            .push(Speaker::User, "private source question");
+        model
+            .chat_session
+            .push(Speaker::Model, "private source bytes");
+        model.chat_session.read_original = false;
+        let mut record = rc_core::mcptools::ServerRecord {
+            server: "notes".into(),
+            ..rc_core::mcptools::ServerRecord::default()
+        };
+        record.merge(vec![("read_note".into(), "Read note".into(), "{}".into())]);
+        model.settings.agent.mcp_servers.push(record);
+        assert!(!model.chat_tools().is_empty());
+
+        model.chat_session.input = "Read a note".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].tools.is_empty());
+        assert!(
+            requests[0]
+                .messages
+                .iter()
+                .all(|message| !message.content.contains("private source"))
+        );
+        assert_eq!(requests[0].messages.last().unwrap().content, "Read a note");
+    }
+
+    #[test]
+    fn routed_external_tool_chat_cannot_receive_private_original_history() {
+        use super::*;
+        let (mut model, calls, _dir) = routed_model(true, 1_000);
+        model.chat_session.read_original = true;
+        model
+            .chat_session
+            .push(Speaker::User, "private source question");
+        model
+            .chat_session
+            .push(Speaker::Model, "private source bytes");
+        model.chat_session.read_original = false;
+        let mut record = rc_core::mcptools::ServerRecord {
+            server: "notes".into(),
+            ..rc_core::mcptools::ServerRecord::default()
+        };
+        record.merge(vec![("read_note".into(), "Read note".into(), "{}".into())]);
+        model.settings.agent.mcp_servers.push(record);
+        model.settings.agent.model_catalog.models[0]
+            .capabilities
+            .insert(rc_core::model_catalog::Capability::ToolCalling);
+        assert!(!model.chat_tools().is_empty());
+
+        model.chat_session.input = "Read a note".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = calls.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].contains("private source"));
+        assert!(requests[0].ends_with("Read a note"));
+    }
+
+    #[test]
+    fn ordinary_local_chat_offers_reader_for_selected_and_named_files() {
+        use crate::model::{Panel, Side};
+        let (dir, mut model, seen) = chat_model(vec!["answer"], None);
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        for name in ["selected.txt", "Named.ps1", "Příkaz.ps1"] {
+            std::fs::write(files.join(name), b"private fixture bytes").unwrap();
+        }
+        model.left = Panel::new(Location::local(files), &model.settings);
+        model.left.selection.toggle("selected.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["answer".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: true,
+            tool_support: true,
+        })));
+        model.chat().input = "Explain the selected file".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        model.chat().input = "Explain NAMED.PS1".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        model.chat().input = "Explain PŘÍKAZ.PS1".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (request, name) in requests
+            .iter()
+            .zip(["selected.txt", "Named.ps1", "Příkaz.ps1"])
+        {
+            let tool = request
+                .tools
+                .iter()
+                .find(|tool| tool.name == "rcommander_builtin__read_selected_text")
+                .expect("ordinary chat should offer the guarded reader");
+            assert!(tool.parameters.to_string().contains(name));
+            assert!(
+                !request
+                    .messages
+                    .iter()
+                    .any(|message| message.content.contains("private fixture bytes"))
+            );
+        }
+    }
+
+    #[test]
+    fn case_insensitive_named_file_lookup_refuses_ambiguous_panel_matches() {
+        use crate::model::{Panel, Side};
+        let (dir, mut model, _) = chat_model(vec!["answer"], None);
+        let left = dir.path().join("left");
+        let right = dir.path().join("right");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::create_dir(&right).unwrap();
+        std::fs::write(left.join("Report.txt"), b"left").unwrap();
+        std::fs::write(right.join("report.txt"), b"right").unwrap();
+        model.left = Panel::new(Location::local(left.clone()), &model.settings);
+        model.right = Panel::new(Location::local(right), &model.settings);
+        assert_eq!(
+            model.automatic_original_path(Some(Side::Right), "REPORT.TXT"),
+            Some(left.join("Report.txt"))
+        );
+        assert!(model.automatic_original_path(None, "REPORT.TXT").is_none());
+    }
+
+    #[test]
+    fn ordinary_chat_does_not_offer_reader_to_loopback_cloud_model() {
+        use crate::model::{Panel, Side};
+        let (dir, mut model, seen) = chat_model(vec!["answer"], None);
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        std::fs::write(files.join("selected.txt"), b"private fixture").unwrap();
+        model.left = Panel::new(Location::local(files), &model.settings);
+        model.left.selection.toggle("selected.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["answer".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: false,
+            tool_support: true,
+        })));
+        model.chat().input = "Explain the selected file".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].tools.is_empty());
+        assert!(
+            !requests[0]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("selected.txt"))
+        );
     }
 
     #[test]
@@ -2523,6 +2904,7 @@ mod tests {
             fail: None,
             seen: Arc::new(Mutex::new(Vec::new())),
             local_weights: true,
+            tool_support: false,
         })));
         model.settings.agent.model.clear();
         model.chat().input = "hi".to_string();
@@ -2601,6 +2983,39 @@ mod markdown_tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), seqs.len(), "sequence numbers are unique");
+    }
+
+    #[test]
+    fn local_context_is_omitted_from_shareable_markdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = fresh_model(dir.path());
+        model.chat_session.push(Speaker::User, "public question");
+        model.chat_session.read_original = true;
+        model
+            .chat_session
+            .push(Speaker::User, "private source question");
+        model
+            .chat_session
+            .push(Speaker::System, "private source tool result");
+        model
+            .chat_session
+            .push(Speaker::Model, "private source answer");
+        let text = model.chat_markdown();
+        assert!(text.contains("public question"));
+        assert!(!text.contains("private source"));
+        assert!(text.contains("messages: 1\n"));
+    }
+
+    #[test]
+    fn original_reader_marks_all_transcript_roles_local() {
+        let mut session = ChatSession {
+            read_original: true,
+            ..ChatSession::default()
+        };
+        session.push(Speaker::User, "private question");
+        session.push(Speaker::System, "private tool result");
+        session.push_streaming(false);
+        assert!(session.lines.iter().all(|line| line.local_context));
     }
 
     #[test]
