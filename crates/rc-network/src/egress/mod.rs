@@ -32,9 +32,9 @@ pub mod grant;
 
 pub use address::{AddressClass, AddressRefusal, Zone};
 pub use broker::{
-    AuthorizedEgress, CallerScope, CallerSession, DenialReason, EgressAccess, EgressBroker,
-    EgressDenial, EgressError, EgressRequest, EgressResponse, Remedy, exact_origin, max_origins,
-    supported_schemes,
+    AuthorizedEgress, CallerScope, CallerSession, DenialReason, DownloadEffect, EgressAccess,
+    EgressBroker, EgressDenial, EgressError, EgressRequest, EgressResponse, Remedy, exact_origin,
+    max_origins, supported_schemes,
 };
 pub use destination::{
     DestinationError, Host, LogicalDestination, OriginScope, Scheme, parse_host,

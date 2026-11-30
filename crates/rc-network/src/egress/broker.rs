@@ -35,7 +35,7 @@ use crate::http::{
 };
 use crate::proxy::Environment;
 use rc_core::audit::{AuditLog, Verdict};
-use rc_core::policy::{Decision, Destination, Policy, Request};
+use rc_core::policy::{Decision, Destination, Operation, Policy, Request};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -493,6 +493,13 @@ pub struct EgressAccess {
     request: EgressRequest,
     grant_index: usize,
     grant_revision: u64,
+}
+
+/// Local effects of a staged download, checked separately from network access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadEffect {
+    Create,
+    Replace,
 }
 
 impl std::fmt::Debug for EgressAccess {
@@ -1190,6 +1197,90 @@ impl EgressBroker {
                 access.request.destination.normalized(),
             )
         })
+    }
+
+    /// Recheck the admitted download caller and its local policy. With a network
+    /// binding, also recheck the original grant before carrying out a short
+    /// namespace operation under the same authorization lock.
+    pub fn with_download_destination<T>(
+        &self,
+        session: &CallerSession,
+        access: Option<&EgressAccess>,
+        path: &std::path::Path,
+        effect: DownloadEffect,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, EgressDenial> {
+        let mut inner = lock(&self.inner);
+        let scope = inner.sessions.get(&session.handle);
+        let origin = scope
+            .map_or("unknown", |scope| scope.origin.as_str())
+            .to_string();
+        let now = (inner.clock)();
+        let check = || {
+            let scope = scope.ok_or(DenialReason::UnknownCaller)?;
+            if !scope.operations.contains(&WebOperation::Download) {
+                return Err(DenialReason::CallerNotPermitted {
+                    operation: WebOperation::Download,
+                });
+            }
+            if let Some(access) = access {
+                if access.session != *session
+                    || access.request.operation != WebOperation::Download
+                    || !access.broker.ptr_eq(&Arc::downgrade(&self.inner))
+                {
+                    return Err(DenialReason::UnknownCaller);
+                }
+                recheck_binding(
+                    &inner,
+                    session,
+                    &access.request,
+                    access.grant_index,
+                    access.grant_revision,
+                )?;
+            }
+            for operation in [Operation::Create, Operation::Write] {
+                policy_grant(
+                    &inner.policy,
+                    &Request {
+                        operation,
+                        resource: Some(path.to_path_buf()),
+                        destination: None,
+                        origin: origin.clone(),
+                    },
+                    now,
+                )?;
+            }
+            if effect == DownloadEffect::Replace {
+                policy_grant(&inner.policy, &Request::delete(path, &origin), now)?;
+            }
+            Ok(())
+        };
+        let target = path.display().to_string();
+        match check() {
+            Ok(()) => {
+                inner.record(
+                    &origin,
+                    "download.destination",
+                    &target,
+                    "",
+                    Verdict::Allowed,
+                    "local policy permitted the destination",
+                );
+                Ok(apply())
+            }
+            Err(reason) => {
+                let denied = denial(reason, "download.destination", target);
+                inner.record(
+                    &origin,
+                    denied.operation,
+                    &denied.destination,
+                    "",
+                    Verdict::Denied,
+                    denied.code(),
+                );
+                Err(denied)
+            }
+        }
     }
 
     /// Decide one request and reserve its budget against a single grant.

@@ -162,6 +162,7 @@ pub struct ResearchService {
     clock: Clock,
     cache: Mutex<Cache>,
     provider: Option<Arc<dyn SearchProvider>>,
+    pub(crate) download_workspace: Option<crate::download::destination::Directory>,
 }
 
 impl std::fmt::Debug for ResearchService {
@@ -198,6 +199,7 @@ impl ResearchService {
             clock: system_clock(),
             cache: Mutex::new(Cache::new(CACHE_CAPACITY, DEFAULT_FRESH_SECONDS)),
             provider: None,
+            download_workspace: None,
         })
     }
 
@@ -244,6 +246,17 @@ impl ResearchService {
                     ResearchError::Denied(denial)
                 }
             })
+    }
+
+    pub(crate) fn with_download_destination<T>(
+        &self,
+        access: Option<&EgressAccess>,
+        path: &std::path::Path,
+        effect: rc_network::egress::DownloadEffect,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, rc_network::egress::EgressDenial> {
+        self.broker
+            .with_download_destination(&self.session, access, path, effect, apply)
     }
 
     /// The configured proxy route.

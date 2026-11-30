@@ -7,7 +7,7 @@
 use super::*;
 use crate::contracts::ResearchLimits;
 use crate::service::ResearchService;
-use rc_core::policy::Policy;
+use rc_core::policy::{Grant, Operation, Policy};
 use rc_network::dns::LookupPool;
 use rc_network::egress::{CallerScope, EgressBroker, EgressGrant, OriginScope, Scheme, Zone};
 use rc_network::http::{ProxySettings, StreamControl};
@@ -25,6 +25,15 @@ struct Server {
 
 impl Server {
     fn serve(body: &'static [u8], content_type: &'static str, accept: usize) -> Server {
+        Self::serve_length(body, content_type, accept, body.len())
+    }
+
+    fn serve_length(
+        body: &'static [u8],
+        content_type: &'static str,
+        accept: usize,
+        length: usize,
+    ) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -45,7 +54,7 @@ impl Server {
                         let _ = socket.read(&mut buffer);
                         let head = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
+                            length
                         );
                         let _ = socket.write_all(head.as_bytes());
                         let _ = socket.write_all(body);
@@ -74,9 +83,41 @@ impl Drop for Server {
     }
 }
 
-fn service(port: u16) -> Arc<ResearchService> {
+fn test_workspace(parent: Option<&Path>) -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    match parent {
+        Some(parent) => builder.tempdir_in(parent),
+        None => builder.tempdir(),
+    }
+    .unwrap()
+}
+
+fn write_policy(workspace: &Path, replace: bool) -> Policy {
+    let mut policy = Policy::for_user_profile(None);
+    let mut effects = vec![Operation::Write, Operation::Create];
+    if replace {
+        effects.push(Operation::Delete);
+    }
+    policy.grant(Grant::new("workspace", "fixture workspace", &effects).root(workspace));
+    policy
+}
+
+fn service(port: u16, workspace: &Path) -> ResearchService {
+    authorized_service(port, workspace, write_policy(workspace, true)).0
+}
+
+fn authorized_service(
+    port: u16,
+    workspace: &Path,
+    policy: Policy,
+) -> (ResearchService, Arc<EgressBroker>) {
     let broker = Arc::new(EgressBroker::new(
-        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(policy),
         Arc::new(LookupPool::new(1, 8).unwrap()),
     ));
     broker
@@ -92,15 +133,16 @@ fn service(port: u16) -> Arc<ResearchService> {
         )
         .unwrap();
     let session = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Download]));
-    Arc::new(
-        ResearchService::new(
-            broker,
-            session,
-            ProxySettings::Direct,
-            ResearchLimits::default(),
-        )
-        .unwrap(),
+    let service = ResearchService::new(
+        broker.clone(),
+        session,
+        ProxySettings::Direct,
+        ResearchLimits::default(),
     )
+    .unwrap()
+    .with_download_workspace(workspace)
+    .unwrap();
+    (service, broker)
 }
 
 const BODY: &[u8] = b"artifact bytes for the download test";
@@ -108,8 +150,8 @@ const BODY: &[u8] = b"artifact bytes for the download test";
 #[test]
 fn an_artifact_is_streamed_verified_and_placed() {
     let server = Server::serve(BODY, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
-    let service = service(server.port);
+    let directory = test_workspace(None);
+    let service = service(server.port, directory.path());
     let spec = DownloadSpec::new(server.url("/files/release.bin"), directory.path());
     let artifact = service
         .download(&spec, &StreamControl::default())
@@ -143,10 +185,227 @@ fn an_artifact_is_streamed_verified_and_placed() {
 }
 
 #[test]
+fn an_existing_partial_name_is_never_opened_or_removed() {
+    let server = Server::serve(BODY, "application/octet-stream", 1);
+    let directory = test_workspace(None);
+    let partial = directory.path().join(".release.bin.partial");
+    std::fs::write(&partial, b"another process owns this file").unwrap();
+    let service = service(server.port, directory.path());
+    let spec = DownloadSpec::new(server.url("/release.bin"), directory.path());
+    let artifact = service.download(&spec, &StreamControl::default()).unwrap();
+    assert_eq!(std::fs::read(&artifact.path).unwrap(), BODY);
+    assert_eq!(
+        std::fs::read(&partial).unwrap(),
+        b"another process owns this file"
+    );
+}
+
+#[test]
+fn a_network_grant_without_local_write_authority_has_no_effects() {
+    let server = Server::serve(BODY, "application/octet-stream", 1);
+    let directory = test_workspace(None);
+    let (service, _) = authorized_service(
+        server.port,
+        directory.path(),
+        Policy::for_user_profile(None),
+    );
+    let spec = DownloadSpec::new(server.url("/release.bin"), directory.path());
+    let denied = service
+        .download(&spec, &StreamControl::default())
+        .unwrap_err();
+    assert_eq!(denied.code(), "download.destination_denied");
+    assert_eq!(server.connections.load(Ordering::Acquire), 0);
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_workspace_does_not_authorize_another_directory_or_replacement() {
+    let server = Server::serve(BODY, "application/octet-stream", 0);
+    let directory = test_workspace(None);
+    let other = test_workspace(None);
+    let (service, broker) = authorized_service(
+        server.port,
+        directory.path(),
+        write_policy(directory.path(), false),
+    );
+    let original = directory.path().join("release.bin");
+    std::fs::write(&original, b"original bytes").unwrap();
+    let url = server.url("/release.bin");
+    let outside = DownloadSpec::new(&url, other.path());
+    let replacement = DownloadSpec::new(&url, directory.path()).with_overwrite(Overwrite::Replace);
+    for spec in [outside, replacement] {
+        assert_eq!(
+            service
+                .download(&spec, &StreamControl::default())
+                .unwrap_err()
+                .code(),
+            "download.destination_denied"
+        );
+    }
+    assert_eq!(broker.grants()[0].requests, 0);
+    assert_eq!(server.connections.load(Ordering::Acquire), 0);
+    assert_eq!(std::fs::read(&original).unwrap(), b"original bytes");
+    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn an_interrupted_replacement_preserves_the_original_and_accounts_for_received_bytes() {
+    let server = Server::serve_length(BODY, "application/octet-stream", 1, BODY.len() + 1);
+    let directory = test_workspace(None);
+    let (service, broker) = authorized_service(
+        server.port,
+        directory.path(),
+        write_policy(directory.path(), true),
+    );
+    let original = directory.path().join("release.bin");
+    std::fs::write(&original, b"original bytes").unwrap();
+    let spec = DownloadSpec::new(server.url("/release.bin"), directory.path())
+        .with_overwrite(Overwrite::Replace);
+    let error = service
+        .download(&spec, &StreamControl::default())
+        .unwrap_err();
+    assert_eq!(error.code(), "download.interrupted");
+    assert_eq!(std::fs::read(&original).unwrap(), b"original bytes");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    assert_eq!(broker.grants()[0].requests, 1);
+    assert_eq!(broker.grants()[0].bytes_used, BODY.len() as u64);
+}
+
+#[test]
+fn a_late_collision_or_revocation_cannot_publish_staged_bytes() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    for revocation in [false, true] {
+        let directory = test_workspace(None);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (resume, wait_resume) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(3);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("download fixture: {error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\npart")
+                .unwrap();
+            wait_resume.recv_timeout(Duration::from_secs(4)).unwrap();
+            let _ = socket.write_all(b"rest");
+        });
+        let (service, broker) = authorized_service(
+            address.port(),
+            directory.path(),
+            write_policy(directory.path(), false),
+        );
+        let spec = DownloadSpec::new(format!("http://{address}/release.bin"), directory.path());
+        let final_path = directory.path().join("release.bin");
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| service.download(&spec, &StreamControl::default()));
+            let until = Instant::now() + Duration::from_secs(3);
+            while !std::fs::read_dir(directory.path()).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .metadata()
+                    .is_ok_and(|metadata| metadata.len() == 4)
+            }) {
+                assert!(
+                    Instant::now() < until,
+                    "the fixture never staged the first block"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if revocation {
+                assert!(broker.revoke("artifacts"));
+            } else {
+                std::fs::write(&final_path, b"other writer").unwrap();
+            }
+            resume.send(()).unwrap();
+            let error = worker.join().unwrap().unwrap_err();
+            assert_eq!(
+                error.code(),
+                if revocation {
+                    "download.cancelled"
+                } else {
+                    "download.exists"
+                }
+            );
+        });
+        server.join().unwrap();
+        assert_eq!(broker.grants()[0].requests, 1);
+        if revocation {
+            assert!((4..=8).contains(&broker.grants()[0].bytes_used));
+            assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+        } else {
+            assert_eq!(broker.grants()[0].bytes_used, 8);
+            assert_eq!(std::fs::read(final_path).unwrap(), b"other writer");
+            assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linked_destinations_and_existing_links_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let server = Server::serve(BODY, "application/octet-stream", 0);
+    let directory = test_workspace(None);
+    let other = test_workspace(None);
+    let target = other.path().join("original.bin");
+    std::fs::write(&target, b"untouched").unwrap();
+    let linked_dir = directory.path().join("linked");
+    symlink(other.path(), &linked_dir).unwrap();
+    let linked_file = directory.path().join("release.bin");
+    symlink(&target, &linked_file).unwrap();
+    let url = server.url("/release.bin");
+    let (service, broker) = authorized_service(
+        server.port,
+        directory.path(),
+        write_policy(directory.path(), true),
+    );
+    let dir_spec = DownloadSpec::new(&url, &linked_dir);
+    assert_eq!(
+        service
+            .download(&dir_spec, &StreamControl::default())
+            .unwrap_err()
+            .code(),
+        "download.destination"
+    );
+    assert_eq!(broker.grants()[0].requests, 0);
+    let file_spec = DownloadSpec::new(&url, directory.path()).with_overwrite(Overwrite::Replace);
+    assert_eq!(
+        service
+            .download(&file_spec, &StreamControl::default())
+            .unwrap_err()
+            .code(),
+        "download.destination_denied"
+    );
+    assert_eq!(broker.grants()[0].requests, 0);
+    assert_eq!(std::fs::read_link(linked_file).unwrap(), target);
+    assert_eq!(std::fs::read(target).unwrap(), b"untouched");
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
 fn a_matching_checksum_is_recorded_and_a_mismatch_places_nothing() {
     let server = Server::serve(BODY, "application/octet-stream", 2);
-    let directory = tempfile::tempdir().unwrap();
-    let service = service(server.port);
+    let directory = test_workspace(None);
+    let service = service(server.port, directory.path());
     let good = format!("{:x}", Sha256::digest(BODY));
     let spec = DownloadSpec::new(server.url("/f.bin"), directory.path()).with_checksum(&good);
     let artifact = service
@@ -155,7 +414,7 @@ fn a_matching_checksum_is_recorded_and_a_mismatch_places_nothing() {
     assert_eq!(artifact.checksum_matches, Some(true));
     assert_eq!(artifact.sha256, good);
 
-    let other = tempfile::tempdir().unwrap();
+    let other = test_workspace(Some(directory.path()));
     let spec = DownloadSpec::new(server.url("/g.bin"), other.path()).with_checksum("0".repeat(64));
     let error = service
         .download(&spec, &StreamControl::default())
@@ -168,8 +427,8 @@ fn a_matching_checksum_is_recorded_and_a_mismatch_places_nothing() {
 #[test]
 fn an_existing_file_is_refused_unless_replacement_was_asked_for() {
     let server = Server::serve(BODY, "application/octet-stream", 2);
-    let directory = tempfile::tempdir().unwrap();
-    let service = service(server.port);
+    let directory = test_workspace(None);
+    let service = service(server.port, directory.path());
     let existing = directory.path().join("release.bin");
     std::fs::write(&existing, b"original").unwrap();
 
@@ -192,8 +451,8 @@ fn an_existing_file_is_refused_unless_replacement_was_asked_for() {
 #[test]
 fn a_collision_can_be_renamed_instead_of_replaced() {
     let server = Server::serve(BODY, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
-    let service = service(server.port);
+    let directory = test_workspace(None);
+    let service = service(server.port, directory.path());
     std::fs::write(directory.path().join("release.bin"), b"original").unwrap();
     let spec = DownloadSpec::new(server.url("/release.bin"), directory.path())
         .with_overwrite(Overwrite::Rename);
@@ -211,9 +470,9 @@ fn a_collision_can_be_renamed_instead_of_replaced() {
 #[test]
 fn the_server_cannot_choose_a_path() {
     let server = Server::serve(BODY, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = test_workspace(None);
     let outside = directory.path().parent().unwrap().to_path_buf();
-    let service = service(server.port);
+    let service = service(server.port, directory.path());
     let spec = DownloadSpec::new(server.url("/x"), directory.path()).with_name("../escape.bin");
     let artifact = service
         .download(&spec, &StreamControl::default())
@@ -226,10 +485,10 @@ fn the_server_cannot_choose_a_path() {
 #[test]
 fn a_destination_that_is_not_a_directory_is_refused() {
     let server = Server::serve(BODY, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = test_workspace(None);
     let file = directory.path().join("not-a-dir");
     std::fs::write(&file, b"x").unwrap();
-    let service = service(server.port);
+    let service = service(server.port, directory.path());
     let spec = DownloadSpec::new(server.url("/f.bin"), &file);
     let error = service
         .download(&spec, &StreamControl::default())
@@ -241,8 +500,8 @@ fn a_destination_that_is_not_a_directory_is_refused() {
 #[test]
 fn a_cancelled_download_leaves_no_partial_file() {
     let server = Server::serve(BODY, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
-    let service = service(server.port);
+    let directory = test_workspace(None);
+    let service = service(server.port, directory.path());
     let control = StreamControl::default();
     control.cancel();
     let spec = DownloadSpec::new(server.url("/f.bin"), directory.path());
@@ -254,10 +513,10 @@ fn a_cancelled_download_leaves_no_partial_file() {
 #[test]
 fn an_unauthorized_download_writes_nothing() {
     let server = Server::serve(BODY, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = test_workspace(None);
     // A service whose broker has no grant for this origin.
     let broker = Arc::new(EgressBroker::new(
-        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(write_policy(directory.path(), false)),
         Arc::new(LookupPool::new(1, 4).unwrap()),
     ));
     let session = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Download]));
@@ -267,6 +526,8 @@ fn an_unauthorized_download_writes_nothing() {
         ProxySettings::Direct,
         ResearchLimits::default(),
     )
+    .unwrap()
+    .with_download_workspace(directory.path())
     .unwrap();
     let spec = DownloadSpec::new(server.url("/f.bin"), directory.path());
     let error = service
@@ -281,8 +542,8 @@ fn an_unauthorized_download_writes_nothing() {
 fn a_body_over_the_limit_is_stopped_and_cleaned_up() {
     let big: &'static [u8] = Box::leak(vec![b'x'; 8192].into_boxed_slice());
     let server = Server::serve(big, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
-    let service = service(server.port);
+    let directory = test_workspace(None);
+    let service = service(server.port, directory.path());
     let spec = DownloadSpec::new(server.url("/big.bin"), directory.path()).with_max_bytes(1024);
     let error = service
         .download(&spec, &StreamControl::default())
@@ -294,8 +555,8 @@ fn a_body_over_the_limit_is_stopped_and_cleaned_up() {
 #[test]
 fn an_expected_checksum_must_be_hexadecimal() {
     let server = Server::serve(BODY, "application/octet-stream", 1);
-    let directory = tempfile::tempdir().unwrap();
-    let service = service(server.port);
+    let directory = test_workspace(None);
+    let service = service(server.port, directory.path());
     let spec = DownloadSpec::new(server.url("/f.bin"), directory.path()).with_checksum("nonsense");
     let error = service
         .download(&spec, &StreamControl::default())
