@@ -4459,3 +4459,168 @@ and [Windows FILE_RENAME_INFO](https://learn.microsoft.com/en-us/windows/win32/a
   with exact ref and path evidence, followed by 37.4 provider-specific
   verification. Begin public adapter exposure after hosted verification and
   independent review of these shared boundaries.
+
+## Independent review and Phase 37.3 GitHub research (2026-11-30)
+
+Continuation branch `review/github-research-37-3`, started from the published
+head `bab367f53f72aede18453173fb9493425a1f300d` of
+`work/egress-research-hardening`. The reviewed code revision is
+`21471209921dffcdf3ddd081d8d5d836b9ca3634`; the evidence revision this section
+describes is the commit that adds it. Phase 37.4 and the 1.0 controlled
+self-development gate remain open.
+
+### Baseline reproduced before any change
+
+The handoff's claims were re-run rather than trusted. Linux x86_64, Rust and
+Cargo 1.97.1, `target/review-2026-11-30/` for the logs.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo test --locked --workspace` | 2,163 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,140 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `--release` | both exit 0 |
+
+The two ignored tests were the existing SFTP and UI-snapshot opt-ins, as
+reported. The remainder of the handoff's evidence was reproducible.
+
+### Independently reviewed findings
+
+Two adversarial reviews were run against the shared boundaries, the MCP
+transport and the download placement. Each conclusion was then re-checked
+against the code and, where a defect was claimed, reproduced as a failing test
+before the fix (`target/review-2026-11-30/dot-segment-red.log`).
+
+Confirmed correct by inspection and by the existing fixtures:
+
+- **NET-01.** `AuthorizedEgress` cannot be cloned or reused, its transport is a
+  private method, every execution method consumes it, method and destination are
+  rechecked at dispatch together with the caller, live policy and grant revision,
+  and settlement happens exactly once on success, error, cancellation and
+  unwind. A dropped unread response is charged its reserved ceiling.
+- **NET-02.** DNS runs outside the table lock; exactly one live grant must cover
+  the whole resolved address set; a changed answer between authorization and dial
+  fails closed; the transport dials pinned addresses only.
+- **NET-03.** The research service consumes one permit through one settlement
+  path in both the fixed-environment and normal cases.
+- **RES-01.** A cache hit rechecks the same session, broker, operation and grant
+  revision against live policy without DNS or a request debit.
+- **DL-01.** Local `Create`/`Write` (and `Delete` for a replacement) are required
+  before any network activity and rechecked before placement; a denial performs
+  no network effect and writes nothing.
+- **DL-02.** Linux staging is exclusive and unpredictable, the destination is a
+  pinned descriptor with a `dev`/`ino` recheck, placement is
+  `RENAME_NOREPLACE` or an atomic replace that preserves the old file on failure,
+  and links and reparse points are refused.
+- **RES-02.** `web.fetch`/`extract`/`links`/`download` are registered in the real
+  stdio catalogue and dispatched through the production broker; `web.search` is
+  correctly absent without a provider.
+
+### Defects found and corrected
+
+| Severity | Defect and correction |
+| --- | --- |
+| High (authorization bypass) | `OriginScope::permits` compared a literal path prefix and neither the parser nor the matcher rejected a dot segment, so an approval for `https://host/docs` also permitted `https://host/docs/../admin`, which mainstream servers serve as `/admin`. `normalize_path` now refuses `.` and `..` segments including percent-encoded spellings, so such a destination cannot be parsed, authorized or sent. Regression: `a_dot_segment_cannot_escape_a_path_scoped_grant`, `an_authorized_request_carries_no_dot_segment`. |
+| Medium | A configured **loopback** MCP endpoint was authorized under a substituted `Policy::for_user_profile(None)`, discarding the owner's deny list, working profile and pre-approvals. `ClientConnector::open_client` now applies the owner's policy to every endpoint and keeps only the zone decision. |
+| Low (latent) | `settle` was not idempotent. A second internal call would have released another exchange's reservation and counted one transfer twice. It is now refused, and `settlement_is_idempotent_under_repeated_finish` plus `an_unread_response_charges_its_reserved_ceiling_once` pin the accounting. |
+| Medium (found by the live read) | GitHub rejects an API request with no `User-Agent` and answers `403` with no body. The adapter now sends `RCommander/<version>`. This was reproduced against api.github.com and is asserted in the mock suite. |
+| Documentation | The catalogue was described inconsistently with the runtime: `web.download` *does* create a local file. It stays non-destructive because it can never replace an existing one, and the distinction is now stated and tested (`the_catalogue_is_mutating_for_a_download_and_never_destructive`). |
+
+### Phase 37.3 — read-only GitHub and remote Git research
+
+`rc-research::github` implements the vertical slice the roadmap lists next.
+
+| Step | Implementation and evidence |
+| --- | --- |
+| 37.3, adapter (`166e0fb`) | Repository metadata and default branch; branch, tag and commit resolution with annotated-tag dereference; recursive tree and per-directory listing; file retrieval with an exact inclusive line window; README; issues excluding pull requests; pull requests with head and base commits; releases; comparison of two pinned commits; license detection. Every exchange is an `AuthorizedEgress` permit bound to the caller, method, exact destination and live grant revision — no second authorization engine and no raw client. `AuthorizedEgress::get_request` adds adapter headers to a GET the permit already bound; it cannot carry a body. |
+| Evidence contract (`166e0fb`) | Every answer carries `repository`, `requested_reference`, `resolved_commit`, `reference_is_mutable`, `path`, `line_range`, `api_url`, `retrieved_at`, `status`, `content_hash`, the reported `rate_limit`, and `untrusted: true`. A branch or tag is reported as mutable; only a 40-character commit id is repeatable. `citation()` renders `owner/name@<commit>:<path>#L2-L3`. |
+| Honest incompleteness (`166e0fb`) | `Link`-header paging bounded by `max_pages`, entry and item limits, server-truncated trees, binary and oversized files, absent README, absent license and symlink entries are all reported instead of smoothed over. A rate limit is a typed answer carrying the reset time and is never retried. |
+| Catalogue and dispatch (`ec5d93e`, `e40d795`) | Nine `github.*` tools published by `rc-research::tools`, dispatched by `ResearchService::call_tool`, routed by `rc-agent::ResearchHost::owns` (one table for `tools/list` and `tools/call`) and owned by `rc-runtime::ResearchTransport`. `rc-core` gains `[agent.research.github]` with an explicit repository list, an optional HTTPS `api_base` and an optional secret-store `token_account`; no token can be written into the configuration. |
+| Application integration (`e40d795`) | `AppResearch` builds the adapter with its own single-origin grant, the approved-repository list and a token resolved from the existing secret store. Application tests drive the real host against a loopback API fixture: registration, dispatch, repository scoping with zero requests when the repository is not approved, secret-store resolution and a registration failure for an empty account. |
+| User documentation (`2147120`) | `Docs/MCP agents/en.md` and `cs.md` describe the scope, the HTTPS rule, the token account and what an answer does and does not prove; both state that retrieved repository text is data, never authority. |
+
+Dead ends accepted rather than worked around: GitHub has no read-only
+"search across all code" endpoint usable without a heavier scope, so this slice
+does not claim global code search; the roadmap already says local Git is not
+global code search. `rc-git` was not linked into `rc-research`, because that
+would add the vendored `git2` dependency to a crate whose job is remote reads;
+Git's own reference semantics are modelled directly in `github::reference`.
+
+### Verification
+
+Linux x86_64, Rust and Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` fixtures,
+logs in `target/review-2026-11-30/`.
+
+| Sequential command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo test --locked --workspace` | 2,240 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,217 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `--release` | both exit 0 |
+
+77 tests were added. The three ignored tests are the two pre-existing opt-ins
+(`sftp_against_a_real_server`, `render_snapshots`) and one **new** deliberately
+opt-in live read-only GitHub smoke test, which is ignored because external
+service availability must never decide whether the ordinary suite is green.
+
+- **Live external evidence (executed):** `RCOMMANDER_LIVE_GITHUB=1 cargo test
+  --locked -p rcommander --test live_github -- --ignored` read `rust-lang/rustlings`
+  from api.github.com: default branch `main`, tree resolved to commit
+  `5d937361…` with 366 entries, `README.md` 7 lines / 390 bytes, license MIT. This
+  is a real external read-only check, not a mock.
+- **Mock evidence:** 65 adapter tests plus the application dispatch tests cover
+  authorized and denied calls, authentication failure with credential redaction,
+  pagination and its page limit, primary and secondary rate limits, missing
+  references and files, truncated trees, exact commit and line resolution,
+  malformed answers, redirects, cancellation, revocation, grant exhaustion, path
+  escape and cache isolation with zero unauthorized socket connections.
+- **Windows:** cross-compiled only. `cargo test --locked --no-run --target
+  x86_64-pc-windows-gnu` covers the touched crates; that is not native Windows
+  execution. The GitHub adapter adds no platform-specific code.
+- **Hosted CI:** not run for this branch; it is local and unpushed at the time of
+  writing.
+
+### Known limitations and remaining risk
+
+- `rc-network` still exports a raw `Client` and `http::get`/`post_json`. Inside
+  the permit there is no bypass, but another crate can choose the other API:
+  `rc-llm` and `diagnostics` do, for the configured model endpoint and a
+  connectivity probe. Closing this needs a reviewed refactor or a lint, not an
+  opportunistic edit, and is the outstanding half of NET-04.
+- `rc-agent`'s own fallback still mints a per-endpoint loopback grant under
+  `Policy::for_user_profile(None)` for callers that pass no broker (the agent
+  panel, the chat tool loop and the plugin caller). The application connector
+  path was corrected here; routing every caller through one application broker is
+  the recommended next step and is recorded as NET-04 continuation.
+- `CallerSession` is a `u64` with no broker nonce, so a handle minted by one
+  broker can collide with another's. No caller passes a foreign session today.
+- A grant bounds response bytes but not request bytes; only the caller's own
+  limit bounds a POST body.
+- On Windows, download placement relies on share-mode locks rather than an
+  inode identity check, performs no owner or ACL test, and cannot detect a
+  directory swap; the mechanism is sound but weaker to audit than Linux.
+- macOS has no download destination guard, so configuring a workspace fails
+  registration and withdraws the network-only tools with it.
+- GitHub research is configuration-only: there is no panel, no saved-source
+  notebook and no `research.save`/`research.cite` yet (37.6). Pagination follows
+  one forward chain; there is no conditional-request cache, so a repeated read is
+  a repeated request against the rate limit.
+- The adapter returns repository text for a model to read. Prompt-injection
+  resistance is a property of the surrounding agent prompt, not of this crate;
+  what this crate guarantees is that retrieved text carries no authority and is
+  flagged untrusted on every answer.
+
+### Recommended next assignment
+
+1. Route the remaining MCP callers (agent panel, chat tool loop, plugin caller)
+   through one application-owned `EgressBroker` with the owner's policy, closing
+   the rest of NET-04; add the `deny_paths = ["mcp.http"]` regression the earlier
+   review asked for.
+2. Then 37.4: inspect the published Microsoft Learn MCP tool schemas and endpoint
+   behaviour rather than assuming them, and reuse this module's evidence and
+   cancellation contracts.
+3. Keep 37.6 (research records, source notebook and cache) after that; the 1.0
+   controlled self-development acceptance gate stays open until the end-to-end
+   demonstration is independently verified.
