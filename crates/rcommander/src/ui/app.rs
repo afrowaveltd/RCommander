@@ -1376,15 +1376,12 @@ impl RCommanderApp {
                 format!("{percent}% · {current}")
             });
         }
-        if self.model.chat_is_running() {
-            let waiting = self.model.chat_waiting();
-            return Some(match waiting {
-                Some(wait) if !wait.responding => {
-                    let elapsed = format!("{}:{:02}", wait.elapsed / 60, wait.elapsed % 60);
-                    format!("{} · {elapsed}", self.model.t("ai.wait.loading"))
-                }
-                _ => self.model.t("ai.chat.running"),
-            });
+        if let Some(wait) = self.model.chat_waiting() {
+            return Some(format!(
+                "{} · {}",
+                self.model.t(wait.status_key()),
+                wait.elapsed_label()
+            ));
         }
         if self.model.is_searching() {
             return Some(self.model.t("cmd.search"));
@@ -1438,12 +1435,51 @@ impl RCommanderApp {
                     .request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
-        if let Some(activity) = self.current_activity() {
+        let activity = self.current_activity();
+        let usage = self.model.chat_usage().filter(|_| {
+            self.model.chat_is_running()
+                || self.model.panel_shows_chat(self.model.focus)
+                || self.model.show_chat_panel
+        });
+        let file_details = activity
+            .is_none()
+            .then(|| self.model.status_file_details())
+            .flatten();
+        if activity.is_some() || usage.is_some() || file_details.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(egui::RichText::new(activity).small().color(palette.accent));
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(150));
+                if let Some(activity) = activity {
+                    ui.spinner();
+                    ui.label(egui::RichText::new(activity).small().color(palette.accent));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(150));
+                } else if let Some(details) = file_details {
+                    ui.add(egui::Label::new(egui::RichText::new(&details).small()).truncate())
+                        .on_hover_text(details);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(usage) = usage {
+                        let input = format!(
+                            "{}{}",
+                            if usage.input_estimated { "≈" } else { "" },
+                            usage.input
+                        );
+                        let output = usage.output.map_or_else(
+                            || "—".into(),
+                            |count| {
+                                format!("{}{count}", if usage.output_estimated { "≈" } else { "" })
+                            },
+                        );
+                        let rate = usage
+                            .rate
+                            .map_or_else(|| "—".into(), |rate| format!("≈{rate:.1}"));
+                        let text = self.model.tf(
+                            "ai.usage.status",
+                            &[("input", &input), ("output", &output), ("rate", &rate)],
+                        );
+                        ui.add(egui::Label::new(egui::RichText::new(text).small()).truncate())
+                            .on_hover_text(self.model.t("ai.usage.hint"));
+                    }
+                });
             });
         }
         if self.model.is_busy() {

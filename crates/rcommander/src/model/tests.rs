@@ -149,6 +149,31 @@ fn window_title_shows_both_paths() {
 }
 
 #[test]
+fn status_file_details_follow_single_mark_or_cursor_but_not_hidden_chat() {
+    let (_l, _r, mut model) = fixture();
+    let row = model
+        .left
+        .entries()
+        .iter()
+        .position(|e| e.name == "alpha.txt")
+        .unwrap();
+    model.left.set_cursor(row);
+    let text = model.status_file_details().unwrap();
+    assert!(text.contains("alpha.txt") && text.contains("3 B"));
+
+    model.left.selection.toggle("beta.log");
+    let text = model.status_file_details().unwrap();
+    assert!(text.contains("beta.log") && text.contains("4 B"));
+    model.left.selection.toggle("gamma.txt");
+    assert!(model.status_file_details().is_none());
+
+    model.left.selection.toggle("gamma.txt");
+    model.set_panel_chat(Side::Left, true);
+    model.focus = Side::Left;
+    assert!(model.status_file_details().is_none());
+}
+
+#[test]
 fn status_text_counts_files_dirs_and_bytes() {
     let (_l, _r, model) = fixture();
     let text = model.status_text();

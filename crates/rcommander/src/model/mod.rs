@@ -1144,6 +1144,30 @@ impl Model {
         let _ = self.panel_mut(side).reread(&settings);
     }
 
+    /// Single-file details from the already displayed listing; never open a file.
+    pub fn status_file_details(&self) -> Option<String> {
+        if self.panel_shows_chat(self.focus) {
+            return None;
+        }
+        let panel = self.active();
+        let marked = panel.selection.selected_entries(panel.entries());
+        let entry = match marked.as_slice() {
+            [] => panel.current()?,
+            [entry] => *entry,
+            _ => return None,
+        };
+        if !entry.is_file() {
+            return None;
+        }
+        let size = format!("{} B", rc_core::format::format_thousands(entry.size));
+        let date = rc_core::format::format_datetime(entry.mtime);
+        let mut details = format!("{} · {size}", entry.name);
+        if !date.is_empty() {
+            details.push_str(&format!(" · {date}"));
+        }
+        Some(details)
+    }
+
     /// Status line text for the active panel.
     pub fn status_text(&self) -> String {
         let panel = self.active();

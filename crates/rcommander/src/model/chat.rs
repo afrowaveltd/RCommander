@@ -79,6 +79,7 @@ pub struct ChatSession {
     pub model: String,
     /// What the last routed answer cost and which connection produced it (Phase 16.20).
     pub last_receipt: Option<Receipt>,
+    last_usage: Option<ChatUsageSnapshot>,
     /// Counter behind [`ChatLine::seq`].
     next_seq: u64,
 }
@@ -200,6 +201,86 @@ pub fn estimate_prompt_tokens(messages: &[Message]) -> u64 {
     characters.div_ceil(4).max(1)
 }
 
+/// Numeric-only telemetry for one chat turn. Each provider invocation is counted once.
+#[derive(Default)]
+struct ChatUsage {
+    input: u64,
+    output: u64,
+    input_estimated: bool,
+    output_estimated: bool,
+    output_unknown: bool,
+    elapsed: Duration,
+    rounds: u64,
+    active: Option<(u64, u64, Instant)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ChatUsageSnapshot {
+    pub input: u64,
+    pub output: Option<u64>,
+    pub input_estimated: bool,
+    pub output_estimated: bool,
+    /// Average output tokens per provider-call second, including prefill/load.
+    pub rate: Option<f64>,
+}
+
+impl ChatUsage {
+    fn start(&mut self, input: u64, at: Instant) {
+        self.active = Some((input, 0, at));
+    }
+
+    fn chunk(&mut self, text: &str) {
+        if let Some((_, characters, _)) = &mut self.active {
+            *characters = characters.saturating_add(text.chars().count() as u64);
+        }
+    }
+
+    fn finish(&mut self, input: Option<u64>, output: Option<u64>, elapsed: Duration) {
+        let Some((estimated_input, characters, _)) = self.active.take() else {
+            return;
+        };
+        self.rounds = self.rounds.saturating_add(1);
+        self.input = self.input.saturating_add(input.unwrap_or(estimated_input));
+        self.input_estimated |= input.is_none();
+        if let Some(count) = output {
+            self.output = self.output.saturating_add(count);
+        } else if characters > 0 {
+            self.output = self.output.saturating_add(characters.div_ceil(4));
+            self.output_estimated = true;
+        } else {
+            self.output_unknown = true;
+        }
+        self.elapsed = self.elapsed.saturating_add(elapsed);
+    }
+
+    fn snapshot(&self, now: Instant) -> Option<ChatUsageSnapshot> {
+        if self.rounds == 0 && self.active.is_none() {
+            return None;
+        }
+        let (input, output, elapsed) = match self.active {
+            Some((input, characters, at)) => (
+                self.input.saturating_add(input),
+                self.output.saturating_add(characters.div_ceil(4)),
+                self.elapsed
+                    .saturating_add(now.saturating_duration_since(at)),
+            ),
+            None => (self.input, self.output, self.elapsed),
+        };
+        let output = (!self.output_unknown).then_some(output);
+        let seconds = elapsed.as_secs_f64();
+        let rate = output
+            .filter(|count| *count > 0 && seconds > 0.0)
+            .map(|count| count as f64 / seconds);
+        Some(ChatUsageSnapshot {
+            input,
+            output,
+            input_estimated: self.input_estimated || self.active.is_some(),
+            output_estimated: self.output_estimated || self.active.is_some(),
+            rate,
+        })
+    }
+}
+
 /// One answer being streamed.
 struct ChatJob {
     receiver: std::sync::mpsc::Receiver<ChatEvent>,
@@ -215,6 +296,7 @@ struct ChatJob {
     estimate_key: String,
     estimate: Option<u64>,
     local_context: bool,
+    usage: ChatUsage,
 }
 
 impl Drop for ChatJob {
@@ -236,6 +318,25 @@ pub struct ChatWaiting {
     pub responding: bool,
     pub estimate: Option<u64>,
     pub ask: bool,
+}
+
+impl ChatWaiting {
+    /// One authoritative presentation state for every chat surface.
+    pub fn status_key(&self) -> &'static str {
+        if self.responding {
+            "ai.wait.responding"
+        } else {
+            match self.loaded {
+                Some(true) => "ai.wait.loaded",
+                Some(false) => "ai.wait.loading",
+                None => "ai.wait.unknown",
+            }
+        }
+    }
+
+    pub fn elapsed_label(&self) -> String {
+        format!("{}:{:02}", self.elapsed / 60, self.elapsed % 60)
+    }
 }
 
 /// Why a routed request never produced an answer.
@@ -260,6 +361,8 @@ pub(crate) enum ChatEvent {
     Activity,
     LoadDuration(Duration),
     Chunk(String),
+    RoundStarted(u64, Instant),
+    RoundUsage(Option<u64>, Option<u64>, Duration),
     /// A tool round produced something worth telling the transcript about.
     Tool(super::toolchat::ToolNote),
     /// The model asked for a tool the owner has to answer for. The worker waits for `reply`.
@@ -326,6 +429,13 @@ impl Model {
     /// True while an answer is streaming.
     pub fn chat_is_running(&self) -> bool {
         self.chat_session.job.is_some()
+    }
+
+    pub fn chat_usage(&self) -> Option<ChatUsageSnapshot> {
+        match &self.chat_session.job {
+            Some(job) => job.usage.snapshot(Instant::now()),
+            None => self.chat_session.last_usage,
+        }
     }
 
     pub fn chat_waiting(&self) -> Option<ChatWaiting> {
@@ -488,6 +598,7 @@ impl Model {
         self.chat_session.push_streaming(false);
         self.chat_session.input.clear();
         self.chat_session.model = model.clone();
+        self.chat_session.last_usage = None;
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let control = StreamControl::default();
@@ -632,6 +743,11 @@ impl Model {
                             request = request.tools(tools.to_vec());
                         }
                         let stream_sender = stream_sender.clone();
+                        let started = Instant::now();
+                        let _ = stream_sender.send(ChatEvent::RoundStarted(
+                            estimate_prompt_tokens(messages),
+                            started,
+                        ));
                         provider
                             .chat_stream_controlled(&request, &worker_control, &mut |event| {
                                 let event = match event {
@@ -642,6 +758,13 @@ impl Model {
                                     }
                                 };
                                 let _ = stream_sender.send(event);
+                            })
+                            .inspect(|reply| {
+                                let _ = stream_sender.send(ChatEvent::RoundUsage(
+                                    reply.prompt_tokens,
+                                    reply.answer_tokens,
+                                    started.elapsed(),
+                                ));
                             })
                             .map_err(|error| {
                                 super::toolchat::RoundError::Message(error.to_string())
@@ -678,6 +801,7 @@ impl Model {
             estimate_key,
             estimate,
             local_context: false,
+            usage: ChatUsage::default(),
         });
         CommandOutcome::Ok
     }
@@ -1040,7 +1164,7 @@ impl Model {
                     one.prompt_tokens = estimate_prompt_tokens(messages);
                     one.tools = tools.to_vec();
                     let stream_sender = worker_sender.clone();
-                    let (outcome, now) = {
+                    let (outcome, now, elapsed) = {
                         // The ledger protects provider accounting. Release it before the broker
                         // waits for approval or calls an MCP tool.
                         let mut guard = ledger.lock().unwrap_or_else(|error| error.into_inner());
@@ -1050,6 +1174,9 @@ impl Model {
                             ));
                         }
                         let now = chrono::Local::now().timestamp();
+                        let started = Instant::now();
+                        let _ =
+                            stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens, started));
                         let outcome = dispatcher.dispatch_stream(
                             &catalogue,
                             &mut guard,
@@ -1067,10 +1194,15 @@ impl Model {
                             },
                             now,
                         );
-                        (outcome, now)
+                        (outcome, now, started.elapsed())
                     };
                     match outcome {
                         DispatchOutcome::Answered { reply, receipt } => {
+                            let _ = worker_sender.send(ChatEvent::RoundUsage(
+                                reply.prompt_tokens,
+                                reply.answer_tokens,
+                                elapsed,
+                            ));
                             let _ =
                                 worker_sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
                             Ok(super::toolchat::RoundReply {
@@ -1281,7 +1413,16 @@ impl Model {
                 Ok(ChatEvent::LoadDuration(duration)) => {
                     job.load_duration = Some(duration);
                 }
+                Ok(ChatEvent::RoundStarted(input, at)) => {
+                    job.usage.start(input, at);
+                    changed = true;
+                }
+                Ok(ChatEvent::RoundUsage(input, output, elapsed)) => {
+                    job.usage.finish(input, output, elapsed);
+                    changed = true;
+                }
                 Ok(ChatEvent::Chunk(text)) => {
+                    job.usage.chunk(&text);
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
                     {
@@ -1386,6 +1527,7 @@ impl Model {
             }
         }
         if finished {
+            self.chat_session.last_usage = job.usage.snapshot(Instant::now());
             self.drop_tool_questions();
             if let Some(message) = failure {
                 // A failed answer is an error the user was waiting for, so it is an alert.
@@ -1409,7 +1551,11 @@ impl Model {
         self.chat_authorization_invalidated
             .store(true, std::sync::atomic::Ordering::Release);
         self.chat_authorization_invalidated = Default::default();
-        let had_job = self.chat_session.job.take().is_some();
+        let job = self.chat_session.job.take();
+        if let Some(job) = &job {
+            self.chat_session.last_usage = job.usage.snapshot(Instant::now());
+        }
+        let had_job = job.is_some();
         self.drop_tool_questions();
         had_job
     }
@@ -1438,6 +1584,7 @@ impl Model {
     pub fn chat_clear(&mut self) -> CommandOutcome {
         self.cancel_chat_job();
         self.chat_session.lines.clear();
+        self.chat_session.last_usage = None;
         self.chat_session.read_original = false;
         CommandOutcome::Ok
     }
@@ -2762,6 +2909,64 @@ mod tests {
     }
 
     #[test]
+    fn chat_usage_accumulates_rounds_and_replaces_estimates_with_reported_counts() {
+        use super::*;
+        let mut usage = ChatUsage::default();
+        let now = Instant::now();
+        usage.start(100, now);
+        usage.chunk("abcdefgh");
+        let live = usage.snapshot(now + Duration::from_secs(2)).unwrap();
+        assert_eq!((live.input, live.output), (100, Some(2)));
+        assert!(live.input_estimated && live.output_estimated);
+        usage.finish(Some(120), Some(10), Duration::from_secs(2));
+        usage.start(200, now + Duration::from_secs(50));
+        usage.chunk("abcd");
+        usage.finish(Some(240), Some(20), Duration::from_secs(3));
+        let done = usage.snapshot(now + Duration::from_secs(60)).unwrap();
+        assert_eq!((done.input, done.output), (360, Some(30)));
+        assert!(!done.input_estimated && !done.output_estimated);
+        assert_eq!(done.rate, Some(6.0));
+    }
+
+    #[test]
+    fn chat_usage_missing_counts_and_incomplete_rounds_are_not_exact() {
+        use super::*;
+        let mut usage = ChatUsage::default();
+        let now = Instant::now();
+        assert!(usage.snapshot(now).is_none());
+        usage.start(50, now);
+        assert_eq!(usage.snapshot(now).unwrap().rate, None);
+        usage.finish(None, None, Duration::from_secs(1));
+        let done = usage.snapshot(now).unwrap();
+        assert_eq!(done.output, None);
+        assert!(done.input_estimated);
+        assert_eq!(done.rate, None);
+    }
+
+    #[test]
+    fn chat_wait_status_distinguishes_loading_ready_unknown_and_responding() {
+        use super::*;
+        let mut wait = ChatWaiting {
+            elapsed: 68,
+            loaded: None,
+            responding: false,
+            estimate: Some(300),
+            ask: false,
+        };
+        assert_eq!(wait.status_key(), "ai.wait.unknown");
+        assert_eq!(wait.elapsed_label(), "1:08");
+        wait.loaded = Some(false);
+        assert_eq!(wait.status_key(), "ai.wait.loading");
+        wait.loaded = Some(true);
+        assert_eq!(wait.status_key(), "ai.wait.loaded");
+        wait.responding = true;
+        for loaded in [None, Some(false), Some(true)] {
+            wait.loaded = loaded;
+            assert_eq!(wait.status_key(), "ai.wait.responding");
+        }
+    }
+
+    #[test]
     fn wait_question_repeats_after_another_interval() {
         use super::*;
         let (_profile, mut model, _) = chat_model(vec!["answer"], None);
@@ -2781,6 +2986,7 @@ mod tests {
             estimate_key: "test".into(),
             estimate: Some(300),
             local_context: false,
+            usage: ChatUsage::default(),
         });
         assert!(model.chat_waiting().unwrap().ask);
         model.chat_continue_waiting();
