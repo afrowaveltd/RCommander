@@ -569,7 +569,9 @@ impl Model {
                                     })
                                 }))
                         {
-                            return Err(super::toolchat::RoundError::Message(local_required.clone()));
+                            return Err(super::toolchat::RoundError::Message(
+                                local_required.clone(),
+                            ));
                         }
                         let mut request =
                             ChatRequest::new(request_model.clone(), messages.to_vec());
@@ -752,7 +754,8 @@ impl Model {
         };
         let read_original = original_round.is_some();
         let allow_remote = self.settings.agent.allow_remote_models && !read_original;
-        let mut requires = std::collections::BTreeSet::from([rc_core::model_catalog::Capability::Text]);
+        let mut requires =
+            std::collections::BTreeSet::from([rc_core::model_catalog::Capability::Text]);
         if read_original {
             requires.insert(rc_core::model_catalog::Capability::ToolCalling);
         }
@@ -1464,7 +1467,11 @@ impl Model {
         text.push_str("format: rcommander-chat\n");
         text.push_str("version: 1\n");
         text.push_str(&format!("exported: {}\n", stamp.to_rfc3339()));
-        let shareable = self.chat_session.lines.iter().filter(|line| !line.local_context);
+        let shareable = self
+            .chat_session
+            .lines
+            .iter()
+            .filter(|line| !line.local_context);
         text.push_str(&format!("messages: {}\n", shareable.clone().count()));
         text.push_str("---\n\n");
         text.push_str("# Conversation\n\n");
@@ -2683,9 +2690,15 @@ mod markdown_tests {
         let mut model = fresh_model(dir.path());
         model.chat_session.push(Speaker::User, "public question");
         model.chat_session.read_original = true;
-        model.chat_session.push(Speaker::User, "private source question");
-        model.chat_session.push(Speaker::System, "private source tool result");
-        model.chat_session.push(Speaker::Model, "private source answer");
+        model
+            .chat_session
+            .push(Speaker::User, "private source question");
+        model
+            .chat_session
+            .push(Speaker::System, "private source tool result");
+        model
+            .chat_session
+            .push(Speaker::Model, "private source answer");
         let text = model.chat_markdown();
         assert!(text.contains("public question"));
         assert!(!text.contains("private source"));
