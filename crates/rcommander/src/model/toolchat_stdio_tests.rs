@@ -70,7 +70,7 @@ impl Peer {
         let mut settings = Settings::default();
         settings.agent.clients.push(entry);
         let mut model = Model::for_test(settings, Location::local(path), Location::local(path));
-        model.audit = rc_core::audit::AuditLog::new(path.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(path.join("audit.log"), true));
         peer.publish(vec![definition()]);
         assert!(matches!(
             model.discover_mcp_server("notes"),

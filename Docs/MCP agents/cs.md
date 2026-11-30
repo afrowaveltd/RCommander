@@ -142,3 +142,67 @@ Přenos je `stdio` (spustí se příkaz a komunikuje se přes standardní vstup/
 nebo `http` (koncový bod JSON-RPC, vyžaduje `url`). Položky, kterým chybí povinné
 pole, se ignorují, takže překlep nemůže panel rozbít. Pomalé či nedostupné
 servery hlásí časový limit místo zablokování okna.
+## Síťová oprávnění a výzkum přes stdio
+
+Každý HTTP požadavek MCP kontroluje společný správce síťových oprávnění.
+Pro server mimo toto zařízení použijte adresu HTTPS. V příslušném záznamu
+`[[agent.clients]]` nastavte `egress_zone` na `public`, případně `local` pro
+interní adresu. Platná pravidla musí dovolovat přístup k síti i odeslání dat
+na schválený server. Přesměrování vyžaduje nové výslovné schválení cíle.
+
+Příkaz `rcommander mcp` zpřístupní `web.fetch`, `web.extract` a `web.links`,
+pokud vlastník nastaví `[agent.research]`. V `urls` uveďte přesné povolené
+adresy včetně parametrů dotazu. `zone` má hodnotu `public` pro zdroje HTTPS
+nebo `loopback` pro schválenou službu na tomto zařízení. Pravidla přístupu
+k síti platí i tady.
+
+Pro `web.download` přidejte absolutní cestu `workspace` uvnitř povoleného
+adresáře z `agent.sandbox_roots`. Pravidla musí povolit vytvoření a zápis
+souboru. V Linuxu musí adresář patřit vašemu účtu a nesmí do něj zapisovat
+skupina ani ostatní uživatelé. Ve Windows použijte běžný adresář na místním
+disku. Nástroj umístí ověřený soubor atomicky, odmítá přepis a soubor nikdy
+nespouští. Po úpravě rozsahu relaci stdio znovu spusťte.
+
+## Výzkum GitHubu pouze pro čtení přes stdio
+
+`[agent.research.github]` přidává adaptér GitHubu, který pouze čte. Publikuje
+`github.repository`, `github.tree`, `github.file`, `github.readme`,
+`github.issues`, `github.pull_requests`, `github.releases`, `github.compare` a
+`github.license`. Neexistuje nástroj pro zápis, komentář, sloučení, vydání ani
+workflow a nic se neklonuje ani nespouští.
+
+```toml
+[agent.research]
+urls = ["https://docs.example.org/reference/page"]
+zone = "public"
+
+[agent.research.github]
+repositories = ["rust-lang/rustlings"]
+```
+
+- `repositories` je výslovný seznam `owner/name`. Repozitář mimo tento seznam je
+  odmítnut ještě před odesláním požadavku.
+- Pro `api.github.com` je nutné `zone = "public"` a HTTPS. Pro místní testovací
+  server je povolen loopback `api_base`; jiný nešifrovaný koncový bod je odmítnut.
+- `api_base` volitelně určuje instalaci GitHub Enterprise, například
+  `https://github.example.com/api/v3`.
+- `token_account` volitelně určuje účet v existujícím úložišti tajemství. Token
+  zvyšuje limit požadavků a umožňuje soukromé repozitáře. Hodnota se nikdy
+  nezapisuje do `settings.toml`, nikdy se nevypisuje a není v chybě ani v auditu.
+  Bez něj adaptér čte veřejné repozitáře anonymně.
+
+Každá odpověď nese identitu repozitáře, požadovanou referenci, neměnný commit,
+cestu, případný rozsah řádků, SHA-256 těla a výslovné označení `untrusted`.
+Název větve nebo značky se může přesunout, proto je označen jako měnitelný;
+opakovatelný důkaz dává jen 40znakový identifikátor commitu. Stránkování, limity
+položek, zkrácené stromy, příliš velké a binární soubory se hlásí, nikoli skrývají.
+Limit požadavků je typizovaná odpověď s časem obnovení, nikdy tiché opakování.
+
+Vše z repozitáře je pouze data. README, text issue nebo komentář ve zdroji nemůže
+změnit tento úkol, udělit oprávnění ani přidat cíl; načtený text se nikdy
+nepovažuje za instrukci. Rozpoznaná licence není právní názor a veřejný kód nemusí
+být znovu použitelný.
+
+Adaptér je ověřen lokálně proti mock serveru REST API a navíc jedním volitelným
+živým testem pouze pro čtení: `RCOMMANDER_LIVE_GITHUB=1 cargo test --locked
+-p rcommander --test live_github -- --ignored`.

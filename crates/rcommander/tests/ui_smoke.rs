@@ -69,11 +69,12 @@ fn harness_with_max_steps(
         app.model.config_dir_override = Some(profile.path().to_path_buf());
         app.model.load_sessions();
     }
-    if app.model.audit.path() == rcommander::paths::audit_path() {
-        app.model.audit = rc_core::audit::AuditLog::new(
+    if app.model.audit().path() == rcommander::paths::audit_path() {
+        let enabled = app.model.audit().enabled();
+        app.model.set_audit(rc_core::audit::AuditLog::new(
             app.model.config_dir().join("audit.log"),
-            app.model.audit.enabled(),
-        );
+            enabled,
+        ));
     }
     if app.settings_writer.path() == rcommander::paths::settings_path() {
         app.settings_writer = SettingsWriter::with_current(
@@ -2082,7 +2083,10 @@ fn the_approval_dialog_shows_the_operation_and_can_be_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(left.path(), right.path());
     app.model.config_dir_override = Some(dir.path().to_path_buf());
-    app.model.audit = rc_core::audit::AuditLog::new(dir.path().join("audit.log"), true);
+    app.model.set_audit(rc_core::audit::AuditLog::new(
+        dir.path().join("audit.log"),
+        true,
+    ));
     app.model.settings.agent.profile = "privileged".to_string();
     app.model.refresh_policy();
     let mut harness = harness(app);

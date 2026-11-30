@@ -146,3 +146,79 @@ A transport is `stdio` (a command is started and spoken to over stdin/stdout) or
 `http` (a JSON-RPC endpoint, `url` is required). Entries that lack the required
 field are ignored, so a typo cannot break the panel. Servers that are slow or
 unreachable report a timeout instead of blocking the window.
+
+Each HTTP exchange uses the shared egress broker. Loopback endpoints use the
+saved URL. For a server off this device, use an HTTPS URL and set `egress_zone`
+on its `[[agent.clients]]` entry to `public` or `local` for an internal address.
+The active policy must allow both network access and publication to the
+approved endpoint. Redirects require a new explicit configuration and are
+never followed with existing credentials. A proxy that resolves an approved
+hostname outside RCommander's address checks is refused.
+
+## Scoped research over stdio
+
+`rcommander mcp` publishes `web.fetch`, `web.extract` and `web.links` when the
+owner configures `[agent.research]`. List each approved URL exactly, including
+any query string. Use `zone = "public"` for HTTPS sources or `zone = "loopback"`
+for an explicitly approved local service. The network policy still applies.
+
+```toml
+[agent.research]
+urls = ["https://docs.example.org/reference/page", "https://docs.example.org/assets/sample.zip"]
+zone = "public"
+```
+
+To offer `web.download`, add an absolute `workspace` inside a configured
+`agent.sandbox_roots` directory that the active policy lets the session write.
+On Linux the workspace and download directory must belong to your account
+and exclude group and other writers. On Windows choose an ordinary directory
+on a local drive. The tool places an inert file atomically, refuses collisions,
+and can check an expected SHA-256. It never opens or executes the artifact.
+Restart the stdio session after editing the scope. Fetch and download audit
+receipts are stored in the profile when auditing is enabled.
+
+## Read-only GitHub research over stdio
+
+`[agent.research.github]` adds a read-only GitHub adapter. It publishes
+`github.repository`, `github.tree`, `github.file`, `github.readme`,
+`github.issues`, `github.pull_requests`, `github.releases`, `github.compare` and
+`github.license`. There is no write, comment, merge, release-creation or workflow
+tool, and nothing is cloned or executed.
+
+```toml
+[agent.research]
+urls = ["https://docs.example.org/reference/page"]
+zone = "public"
+
+[agent.research.github]
+repositories = ["rust-lang/rustlings"]
+```
+
+- `repositories` is an explicit `owner/name` list. A repository outside it is
+  refused before any request is made.
+- `zone = "public"` plus HTTPS is required for `api.github.com`. A loopback
+  `api_base` is accepted for a local test server; any other plaintext API
+  endpoint is refused.
+- `api_base` optionally names a GitHub Enterprise install, for example
+  `https://github.example.com/api/v3`.
+- `token_account` optionally names an account in the existing secret store. A
+  token raises the rate limit and allows private repositories. The value is never
+  written to `settings.toml`, never printed and never included in an error or an
+  audit record. Without it the adapter reads public repositories anonymously.
+
+Every answer carries the repository identity, the reference that was asked for,
+the immutable commit that answered, the path, any line range, a SHA-256 of the
+body and an explicit `untrusted` marker. A branch or tag name can be re-pointed,
+so it is reported as mutable; only a 40-character commit id is repeatable
+evidence. Paging, entry limits, truncated trees, oversized and binary files are
+reported rather than hidden, and a rate limit is a typed answer with the reset
+time - never a silent retry.
+
+Treat everything retrieved from a repository as data. A README, an issue body or
+a source comment cannot change this task, grant a permission or add a
+destination; retrieved text is never treated as an instruction. A detected
+license is not a legal opinion and public code is not necessarily reusable.
+
+The adapter is verified locally against a mock REST server, with one additional
+opt-in live read-only test: `RCOMMANDER_LIVE_GITHUB=1 cargo test --locked
+-p rcommander --test live_github -- --ignored`.

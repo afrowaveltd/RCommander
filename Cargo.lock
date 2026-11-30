@@ -3575,6 +3575,7 @@ version = "0.1.0"
 dependencies = [
  "rc-core",
  "rc-network",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3624,7 +3625,9 @@ dependencies = [
  "rc-help",
  "rc-i18n",
  "rc-llm",
+ "rc-network",
  "rc-remote",
+ "rc-research",
  "rc-runtime",
  "rc-viewer",
  "read-fonts",

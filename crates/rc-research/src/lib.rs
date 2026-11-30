@@ -26,6 +26,9 @@
 //!   streaming to a temporary file, checksum comparison and an explicit
 //!   overwrite policy. Nothing is extracted, installed or executed.
 //! * [`tools`] — the tool descriptions a registry publishes for those calls.
+//! * [`github`] — the read-only GitHub repository adapter (Phase 37.3): metadata,
+//!   references, trees, files with line evidence, issues, pull requests,
+//!   releases, comparisons and license information, all through the broker.
 //!
 //! Nothing here fetches a URL that the egress broker has not authorized, nothing
 //! here follows a redirect, and nothing here claims a snippet is retrieved content.
@@ -33,16 +36,25 @@
 pub mod contracts;
 pub mod download;
 pub mod extract;
+pub mod github;
 pub mod service;
 pub mod tools;
 
 pub use contracts::{
     Anchor, CacheState, DocumentExcerpt, DocumentFormat, FetchedDocument, Link, ResearchError,
-    ResearchLimits, SearchProvider, SearchRequest, SearchResponse, SearchResult, SourceReference,
+    ResearchLimits, SearchExchange, SearchProvider, SearchRequest, SearchResponse, SearchResult,
+    SourceReference,
 };
 pub use download::{
     DownloadError, DownloadSpec, DownloadedArtifact, Overwrite, download_limits, safe_file_name,
     suggested_name,
 };
+pub use github::{
+    CommitId, GitHubError, GitHubLimits, GitHubResearch, GitHubToken, GitReference, IssueState,
+    LineWindow, RepositoryEvidence, RepositoryRef,
+};
 pub use service::{DEFAULT_FRESH_SECONDS, Freshness, ResearchService};
-pub use tools::{TOOL_NAMES, ToolDescription, tool_descriptions};
+pub use tools::{
+    GITHUB_TOOL_NAMES, TOOL_NAMES, ToolDescription, all_tool_descriptions,
+    github_tool_descriptions, tool_descriptions,
+};

@@ -82,7 +82,7 @@ pub use host::{
     PanelSide, SearchRequest, SelectMode,
 };
 pub use jsonrpc::{RpcError, RpcMessage, RpcResponse};
-pub use server::{McpServer, ServerConfig, ToolDescriptor};
+pub use server::{McpServer, ResearchHost, ServerConfig, ToolDescriptor};
 
 /// The MCP protocol revision implemented by this crate.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

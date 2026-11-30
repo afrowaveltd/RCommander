@@ -556,11 +556,40 @@ fn fake_http_server(connections: usize) -> (String, Arc<AtomicUsize>) {
     (url, served)
 }
 
+/// A test-owned broker that approves exactly one loopback HTTP endpoint.
+///
+/// The transport no longer authorizes itself, so a fixture must name the endpoint
+/// it approved. This is also the only way a test can observe the grant.
+fn loopback_broker(url: &str) -> std::sync::Arc<rc_network::egress::EgressBroker> {
+    use rc_network::egress::{EgressGrant, OriginScope, WebOperation, Zone};
+    let broker = rc_network::egress::EgressBroker::new(
+        std::sync::Arc::new(rc_core::policy::Policy::for_user_profile(None)),
+        std::sync::Arc::new(rc_network::dns::SystemResolver),
+    );
+    broker
+        .grant(
+            EgressGrant::new("fixture", "the test endpoint", &[WebOperation::Mcp])
+                .origin(OriginScope::from_url(url).expect("an exact origin"))
+                .zones(&[Zone::Loopback])
+                .requests(64),
+        )
+        .expect("the grant is valid");
+    std::sync::Arc::new(broker)
+}
+
+/// Connect over HTTP through an explicit loopback broker.
+fn connect_http(config: &McpClientConfig) -> Result<McpClient, McpError> {
+    let Transport::Http { url, .. } = &config.transport else {
+        panic!("not an HTTP configuration");
+    };
+    McpClient::connect_with_egress(config, Default::default(), loopback_broker(url), "test:mcp")
+}
+
 #[test]
 fn the_http_transport_round_trips_json_rpc_posts() {
     let (url, served) = fake_http_server(8);
     let config = McpClientConfig::http("http-panel", url).with_timeout_ms(5_000);
-    let mut client = McpClient::connect(&config).expect("the HTTP server answers");
+    let mut client = connect_http(&config).expect("the HTTP server answers");
 
     let info = client.server_info().expect("server info");
     assert_eq!(info.name, "http-server");
@@ -596,7 +625,7 @@ fn the_http_transport_reports_timeouts_and_bad_urls() {
 
     let config =
         McpClientConfig::http("slow", format!("http://{address}/mcp")).with_timeout_ms(150);
-    let error = McpClient::connect(&config).expect_err("must time out");
+    let error = connect_http(&config).expect_err("must time out");
     assert!(matches!(error, McpError::Timeout(150)), "{error:?}");
 
     // TLS endpoints are supported on desktop platforms now; a refused connection
@@ -604,7 +633,7 @@ fn the_http_transport_reports_timeouts_and_bad_urls() {
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         let config = McpClientConfig::http("tls", "https://127.0.0.1:1/mcp").with_timeout_ms(300);
-        let error = McpClient::connect(&config).expect_err("nothing listens on port 1");
+        let error = connect_http(&config).expect_err("nothing listens on port 1");
         assert!(
             !error.to_string().contains("unsupported MCP endpoint"),
             "{error}"
@@ -618,7 +647,7 @@ fn the_http_transport_reports_timeouts_and_bad_urls() {
     );
 
     let config = McpClientConfig::http("closed", "http://127.0.0.1:1/mcp").with_timeout_ms(300);
-    assert!(McpClient::connect(&config).is_err());
+    assert!(connect_http(&config).is_err());
 }
 
 #[test]

@@ -235,6 +235,7 @@ struct McpToolTransport {
 
 impl McpToolTransport {
     /// The configured servers from the settings.
+    #[cfg(test)]
     fn from_settings(settings: &rc_core::config::Settings) -> McpToolTransport {
         McpToolTransport {
             connector: ClientConnector::from_settings(settings),
@@ -252,6 +253,14 @@ impl ToolTransport for McpToolTransport {
     fn prepare<'a>(
         &'a self,
         request: &'a ToolCallRequest,
+    ) -> Result<rc_runtime::broker::PreparedToolCall<'a>, Denial> {
+        self.prepare_controlled(request, &StreamControl::default())
+    }
+
+    fn prepare_controlled<'a>(
+        &'a self,
+        request: &'a ToolCallRequest,
+        control: &StreamControl,
     ) -> Result<rc_runtime::broker::PreparedToolCall<'a>, Denial> {
         let stale = |message: &str| mcp_denial(DenialReason::StaleToolDefinition, message);
         let unavailable = |message: &str| mcp_denial(DenialReason::Unresolvable, message);
@@ -281,8 +290,14 @@ impl ToolTransport for McpToolTransport {
         if matches.next().is_some() {
             return Err(stale("MCP tool identity is ambiguous in the catalogue"));
         }
-        let mut client = rc_agent::McpClient::connect(&config)
-            .map_err(|_| unavailable("MCP server connection failed during tool verification"))?;
+        let mut client = self
+            .connector
+            .open_client(&config, &request.origin(), control)
+            .map_err(|error| {
+                unavailable(&format!(
+                    "MCP server connection failed during tool verification: {error}"
+                ))
+            })?;
         let live = client
             .published_tools()
             .map_err(|_| unavailable("MCP live tool discovery failed"))?;
@@ -433,7 +448,10 @@ impl Model {
         if let Some(transport) = &self.chat_tool_transport {
             return transport.clone();
         }
-        std::sync::Arc::new(McpToolTransport::from_settings(&self.settings))
+        std::sync::Arc::new(McpToolTransport {
+            connector: ClientConnector::for_model(self),
+            catalogue: self.settings.agent.mcp_servers.clone(),
+        })
     }
 
     /// Build the round context handed to the worker thread.
@@ -613,7 +631,7 @@ impl Model {
         };
         let mut written = 0;
         while let Ok(line) = receiver.try_recv() {
-            self.audit.record(
+            self.audit().record(
                 &line.origin,
                 &line.operation,
                 &line.target,
@@ -746,10 +764,11 @@ where
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
-        broker.call_with_clock(
+        broker.call_controlled(
             &round.policy,
             audit,
             request,
+            control,
             || chrono::Utc::now().timestamp(),
             || round.admit(control),
         )
@@ -1051,7 +1070,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         let mut record = rc_core::mcptools::ServerRecord {
             server: "notes".into(),
             ..rc_core::mcptools::ServerRecord::default()

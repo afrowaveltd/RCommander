@@ -110,6 +110,38 @@ runtime or full lab. Do not claim live compatibility from mocks. Stop a
 failed gate and repair before increasing permissions. Integrate narrow
 vertical slices rather than building disconnected screens.
 
+### Owner issue sequencing (2026-11-30)
+
+These follow-ups extend the existing steps and keep the Stage B egress gate
+ahead of Stage C public research and download exposure.
+
+- [#33](https://github.com/afrowaveltd/RCommander/issues/33) starts with a shared
+  read-only system and toolchain inventory (21.1, 36.1), then adaptive tool
+  selection. Discovery alone grants no permission to run a tool. The existing
+  broker and wallet (16.0f–h, 16.36–37, 25.5–10, 32) own the later office-scoped
+  grants, narrowed delegation, reviewed batches and expiring task grants.
+  The final quick permission modes are Allow, Ask, Ask emphatically (typed
+  `yes`) and Deny. Default Allow applies to ordinary verified local reads
+  within authorized scope. Remote disclosure remains independently gated.
+- [#34](https://github.com/afrowaveltd/RCommander/issues/34) extends Phase 27
+  with capability-gap recovery, using the inventory, existing catalogue and
+  policy. Plugin creation, registration and human-approved activation are
+  separate steps. [#35](https://github.com/afrowaveltd/RCommander/issues/35)
+  builds the optional provisioning workload on the wallet and these contracts
+  in Phases 21/34. Shared office grants and OS service identities are separate.
+- [#36](https://github.com/afrowaveltd/RCommander/issues/36) adds optional speech
+  and image-to-text adapters through existing editable chat inputs (16/17).
+  Native keyboard and screen-reader acceptance remains separate and usable
+  without AI (10/14.9/16.15).
+- [#39](https://github.com/afrowaveltd/RCommander/issues/39) extends existing
+  status and usage receipts (16.20/16.27–30/25/38). Localized progress comes
+  from durable task events. A graceful pause closes admission, drains active
+  units and requires explicit release (25.5–10/32). Material changes get a new
+  approved revision. Accessible questions retain free-text and a simpler
+  explanation option. Beginner, Advanced and Experienced are optional
+  communication preferences only. Canonical requirements, deliverables,
+  permissions, budgets, engineering quality and verification are identical.
+
 ## Phase 0 — Reconstruction of the feature set
 
 The product functionality is reconstructed from a shipped Windows binary

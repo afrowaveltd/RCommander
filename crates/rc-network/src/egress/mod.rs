@@ -2,15 +2,15 @@
 //!
 //! `rc-network::http` speaks HTTP; `rc-network::proxy` picks the physical hop.
 //! This module answers the earlier question: **may this caller reach this logical
-//! destination at all, and for how much?** Every adapter that talks to a remote
-//! service — the research tools, the GitHub and Microsoft Learn clients, MCP over
-//! HTTP, the proxy wizard's connectivity test — asks [`EgressBroker`] first.
+//! destination at all, and for how much?** Research fetches and downloads use
+//! [`EgressBroker`]. Further adapters can use the same boundary as they adopt
+//! the broker.
 //!
 //! ```text
 //! caller session ─┐
 //! existing policy ─┼→ authorize ─→ resolve ─→ validate zones ─→ pin addresses
 //! egress grant ───┘      │                                            │
-//!                        └── refusal: typed code + remedy + audit     └→ http::Client
+//!                        └── refusal: typed code + remedy + audit     └→ one-use dispatch
 //! ```
 //!
 //! The pieces are deliberately separate files:
@@ -32,9 +32,9 @@ pub mod grant;
 
 pub use address::{AddressClass, AddressRefusal, Zone};
 pub use broker::{
-    AuthorizedEgress, CallerScope, CallerSession, DenialReason, EgressBroker, EgressDenial,
-    EgressError, EgressRequest, Remedy, RequestOutcome, exact_origin, max_origins,
-    supported_schemes,
+    AuthorizedEgress, CallerScope, CallerSession, DenialReason, DownloadEffect, EgressAccess,
+    EgressBroker, EgressDenial, EgressError, EgressRequest, EgressResponse, Remedy, exact_origin,
+    max_origins, supported_schemes,
 };
 pub use destination::{
     DestinationError, Host, LogicalDestination, OriginScope, Scheme, parse_host,
@@ -54,6 +54,8 @@ pub enum WebOperation {
     Download,
     /// Verify connectivity to an explicitly authorized inert destination.
     Probe,
+    /// Exchange JSON-RPC with one configured MCP endpoint.
+    Mcp,
 }
 
 impl WebOperation {
@@ -64,6 +66,7 @@ impl WebOperation {
             WebOperation::Search => "web.search",
             WebOperation::Download => "web.download",
             WebOperation::Probe => "web.probe",
+            WebOperation::Mcp => "mcp.http",
         }
     }
 
@@ -74,6 +77,7 @@ impl WebOperation {
             WebOperation::Search => "send a query to a search service".to_string(),
             WebOperation::Download => "download a file from a remote server".to_string(),
             WebOperation::Probe => "verify connectivity to an authorized destination".to_string(),
+            WebOperation::Mcp => "exchange JSON-RPC with the configured MCP endpoint".to_string(),
         }
     }
 
@@ -85,9 +89,10 @@ impl WebOperation {
     /// `Write` check performed by the download service.
     pub fn policy_operation(self) -> Operation {
         match self {
-            WebOperation::Fetch | WebOperation::Download | WebOperation::Probe => {
-                Operation::Network
-            }
+            WebOperation::Fetch
+            | WebOperation::Download
+            | WebOperation::Probe
+            | WebOperation::Mcp => Operation::Network,
             WebOperation::Search => Operation::Publish,
         }
     }
@@ -98,6 +103,7 @@ impl WebOperation {
             WebOperation::Search => "search for sources",
             WebOperation::Download => "download an authorized artifact",
             WebOperation::Probe => "verify connectivity",
+            WebOperation::Mcp => "exchange MCP messages",
         }
     }
 }

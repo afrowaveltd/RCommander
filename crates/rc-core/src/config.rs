@@ -1035,6 +1035,9 @@ pub struct Agent {
     /// Kept in the settings file so a second connection does not ask the same questions again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<crate::mcptools::ServerRecord>,
+    /// Owner-reviewed destinations for the research tools on the stdio MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research: Option<ResearchScope>,
     /// Operations the human permanently pre-approved in the approval dialog.
     ///
     /// Written only by an explicit, typed confirmation; every use is still audited.
@@ -1083,9 +1086,45 @@ impl Default for Agent {
             model_catalog: crate::model_catalog::ModelCatalog::default(),
             allow_remote_models: false,
             mcp_servers: Vec::new(),
+            research: None,
             preapproved: Vec::new(),
         }
     }
+}
+
+/// Explicit opt-in for the built-in research catalogue.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResearchScope {
+    /// Exact resource URLs, including any query string.
+    pub urls: Vec<String>,
+    /// One approved address zone: `loopback` or `public`.
+    pub zone: String,
+    /// Optional local download workspace. It must also be writable under policy.
+    pub workspace: Option<PathBuf>,
+    /// Optional read-only GitHub research scope (Phase 37.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<GitHubScope>,
+}
+
+/// The owner-approved, read-only GitHub research scope.
+///
+/// It is deliberately narrower than the general research scope: an explicit list
+/// of repositories, no write capability, and an optional token *account name*
+/// rather than a token. The secret stays in the existing secret store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitHubScope {
+    /// Approved repositories, each `owner/name`.
+    pub repositories: Vec<String>,
+    /// API origin. The default is `https://api.github.com`; another value must
+    /// use HTTPS off this device, which is how a GitHub Enterprise install is
+    /// configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_base: Option<String>,
+    /// Account id in the existing secret store that holds a token, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_account: Option<String>,
 }
 
 /// Configuration of an MCP server the built-in client may connect to.
@@ -1098,6 +1137,9 @@ pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
     pub url: String,
+    /// Optional owner-approved zone for an HTTPS MCP endpoint off this device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_zone: Option<String>,
     pub env: BTreeMap<String, String>,
 }
 

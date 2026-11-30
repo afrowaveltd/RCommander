@@ -179,6 +179,110 @@ fn a_retrieval_records_reproducible_evidence() {
 }
 
 #[test]
+fn a_cancelled_fetch_never_starts_dns_or_reserves_a_request() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver = LookupPool::scripted(1, 4, {
+        let calls = calls.clone();
+        move |_, port| {
+            calls.fetch_add(1, Ordering::AcqRel);
+            Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+        }
+    })
+    .unwrap();
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(resolver),
+    ));
+    let url = "http://fixture.test/page";
+    broker
+        .grant(
+            EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                .origin_url(url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let caller = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Fetch]));
+    let service = ResearchService::new(
+        broker.clone(),
+        caller,
+        ProxySettings::Direct,
+        ResearchLimits::default(),
+    )
+    .unwrap();
+    let control = StreamControl::default();
+    control.cancel();
+
+    assert_eq!(
+        service.fetch(url, &control).unwrap_err(),
+        ResearchError::Cancelled
+    );
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "cancelled work started DNS"
+    );
+    assert_eq!(broker.grants()[0].requests, 0);
+}
+
+#[test]
+fn retrieval_settles_once_with_or_without_a_fixed_environment() {
+    for fixed in [false, true] {
+        let page = Page::serve("hello", "text/plain", 1);
+        let logs = tempfile::tempdir().unwrap();
+        let broker = Arc::new(
+            EgressBroker::new(
+                Arc::new(Policy::for_user_profile(None)),
+                Arc::new(LookupPool::new(1, 4).unwrap()),
+            )
+            .with_audit(rc_core::audit::AuditLog::new(
+                logs.path().join("audit.jsonl"),
+                true,
+            )),
+        );
+        let url = page.url("/page");
+        broker
+            .grant(
+                EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                    .origin_url(&url)
+                    .zones(&[Zone::Loopback]),
+            )
+            .unwrap();
+        let caller = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Fetch]));
+        let mut service = ResearchService::new(
+            broker.clone(),
+            caller,
+            ProxySettings::Environment,
+            ResearchLimits::default(),
+        )
+        .unwrap();
+        if fixed {
+            service = service.with_environment(Environment::new(
+                Some("proxy.test:8080".into()),
+                None,
+                String::new(),
+            ));
+        }
+        let response = service.fetch(&url, &StreamControl::default()).unwrap();
+        assert_eq!(response.body_bytes, 5);
+        assert_eq!(broker.grants()[0].requests, 1);
+        assert_eq!(
+            broker.grants()[0].bytes_used,
+            5,
+            "fixed environment={fixed}"
+        );
+        let evidence = broker.evidence();
+        assert_eq!(
+            evidence
+                .iter()
+                .filter(|event| event.verdict == rc_core::audit::Verdict::Approved)
+                .count(),
+            1
+        );
+        assert_eq!(page.connections(), 1);
+    }
+}
+
+#[test]
 fn a_denied_retrieval_performs_no_network_activity() {
     let page = Page::serve(
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
@@ -287,6 +391,117 @@ fn a_stale_record_is_labelled_and_a_revoked_grant_discards_it() {
 }
 
 #[test]
+fn a_narrowed_grant_cannot_authorize_an_old_cached_document() {
+    let page = Page::serve(PAGE, "text/html", 1);
+    let (now, _) = clock(1_000);
+    let (service, broker) = fixture(&page, &now);
+    let url = page.url("/outside/page");
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    broker
+        .replace_grant(
+            EgressGrant::new("research", "narrowed fixture", &[WebOperation::Fetch])
+                .origin_url(&page.url("/inside"))
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    assert_eq!(
+        service.links(&url, &control).unwrap_err().code(),
+        "egress.deny.origin"
+    );
+    assert_eq!(service.cached(), 0);
+    assert_eq!(broker.grants()[0].requests, 1);
+    page.assert_no_connection();
+}
+
+#[test]
+fn replacing_a_grant_requires_a_new_retrieval_even_when_the_path_still_matches() {
+    let page = Page::serve(PAGE, "text/html", 2);
+    let (now, _) = clock(1_000);
+    let (service, broker) = fixture(&page, &now);
+    let url = page.url("/page");
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    broker
+        .replace_grant(
+            EgressGrant::new("research", "new fixture revision", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let excerpt = service.excerpt(&url, &[], &control).unwrap();
+    assert!(matches!(excerpt.source.cache, CacheState::Retrieved { .. }));
+    assert_eq!(broker.grants()[0].requests, 2);
+    assert_eq!(page.connections(), 2);
+}
+
+#[test]
+fn ending_a_caller_session_withdraws_its_cached_documents() {
+    let page = Page::serve(PAGE, "text/html", 1);
+    let (now, _) = clock(1_000);
+    let (service, broker) = fixture(&page, &now);
+    let url = page.url("/page");
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    assert!(broker.end_session(&service.session));
+    assert_eq!(
+        service.excerpt(&url, &[], &control).unwrap_err().code(),
+        "egress.deny.unknown_caller"
+    );
+    assert_eq!(service.cached(), 0);
+    assert_eq!(broker.grants()[0].requests, 1);
+    page.assert_no_connection();
+}
+
+#[test]
+fn cached_documents_are_rechecked_against_current_policy() {
+    use rc_core::policy::{Grant, Operation};
+
+    let page = Page::serve(PAGE, "text/html", 1);
+    let (time, broker_clock) = clock(100);
+    let mut policy = Policy::restrictive();
+    policy.grant(
+        Grant::new("short", "network for one second", &[Operation::Network])
+            .root("web.fetch")
+            .until(101),
+    );
+    let broker = Arc::new(
+        EgressBroker::new(Arc::new(policy), Arc::new(LookupPool::new(1, 4).unwrap()))
+            .with_clock(broker_clock),
+    );
+    let url = page.url("/page");
+    broker
+        .grant(
+            EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let session = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Fetch]));
+    let service = ResearchService::new(
+        broker.clone(),
+        session,
+        ProxySettings::Direct,
+        ResearchLimits::default(),
+    )
+    .unwrap();
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    time.store(101, Ordering::Release);
+    assert_eq!(
+        service.excerpt(&url, &[], &control).unwrap_err().code(),
+        "agent.deny.expired"
+    );
+    assert_eq!(service.cached(), 0);
+    assert_eq!(broker.grants()[0].requests, 1);
+    page.assert_no_connection();
+}
+
+#[test]
 fn an_excerpt_is_bounded_and_centres_on_a_term() {
     let long = format!(
         "<html><body><p>{}{}{}</p></body></html>",
@@ -327,71 +542,116 @@ fn an_excerpt_is_bounded_and_centres_on_a_term() {
 #[test]
 fn query_publication_and_snippets_are_distinguished() {
     struct Fake {
+        endpoint: rc_network::egress::LogicalDestination,
         calls: Arc<AtomicUsize>,
     }
     impl SearchProvider for Fake {
         fn name(&self) -> &str {
             "fake"
         }
-        fn search(
+        fn prepare(&self, request: &SearchRequest) -> Result<crate::SearchExchange, ResearchError> {
+            Ok(crate::SearchExchange {
+                destination: self.endpoint.clone(),
+                json_body: Some(json!({ "query": request.query })),
+            })
+        }
+        fn decode(
             &self,
             request: &SearchRequest,
-            _control: &StreamControl,
+            response: &rc_network::http::Response,
         ) -> Result<SearchResponse, ResearchError> {
+            assert_eq!(response.body, "decoded only after retrieval");
             self.calls.fetch_add(1, Ordering::AcqRel);
+            let mut snippet =
+                SearchResult::new("A result", "https://example.test/a", "a snippet", 99);
+            snippet.snippet_is_retrieved = true;
             Ok(SearchResponse {
-                provider: "fake".to_string(),
+                provider: "untrusted response label".into(),
                 query: request.query.clone(),
-                results: vec![SearchResult::new(
-                    "A result",
-                    "https://example.test/a",
-                    "a snippet",
-                    1,
-                )],
+                results: vec![snippet],
                 retrieved_at: 1_000,
                 total_estimate: Some(1),
                 limitations: Vec::new(),
             })
         }
     }
+
+    let page = Page::serve("decoded only after retrieval", "text/plain", 1);
+    let url = page.url("/search");
     let calls = Arc::new(AtomicUsize::new(0));
-    let broker = Arc::new(EgressBroker::new(
-        Arc::new(Policy::for_user_profile(None)),
-        Arc::new(LookupPool::new(1, 4).unwrap()),
-    ));
-    let session = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Search]));
-    let service = ResearchService::new(
-        broker,
-        session,
-        ProxySettings::Direct,
-        ResearchLimits::default(),
-    )
-    .unwrap()
-    .with_provider(Arc::new(Fake {
-        calls: Arc::clone(&calls),
-    }));
-    let response = service
-        .search(
-            &SearchRequest::new("rust unions", 5),
-            &StreamControl::default(),
+    let provider = Arc::new(Fake {
+        calls: calls.clone(),
+        endpoint: rc_network::egress::LogicalDestination::parse(&url).unwrap(),
+    });
+    let connect = |publish, grant| {
+        let mut policy = Policy::for_user_profile(None);
+        if publish {
+            policy.approve_for_session(rc_core::policy::Operation::Publish);
+        }
+        let broker = Arc::new(EgressBroker::new(
+            Arc::new(policy),
+            Arc::new(LookupPool::new(1, 4).unwrap()),
+        ));
+        if grant {
+            broker
+                .grant(
+                    EgressGrant::new("search", "fixture", &[WebOperation::Search])
+                        .origin_url(&url)
+                        .zones(&[Zone::Loopback]),
+                )
+                .unwrap();
+        }
+        let session =
+            broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Search]));
+        let service = ResearchService::new(
+            broker.clone(),
+            session,
+            ProxySettings::Direct,
+            ResearchLimits::default(),
         )
-        .expect("search");
+        .unwrap()
+        .with_provider(provider.clone())
+        .with_clock(Arc::new(|| 2_000));
+        (service, broker)
+    };
+    let control = StreamControl::default();
+    let request = SearchRequest::new("rust unions", 5);
+
+    let (service, _) = connect(false, true);
+    assert_eq!(
+        service.search(&request, &control).unwrap_err().code(),
+        "egress.deny.approval_required"
+    );
+    let (service, _) = connect(true, false);
+    assert_eq!(
+        service.search(&request, &control).unwrap_err().code(),
+        "egress.deny.no_grant"
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 0);
+    page.assert_no_connection();
+
+    let (service, broker) = connect(true, true);
+    let response = service.search(&request, &control).expect("search");
     assert_eq!(response.provider, "fake");
+    assert_eq!(response.query, "rust unions");
+    assert_eq!(response.retrieved_at, 2_000);
     assert_eq!(response.results.len(), 1);
     assert!(!response.results[0].snippet_is_retrieved);
+    assert_eq!(response.results[0].rank, 1);
     assert!(
         response
             .limitations
             .iter()
-            .any(|note| note.contains("nothing in this answer") || note.contains("snippets")),
-        "{:?}",
-        response.limitations
+            .any(|note| note.contains("snippets"))
     );
     assert_eq!(calls.load(Ordering::Acquire), 1);
-    // The query is validated before the provider is called.
+    assert_eq!(broker.grants()[0].requests, 1);
+    assert_eq!(broker.grants()[0].bytes_used, 28);
+    assert_eq!(page.connections(), 1);
+
     assert!(
         service
-            .search(&SearchRequest::new("", 5), &StreamControl::default())
+            .search(&SearchRequest::new("", 5), &control)
             .is_err()
     );
     assert_eq!(calls.load(Ordering::Acquire), 1);

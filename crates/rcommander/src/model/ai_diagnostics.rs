@@ -213,7 +213,12 @@ fn collect_probes(
             let tools = if let Some(connector) = mcp {
                 connector.connect(name).map(|session| session.tools())
             } else {
-                rc_agent::McpClient::connect(&config.with_timeout_ms(2_000))
+                connector
+                    .open_client(
+                        &config.with_timeout_ms(2_000),
+                        "ui:mcp-diagnostics",
+                        &rc_llm::StreamControl::default(),
+                    )
                     .map(|client| {
                         client
                             .published_tools()

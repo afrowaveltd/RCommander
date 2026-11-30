@@ -1,36 +1,21 @@
 //! Staged artifact download (Phase 37.5).
 //!
-//! A download is the one research action that *writes* something, so this module
-//! keeps every step separate and reversible:
-//!
-//! 1. the destination directory is resolved and canonicalised, and the final path
-//!    must stay inside it — `..`, an absolute server-supplied name and a symlink
-//!    pointing elsewhere are all refused;
-//! 2. the file name comes from the URL or `Content-Disposition`, is reduced to a
-//!    safe single component, and is never trusted as a path;
-//! 3. the bytes stream into a temporary file next to the final path, so a partial
-//!    download is visible as `.partial` and can be cleaned up;
-//! 4. SHA-256 is computed while the bytes are written, and an expected checksum is
-//!    compared before anything is placed;
-//! 5. the temporary file is renamed into place, which is atomic on one filesystem
-//!    and never overwrites silently unless the caller asked for that;
-//! 6. the evidence record (URL, time, status, content type, size, hash, revision)
-//!    is returned with the final path.
-//!
-//! Nothing here extracts, installs or executes the artifact. A successful download
-//! is evidence that the bytes arrived intact — not that they are trustworthy,
-//! correctly licensed or safe to run, and the record says so.
+//! Download a bounded inert artifact into a separately authorized workspace.
+//! Scope checks bracket a network exchange and an atomic local placement.
+
+pub(crate) mod destination;
 
 use crate::contracts::{CacheState, ResearchError, ResearchLimits, SourceReference};
-use crate::service::ResearchService;
+use crate::service::{ResearchService, transport_error};
+use destination::{Directory, StagedFile};
 use rc_network::egress::{
-    AuthorizedEgress, EgressError, EgressRequest, RequestOutcome, WebOperation,
+    DownloadEffect, EgressAccess, EgressDenial, EgressError, EgressRequest, WebOperation,
 };
-use rc_network::http::{LineAction, StreamControl};
+use rc_network::http::{HttpError, HttpErrorKind, StreamControl};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 /// What to do when the final file already exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +107,8 @@ pub enum DownloadError {
     Invalid(String),
     /// The destination directory is not usable.
     Destination(String),
+    /// A workspace or local policy refused the requested destination.
+    DestinationDenied(String),
     /// The server answered with something other than a document.
     Refused(String),
     /// The transfer was cancelled; the partial file was removed.
@@ -144,6 +131,7 @@ impl DownloadError {
         match self {
             DownloadError::Invalid(_) => "download.invalid",
             DownloadError::Destination(_) => "download.destination",
+            DownloadError::DestinationDenied(_) => "download.destination_denied",
             DownloadError::Refused(_) => "download.refused",
             DownloadError::Cancelled => "download.cancelled",
             DownloadError::Interrupted(_) => "download.interrupted",
@@ -159,7 +147,9 @@ impl std::fmt::Display for DownloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DownloadError::Invalid(message) => f.write_str(message),
-            DownloadError::Destination(message) => f.write_str(message),
+            DownloadError::Destination(message) | DownloadError::DestinationDenied(message) => {
+                f.write_str(message)
+            }
             DownloadError::Refused(message) => f.write_str(message),
             DownloadError::Cancelled => f.write_str("the download was cancelled"),
             DownloadError::Interrupted(message) => f.write_str(message),
@@ -276,16 +266,46 @@ fn file_name_from_disposition(value: &str) -> Option<String> {
     (!candidate.is_empty()).then(|| safe_file_name(candidate, "download"))
 }
 
+struct DownloadDestination<'a> {
+    workspace: &'a Directory,
+    directory: &'a Directory,
+}
+
+impl DownloadDestination<'_> {
+    fn recheck(&self) -> Result<(), DownloadError> {
+        if !self.directory.path().starts_with(self.workspace.path()) {
+            return Err(DownloadError::DestinationDenied(
+                "destination is outside the approved workspace".into(),
+            ));
+        }
+        self.workspace.recheck().map_err(destination_error)?;
+        self.directory.recheck().map_err(destination_error)
+    }
+}
+
 impl ResearchService {
-    /// Download one authorized artifact into `spec.directory`.
-    ///
-    /// The network read is authorized by the egress broker exactly like a fetch;
-    /// the local write is the caller's separate decision, which is why this method
-    /// takes an explicit directory rather than choosing one.
+    /// Bind an owner-selected workspace. Each download still requires local
+    /// create/write policy and its own network grant. Replacement also requires
+    /// delete permission for the chosen name.
+    pub fn with_download_workspace(mut self, root: &Path) -> Result<Self, DownloadError> {
+        self.download_workspace = Some(Directory::open(root).map_err(destination_error)?);
+        Ok(self)
+    }
+
+    /// Download and atomically place one artifact inside the authorized workspace.
     pub fn download(
         &self,
         spec: &DownloadSpec,
         control: &StreamControl,
+    ) -> Result<DownloadedArtifact, DownloadError> {
+        self.download_observed(spec, control, |_| {})
+    }
+
+    fn download_observed(
+        &self,
+        spec: &DownloadSpec,
+        control: &StreamControl,
+        mut staged_bytes: impl FnMut(u64),
     ) -> Result<DownloadedArtifact, DownloadError> {
         if spec.max_bytes == 0 {
             return Err(DownloadError::Invalid(
@@ -307,16 +327,31 @@ impl ResearchService {
             })
             .transpose()?;
 
-        // The directory must exist and be a directory; the final path must stay
-        // inside it after canonicalisation.
-        let root = std::fs::canonicalize(&spec.directory).map_err(|error| {
-            DownloadError::Destination(format!("{}: {error}", spec.directory.display()))
+        let workspace = self.download_workspace.as_ref().ok_or_else(|| {
+            DownloadError::DestinationDenied("no download workspace is approved".into())
         })?;
-        if !root.is_dir() {
-            return Err(DownloadError::Destination(format!(
-                "{} is not a directory",
-                root.display()
-            )));
+        let root = Directory::open(&spec.directory).map_err(destination_error)?;
+        let local = DownloadDestination {
+            workspace,
+            directory: &root,
+        };
+        local.recheck()?;
+        self.with_download_destination(None, root.path(), DownloadEffect::Create, || ())
+            .map_err(local_denial)?;
+        let approved_replace = (spec.overwrite == Overwrite::Replace).then(|| {
+            spec.file_name.as_deref().map_or_else(
+                || suggested_name(&spec.url, None),
+                |name| safe_file_name(name, "download"),
+            )
+        });
+        if let Some(name) = &approved_replace {
+            self.with_download_destination(
+                None,
+                &root.path().join(name),
+                DownloadEffect::Replace,
+                || (),
+            )
+            .map_err(local_denial)?;
         }
 
         let request = EgressRequest::parse(WebOperation::Download, &spec.url)
@@ -325,29 +360,25 @@ impl ResearchService {
             .with_response_limit(spec.max_bytes)
             .with_purpose("download an authorized artifact");
         let authorized = self
-            .broker_ref()
-            .authorize(self.session_ref(), request)
-            .map_err(ResearchError::Denied)?;
-        let grant = authorized.grant_id();
-
-        let stream = self
-            .open_download(&authorized, control)
+            .authorize(request, control)
             .map_err(|error| match error {
-                EgressError::Transport(error)
-                    if error.kind == rc_network::http::HttpErrorKind::Cancelled =>
-                {
-                    DownloadError::Cancelled
-                }
-                EgressError::Transport(error)
-                    if error.kind == rc_network::http::HttpErrorKind::Budget =>
-                {
-                    DownloadError::TooLarge
-                }
-                other => DownloadError::Research(ResearchError::Transport(other)),
+                ResearchError::Cancelled => DownloadError::Cancelled,
+                other => DownloadError::Research(other),
+            })?;
+        let grant = authorized.grant_id();
+        let access = authorized.access();
+
+        let destination = authorized.destination().normalized();
+        let (proxy, environment) = self.proxy_settings();
+        let stream = authorized
+            .get_stream(proxy, environment, control)
+            .map_err(|error| match transport_error(error) {
+                ResearchError::Cancelled => DownloadError::Cancelled,
+                ResearchError::TooLarge => DownloadError::TooLarge,
+                other => DownloadError::Research(other),
             })?;
         let head = stream.head();
-        if !(200..300).contains(&head.status) {
-            authorized.complete(RequestOutcome::failure("http.status"));
+        if !head.is_success() {
             return Err(DownloadError::Refused(format!(
                 "the server answered HTTP {}",
                 head.status
@@ -360,81 +391,59 @@ impl ResearchService {
             .or_else(|| head.headers.get("last-modified"))
             .map(str::to_string);
         let disposition = head.headers.get("content-disposition").map(str::to_string);
-        let name = match &spec.file_name {
+        let name = approved_replace.unwrap_or_else(|| match &spec.file_name {
             Some(name) => safe_file_name(name, "download"),
             None => suggested_name(&spec.url, disposition.as_deref()),
+        });
+        let reviewed_name =
+            destination::join_within(root.path(), &name).map_err(destination_error)?;
+        let effect = if spec.overwrite == Overwrite::Replace {
+            DownloadEffect::Replace
+        } else {
+            DownloadEffect::Create
         };
+        self.with_download_destination(Some(&access), &reviewed_name, effect, || ())
+            .map_err(local_denial)?;
 
-        // Choose the final path before writing, so a refusal happens before any
-        // bytes are transferred.
-        let final_path = self.choose_path(&root, &name, spec.overwrite)?;
-        let temporary = temporary_path(&final_path);
-        let mut file = std::fs::File::create(&temporary).map_err(|error| {
-            DownloadError::Destination(format!("{}: {error}", temporary.display()))
-        })?;
+        let mut file = self
+            .with_download_destination(Some(&access), root.path(), DownloadEffect::Create, || {
+                local.recheck()?;
+                if control.is_cancelled() {
+                    return Err(DownloadError::Cancelled);
+                }
+                root.stage().map_err(destination_error)
+            })
+            .map_err(local_denial)??;
 
         let mut hasher = Sha256::new();
         let mut bytes = 0_u64;
-        let mut stream = stream;
-        let limit = usize::try_from(spec.max_bytes).unwrap_or(usize::MAX);
-        let written = stream.for_each_chunk(limit, &mut |chunk| {
-            if control.is_cancelled() {
-                return Err(rc_network::http::HttpError::classified(
-                    rc_network::http::HttpErrorKind::Cancelled,
-                    "download cancelled",
-                ));
-            }
-            hasher.update(chunk);
-            bytes += chunk.len() as u64;
-            file.write_all(chunk).map_err(|_| {
-                rc_network::http::HttpError::classified(
-                    rc_network::http::HttpErrorKind::Protocol,
-                    "could not write the temporary file",
-                )
-            })?;
-            Ok(LineAction::Continue)
-        });
-        let flushed = file.flush().is_ok();
-        drop(file);
-        let outcome = match written {
-            Ok(()) if flushed => Ok(()),
-            Ok(()) => Err(DownloadError::Destination(
-                "the temporary file could not be flushed".to_string(),
-            )),
-            Err(error) => Err(self.map_stream_error(error, &temporary)),
-        };
-        if let Err(error) = outcome {
-            let _ = std::fs::remove_file(&temporary);
-            authorized.complete(RequestOutcome::failure(error.code()));
-            return Err(error);
-        }
-
+        stream
+            .for_each_chunk(&mut |chunk| {
+                file.file().write_all(chunk).map_err(|_| {
+                    HttpError::classified(
+                        HttpErrorKind::Protocol,
+                        "could not write the temporary file",
+                    )
+                })?;
+                hasher.update(chunk);
+                bytes += chunk.len() as u64;
+                staged_bytes(bytes);
+                Ok(())
+            })
+            .map_err(stream_error)?;
+        file.file().sync_all().map_err(destination_error)?;
         let actual = format!("{:x}", hasher.finalize());
         if let Some(expected) = expected.as_deref()
             && expected != actual
         {
-            let _ = std::fs::remove_file(&temporary);
-            authorized.complete(RequestOutcome::failure("download.checksum_mismatch"));
             return Err(DownloadError::ChecksumMismatch {
                 expected: expected.to_string(),
                 actual,
             });
         }
 
-        // Placement: a refused overwrite was decided earlier, so this rename only
-        // replaces a file the caller explicitly agreed to replace.
-        if spec.overwrite == Overwrite::Replace && final_path.exists() {
-            std::fs::remove_file(&final_path).map_err(|error| {
-                let _ = std::fs::remove_file(&temporary);
-                DownloadError::Destination(format!("{}: {error}", final_path.display()))
-            })?;
-        }
-        std::fs::rename(&temporary, &final_path).map_err(|error| {
-            let _ = std::fs::remove_file(&temporary);
-            DownloadError::Destination(format!("{}: {error}", final_path.display()))
-        })?;
-        authorized.complete(RequestOutcome::success(head.status, bytes));
-
+        let final_path =
+            self.place_download(&local, &access, &mut file, &name, spec.overwrite, control)?;
         let renamed = final_path.file_name().and_then(|name| name.to_str()) != Some(name.as_str());
         let mut limitations = vec![
             "the artifact was downloaded but not inspected, installed, extracted or executed"
@@ -450,7 +459,7 @@ impl ResearchService {
         }
         let source = SourceReference {
             requested_url: spec.url.clone(),
-            final_url: authorized.destination().normalized(),
+            final_url: destination,
             title: None,
             retrieved_at: self.now_public(),
             published: None,
@@ -479,99 +488,86 @@ impl ResearchService {
         })
     }
 
-    /// Open the authorized stream for a download.
-    fn open_download<'c>(
+    fn place_download(
         &self,
-        authorized: &AuthorizedEgress,
-        control: &'c StreamControl,
-    ) -> Result<rc_network::http::ResponseStream<'c>, EgressError> {
-        let client = authorized.transport(self.proxy_settings())?;
-        let options = rc_network::http::RequestOptions::new();
-        client
-            .send(
-                "GET",
-                &authorized.destination().request_target(),
-                None,
-                &options,
-                authorized.budget(),
-                control,
-            )
-            .map_err(EgressError::Transport)
-    }
-
-    fn map_stream_error(
-        &self,
-        error: rc_network::http::HttpError,
-        temporary: &Path,
-    ) -> DownloadError {
-        let _ = temporary;
-        match error.kind {
-            rc_network::http::HttpErrorKind::Cancelled => DownloadError::Cancelled,
-            rc_network::http::HttpErrorKind::Budget => DownloadError::TooLarge,
-            _ => DownloadError::Interrupted(error.to_string()),
-        }
-    }
-
-    /// Resolve the final path, honouring the overwrite policy.
-    fn choose_path(
-        &self,
-        root: &Path,
+        local: &DownloadDestination<'_>,
+        access: &EgressAccess,
+        file: &mut StagedFile,
         name: &str,
         overwrite: Overwrite,
+        control: &StreamControl,
     ) -> Result<PathBuf, DownloadError> {
-        let candidate = join_within(root, name)?;
-        match (candidate.exists(), overwrite) {
-            (false, _) => Ok(candidate),
-            (true, Overwrite::Refuse) => Err(DownloadError::Exists(candidate)),
-            (true, Overwrite::Replace) => Ok(candidate),
-            (true, Overwrite::Rename) => {
-                let stem = candidate
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("download")
-                    .to_string();
-                let extension = candidate
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .map(|value| format!(".{value}"))
-                    .unwrap_or_default();
-                for index in 1..1000 {
-                    let name = format!("{stem}-{index}{extension}");
-                    let next = join_within(root, &name)?;
-                    if !next.exists() {
-                        return Ok(next);
+        let root = local.directory;
+        let replace = overwrite == Overwrite::Replace;
+        let effect = if replace {
+            DownloadEffect::Replace
+        } else {
+            DownloadEffect::Create
+        };
+        for index in 0..1000 {
+            let candidate = collision_name(name, index);
+            let final_path =
+                destination::join_within(root.path(), &candidate).map_err(destination_error)?;
+            let result = self
+                .with_download_destination(Some(access), &final_path, effect, || {
+                    local.recheck()?;
+                    if control.is_cancelled() {
+                        return Err(DownloadError::Cancelled);
                     }
-                }
-                Err(DownloadError::Destination(
-                    "no free file name was found".to_string(),
-                ))
+                    root.commit(file, &candidate, replace).map_err(|error| {
+                        if error.kind() == io::ErrorKind::AlreadyExists {
+                            DownloadError::Exists(final_path.clone())
+                        } else {
+                            destination_error(error)
+                        }
+                    })
+                })
+                .map_err(local_denial)?;
+            match result {
+                Ok(()) => return Ok(final_path),
+                Err(DownloadError::Exists(_)) if overwrite == Overwrite::Rename => continue,
+                Err(error) => return Err(error),
             }
         }
+        Err(DownloadError::Destination(
+            "no free file name was found".into(),
+        ))
     }
 }
 
-/// Join `name` to `root` and refuse anything that is not one plain component.
-fn join_within(root: &Path, name: &str) -> Result<PathBuf, DownloadError> {
-    let candidate = Path::new(name);
-    let mut components = candidate.components();
-    match (components.next(), components.next()) {
-        (Some(Component::Normal(part)), None) => {
-            let path = root.join(part);
-            Ok(path)
-        }
-        _ => Err(DownloadError::Destination(format!(
-            "{name:?} is not a single safe file name"
-        ))),
+fn collision_name(name: &str, index: usize) -> String {
+    if index == 0 {
+        return name.to_string();
     }
-}
-
-/// The temporary sibling a download is written to.
-fn temporary_path(final_path: &Path) -> PathBuf {
-    let name = final_path
-        .file_name()
-        .and_then(|value| value.to_str())
+    let base = Path::new(name);
+    let stem = base
+        .file_stem()
+        .and_then(|part| part.to_str())
         .unwrap_or("download");
-    final_path.with_file_name(format!(".{name}.partial"))
+    match base.extension().and_then(|part| part.to_str()) {
+        Some(extension) => format!("{stem}-{index}.{extension}"),
+        None => format!("{stem}-{index}"),
+    }
+}
+
+fn destination_error(error: io::Error) -> DownloadError {
+    DownloadError::Destination(error.to_string())
+}
+
+fn local_denial(denial: EgressDenial) -> DownloadError {
+    DownloadError::DestinationDenied(denial.to_string())
+}
+
+fn stream_error(error: EgressError) -> DownloadError {
+    match error {
+        EgressError::Transport(error) if error.kind == HttpErrorKind::Cancelled => {
+            DownloadError::Cancelled
+        }
+        EgressError::Transport(error) if error.kind == HttpErrorKind::Budget => {
+            DownloadError::TooLarge
+        }
+        error => DownloadError::Interrupted(error.to_string()),
+    }
 }
 
 /// A bounded limit set for a download, so a caller cannot ask for unbounded work.
@@ -632,21 +628,13 @@ mod tests {
 
     #[test]
     fn a_name_that_is_a_path_is_refused_when_joined() {
+        use destination::join_within;
         let root = Path::new("/tmp/root");
         assert!(join_within(root, "file.bin").is_ok());
         assert!(join_within(root, "../file.bin").is_err());
         assert!(join_within(root, "a/b").is_err());
         assert!(join_within(root, "/etc/passwd").is_err());
         assert!(join_within(root, "..").is_err());
-    }
-
-    #[test]
-    fn the_temporary_file_is_a_hidden_sibling() {
-        let path = Path::new("/tmp/root/file.zip");
-        assert_eq!(
-            temporary_path(path),
-            PathBuf::from("/tmp/root/.file.zip.partial")
-        );
     }
 
     #[test]

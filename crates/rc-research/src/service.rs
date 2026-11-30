@@ -19,7 +19,10 @@ use crate::contracts::{
     ResearchLimits, SearchProvider, SearchRequest, SearchResponse, SourceReference,
 };
 use crate::extract::{self, Extracted};
-use rc_network::egress::{CallerSession, EgressBroker, EgressError, EgressRequest, WebOperation};
+use rc_network::egress::{
+    AuthorizedEgress, CallerSession, DenialReason, EgressAccess, EgressBroker, EgressError,
+    EgressRequest, WebOperation,
+};
 use rc_network::http::{ProxySettings, StreamControl};
 use rc_network::proxy::Environment;
 use serde_json::{Value, json};
@@ -43,19 +46,19 @@ pub enum Freshness {
 }
 
 /// One cached retrieval.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct CacheEntry {
     document: FetchedDocument,
     links: Vec<Link>,
     stored_at: i64,
     /// The grant that authorized the original retrieval.
-    grant: String,
+    access: EgressAccess,
 }
 
 /// A bounded, least-recently-used cache of retrieval records.
 #[derive(Debug)]
 struct Cache {
-    entries: BTreeMap<String, CacheEntry>,
+    entries: BTreeMap<String, Arc<CacheEntry>>,
     order: VecDeque<String>,
     capacity: usize,
     fresh_for: i64,
@@ -71,7 +74,7 @@ impl Cache {
         }
     }
 
-    fn get(&mut self, url: &str, now: i64) -> Option<(CacheEntry, CacheState)> {
+    fn get(&mut self, url: &str, now: i64) -> Option<(Arc<CacheEntry>, CacheState)> {
         let entry = self.entries.get(url)?.clone();
         self.touch(url);
         let age = now.saturating_sub(entry.stored_at).max(0);
@@ -90,7 +93,7 @@ impl Cache {
     }
 
     fn insert(&mut self, url: &str, entry: CacheEntry) {
-        self.entries.insert(url.to_string(), entry);
+        self.entries.insert(url.to_string(), Arc::new(entry));
         self.touch(url);
         while self.entries.len() > self.capacity {
             match self.order.pop_front() {
@@ -105,6 +108,16 @@ impl Cache {
     fn touch(&mut self, url: &str) {
         self.order.retain(|existing| existing != url);
         self.order.push_back(url.to_string());
+    }
+
+    fn discard(&mut self, url: &str, entry: &Arc<CacheEntry>) {
+        if self
+            .entries
+            .get(url)
+            .is_some_and(|current| Arc::ptr_eq(entry, current))
+        {
+            self.purge(Some(url));
+        }
     }
 
     fn purge(&mut self, url: Option<&str>) -> usize {
@@ -149,6 +162,8 @@ pub struct ResearchService {
     clock: Clock,
     cache: Mutex<Cache>,
     provider: Option<Arc<dyn SearchProvider>>,
+    github: Option<Arc<crate::github::GitHubResearch>>,
+    pub(crate) download_workspace: Option<crate::download::destination::Directory>,
 }
 
 impl std::fmt::Debug for ResearchService {
@@ -185,6 +200,8 @@ impl ResearchService {
             clock: system_clock(),
             cache: Mutex::new(Cache::new(CACHE_CAPACITY, DEFAULT_FRESH_SECONDS)),
             provider: None,
+            github: None,
+            download_workspace: None,
         })
     }
 
@@ -198,6 +215,20 @@ impl ResearchService {
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Attach the read-only GitHub adapter.
+    ///
+    /// The adapter makes its own brokered exchanges through the same broker and
+    /// caller session, so `github.*` calls are authorized exactly like `web.*`.
+    pub fn with_github(mut self, github: Arc<crate::github::GitHubResearch>) -> Self {
+        self.github = Some(github);
+        self
+    }
+
+    /// True when the read-only GitHub tools are configured.
+    pub fn has_github(&self) -> bool {
+        self.github.is_some()
     }
 
     /// Override the cache size and freshness window.
@@ -217,19 +248,36 @@ impl ResearchService {
         &self.limits
     }
 
-    /// The broker this service authorizes through, for sibling modules in this crate.
-    pub(crate) fn broker_ref(&self) -> &EgressBroker {
-        &self.broker
+    pub(crate) fn authorize(
+        &self,
+        request: EgressRequest,
+        control: &StreamControl,
+    ) -> Result<AuthorizedEgress, ResearchError> {
+        self.broker
+            .authorize_controlled(&self.session, request, control)
+            .map_err(|denial| {
+                if matches!(denial.reason, DenialReason::Cancelled) {
+                    ResearchError::Cancelled
+                } else {
+                    ResearchError::Denied(denial)
+                }
+            })
     }
 
-    /// The admitted caller, for sibling modules in this crate.
-    pub(crate) fn session_ref(&self) -> &CallerSession {
-        &self.session
+    pub(crate) fn with_download_destination<T>(
+        &self,
+        access: Option<&EgressAccess>,
+        path: &std::path::Path,
+        effect: rc_network::egress::DownloadEffect,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, rc_network::egress::EgressDenial> {
+        self.broker
+            .with_download_destination(&self.session, access, path, effect, apply)
     }
 
     /// The configured proxy route.
-    pub(crate) fn proxy_settings(&self) -> ProxySettings {
-        self.proxy.clone()
+    pub(crate) fn proxy_settings(&self) -> (ProxySettings, Option<Environment>) {
+        (self.proxy.clone(), self.environment.clone())
     }
 
     /// Current time on the injected clock.
@@ -245,20 +293,6 @@ impl ResearchService {
         self.cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// True when the grant that authorized a cached record is still usable.
-    ///
-    /// Cached content is not a permanent permission: revocation and expiry apply to
-    /// it exactly as they apply to a new request.
-    fn grant_still_valid(&self, id: &str, now: i64) -> bool {
-        self.broker
-            .grants()
-            .iter()
-            .find(|grant| grant.id == id)
-            .is_some_and(|grant| {
-                !grant.revoked && grant.expires.map(|expires| now < expires).unwrap_or(true)
-            })
     }
 
     /// Retrieve one document, with its evidence.
@@ -287,12 +321,16 @@ impl ResearchService {
         };
         if let Some((entry, state)) = cached {
             // Access is rechecked against the grant, not assumed from the cache.
-            if self.grant_still_valid(&entry.grant, now) {
-                let mut document = entry.document;
+            if self
+                .broker
+                .recheck_access(&self.session, &entry.access)
+                .is_ok()
+            {
+                let mut document = entry.document.clone();
                 document.source.cache = state;
-                return Ok((document, entry.links));
+                return Ok((document, entry.links.clone()));
             }
-            self.cache().purge(Some(url));
+            self.cache().discard(url, &entry);
         }
 
         let request = EgressRequest::parse(WebOperation::Fetch, url)
@@ -300,47 +338,19 @@ impl ResearchService {
             .with_timeout(self.limits.timeout)
             .with_response_limit(self.limits.max_bytes)
             .with_purpose("retrieve a research source");
-        let authorized = self
-            .broker
-            .authorize(&self.session, request)
-            .map_err(ResearchError::Denied)?;
+        let authorized = self.authorize(request, control)?;
         let grant = authorized.grant_id();
-        let response = match &self.environment {
-            // The environment is fixed for embedders and fixtures only.
-            Some(environment) => {
-                self.authorized_client(&authorized, environment)
-                    .and_then(|client| {
-                        client
-                            .get(
-                                &authorized.destination().request_target(),
-                                authorized.budget(),
-                                control,
-                            )
-                            .map_err(EgressError::Transport)
-                    })
-            }
-            None => authorized.get(self.proxy.clone(), control),
-        };
-        let response = match response {
-            Ok(response) => response,
-            Err(error) => {
-                authorized.complete(rc_network::egress::RequestOutcome::failure(error.code()));
-                return Err(transport_error(error));
-            }
-        };
-        authorized.complete(rc_network::egress::RequestOutcome::success(
-            response.status,
-            response.body.len() as u64,
-        ));
+        let access = authorized.access();
+        let destination = authorized.destination().normalized();
+        let response = authorized
+            .get_with_environment(self.proxy.clone(), self.environment.clone(), control)
+            .map_err(transport_error)?;
 
-        let format = DocumentFormat::detect(
-            response.headers.get("content-type"),
-            &authorized.destination().normalized(),
-        );
+        let format = DocumentFormat::detect(response.headers.get("content-type"), &destination);
         let extracted = extract::extract_bounded(
             format,
             &response.body,
-            &authorized.destination().normalized(),
+            &destination,
             self.limits.max_text_chars,
         );
         let mut limitations = Vec::new();
@@ -376,7 +386,7 @@ impl ResearchService {
         }
         let source = SourceReference {
             requested_url: url.to_string(),
-            final_url: authorized.destination().normalized(),
+            final_url: destination,
             title: extracted.title.clone(),
             retrieved_at: self.now(),
             published: extracted.published.clone(),
@@ -388,7 +398,7 @@ impl ResearchService {
             cache: CacheState::Retrieved {
                 retrieved_at: self.now(),
             },
-            grant: grant.clone(),
+            grant,
             anchors: extracted.anchors.clone(),
             license: extracted.license.clone(),
             limitations,
@@ -406,19 +416,10 @@ impl ResearchService {
                 document: document.clone(),
                 links: links.clone(),
                 stored_at: self.now(),
-                grant,
+                access,
             },
         );
         Ok((document, links))
-    }
-
-    /// Build a client for a fixed environment.
-    fn authorized_client(
-        &self,
-        authorized: &rc_network::egress::AuthorizedEgress,
-        environment: &Environment,
-    ) -> Result<rc_network::http::Client, EgressError> {
-        authorized.transport_with(self.proxy.clone(), Some(environment.clone()))
     }
 
     /// A bounded excerpt of one document.
@@ -497,10 +498,40 @@ impl ResearchService {
             limit: request.limit.min(self.limits.max_results),
             page: request.page,
         };
-        let mut response = provider.search(&bounded, control)?;
+        if control.is_cancelled() {
+            return Err(ResearchError::Cancelled);
+        }
+        let exchange = provider.prepare(&bounded)?;
+        let mut request =
+            EgressRequest::for_destination(WebOperation::Search, exchange.destination)
+                .with_timeout(self.limits.timeout)
+                .with_response_limit(self.limits.max_bytes);
+        if exchange.json_body.is_some() {
+            request = request.with_json_post();
+        }
+        let permit = self.authorize(request, control)?;
+        let (proxy, environment) = self.proxy_settings();
+        let response = match exchange.json_body {
+            Some(body) => {
+                permit.post_json_with_environment(proxy, environment, &body.to_string(), control)
+            }
+            None => permit.get_with_environment(proxy, environment, control),
+        }
+        .map_err(transport_error)?;
+        if !response.is_success() {
+            return Err(ResearchError::Provider(format!(
+                "the search endpoint answered HTTP {}",
+                response.status
+            )));
+        }
+        let mut response = provider.decode(&bounded, &response)?;
+        response.provider = provider.name().to_string();
+        response.query = bounded.query;
+        response.retrieved_at = self.now();
         response.results.truncate(self.limits.max_results);
         for (index, result) in response.results.iter_mut().enumerate() {
             result.rank = index + 1;
+            result.snippet_is_retrieved = false;
         }
         if !response
             .limitations
@@ -585,6 +616,34 @@ impl ResearchService {
                     .map_err(|error| error_json(&error))?;
                 Ok(json!({ "source": source, "links": links }))
             }
+            name if name.starts_with("github.") => {
+                let github = self.github.as_ref().ok_or_else(|| {
+                    json!({
+                        "code": "github.unavailable",
+                        "message": "GitHub research is not configured for this session",
+                    })
+                    .to_string()
+                })?;
+                github.call_tool(name, arguments)
+            }
+            "web.download" => {
+                let url = string_arg(arguments, "url")?;
+                let workspace = self
+                    .download_workspace
+                    .as_ref()
+                    .ok_or_else(|| "no download workspace is approved".to_string())?;
+                let mut spec = crate::DownloadSpec::new(url, workspace.path());
+                if arguments.get("sha256").is_some() {
+                    spec = spec.with_checksum(string_arg(arguments, "sha256")?);
+                }
+                let artifact = self.download(&spec, &control).map_err(|error| {
+                    json!({
+                        "code": error.code(), "message": error.to_string(),
+                    })
+                    .to_string()
+                })?;
+                serde_json::to_value(artifact).map_err(|error| error.to_string())
+            }
             other => Err(format!("unknown research tool `{other}`")),
         }
     }
@@ -613,8 +672,9 @@ fn error_json(error: &ResearchError) -> String {
     .to_string()
 }
 
-fn transport_error(error: EgressError) -> ResearchError {
+pub(crate) fn transport_error(error: EgressError) -> ResearchError {
     match error {
+        EgressError::Denied(denial) => ResearchError::Denied(denial),
         EgressError::Transport(error)
             if error.kind == rc_network::http::HttpErrorKind::Cancelled =>
         {

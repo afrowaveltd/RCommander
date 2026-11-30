@@ -31,6 +31,25 @@ pub fn serve_streams<R: std::io::BufRead, W: std::io::Write>(
     input: R,
     output: W,
 ) -> Result<(), String> {
+    let research = model.settings.agent.research.as_ref().and_then(|config| {
+        let audit = rc_core::audit::AuditLog::new(
+            crate::research_host::audit_path(&model.config_dir()),
+            model.settings.agent.audit,
+        );
+        match crate::research_host::AppResearch::new(
+            config,
+            model.policy().clone(),
+            model.settings.proxy.clone(),
+            audit,
+            Some(&*model.secrets),
+        ) {
+            Ok(host) => Some(Arc::new(host) as Arc<dyn rc_agent::ResearchHost>),
+            Err(error) => {
+                eprintln!("rcommander: research registration failed: {error}");
+                None
+            }
+        }
+    });
     let shared: SharedModel = Arc::new(Mutex::new(model));
     let host = Arc::new(HostBridge {
         model: shared.clone(),
@@ -46,6 +65,11 @@ pub fn serve_streams<R: std::io::BufRead, W: std::io::Write>(
     let server = rc_agent::McpServer::new(host, config)
         .with_language_host(language_host)
         .with_git_host(git_host);
+    let server = if let Some(research) = research {
+        server.with_research(research)
+    } else {
+        server
+    };
     if let Some(confirmer) = confirmer {
         server.set_confirmer(Some(confirmer));
     }
@@ -693,7 +717,7 @@ mod git_host_tests {
             Location::local(&root),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         model.settings.agent.profile = profile.to_string();
         model.settings.agent.sandbox_roots = vec![root.to_string_lossy().to_string()];
         model.refresh_policy();

@@ -2126,7 +2126,10 @@ mod tests {
             let (mut model, _calls, dir) = routed_model(true, 1_000);
             model.settings.agent.clients = mcp.settings.agent.clients;
             model.settings.agent.mcp_servers = mcp.settings.agent.mcp_servers;
-            model.audit = rc_core::audit::AuditLog::new(dir.path().join("audit.log"), true);
+            model.set_audit(rc_core::audit::AuditLog::new(
+                dir.path().join("audit.log"),
+                true,
+            ));
             let catalog = &mut model.settings.agent.model_catalog;
             catalog.connections[0].id = "fixture-connection".into();
             catalog.models[0].connection_id = "fixture-connection".into();

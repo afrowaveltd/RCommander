@@ -7,13 +7,13 @@ use crate::egress::WebOperation;
 use crate::egress::address::Zone;
 use crate::egress::destination::{LogicalDestination, OriginScope, Scheme};
 use crate::egress::grant::EgressGrant;
-use crate::http::{HttpErrorKind, ProxySettings, StreamControl};
+use crate::http::{ProxySettings, StreamControl};
 use crate::proxy::Environment;
 use rc_core::audit::{self, AuditLog, Verdict};
 use rc_core::policy::Policy;
 use std::io::{Read, Write};
 use std::net::{IpAddr, IpAddr as Address, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ struct Fixture {
     connections: Arc<AtomicUsize>,
     handle: Option<std::thread::JoinHandle<()>>,
     listener: Arc<TcpListener>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Fixture {
@@ -35,11 +36,16 @@ impl Fixture {
         let connections = Arc::new(AtomicUsize::new(0));
         let shared = Arc::clone(&listener);
         let counter = Arc::clone(&connections);
+        let stop = Arc::new(AtomicBool::new(false));
+        let shutdown = stop.clone();
         let handle = std::thread::spawn(move || {
             // Bounded: a test that never connects must not block the join below.
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let mut served = 0;
-            while served < accept && std::time::Instant::now() < deadline {
+            while served < accept
+                && std::time::Instant::now() < deadline
+                && !shutdown.load(Ordering::Acquire)
+            {
                 match shared.accept() {
                     Ok((mut socket, _)) => {
                         counter.fetch_add(1, Ordering::AcqRel);
@@ -60,6 +66,7 @@ impl Fixture {
             connections,
             handle: Some(handle),
             listener,
+            stop,
         }
     }
 
@@ -83,6 +90,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -349,6 +357,37 @@ fn a_grant_that_runs_out_of_requests_refuses_the_next_one() {
 }
 
 #[test]
+fn an_exhausted_grant_is_rejected_before_starting_dns() {
+    let socket = Socket::new();
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    let (resolver, calls) = counting_resolver(vec![SocketAddr::new(ip("127.0.0.1"), socket.port)]);
+    let broker = EgressBroker::new(policy(), resolver);
+    broker
+        .grant(
+            EgressGrant::new("one", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback])
+                .requests(1),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let request = || EgressRequest::parse(WebOperation::Fetch, &url).unwrap();
+    drop(broker.authorize(&caller, request()).unwrap());
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+
+    assert_eq!(
+        broker.authorize(&caller, request()).unwrap_err().code(),
+        "egress.deny.requests"
+    );
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        1,
+        "exhaustion must be checked before DNS"
+    );
+    socket.assert_no_connection();
+}
+
+#[test]
 fn a_mixed_or_changed_answer_is_refused_and_no_socket_is_opened() {
     let socket = Socket::new();
     let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), socket.port);
@@ -395,12 +434,145 @@ fn a_mixed_or_changed_answer_is_refused_and_no_socket_is_opened() {
 }
 
 #[test]
+fn one_grant_must_cover_the_entire_dns_answer() {
+    let socket = Socket::new();
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    let answers = vec![
+        SocketAddr::new(ip("127.0.0.1"), socket.port),
+        SocketAddr::new(ip("93.184.216.34"), socket.port),
+    ];
+    let (resolver, calls) = counting_resolver(answers);
+    let broker = EgressBroker::new(policy(), resolver);
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let request = || EgressRequest::parse(WebOperation::Fetch, &url).unwrap();
+    let grant = |id, zones: &[Zone]| {
+        EgressGrant::new(id, "fixture", &[WebOperation::Fetch])
+            .origin_url(&url)
+            .zones(zones)
+    };
+    broker.grant(grant("local", &[Zone::Loopback])).unwrap();
+    broker.grant(grant("public", &[Zone::Public])).unwrap();
+
+    let denied = broker.authorize(&caller, request()).unwrap_err();
+    assert_eq!(denied.code(), "egress.deny.zone");
+    assert!(broker.grants().iter().all(|grant| grant.requests == 0));
+    socket.assert_no_connection();
+
+    broker
+        .grant(grant("both", &[Zone::Loopback, Zone::Public]))
+        .unwrap();
+    let allowed = broker.authorize(&caller, request()).unwrap();
+    assert_eq!(allowed.grant_id(), "both");
+    assert_eq!(allowed.addresses(), &[ip("127.0.0.1"), ip("93.184.216.34")]);
+    assert_eq!(calls.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn grant_expiry_during_dns_is_checked_before_reserving_a_request() {
+    use std::sync::atomic::AtomicI64;
+
+    let socket = Socket::new();
+    let addr = SocketAddr::new(ip("127.0.0.1"), socket.port);
+    let clock = Arc::new(AtomicI64::new(100));
+    let pool = LookupPool::scripted(1, 4, {
+        let clock = clock.clone();
+        move |_, _| {
+            clock.store(101, Ordering::Release);
+            Ok(vec![addr])
+        }
+    })
+    .unwrap();
+    let broker = EgressBroker::new(policy(), Arc::new(pool))
+        .with_clock(Arc::new(move || clock.load(Ordering::Acquire)));
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    broker
+        .grant(
+            EgressGrant::new("expiring", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback])
+                .until(101),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let denial = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &url).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(denial.code(), "egress.deny.grant_expired");
+    assert_eq!(broker.grants()[0].requests, 0);
+    socket.assert_no_connection();
+}
+
+#[test]
+fn blocked_dns_does_not_hold_the_grant_lock() {
+    use std::sync::mpsc;
+
+    let socket = Socket::new();
+    let addr = SocketAddr::new(ip("127.0.0.1"), socket.port);
+    let (started, wait_started) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    let wait_release = Mutex::new(wait_release);
+    let pool = LookupPool::scripted(1, 4, move |_, _| {
+        started.send(()).unwrap();
+        wait_release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap();
+        Ok(vec![addr])
+    })
+    .unwrap();
+    let broker = Arc::new(EgressBroker::new(policy(), Arc::new(pool)));
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    broker
+        .grant(
+            EgressGrant::new("revocable", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    std::thread::scope(|scope| {
+        let lookup = scope.spawn(|| {
+            broker.authorize(
+                &caller,
+                EgressRequest::parse(WebOperation::Fetch, &url).unwrap(),
+            )
+        });
+        wait_started.recv_timeout(Duration::from_secs(4)).unwrap();
+        let (revoked, wait_revoked) = mpsc::channel();
+        let broker_ref = &broker;
+        scope.spawn(move || {
+            let _ = revoked.send(broker_ref.revoke("revocable"));
+        });
+        let result = wait_revoked.recv_timeout(Duration::from_secs(1));
+        release.send(()).unwrap();
+        assert_eq!(result, Ok(true), "revocation waited for DNS");
+        let denial = lookup.join().unwrap().unwrap_err();
+        assert_eq!(denial.code(), "egress.deny.grant_revoked");
+    });
+    assert_eq!(broker.grants()[0].requests, 0);
+    socket.assert_no_connection();
+}
+
+#[test]
 fn a_changed_answer_between_authorization_and_dial_still_fails_closed() {
     // The authoritative answer says 127.0.0.1, which is approved.
     let socket = Socket::new();
     let approved = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), socket.port);
-    let (resolver, _) = counting_resolver(vec![approved]);
-    let broker = EgressBroker::new(policy(), resolver);
+    let calls = AtomicUsize::new(0);
+    let resolver = LookupPool::scripted(1, 4, move |_, port| {
+        let address = if calls.fetch_add(1, Ordering::AcqRel) == 0 {
+            approved
+        } else {
+            SocketAddr::new(ip("127.0.0.2"), port)
+        };
+        Ok(vec![address])
+    })
+    .unwrap();
+    let broker = EgressBroker::new(policy(), Arc::new(resolver));
     broker
         .grant(
             loopback_grant("fixture", socket.port, &[WebOperation::Fetch])
@@ -413,30 +585,13 @@ fn a_changed_answer_between_authorization_and_dial_still_fails_closed() {
             &caller,
             EgressRequest::parse(WebOperation::Fetch, "http://rebind.test/page").unwrap(),
         )
-        .expect("authorized");
+        .unwrap();
     assert_eq!(authorized.addresses(), &[ip("127.0.0.1")]);
 
-    // The transport's own resolver now answers with a different address, the way
-    // a rebinding resolver would. The pinned set cannot contain it, so the
-    // connection is never attempted.
-    let rebound = Arc::new(
-        LookupPool::scripted(1, 4, move |_, _| {
-            Ok(vec![SocketAddr::new(ip("127.0.0.2"), 1)])
-        })
-        .unwrap(),
-    );
-    let client = authorized
-        .transport(ProxySettings::Direct)
-        .unwrap()
-        .with_resolver(rebound);
-    let error = client
-        .get(
-            authorized.destination().request_target().as_str(),
-            authorized.budget(),
-            &StreamControl::default(),
-        )
+    let error = authorized
+        .get(ProxySettings::Direct, &StreamControl::default())
         .unwrap_err();
-    assert_eq!(error.kind, HttpErrorKind::Denied);
+    assert_eq!(error.code(), "http.denied");
     socket.assert_no_connection();
 }
 
@@ -515,6 +670,229 @@ fn cancellation_stops_the_request_without_a_new_connection() {
         .expect_err("cancelled");
     assert_eq!(error.code(), "http.cancelled");
     fixture.assert_no_connection();
+}
+
+#[test]
+fn delayed_dispatch_rechecks_expiry_revocation_replacement_and_session() {
+    use std::sync::atomic::AtomicI64;
+
+    for (change, expected) in [
+        ("expire", "egress.deny.grant_expired"),
+        ("revoke", "egress.deny.grant_revoked"),
+        ("replace", "egress.deny.grant_changed"),
+        ("end", "egress.deny.unknown_caller"),
+    ] {
+        let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", 1);
+        let time = Arc::new(AtomicI64::new(100));
+        let clock = time.clone();
+        let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()))
+            .with_clock(Arc::new(move || clock.load(Ordering::Acquire)));
+        let grant = loopback_grant("fixture", fixture.port, &[WebOperation::Fetch]).until(101);
+        broker.grant(grant.clone()).unwrap();
+        let caller = session(&broker, &[WebOperation::Fetch]);
+        let authorized = broker
+            .authorize(
+                &caller,
+                EgressRequest::parse(WebOperation::Fetch, &fixture.url()).unwrap(),
+            )
+            .unwrap();
+        match change {
+            "expire" => time.store(101, Ordering::Release),
+            "revoke" => assert!(broker.revoke("fixture")),
+            "replace" => broker.replace_grant(grant).unwrap(),
+            "end" => assert!(broker.end_session(&caller)),
+            _ => unreachable!(),
+        }
+        let error = authorized
+            .get(ProxySettings::Direct, &StreamControl::default())
+            .unwrap_err();
+        assert_eq!(error.code(), expected, "{change}");
+        assert_eq!(fixture.connections(), 0);
+        fixture.assert_no_connection();
+    }
+}
+
+#[test]
+fn a_fetch_reservation_cannot_send_a_post() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(loopback_grant(
+            "fixture",
+            fixture.port,
+            &[WebOperation::Fetch],
+        ))
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url()).unwrap(),
+        )
+        .unwrap();
+    let error = authorized
+        .post_json(ProxySettings::Direct, "{}", &StreamControl::default())
+        .unwrap_err();
+    assert_eq!(error.code(), "egress.deny.method");
+    assert_eq!(fixture.connections(), 0);
+    fixture.assert_no_connection();
+}
+
+#[test]
+fn an_unused_permit_releases_only_its_own_byte_reservation() {
+    let socket = Socket::new();
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(loopback_grant("fixture", socket.port, &[WebOperation::Fetch]).total_bytes(10))
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let authorize = |size| {
+        broker.authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &socket.url())
+                .unwrap()
+                .with_response_limit(size),
+        )
+    };
+    let first = authorize(5).unwrap();
+    let second = authorize(5).unwrap();
+    assert_eq!(authorize(1).unwrap_err().code(), "egress.deny.bytes");
+    drop(first);
+    assert_eq!(authorize(6).unwrap_err().code(), "egress.deny.bytes");
+    let third = authorize(5).unwrap();
+    drop(second);
+    drop(third);
+    assert_eq!(broker.grants()[0].requests, 3);
+    assert_eq!(broker.grants()[0].bytes_used, 0);
+    socket.assert_no_connection();
+}
+
+#[test]
+fn a_completed_download_binding_cannot_place_after_grant_replacement() {
+    use rc_core::policy::{Grant, Operation};
+
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndata", 1);
+    let directory = tempfile::tempdir().unwrap();
+    let mut policy = Policy::for_user_profile(None);
+    policy.grant(
+        Grant::new(
+            "write",
+            "fixture workspace",
+            &[Operation::Write, Operation::Create],
+        )
+        .root(directory.path()),
+    );
+    let broker = EgressBroker::new(Arc::new(policy), Arc::new(LookupPool::new(1, 4).unwrap()));
+    let grant = loopback_grant("artifact", fixture.port, &[WebOperation::Download]);
+    broker.grant(grant.clone()).unwrap();
+    let caller = session(&broker, &[WebOperation::Download]);
+    let permit = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Download, &fixture.url()).unwrap(),
+        )
+        .unwrap();
+    let access = permit.access();
+    let body = permit
+        .get(ProxySettings::Direct, &StreamControl::default())
+        .unwrap()
+        .body;
+    assert_eq!(body, "data");
+    broker.replace_grant(grant).unwrap();
+
+    let path = directory.path().join("finished.bin");
+    let result = broker.with_download_destination(
+        &caller,
+        Some(&access),
+        &path,
+        DownloadEffect::Create,
+        || std::fs::write(&path, &body),
+    );
+    assert_eq!(result.unwrap_err().code(), "egress.deny.grant_changed");
+    assert!(
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(broker.grants()[0].bytes_used, 4);
+}
+
+#[test]
+fn a_truncated_body_counts_the_bytes_received() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabc", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(loopback_grant("fixture", fixture.port, &[WebOperation::Fetch]).total_bytes(8))
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let authorize = |size| {
+        broker.authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(size),
+        )
+    };
+    let error = authorize(8)
+        .unwrap()
+        .get(ProxySettings::Direct, &StreamControl::default())
+        .unwrap_err();
+    assert_eq!(error.code(), "http.protocol");
+    assert_eq!(broker.grants()[0].bytes_used, 3);
+    assert_eq!(authorize(6).unwrap_err().code(), "egress.deny.bytes");
+    assert!(authorize(5).is_ok());
+    assert_eq!(fixture.connections(), 1);
+}
+
+#[test]
+fn revocation_during_transport_dns_cancels_before_connecting() {
+    use std::sync::mpsc;
+
+    let socket = Socket::new();
+    let address = SocketAddr::new(ip("127.0.0.1"), socket.port);
+    let (started, wait_started) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    let wait_release = Mutex::new(wait_release);
+    let calls = AtomicUsize::new(0);
+    let resolver = LookupPool::scripted(1, 4, move |_, _| {
+        if calls.fetch_add(1, Ordering::AcqRel) == 1 {
+            started.send(()).unwrap();
+            wait_release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap();
+        }
+        Ok(vec![address])
+    })
+    .unwrap();
+    let broker = EgressBroker::new(policy(), Arc::new(resolver));
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    broker
+        .grant(
+            EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let request = EgressRequest::parse(WebOperation::Fetch, &url)
+        .unwrap()
+        .with_timeout(Duration::from_secs(2));
+    let permit = broker.authorize(&caller, request).unwrap();
+    let control = StreamControl::default();
+    std::thread::scope(|scope| {
+        let exchange = scope.spawn(|| permit.get(ProxySettings::Direct, &control));
+        wait_started.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert!(broker.revoke("fixture"));
+        release.send(()).unwrap();
+        assert_eq!(
+            exchange.join().unwrap().unwrap_err().code(),
+            "http.cancelled"
+        );
+    });
+    socket.assert_no_connection();
 }
 
 #[test]
@@ -665,50 +1043,80 @@ fn a_pinned_name_over_a_proxy_fails_closed() {
         )
         .unwrap();
     let proxy = ProxySettings::manual("127.0.0.1:9", "").unwrap();
-    let client = authorized.transport(proxy).unwrap();
-    let error = client
-        .get(
-            &authorized.destination().request_target(),
-            authorized.budget(),
-            &StreamControl::default(),
-        )
+    let error = authorized
+        .get(proxy, &StreamControl::default())
         .unwrap_err();
-    assert_eq!(error.kind, HttpErrorKind::Denied);
+    assert_eq!(error.code(), "http.denied");
     socket.assert_no_connection();
 }
 
 #[test]
-fn the_authorized_transport_cannot_be_reused_for_another_destination() {
-    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", 1);
-    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+fn the_authorized_method_path_and_query_are_sent_on_the_wire() {
+    use std::io::{BufRead, BufReader};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("fixture connection: {error}"),
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut request = String::new();
+        BufReader::new(&mut stream).read_line(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+            .unwrap();
+        request
+    });
+    let audit_dir = tempfile::tempdir().unwrap();
+    let audit_path = audit_dir.path().join("egress.log");
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()))
+        .with_audit(AuditLog::new(&audit_path, true));
+    let url = format!("http://127.0.0.1:{port}/allowed/page?key=value");
     broker
-        .grant(loopback_grant(
-            "fixture",
-            fixture.port,
-            &[WebOperation::Fetch],
-        ))
-        .unwrap();
-    let caller = session(&broker, &[WebOperation::Fetch]);
-    let authorized = broker
-        .authorize(
-            &caller,
-            EgressRequest::parse(WebOperation::Fetch, &fixture.url()).unwrap(),
+        .grant(
+            EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
         )
         .unwrap();
-    let client = authorized.transport(ProxySettings::Direct).unwrap();
-    // The request path is bound to the same origin, so a caller cannot smuggle a
-    // different host through the path.
-    assert!(
-        client
-            .get(
-                "http://169.254.169.254/",
-                authorized.budget(),
-                &StreamControl::default()
-            )
-            .is_err()
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let request = EgressRequest::parse(WebOperation::Fetch, &url).unwrap();
+    let permit = broker.authorize(&caller, request).unwrap();
+    assert_eq!(
+        permit
+            .get(ProxySettings::Direct, &StreamControl::default())
+            .unwrap()
+            .body,
+        "hi"
     );
-    assert!(client.route().is_ok());
-    assert_eq!(authorized.grant_id(), "fixture");
+    assert_eq!(
+        server.join().unwrap(),
+        "GET /allowed/page?key=value HTTP/1.1\r\n"
+    );
+    let evidence = broker.evidence();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0].verdict, Verdict::Allowed);
+    assert_eq!(evidence[1].verdict, Verdict::Approved);
+    assert!(
+        evidence
+            .iter()
+            .all(|event| !event.target.contains("key=value"))
+    );
+    assert!(audit::verify(&audit_path).is_intact());
 }
 
 #[test]
@@ -799,7 +1207,7 @@ fn replacing_a_grant_does_not_refill_its_budget() {
 }
 
 #[test]
-fn the_environment_cannot_be_used_to_reach_an_unapproved_proxy() {
+fn loopback_uses_the_same_broker_with_a_fixed_proxy_environment() {
     // A fixed environment naming a proxy makes a direct request fail closed
     // instead of quietly connecting without the user's proxy.
     let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", 1);
@@ -819,16 +1227,16 @@ fn the_environment_cannot_be_used_to_reach_an_unapproved_proxy() {
         )
         .unwrap();
     let environment = Environment::new(Some("proxy.test:8080".into()), None, String::new());
-    let client = authorized
-        .transport_with(ProxySettings::Environment, Some(environment))
+    let response = authorized
+        .get_with_environment(
+            ProxySettings::Environment,
+            Some(environment),
+            &StreamControl::default(),
+        )
         .unwrap();
     // Loopback traffic never uses the hop, which is what keeps local work usable.
-    assert_eq!(
-        client
-            .route()
-            .map(|route| matches!(route, crate::proxy::Route::Direct)),
-        Ok(true)
-    );
+    assert_eq!(response.body, "hi");
+    assert_eq!(fixture.connections(), 1);
 }
 
 #[test]
@@ -921,4 +1329,198 @@ fn a_loopback_fixture_needs_no_resolver_at_all() {
         // Sanity: the fixture really is a TCP endpoint.
         TcpStream::connect(("127.0.0.1", fixture.port)).unwrap()
     };
+}
+
+// ------------------------------------------- independent-review regressions
+
+/// A path-scoped grant must not be walkable with `.` or `..` segments.
+///
+/// The original finding: `OriginScope::permits` compares a literal prefix on
+/// segment boundaries, and neither the parser nor the matcher rejected a
+/// dot segment. A grant for `/docs` therefore also permitted `/docs/../admin`,
+/// which every mainstream server normalizes to `/admin` — a request outside the
+/// destination the owner approved.
+#[test]
+fn a_dot_segment_cannot_escape_a_path_scoped_grant() {
+    let socket = Socket::new();
+    let scope = OriginScope::new(Scheme::Http, "127.0.0.1", socket.port, "/docs").unwrap();
+    assert!(!scope.permits(&LogicalDestination::parse(&socket.url()).unwrap()));
+
+    for escape in [
+        format!("http://127.0.0.1:{}/docs/../admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/..", socket.port),
+        format!("http://127.0.0.1:{}/docs/./admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/%2e%2e/admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/%2E%2E/admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/.%2e/admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/page/../../admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/../docs/page", socket.port),
+    ] {
+        assert!(
+            LogicalDestination::parse(&escape).is_err(),
+            "{escape} must be refused as an ambiguous destination"
+        );
+    }
+    // The approved destination itself still parses, and a segment that merely
+    // contains dots is not a dot segment.
+    assert!(
+        LogicalDestination::parse(&format!("http://127.0.0.1:{}/docs/page", socket.port)).is_ok()
+    );
+    assert!(
+        LogicalDestination::parse(&format!("http://127.0.0.1:{}/docs/v1.0.0/x", socket.port))
+            .is_ok()
+    );
+    socket.assert_no_connection();
+}
+
+/// The same rule at the grant boundary: an approved scope cannot be widened by
+/// authorizing a request that normalizes outside it.
+#[test]
+fn an_authorized_request_carries_no_dot_segment() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(
+            EgressGrant::new("scoped", "read one page", &[WebOperation::Fetch])
+                .origin(OriginScope::new(Scheme::Http, "127.0.0.1", fixture.port, "/docs").unwrap())
+                .zones(&[Zone::Loopback])
+                .requests(4),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+
+    let approved = format!("http://127.0.0.1:{}/docs/page", fixture.port);
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &approved).unwrap(),
+        )
+        .expect("the approved path is authorized");
+    assert_eq!(authorized.destination().path(), "/docs/page");
+
+    for escape in [
+        format!("http://127.0.0.1:{}/docs/../admin", fixture.port),
+        format!("http://127.0.0.1:{}/docs/%2E%2E/admin", fixture.port),
+    ] {
+        assert!(
+            EgressRequest::parse(WebOperation::Fetch, &escape).is_err(),
+            "{escape} must not become a request"
+        );
+    }
+    assert_eq!(fixture.connections(), 0);
+}
+
+/// Requests, bytes and the remaining budget of one registered grant.
+fn grant_state(broker: &EgressBroker) -> (u64, u64, Option<u64>) {
+    let inner = lock(&broker.inner);
+    let state = &inner.grants[0];
+    (
+        state.requests(),
+        state.bytes_used(),
+        state.remaining_bytes(),
+    )
+}
+
+/// Settlement is exactly-once even if an internal caller settles twice.
+#[test]
+fn settlement_is_idempotent_under_repeated_finish() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(
+            loopback_grant("fixture", fixture.port, &[WebOperation::Fetch])
+                .requests(4)
+                .total_bytes(1024),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let mut authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(64),
+        )
+        .expect("authorized");
+    assert!(
+        authorized
+            .begin(Method::Get, &StreamControl::default())
+            .is_ok()
+    );
+    let inner = Arc::clone(&authorized.inner);
+    let mut guard = lock(&inner);
+    authorized.settle(&mut guard, Some(200), 5, None, "");
+    let after_first = (guard.grants[0].requests(), guard.grants[0].bytes_used());
+    let remaining_first = guard.grants[0].remaining_bytes();
+    authorized.settle(&mut guard, Some(200), 5, None, "");
+    assert_eq!(
+        (guard.grants[0].requests(), guard.grants[0].bytes_used()),
+        after_first,
+        "a repeated settle must not charge the grant twice"
+    );
+    assert_eq!(
+        guard.grants[0].remaining_bytes(),
+        remaining_first,
+        "a repeated settle must not release another caller's reservation"
+    );
+    assert_eq!(after_first, (1, 5));
+}
+
+/// A response that is dropped before it is read still settles its reservation.
+#[test]
+fn an_unread_response_charges_its_reserved_ceiling_once() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(
+            loopback_grant("fixture", fixture.port, &[WebOperation::Fetch])
+                .requests(4)
+                .total_bytes(1024),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+
+    // A permit that is never dispatched releases its byte reservation but keeps
+    // the request debit.
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(64),
+        )
+        .expect("authorized");
+    assert_eq!(authorized.budget().response_bytes, 64);
+    assert_eq!(grant_state(&broker), (1, 0, Some(1024 - 64)));
+    drop(authorized);
+    assert_eq!(
+        grant_state(&broker),
+        (1, 0, Some(1024)),
+        "an abandoned permit releases its reservation and keeps the request debit"
+    );
+
+    // A response that was opened but never read is charged its ceiling once.
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(64),
+        )
+        .expect("authorized");
+    let control = StreamControl::default();
+    let response = authorized
+        .get_stream(ProxySettings::Direct, None, &control)
+        .expect("stream");
+    drop(response);
+    assert_eq!(
+        grant_state(&broker),
+        (2, 64, Some(1024 - 64)),
+        "an opened, unread response is charged its reserved ceiling"
+    );
+    assert_eq!(
+        fixture.connections(),
+        1,
+        "only the dispatched request connected"
+    );
 }

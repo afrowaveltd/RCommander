@@ -4332,3 +4332,464 @@ Owner Windows screenshot: chat correctly reported a loaded model waiting for its
 ### Contextual status bar and chat usage (#39, 2026-11-30)
 
 Implemented first display slice on PR #38. Numeric per-turn chat usage accumulates each successful provider call (including tool-call rounds) and retains a snapshot on stop/failure/completion. Prompt estimate uses existing chars/4 convention; output estimate uses visible streamed characters, not chunks, and may omit hidden reasoning or structured calls. Replace available estimates with actual provider counts, mark missing completed output without visible text unknown. Speed is average client-observed output tokens per provider-call second, including loading/prefill, not native generation throughput; no tool-approval wait included in completed rounds. Counts are not charges and do not write to the quota ledger. Right-aligned compact usage with EN/CS/AR hint; idle file context shows a single marked/cursor file's name, exact byte size and known modification date without reading content. Multiple marks retain existing selection totals; higher-priority operations retain activity row. Tests added for multi-round usage, absent counts, cursor/mark and hidden chat. No durable performance store, provider-native eval speed or full Status screen yet; see #39. CI and native Windows acceptance pending, local Rust tools unavailable.
+
+## Stage B egress hardening and Stage C cache access (2026-11-30)
+
+Review branch `work/egress-research-hardening` started at `508bed11646da47f8b9b26a1752f76a15e2e1291`.
+The verified source revision is `3204bb337bc6b9146f754ea0f725b28051a6da7a`.
+This slice addresses NET-01–03 and RES-01 in the
+[network/research review](Docs/NetworkResearchReview-2026-11-29.md).
+Phase 37 and the controlled self-development gate remain open.
+
+| Steps | Implementation and evidence |
+| --- | --- |
+| 37.1 / 16.36, NET-02 (`e54a080`, `3204bb3`) | `rc-network::egress` checks budget eligibility before DNS, releases the broker lock for bounded lookup and rechecks caller, policy and grant before reservation. One eligible grant must cover the entire answer. Regression fixtures cover disjoint zones, expiry and revocation during DNS, exhausted budgets and zero unauthorized socket connections. |
+| 37.1 / 16.36, NET-01 (`ef492f0`, `976b531`, `3204bb3`) | `rc-network::egress::{broker,grant}` and `http::client` consume a permit once for its approved method and exact target. Live session and grant revision are checked at dispatch. Ending a session, replacing a grant or revoking it cancels its active exchanges. The broker owns settlement, counts decoded bytes even on truncated responses and redacts queries from audit targets. A dropped unused permit releases its byte reservation and retains the request-count debit. Dropping an opened unread response charges its reserved ceiling. Fixtures cover method mismatch, delayed dispatch, revocation before connection, overlapping reservations, truncated responses and precise request targets on the wire. |
+| 37.2 / 37.5, NET-03 (`ef492f0`, `3204bb3`) | `rc-research::{service,download}` consume the broker response in buffered and streaming modes. Fetch uses one settlement path with and without a fixed proxy environment. The stream enforces the grant ceiling and download checksum/placement stays a separate result. Both paths use caller cancellation during authorization. |
+| 37.2 / 37.6, RES-01 (`976b531`) | The research cache uses an in-memory binding for the original caller, target, operation and grant revision. Reuse rechecks current broker policy and grant validity without DNS or a new request debit. Fixtures cover ended sessions, policy expiry, narrowed grants and fresh retrieval after replacement. |
+| Stage sequencing (`4269d8d`) | Linked owner issues #33–36 and #39 from the authoritative roadmap. The production changes are limited to the network/research rows above. |
+
+### Verification
+
+Local Linux x86_64, Rust/Cargo 1.97.1, with isolated
+`RCOMMANDER_CONFIG_DIR` directories. Logs and exit codes are in
+`target/egress-hardening-evidence/`. The focused baseline passed 137 tests.
+Before implementation the new assertions reproduced three grant-selection
+failures, five permit/accounting failures, one fetch settlement failure,
+four cache failures, one audit query leak and two pre-DNS failures. The
+corresponding `*-red.log` files preserve those results. An initial overlapping
+workspace run encountered a missing `agent_approval` test executable.
+The final workspace test and all-targets commands completed in sequence.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked -p rc-network -p rc-research -p rc-runtime` | 213 passed, 0 failed, 0 ignored, exit 0 |
+| `cargo test --locked --workspace` | 2,151 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,128 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `cargo build --locked --workspace --release` | both exit 0 |
+| `cargo +1.88.0 check --locked -p rc-network -p rc-research -p rc-runtime` | exit 0 |
+| `cargo +1.88.0 test --locked -p rc-network -p rc-research` | 153 passed, 0 failed, 0 ignored, exit 0 |
+| `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-network -p rc-research` | cross-linked, exit 0, existing `SystemProxyReport::unsupported` dead-code warning on this target |
+
+`sftp_against_a_real_server` and `render_snapshots` were the existing opt-ins.
+The socket fixtures exercised Linux loopback HTTP and TLS with scripted DNS
+and proxy fixtures. Native Windows execution, external services and workplace
+proxy authentication remain unverified. Hosted Linux and Windows jobs passed
+on the [starting main revision](https://github.com/afrowaveltd/RCommander/actions/runs/46455782303).
+The review branch is local, with hosted checks and independent review pending.
+
+### Handoff
+
+- **NET-04 (8 / 16.31–32 / 37.1)** is the next shared gate. Route MCP HTTP
+  exchanges through the existing egress broker and preserve the registry,
+  tool identity, session and trust checks. Verify revocation and connection
+  refusal through the application adapter before enabling public research.
+- **DL-01 and DL-02 (16.0f–h / 37.5)** remain open. Local write authorization
+  and safe atomic placement are still required. DL-02 can proceed independently
+  of MCP transport. The download service remains headless and its temporary
+  file and replacement behavior still needs the review's acceptance tests.
+- **RES-02 (37.2–4 / 16.32)** remains open. Production tool registration and
+  authorized provider query disclosure belong here after the earlier gates.
+  Terminating an admitted exchange cannot reverse a request the peer already
+  received. DNS authorization and HTTP dispatch have distinct time bounds.
+- Embedders should migrate from the removed raw client and manual completion
+  to the consuming `get`, `post_json` or `get_stream` methods. Obtain independent
+  review and exact-branch hosted verification before integration.
+
+## Stage B/C MCP HTTP, scoped download and research registration (2026-11-30)
+
+The second assignment started on `work/egress-research-hardening` at
+`0028fffd64c392f832861ecce06068c62a6922de`. The source and test revision is
+`d50d38d1fcdf355e6ae1aa2b0b8b4a4cc3cf89e8`. This extends the preceding
+NET-01–03 and RES-01 evidence. The 1.0 controlled self-development gate remains
+open pending independent end-to-end acceptance.
+
+| Steps | Implementation and evidence |
+| --- | --- |
+| 8 / 16.31–32 / 37.1, NET-04 (`6339a5e`, `2d74b73`) | `rc-agent::{client,http}`, `rc-network::{egress,http}` and the application connector broker every MCP HTTP exchange, including handshake, notification, tool discovery, invocation and best-effort shutdown. The existing tool broker carries chat cancellation into connection and exchange. The application requires an explicit saved zone, HTTPS and current publication policy for off-device endpoints. Identity changes invalidate the session, redirects are refused, error bodies are excluded from diagnostics, and exchange receipts record decoded response bytes. Tests use actual connectors for denial, cancellation, exhaustion, revoked reconnect and audit redaction. |
+| 16.0f–h / 37.5, DL-01/02 (`09124d9`, `24d4f93`, `d50d38d`) | `rc-research::download` captures a separate authorized workspace, checks local Create/Write before network, and checks Delete for a named replacement. The broker rechecks the grant and local policy at staging and placement. Unique exclusive staging, file synchronization and platform atomic rename replace the predictable partial path. Linux uses pinned non-link directory handles and `RENAME_NOREPLACE`. Windows checks guarded directory handles and uses handle-based rename. Tests cover no-effect denials, traversal, links, interrupted writes, stale grant revisions, late collisions, mid-transfer revocation, charged bytes and preservation of old files. The native Windows suite includes a junction test. |
+| 37.2 / 37.5–6 / 16.32, RES-02 (`f4ea5f4`, `e013318`) | `rcommander::research_host`, `agent_host`, `rc-agent::McpServer` and `rc-runtime::ResearchTransport` register `web.fetch`, `web.extract`, `web.links` and optionally `web.download` in the real stdio catalogue. Owner-configured exact URLs and a zone scope the same `ResearchService` and broker used in headless tests. The download tool accepts a URL and optional checksum and uses the configured local workspace and no-overwrite mode. Search adapters now encode request data and decode results only. The service owns the publication decision, grant, transport and settlement. The stdio catalogue offers the four working scoped capabilities and reports search provider unavailability through the headless service. |
+| Integrated application workflow (`f4ea5f4`, `24d4f93`) | `rcommander/tests/research_workflow.rs` launches `rcommander mcp` with a temporary profile and loopback server and discovers the scoped tools alongside existing file tools. It retrieves source text with revision and hash, checks the cache avoids a second fetch, places the inert artifact, verifies separate byte receipts and refuses an unapproved URL. The production host fixture revokes the grant and proves the cache is withdrawn without a second socket connection. Workspace tests also cover the ordinary file manager, chat, local models and stdio MCP. |
+
+### Verification
+
+Linux x86_64, Rust/Cargo 1.97.1 and separate `RCOMMANDER_CONFIG_DIR` fixtures.
+Logs and exit codes are in `target/egress-hardening-second/`. The red runs
+reproduced remote diagnostic disclosure, changed MCP identity, a clobbered
+partial file, a network grant usable without local write authority, missing
+application registration, ungated search publication and a stale agent panel
+session after a deny-list change. An earlier strict Clippy run flagged a test
+fixture that discarded a socket read count. The fixture now checks it and
+the final strict run passed.
+
+| Sequential check | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --no-fail-fast -p rc-network -p rc-agent -p rc-runtime -p rc-research` | 347 passed, 0 failed, 0 ignored, exit 0 on `bc7f21b` before the application-only panel fix and Windows-only junction fixture |
+| `cargo test --locked -p rcommander --lib a_changed_deny_list_disconnects_a_previous_client` and `cargo test --locked -p rcommander --test research_workflow` | 1 passed each, exit 0 |
+| `cargo test --locked --workspace` | 2,163 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,140 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `cargo build --locked --workspace --release` | both exit 0 |
+| `cargo +1.88.0 check --locked -p rc-core -p rc-network -p rc-agent -p rc-runtime -p rc-research` | exit 0 on `bc7f21b`. Later changes affect only app code and a Windows-only test |
+| `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-agent -p rc-research -p rc-network` | exit 0, cross-link only, with existing proxy and protocol-fixture warnings |
+
+The two ignored tests are the existing real SFTP and UI snapshot opt-ins.
+Local verification uses real loopback sockets and temporary files. Native
+Windows execution belongs to the extended hosted quality job. Workplace
+proxies, third-party MCP servers and public search services remain unverified.
+Platform API references for guarded directory and atomic placement work are
+[Linux open and openat](https://www.man7.org/linux/man-pages/man2/openat.2.html)
+and [Windows FILE_RENAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info).
+
+### Remaining work and independent review
+
+- Validate native Windows placement, collision behavior and junction rejection
+  on the PR revision. Review local directory-handle assumptions and the
+  replacement boundary. Recovery after process or power loss and hostile
+  same-account changes remain outside the verified filesystem contract.
+- Review the actual MCP policy and audit paths, including saved scope changes,
+  in-flight cancellation and redaction. Existing HTTP session teardown is
+  best-effort and remote providers may require their own session expiry.
+  For stdio research, restart the process after editing scope. The tests
+  exercise live revocation through the production host's broker.
+- The next dependent Stage C item is 37.3, a read-only GitHub source adapter
+  with exact ref and path evidence, followed by 37.4 provider-specific
+  verification. Begin public adapter exposure after hosted verification and
+  independent review of these shared boundaries.
+
+## Independent review and Phase 37.3 GitHub research (2026-11-30)
+
+Continuation branch `review/github-research-37-3`, started from the published
+head `bab367f53f72aede18453173fb9493425a1f300d` of
+`work/egress-research-hardening`. The reviewed code revision is
+`21471209921dffcdf3ddd081d8d5d836b9ca3634`; the evidence revision this section
+describes is the commit that adds it. Phase 37.4 and the 1.0 controlled
+self-development gate remain open.
+
+### Baseline reproduced before any change
+
+The handoff's claims were re-run rather than trusted. Linux x86_64, Rust and
+Cargo 1.97.1, `target/review-2026-11-30/` for the logs.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo test --locked --workspace` | 2,163 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,140 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `--release` | both exit 0 |
+
+The two ignored tests were the existing SFTP and UI-snapshot opt-ins, as
+reported. The remainder of the handoff's evidence was reproducible.
+
+### Independently reviewed findings
+
+Two adversarial reviews were run against the shared boundaries, the MCP
+transport and the download placement. Each conclusion was then re-checked
+against the code and, where a defect was claimed, reproduced as a failing test
+before the fix (`target/review-2026-11-30/dot-segment-red.log`).
+
+Confirmed correct by inspection and by the existing fixtures:
+
+- **NET-01.** `AuthorizedEgress` cannot be cloned or reused, its transport is a
+  private method, every execution method consumes it, method and destination are
+  rechecked at dispatch together with the caller, live policy and grant revision,
+  and settlement happens exactly once on success, error, cancellation and
+  unwind. A dropped unread response is charged its reserved ceiling.
+- **NET-02.** DNS runs outside the table lock; exactly one live grant must cover
+  the whole resolved address set; a changed answer between authorization and dial
+  fails closed; the transport dials pinned addresses only.
+- **NET-03.** The research service consumes one permit through one settlement
+  path in both the fixed-environment and normal cases.
+- **RES-01.** A cache hit rechecks the same session, broker, operation and grant
+  revision against live policy without DNS or a request debit.
+- **DL-01.** Local `Create`/`Write` (and `Delete` for a replacement) are required
+  before any network activity and rechecked before placement; a denial performs
+  no network effect and writes nothing.
+- **DL-02.** Linux staging is exclusive and unpredictable, the destination is a
+  pinned descriptor with a `dev`/`ino` recheck, placement is
+  `RENAME_NOREPLACE` or an atomic replace that preserves the old file on failure,
+  and links and reparse points are refused.
+- **RES-02.** `web.fetch`/`extract`/`links`/`download` are registered in the real
+  stdio catalogue and dispatched through the production broker; `web.search` is
+  correctly absent without a provider.
+
+### Defects found and corrected
+
+| Severity | Defect and correction |
+| --- | --- |
+| High (authorization bypass) | `OriginScope::permits` compared a literal path prefix and neither the parser nor the matcher rejected a dot segment, so an approval for `https://host/docs` also permitted `https://host/docs/../admin`, which mainstream servers serve as `/admin`. `normalize_path` now refuses `.` and `..` segments including percent-encoded spellings, so such a destination cannot be parsed, authorized or sent. Regression: `a_dot_segment_cannot_escape_a_path_scoped_grant`, `an_authorized_request_carries_no_dot_segment`. |
+| Medium | A configured **loopback** MCP endpoint was authorized under a substituted `Policy::for_user_profile(None)`, discarding the owner's deny list, working profile and pre-approvals. `ClientConnector::open_client` now applies the owner's policy to every endpoint and keeps only the zone decision. |
+| Low (latent) | `settle` was not idempotent. A second internal call would have released another exchange's reservation and counted one transfer twice. It is now refused, and `settlement_is_idempotent_under_repeated_finish` plus `an_unread_response_charges_its_reserved_ceiling_once` pin the accounting. |
+| Medium (found by the live read) | GitHub rejects an API request with no `User-Agent` and answers `403` with no body. The adapter now sends `RCommander/<version>`. This was reproduced against api.github.com and is asserted in the mock suite. |
+| High on Windows (found by hosted CI) | Hosted Windows CI on PR #40 fails three download tests. The guard needs the canonical identity of the workspace, but the *reported* artifact path was that canonical `\\?\C:\...` form rather than the path the caller approved, so `artifact.path == workspace.join(name)` and `starts_with(workspace)` were both false on Windows. `Directory` now keeps the caller's absolute path for policy checks and reported paths and the canonical identity for the pinned descriptor and the rename. Verified by native Windows CI, not by cross-compilation. |
+| Documentation | The catalogue was described inconsistently with the runtime: `web.download` *does* create a local file. It stays non-destructive because it can never replace an existing one, and the distinction is now stated and tested (`the_catalogue_is_mutating_for_a_download_and_never_destructive`). |
+
+### Phase 37.3 — read-only GitHub and remote Git research
+
+`rc-research::github` implements the vertical slice the roadmap lists next.
+
+| Step | Implementation and evidence |
+| --- | --- |
+| 37.3, adapter (`166e0fb`) | Repository metadata and default branch; branch, tag and commit resolution with annotated-tag dereference; recursive tree and per-directory listing; file retrieval with an exact inclusive line window; README; issues excluding pull requests; pull requests with head and base commits; releases; comparison of two pinned commits; license detection. Every exchange is an `AuthorizedEgress` permit bound to the caller, method, exact destination and live grant revision — no second authorization engine and no raw client. `AuthorizedEgress::get_request` adds adapter headers to a GET the permit already bound; it cannot carry a body. |
+| Evidence contract (`166e0fb`) | Every answer carries `repository`, `requested_reference`, `resolved_commit`, `reference_is_mutable`, `path`, `line_range`, `api_url`, `retrieved_at`, `status`, `content_hash`, the reported `rate_limit`, and `untrusted: true`. A branch or tag is reported as mutable; only a 40-character commit id is repeatable. `citation()` renders `owner/name@<commit>:<path>#L2-L3`. |
+| Honest incompleteness (`166e0fb`) | `Link`-header paging bounded by `max_pages`, entry and item limits, server-truncated trees, binary and oversized files, absent README, absent license and symlink entries are all reported instead of smoothed over. A rate limit is a typed answer carrying the reset time and is never retried. |
+| Catalogue and dispatch (`ec5d93e`, `e40d795`) | Nine `github.*` tools published by `rc-research::tools`, dispatched by `ResearchService::call_tool`, routed by `rc-agent::ResearchHost::owns` (one table for `tools/list` and `tools/call`) and owned by `rc-runtime::ResearchTransport`. `rc-core` gains `[agent.research.github]` with an explicit repository list, an optional HTTPS `api_base` and an optional secret-store `token_account`; no token can be written into the configuration. |
+| Application integration (`e40d795`) | `AppResearch` builds the adapter with its own single-origin grant, the approved-repository list and a token resolved from the existing secret store. Application tests drive the real host against a loopback API fixture: registration, dispatch, repository scoping with zero requests when the repository is not approved, secret-store resolution and a registration failure for an empty account. |
+| User documentation (`2147120`) | `Docs/MCP agents/en.md` and `cs.md` describe the scope, the HTTPS rule, the token account and what an answer does and does not prove; both state that retrieved repository text is data, never authority. |
+
+Dead ends accepted rather than worked around: GitHub has no read-only
+"search across all code" endpoint usable without a heavier scope, so this slice
+does not claim global code search; the roadmap already says local Git is not
+global code search. `rc-git` was not linked into `rc-research`, because that
+would add the vendored `git2` dependency to a crate whose job is remote reads;
+Git's own reference semantics are modelled directly in `github::reference`.
+
+### Verification
+
+Linux x86_64, Rust and Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` fixtures,
+logs in `target/review-2026-11-30/`.
+
+| Sequential command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo test --locked --workspace` | 2,240 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,217 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `--release` | both exit 0 |
+
+77 tests were added. The three ignored tests are the two pre-existing opt-ins
+(`sftp_against_a_real_server`, `render_snapshots`) and one **new** deliberately
+opt-in live read-only GitHub smoke test, which is ignored because external
+service availability must never decide whether the ordinary suite is green.
+
+- **Live external evidence (executed):** `RCOMMANDER_LIVE_GITHUB=1 cargo test
+  --locked -p rcommander --test live_github -- --ignored` read `rust-lang/rustlings`
+  from api.github.com: default branch `main`, tree resolved to commit
+  `5d937361…` with 366 entries, `README.md` 7 lines / 390 bytes, license MIT. This
+  is a real external read-only check, not a mock.
+- **Mock evidence:** 65 adapter tests plus the application dispatch tests cover
+  authorized and denied calls, authentication failure with credential redaction,
+  pagination and its page limit, primary and secondary rate limits, missing
+  references and files, truncated trees, exact commit and line resolution,
+  malformed answers, redirects, cancellation, revocation, grant exhaustion, path
+  escape and cache isolation with zero unauthorized socket connections.
+- **Windows, native:** the hosted `Windows authentication guard` job runs
+  `cargo test` for `rc-agent` and `rc-research` on `windows-latest`, including the
+  guarded-placement and junction suite: 125 tests passed in `rc-research`, 0
+  failed. This is native Windows execution, not cross-compilation, and it is what
+  caught the reported-path defect above.
+- **Windows, cross-compiled:** `cargo test --locked --no-run --target
+  x86_64-pc-windows-gnu -p rc-network -p rc-research -p rc-agent -p rc-runtime`
+  exits 0 with only the two pre-existing cross-target warnings
+  (`SystemProxyReport::unsupported` and an unused `mut` in a protocol fixture).
+  That is a build check, not runtime verification.
+- **Hosted CI on this branch:** green.
+  [Run 46505444904](https://github.com/afrowaveltd/RCommander/actions/runs/46505444904)
+  at `29a001a` passed the `Linux workspace` job (format, workspace tests, clippy
+  with `-D warnings`, and the release build) and the
+  `Windows authentication guard` job. The earlier run of the same branch
+  ([46503430357](https://github.com/afrowaveltd/RCommander/actions/runs/46503430357))
+  passed Linux and failed Windows on exactly the three download tests fixed here,
+  which is the red evidence for that correction.
+- **Hosted CI on the base branch:** `work/egress-research-hardening` (PR #40) is
+  **red on Windows** for the same three download tests at the reviewed revision.
+  This branch fixes it; merging this branch is what makes that job green.
+
+### Known limitations and remaining risk
+
+- `rc-network` still exports a raw `Client` and `http::get`/`post_json`. Inside
+  the permit there is no bypass, but another crate can choose the other API:
+  `rc-llm` and `diagnostics` do, for the configured model endpoint and a
+  connectivity probe. Closing this needs a reviewed refactor or a lint, not an
+  opportunistic edit, and is the outstanding half of NET-04.
+- `rc-agent`'s own fallback still mints a per-endpoint loopback grant under
+  `Policy::for_user_profile(None)` for callers that pass no broker (the agent
+  panel, the chat tool loop and the plugin caller). The application connector
+  path was corrected here; routing every caller through one application broker is
+  the recommended next step and is recorded as NET-04 continuation.
+- `CallerSession` is a `u64` with no broker nonce, so a handle minted by one
+  broker can collide with another's. No caller passes a foreign session today.
+- A grant bounds response bytes but not request bytes; only the caller's own
+  limit bounds a POST body.
+- On Windows, download placement relies on share-mode locks rather than an
+  inode identity check, performs no owner or ACL test, and cannot detect a
+  directory swap; the mechanism is sound but weaker to audit than Linux.
+- macOS has no download destination guard, so configuring a workspace fails
+  registration and withdraws the network-only tools with it.
+- GitHub research is configuration-only: there is no panel, no saved-source
+  notebook and no `research.save`/`research.cite` yet (37.6). Pagination follows
+  one forward chain; there is no conditional-request cache, so a repeated read is
+  a repeated request against the rate limit.
+- The adapter returns repository text for a model to read. Prompt-injection
+  resistance is a property of the surrounding agent prompt, not of this crate;
+  what this crate guarantees is that retrieved text carries no authority and is
+  flagged untrusted on every answer.
+
+### Pull request
+
+[#41](https://github.com/afrowaveltd/RCommander/pull/41) targets
+`work/egress-research-hardening`, because that branch's work is not in `main`
+yet; `main` should receive both together after its own verification. Nothing here
+was merged, force-pushed or published to `main`. The two opt-in live/snapshot
+jobs were not dispatched, so the real SFTP round trip and the UI snapshots remain
+unexecuted for this revision.
+
+### Recommended next assignment
+
+1. Route the remaining MCP callers (agent panel, chat tool loop, plugin caller)
+   through one application-owned `EgressBroker` with the owner's policy, closing
+   the rest of NET-04; add the `deny_paths = ["mcp.http"]` regression the earlier
+   review asked for.
+2. Then 37.4: inspect the published Microsoft Learn MCP tool schemas and endpoint
+   behaviour rather than assuming them, and reuse this module's evidence and
+   cancellation contracts.
+3. Keep 37.6 (research records, source notebook and cache) after that; the 1.0
+   controlled self-development acceptance gate stays open until the end-to-end
+   demonstration is independently verified.
+
+## NET-04 completion and Git-safety safeguards (2026-11-30, second assignment)
+
+Continuation branch `review/github-research-37-3` (PR #41), started from
+`aab9cf30c4a94345a9a2f45c2e99cf2a167f70b0`, which was the reviewed head of the
+first continuation. The reviewed code revision is
+`cfe5f9531f3b10d59b36b98c6e2b33b36a5ed772`. Phase 37.4 and the 1.0 controlled
+self-development gate remain open.
+
+### NET-04 — one application egress authority (highest priority)
+
+The review had recorded the outstanding half of NET-04: the agent panel, the chat
+tool loop, plugin sources and the AI diagnostics page each reached an HTTP MCP
+endpoint through a broker they built themselves — from a **default** policy, with
+a `mcp-egress-<pid>-<n>.log` per connection — while `rc_agent` minted the grant.
+
+**Reproduced first** (`target/review-2026-11-30/net04-red.log`): a plugin call
+reached an endpoint the owner had put on the deny list, and an MCP exchange left
+no event in the application audit trail.
+
+| Correction | Evidence |
+| --- | --- |
+| `rc_agent` no longer authorizes itself: `HttpChannel` requires the caller's `EgressBroker`, the permissive loopback fallback is gone, and the public grant-minting `McpClient::endpoint_egress` was removed, so the transport crate cannot produce a grant at all. | `a_denied_policy_stops_production_mcp_discovery_without_a_connection`, `a_denied_policy_stops_the_plugin_caller_without_a_connection`, `an_http_channel_never_authorizes_itself`; every `rc-agent` fixture now names the endpoint it approved. |
+| `rc_core::audit::SharedAudit` + `EgressBroker::with_shared_audit`: the local policy engine and the broker append to one hash chain instead of two files. | `every_mcp_http_exchange_is_recorded_in_the_application_audit_trail` asserts an `mcp.http` event in `audit.log` **and** that no `mcp-egress-*` file exists. |
+| `rcommander::model::egress::AppEgress` owns one broker for the owner's policy, rebuilds it exactly when the policy changes, and registers one bounded grant per exact endpoint origin. | `the_security_page_can_see_and_revoke_the_exchange_grant`: the grant is enumerable through `Model::egress_broker()`, revocable, and revocation is **sticky** — the next connection is refused with `egress.deny.grant_revoked` and opens no socket. |
+| `ClientConnector::for_model` and the new `for_authority`, `ServerCaller` (plugin source) and the discovery path all authorize through it; a connector with neither a test broker nor the authority refuses an HTTP endpoint. | The four tests above, plus the whole existing `rc-agent` and `rcommander` suites re-run unchanged in behaviour. |
+| `Model::audit` became the shared trail with `audit()`/`set_audit()` accessors, so every local decision and every brokered exchange are recorded once. | `cargo test --locked --workspace` (2,252 passes) including the existing audit-chain tests. |
+
+**Inventory of remaining raw HTTP consumers, classified rather than removed**
+(owner instruction: distinguish a scoped transport from a bypass):
+
+- `rc_llm` — one HTTP client bound at construction to the **single configured
+  provider origin** (`Scope::authorize(target, …)`), admitted upstream by
+  `allow_remote_models` and model verification. Legitimate scoped transport; it is
+  not an arbitrary-destination client. Migrating inference to one-shot egress
+  permits would change streaming and token accounting and is a reviewed
+  refactoring, not an opportunistic edit.
+- `rc_network::diagnostics` — the connectivity probe for the proxy/model pages,
+  also bound to one configured target. Legitimate scoped transport; the egress
+  broker already offers `WebOperation::Probe` for a future migration.
+- The MCP HTTP transport — now strictly inside the application authority (above).
+- The approval bridge (`rc_agent::bridge`) — inbound-initiated loopback IPC with
+  its own token, not an outbound web request. Recorded here so a future reviewer
+  does not mistake it for a bypass.
+
+No API was removed to make a test pass, and no provider integration was broken.
+
+### Git safety and agent workspace (owner direction, AG-01…AG-06)
+
+[AGENTS.md](AGENTS.md) now carries the seven safeguards the incident taught
+(discard nothing uncommitted without the owner, inspect the tree first, verify a
+recoverable checkpoint, prefer an isolated worktree, commit verified units,
+never rewrite shared history, report data loss honestly).
+
+[Docs/AgentWorkspaceSafety-2026-11-30.md](Docs/AgentWorkspaceSafety-2026-11-30.md)
+records the acceptance requirement with stable IDs, each naming the phase that
+already owns the mechanism (25.1–25.10, 32.1–32.2, 15.8, 16.0f–16.32, the Agent
+Feedback Registry). It states plainly what is implemented, what is deliberately
+**not** built (no second checkpoint engine, no silent auto-commit, no claim of
+crash recovery) and what evidence is still required.
+
+The runtime slice the architecture supports is implemented:
+
+| ID | Implemented | Evidence |
+| --- | --- | --- |
+| AG-02 | `model::checkpoint` records repository, branch, `HEAD`, dirty count, reason and time in one JSON file under `<config>/checkpoints/`, written through a temporary file and an atomic rename, then read back and compared field by field. | `a_checkpoint_records_the_branch_and_head_and_reads_back`, `a_truncated_record_is_refused_instead_of_half_trusted` |
+| AG-02 / AG-03 | `Model::git_checkout` and `Model::git_create_branch` record the checkpoint **first** and refuse to touch the repository when it cannot be recorded; recording stages, stashes and discards nothing. | `a_branch_switch_records_a_checkpoint_the_owner_can_return_to`, `an_unwritable_checkpoint_directory_is_a_failure_not_a_warning`, `dirty_state_is_counted_without_changing_the_repository` |
+| AG-04 | Recovery is executed, not assumed: the test switches to a new branch, then returns to the recorded branch and commit. | `recovery_from_a_recorded_checkpoint_actually_restores_the_branch` |
+| AG-01, AG-05 | Open. Branch-per-assignment is practice; the Feedback Registry is still a contract, not a running queue. | recorded above, not claimed as done |
+
+`rc_git::GitRepo::init` was added so a repository's initial branch is explicit
+instead of inherited from `init.defaultBranch`. Two status strings were added in
+all three bundled packs (`locales/` and `crates/rc-i18n/locales/`, which the crate
+includes).
+
+### Verification (this assignment)
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated profile directories, logs in
+`target/review-2026-11-30/`.
+
+| Sequential command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo test --locked --workspace` | 2,252 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,229 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `--release` | both exit 0 |
+
+12 tests were added in this assignment (4 NET-04 authority tests, 7 checkpoint
+tests, 1 transport regression). The three ignored tests are unchanged: the two
+pre-existing opt-ins and the opt-in live read-only GitHub smoke test.
+
+### Known limitations and remaining risk
+
+- `AppEgress` rebuilds the broker when the policy *value* changes. A policy
+  object mutated in place elsewhere is still invisible to a live broker; the
+  application replaces `Model::policy` wholesale, so this is consistent today, and
+  a future in-place mutation would need an explicit rebuild call.
+- The plugin caller and the discovery path now fail closed without the
+  application authority. An embedder that builds `ClientConnector::from_settings`
+  directly gets an error for an HTTP endpoint instead of a silent default policy —
+  intended, but it is a behaviour change for such an embedder.
+- `rc_llm` and `diagnostics` remain scoped transports, not brokered exchanges
+  (classified above). Closing that gap is a reviewed refactoring with streaming
+  and accounting impact.
+- The checkpoint guards the two branch commands that exist. Stage, commit, merge,
+  pull and push already go through the policy engine and their own confirmations;
+  they do not yet record a work checkpoint, and AG-01/AG-05 are open.
+- `Directory` on Windows still relies on share-mode locks rather than an inode
+  identity check, and macOS has no download destination guard (unchanged from the
+  previous assignment).
+
+### Recommended next assignment
+
+1. **Phase 37.4 — Microsoft Learn.** The endpoint is the documented
+   `https://learn.microsoft.com/api/mcp`, a streamable-HTTP MCP server whose
+   published tools are `microsoft_docs_search`, `microsoft_docs_fetch` and
+   `microsoft_code_sample_search`. Implement it as an **MCP client** through the
+   transport that already exists (`rc_agent::McpClient` + the application egress
+   authority), not as a second HTTP client: discover the tool schemas at runtime
+   rather than hard-coding them, and note that the service rejects a request whose
+   `Accept` header omits `text/event-stream` — verify the header the transport
+   actually sends before claiming compatibility.
+2. Then AG-01 (enforced worktree isolation) and AG-05 (mistake evidence in the
+   Feedback Registry), which are the two open items above.
+3. Keep the 1.0 controlled self-development acceptance gate open until the
+   end-to-end demonstration is independently verified.
+
+### Hosted CI on the exact verified revision
+
+[Run 46511514796](https://github.com/afrowaveltd/RCommander/actions/runs/46511514796)
+dispatched on `review/github-research-37-3` at
+`f4eb56ef4576917d262e81c63243a30da78fd344`:
+
+| Job | Result |
+| --- | --- |
+| Linux workspace (format, workspace tests, clippy `-D warnings`, release build) | passed, 9m41s |
+| Windows authentication guard — native `windows-latest`, `rc-agent` and `rc-research` including the guarded-placement, junction and MCP HTTP suites | passed, 4m34s; 125 `rc-research` tests passed, 0 failed |
+| Real SFTP (opt-in) and Headless UI snapshots (opt-in) | not dispatched — unexecuted for this revision |
+
+The two opt-in jobs were deliberately not run: they need a live SFTP fixture and a
+window, and neither is required by this assignment. They remain unverified here
+and are not claimed as passes.

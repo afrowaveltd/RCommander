@@ -203,6 +203,38 @@ fn handshake_script() -> Vec<String> {
     ]
 }
 
+// -------------------------------------------------------------------- helpers
+
+/// A test-owned broker that approves exactly one loopback endpoint.
+///
+/// The HTTP transport never authorizes itself, so every fixture names the endpoint
+/// it approved. This mirrors production, where the application passes its own
+/// broker and the grant is visible on the security page.
+fn loopback_broker(url: &str) -> std::sync::Arc<rc_network::egress::EgressBroker> {
+    use rc_network::egress::{EgressGrant, OriginScope, WebOperation, Zone};
+    let broker = rc_network::egress::EgressBroker::new(
+        std::sync::Arc::new(rc_core::policy::Policy::for_user_profile(None)),
+        std::sync::Arc::new(rc_network::dns::SystemResolver),
+    );
+    broker
+        .grant(
+            EgressGrant::new("fixture", "the test endpoint", &[WebOperation::Mcp])
+                .origin(OriginScope::from_url(url).expect("an exact origin"))
+                .zones(&[Zone::Loopback])
+                .requests(64),
+        )
+        .expect("the grant is valid");
+    std::sync::Arc::new(broker)
+}
+
+/// Connect to a fixture through an explicit loopback broker.
+fn connect(config: &McpClientConfig) -> Result<McpClient, McpError> {
+    let rc_agent::Transport::Http { url, .. } = &config.transport else {
+        panic!("not an HTTP configuration");
+    };
+    McpClient::connect_with_egress(config, Default::default(), loopback_broker(url), "test:mcp")
+}
+
 // -------------------------------------------------------------------- tests
 
 #[test]
@@ -222,7 +254,7 @@ fn an_event_stream_answer_is_parsed_and_stopped_at_our_message() {
     let fixture = Fixture::start(script);
 
     let config = McpClientConfig::http("stream", fixture.url.clone()).with_timeout_ms(5_000);
-    let client = McpClient::connect(&config).expect("the event stream answers");
+    let client = connect(&config).expect("the event stream answers");
     assert_eq!(client.tools().len(), 1);
     assert_eq!(client.tools()[0].name, "echo");
 }
@@ -241,7 +273,7 @@ fn a_session_id_is_echoed_and_the_protocol_version_is_reported() {
         json_response(&serde_json::from_str(&tools).unwrap()),
     ]);
     let config = McpClientConfig::http("session", fixture.url.clone()).with_timeout_ms(5_000);
-    let client = McpClient::connect(&config).expect("handshake");
+    let client = connect(&config).expect("handshake");
     assert_eq!(client.session_id(), Some("session-7"));
     assert_eq!(client.protocol_version(), Some("2025-06-18"));
 
@@ -261,7 +293,7 @@ fn endpoint_authentication_and_proxy_authentication_stay_distinct() {
         "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
     let fixture = Fixture::start(vec![unauthorized]);
     let config = McpClientConfig::http("locked", fixture.url.clone()).with_timeout_ms(3_000);
-    let error = McpClient::connect(&config).expect_err("401 is refused");
+    let error = connect(&config).expect_err("401 is refused");
     assert!(
         matches!(error, McpError::Authentication { status: 401 }),
         "{error:?}"
@@ -270,7 +302,7 @@ fn endpoint_authentication_and_proxy_authentication_stay_distinct() {
     let challenge = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
     let fixture = Fixture::start(vec![challenge]);
     let config = McpClientConfig::http("proxied", fixture.url.clone()).with_timeout_ms(3_000);
-    let error = McpClient::connect(&config).expect_err("407 is refused");
+    let error = connect(&config).expect_err("407 is refused");
     match error {
         McpError::ProxyAuthentication { mechanisms } => {
             assert_eq!(mechanisms, vec!["ntlm".to_string()]);
@@ -288,7 +320,7 @@ fn a_redirect_is_refused_and_the_token_is_not_forwarded() {
     if let rc_agent::Transport::Http { ref mut token, .. } = config.transport {
         *token = Some("secret-token".to_string());
     }
-    let error = McpClient::connect(&config).expect_err("a redirect is not followed");
+    let error = connect(&config).expect_err("a redirect is not followed");
     assert!(error.to_string().contains("redirect"), "{error}");
     // Exactly one connection: the redirect target was never contacted.
     assert_eq!(fixture.connections(), 1);
@@ -311,7 +343,7 @@ fn malformed_events_are_skipped_instead_of_accepted() {
     ]);
     let fixture = Fixture::start(script);
     let config = McpClientConfig::http("junk", fixture.url.clone()).with_timeout_ms(3_000);
-    let client = McpClient::connect(&config).expect("the handshake itself succeeds");
+    let client = connect(&config).expect("the handshake itself succeeds");
     // Discovery failed, and the failure is reported instead of an empty tool list.
     assert!(client.published_tools().is_err());
 }
@@ -325,7 +357,7 @@ fn an_oversized_response_is_refused() {
     );
     let fixture = Fixture::start(vec![response]);
     let config = McpClientConfig::http("huge", fixture.url.clone()).with_timeout_ms(5_000);
-    let error = McpClient::connect(&config).expect_err("bounded");
+    let error = connect(&config).expect_err("bounded");
     assert!(
         matches!(error, McpError::Transport(_) | McpError::Protocol(_)),
         "{error:?}"
@@ -345,7 +377,7 @@ fn a_silent_endpoint_produces_a_typed_timeout() {
     });
     let config =
         McpClientConfig::http("silent", format!("http://{address}/mcp")).with_timeout_ms(250);
-    let error = McpClient::connect(&config).expect_err("no answer");
+    let error = connect(&config).expect_err("no answer");
     assert!(matches!(error, McpError::Timeout(250)), "{error:?}");
 }
 
@@ -358,7 +390,7 @@ fn a_cancelled_control_stops_the_next_exchange() {
     )));
     let fixture = Fixture::start(script);
     let config = McpClientConfig::http("cancel", fixture.url.clone()).with_timeout_ms(3_000);
-    let mut client = McpClient::connect(&config).expect("handshake");
+    let mut client = connect(&config).expect("handshake");
     let control = client.control();
     control.cancel();
     let error = client
@@ -376,7 +408,7 @@ fn a_json_answer_round_trips_and_preserves_tool_results() {
     )));
     let fixture = Fixture::start(script);
     let config = McpClientConfig::http("plain", fixture.url.clone()).with_timeout_ms(3_000);
-    let mut client = McpClient::connect(&config).expect("handshake");
+    let mut client = connect(&config).expect("handshake");
     let result = client
         .call_tool("echo", json!({ "v": "ping" }))
         .expect("call");
@@ -394,8 +426,48 @@ fn a_refused_endpoint_is_not_retried() {
         "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
     let fixture = Fixture::start(vec![unauthorized.clone(), unauthorized]);
     let config = McpClientConfig::http("retry", fixture.url.clone()).with_timeout_ms(3_000);
-    assert!(McpClient::connect(&config).is_err());
+    assert!(connect(&config).is_err());
     std::thread::sleep(Duration::from_millis(150));
     // One request only: rejected credentials are never replayed automatically.
     assert_eq!(fixture.connections(), 1);
+}
+
+#[test]
+fn http_failure_does_not_quote_the_remote_body() {
+    let body = "sensitive-fixture-text";
+    let server = Fixture::start(vec![format!(
+        "HTTP/1.1 500 Error\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )]);
+    let config = McpClientConfig::http("failure", server.url.clone()).with_timeout_ms(3_000);
+    let error = connect(&config).unwrap_err().to_string();
+    assert!(error.contains("500"));
+    assert!(!error.contains(body));
+    assert_eq!(server.connections(), 1);
+}
+
+#[test]
+fn an_established_http_session_rejects_identity_changes() {
+    for changed in [
+        "Mcp-Session-Id: changed",
+        "MCP-Protocol-Version: 2020-01-01",
+    ] {
+        let mut script = handshake_script();
+        script[0] = script[0].replacen(
+            "\r\n",
+            "\r\nMcp-Session-Id: initial\r\nMCP-Protocol-Version: 2025-06-18\r\n",
+            1,
+        );
+        let reply = json_response(&tool_call_result(&json!({"id": 3}), "untrusted result"));
+        script.push(reply.replacen("\r\n", &format!("\r\n{changed}\r\n"), 1));
+        let server = Fixture::start(script);
+        let config = McpClientConfig::http("identity", server.url.clone()).with_timeout_ms(3_000);
+        let mut client = connect(&config).unwrap();
+        assert!(matches!(
+            client.call_tool("echo", json!({})),
+            Err(McpError::Protocol(_))
+        ));
+        assert_eq!(client.session_id(), Some("initial"));
+        assert_eq!(server.connections(), 4);
+    }
 }

@@ -25,11 +25,16 @@
 
 use crate::client::McpError;
 use crate::jsonrpc::RpcResponse;
+use rc_network::egress::{
+    CallerScope, CallerSession, DenialReason, EgressBroker, EgressError, EgressRequest,
+    EgressResponse, LogicalDestination, WebOperation,
+};
 use rc_network::http::{
-    AddressScope, Budget, Client, HttpError, HttpErrorKind, LineAction, ProxySettings,
-    RequestOptions, ResponseStream, Scope, StreamControl, Target,
+    HttpError, HttpErrorKind, LineAction, ProxySettings, RequestOptions, ResponseHead,
+    StreamControl,
 };
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Largest response body accepted for one JSON-RPC exchange.
@@ -46,8 +51,10 @@ const ERROR_SAMPLE: usize = 2048;
 
 /// One MCP endpoint.
 pub(crate) struct HttpChannel {
-    client: Client,
-    path: String,
+    broker: Arc<EgressBroker>,
+    caller: CallerSession,
+    destination: LogicalDestination,
+    proxy: ProxySettings,
     token: Option<String>,
     session: Option<String>,
     protocol: Option<String>,
@@ -58,7 +65,7 @@ pub(crate) struct HttpChannel {
 impl std::fmt::Debug for HttpChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpChannel")
-            .field("path", &self.path)
+            .field("endpoint", &self.destination.origin())
             .field("authenticated", &self.token.is_some())
             .field("session", &self.session.is_some())
             .field("protocol", &self.protocol)
@@ -75,6 +82,8 @@ impl HttpChannel {
         proxy: ProxySettings,
         timeout: Duration,
         control: StreamControl,
+        egress: Option<Arc<EgressBroker>>,
+        origin: &str,
     ) -> Result<Self, McpError> {
         if let Some(token) = &token
             && (token.is_empty() || token.bytes().any(|byte| byte < 0x20 || byte == 0x7f))
@@ -83,29 +92,30 @@ impl HttpChannel {
                 "the bearer token contains a control character".to_string(),
             ));
         }
-        let target = Target::parse(url).map_err(|error| {
-            McpError::Transport(format!("unsupported MCP endpoint `{url}`: {error}"))
-        })?;
-        // A configured endpoint may have its name resolved by a configured proxy;
-        // a loopback endpoint may only ever reach loopback addresses.
-        let addresses = if target.is_loopback() {
-            AddressScope::Loopback
-        } else {
-            AddressScope::Configured
+        let destination = LogicalDestination::parse(url)
+            .map_err(|error| McpError::Transport(format!("unsupported MCP endpoint: {error}")))?;
+        if token.is_some() && !destination.host().is_localhost() && !destination.is_tls() {
+            return Err(McpError::Transport(
+                "remote MCP bearer credentials require HTTPS".into(),
+            ));
+        }
+        // The transport never authorizes itself. It used to build a private broker
+        // from a *default* policy for a loopback endpoint, so the owner's deny list,
+        // profile and pre-approvals did not apply and a grant nobody could see or
+        // revoke authorized the exchange. An embedder must supply the broker.
+        let Some(broker) = egress else {
+            return Err(McpError::Transport(
+                "the HTTP MCP transport needs the application's egress broker; a loopback \
+                 endpoint is not authorized by itself"
+                    .into(),
+            ));
         };
-        let expected = target.clone();
-        let scope = Scope::authorize(target, addresses, |target| {
-            target.host == expected.host && target.port == expected.port
-        })
-        .map_err(|error| McpError::Transport(error.to_string()))?;
-        let path = if scope.target().prefix.is_empty() {
-            "/".to_string()
-        } else {
-            scope.target().prefix.clone()
-        };
+        let caller = broker.admit(CallerScope::new(origin).allowing(&[WebOperation::Mcp]));
         Ok(HttpChannel {
-            client: Client::new(scope, proxy),
-            path,
+            broker,
+            caller,
+            destination,
+            proxy,
             token,
             session: None,
             protocol: None,
@@ -126,101 +136,92 @@ impl HttpChannel {
 
     pub(crate) fn transact(&mut self, request: &Value) -> Result<Value, McpError> {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let body = encode(request)?;
-        let options = self.options()?;
-        let budget = Budget::new(self.timeout);
-        let mut stream = self
-            .client
-            .send(
-                "POST",
-                &self.path,
-                Some(&body),
-                &options,
-                budget,
-                &self.control,
-            )
-            .map_err(|error| self.map_error(error))?;
+        let initializing = request.get("method").and_then(Value::as_str) == Some("initialize");
+        let stream = self.open(request)?;
         let head = stream.head();
-        if let Some(session) = head.headers.get("mcp-session-id") {
-            if session.len() > 256 {
-                return Err(McpError::Protocol(
-                    "the server sent an oversized session id".to_string(),
-                ));
-            }
-            self.session = Some(session.to_string());
+        if let Some(error) = status_error(&head) {
+            let _ = stream.complete_limited(ERROR_SAMPLE);
+            return Err(error);
         }
-        if let Some(version) = negotiated_protocol(&head.headers) {
-            self.protocol = Some(version);
-        }
-        let status = head.status;
-        if status == 401 || status == 403 {
-            return Err(McpError::Authentication { status });
-        }
-        if status == 407 {
-            return Err(McpError::ProxyAuthentication {
-                mechanisms: proxy_mechanisms(&head.headers),
-            });
-        }
-        if !(200..300).contains(&status) {
-            let text = stream
-                .complete(ERROR_SAMPLE)
-                .map(|response| response.body)
-                .unwrap_or_default();
-            return Err(McpError::Transport(format!(
-                "the MCP server answered with HTTP {status}: {}",
-                shorten(&text)
-            )));
-        }
+        let session = self.verify_identity(&head, initializing)?;
         let event_stream = head
             .headers
             .get("content-type")
             .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
-        if event_stream {
-            self.read_event_stream(&mut stream, &id)
+        let result = if event_stream {
+            self.read_event_stream(stream, &id)?
         } else {
-            self.read_json(stream, &id)
+            self.read_json(stream, &id)?
+        };
+        if initializing {
+            let version = result
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .filter(|text| valid_identity(text, 32))
+                .ok_or_else(|| McpError::Protocol("invalid MCP protocol revision".into()))?;
+            if head
+                .headers
+                .get("mcp-protocol-version")
+                .is_some_and(|value| value != version)
+            {
+                return Err(McpError::Protocol(
+                    "the MCP handshake disagreed on the protocol revision".into(),
+                ));
+            }
+            self.session = session;
+            self.protocol = Some(version.to_string());
         }
+        Ok(result)
     }
 
-    /// Send a notification. The server answers with an empty accepted status.
+    /// Send a notification through its own permit.
     pub(crate) fn notify(&mut self, message: &Value) -> Result<(), McpError> {
-        let body = encode(message)?;
-        let options = self.options()?;
-        let budget = Budget::new(self.timeout);
-        let stream = self
-            .client
-            .send(
-                "POST",
-                &self.path,
-                Some(&body),
-                &options,
-                budget,
-                &self.control,
-            )
-            .map_err(|error| self.map_error(error))?;
-        let status = stream.status();
-        if status == 401 || status == 403 {
-            return Err(McpError::Authentication { status });
+        let stream = self.open(message)?;
+        let head = stream.head();
+        if let Some(error) = status_error(&head) {
+            let _ = stream.complete_limited(ERROR_SAMPLE);
+            return Err(error);
         }
-        if status == 407 {
-            return Err(McpError::ProxyAuthentication {
-                mechanisms: proxy_mechanisms(&stream.head().headers),
-            });
-        }
-        // A notification has no result; drain a bounded body so the socket closes
-        // cleanly and a chatty server cannot flood the connection.
-        let _ = stream.complete(ERROR_SAMPLE);
-        if !(200..300).contains(&status) {
-            return Err(McpError::Transport(format!(
-                "the MCP server answered a notification with HTTP {status}"
-            )));
-        }
+        self.verify_identity(&head, false)?;
+        stream
+            .complete_limited(ERROR_SAMPLE)
+            .map_err(|error| self.map_egress(error))?;
         Ok(())
     }
 
-    /// Cancel an in-flight exchange.
-    pub(crate) fn cancel(&self) {
-        self.control.cancel();
+    fn open(&self, message: &Value) -> Result<EgressResponse<'_>, McpError> {
+        let body = encode(message)?;
+        let options = self.options()?;
+        let request = EgressRequest::for_destination(WebOperation::Mcp, self.destination.clone())
+            .with_timeout(self.timeout)
+            .with_response_limit(MAX_BODY as u64)
+            .with_request_limit(16 * 1024 * 1024);
+        self.broker
+            .authorize_controlled(&self.caller, request, &self.control)
+            .map_err(|denial| self.map_egress(EgressError::Denied(denial)))?
+            .post_mcp(self.proxy.clone(), &self.control, &body, &options)
+            .map_err(|error| self.map_egress(error))
+    }
+
+    fn verify_identity(
+        &self,
+        head: &ResponseHead,
+        initializing: bool,
+    ) -> Result<Option<String>, McpError> {
+        let session = head.headers.get("mcp-session-id");
+        let protocol = head.headers.get("mcp-protocol-version");
+        if session.is_some_and(|value| !valid_identity(value, 256))
+            || protocol.is_some_and(|value| !valid_identity(value, 32))
+            || (!initializing
+                && (session.is_some_and(|value| Some(value) != self.session.as_deref())
+                    || protocol.is_some_and(|value| Some(value) != self.protocol.as_deref())))
+        {
+            self.control.cancel();
+            return Err(McpError::Protocol(
+                "the MCP response changed or supplied an invalid session identity".into(),
+            ));
+        }
+        Ok(session.map(str::to_string))
     }
 
     fn options(&self) -> Result<RequestOptions, McpError> {
@@ -247,22 +248,18 @@ impl HttpChannel {
         Ok(options)
     }
 
-    fn read_json(&self, stream: ResponseStream<'_>, id: &Value) -> Result<Value, McpError> {
+    fn read_json(&self, stream: EgressResponse<'_>, id: &Value) -> Result<Value, McpError> {
         let response = stream
-            .complete(MAX_BODY)
-            .map_err(|error| self.map_error(error))?;
+            .complete_limited(MAX_BODY)
+            .map_err(|error| self.map_egress(error))?;
         decode_response(&response.body, id)
     }
 
-    fn read_event_stream(
-        &self,
-        stream: &mut ResponseStream<'_>,
-        id: &Value,
-    ) -> Result<Value, McpError> {
+    fn read_event_stream(&self, stream: EgressResponse<'_>, id: &Value) -> Result<Value, McpError> {
         let mut parser = EventParser::default();
         let mut found: Option<Result<Value, McpError>> = None;
         let mut failure: Option<McpError> = None;
-        let outcome = stream.for_each_line(MAX_BODY, &mut |line| {
+        let outcome = stream.for_each_line(&mut |line| {
             let data = match parser.feed(line) {
                 Ok(None) => return Ok(LineAction::Continue),
                 Ok(Some(data)) => data,
@@ -280,7 +277,7 @@ impl HttpChannel {
             };
             match decode_response_value(&value) {
                 Ok(Some(response)) if response.id.as_ref() == Some(id) => {
-                    found = Some(response.into_result().map_err(McpError::from_rpc));
+                    found = Some(response.into_result().map_err(remote_rpc_error));
                     Ok(LineAction::Stop)
                 }
                 Ok(_) => Ok(LineAction::Continue),
@@ -290,13 +287,22 @@ impl HttpChannel {
                 }
             }
         });
+        outcome.map_err(|error| self.map_egress(error))?;
         match (found, failure) {
             (Some(result), _) => result,
             (None, Some(error)) => Err(error),
-            (None, None) => match outcome {
-                Ok(()) => Err(McpError::Closed),
-                Err(error) => Err(self.map_error(error)),
-            },
+            (None, None) => Err(McpError::Closed),
+        }
+    }
+
+    fn map_egress(&self, error: EgressError) -> McpError {
+        match error {
+            EgressError::Transport(error) => self.map_error(error),
+            EgressError::Denied(denial) if matches!(denial.reason, DenialReason::Cancelled) => {
+                McpError::Cancelled
+            }
+            EgressError::Denied(denial) => McpError::EgressDenied(denial),
+            other => McpError::Transport(other.to_string()),
         }
     }
 
@@ -328,6 +334,31 @@ impl HttpChannel {
     }
 }
 
+impl Drop for HttpChannel {
+    fn drop(&mut self) {
+        self.broker.end_session(&self.caller);
+    }
+}
+
+fn status_error(head: &ResponseHead) -> Option<McpError> {
+    match head.status {
+        200..=299 => None,
+        status @ (401 | 403) => Some(McpError::Authentication { status }),
+        407 => Some(McpError::ProxyAuthentication {
+            mechanisms: proxy_mechanisms(&head.headers),
+        }),
+        status => Some(McpError::Transport(format!(
+            "the MCP server answered with HTTP {status}"
+        ))),
+    }
+}
+
+fn valid_identity(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
 fn encode(message: &Value) -> Result<String, McpError> {
     serde_json::to_string(message).map_err(|error| {
         McpError::Transport(format!("could not encode a JSON-RPC message: {error}"))
@@ -338,15 +369,6 @@ fn map_http(error: HttpError) -> McpError {
     McpError::Transport(format!("invalid MCP request header: {}", error.message))
 }
 
-/// The revision the server answered `initialize` with, when it differs from ours.
-fn negotiated_protocol(headers: &rc_network::http::Headers) -> Option<String> {
-    headers
-        .get("mcp-protocol-version")
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 32)
-        .map(str::to_string)
-}
-
 /// Mechanisms a proxy challenge offered, by name.
 fn proxy_mechanisms(headers: &rc_network::http::Headers) -> Vec<String> {
     headers
@@ -355,7 +377,16 @@ fn proxy_mechanisms(headers: &rc_network::http::Headers) -> Vec<String> {
             value
                 .split(',')
                 .filter_map(|item| item.split_whitespace().next())
-                .map(|name| name.to_ascii_lowercase())
+                .map(|name| {
+                    match name.to_ascii_lowercase().as_str() {
+                        "basic" => "basic",
+                        "digest" => "digest",
+                        "ntlm" => "ntlm",
+                        "negotiate" => "negotiate",
+                        _ => "other",
+                    }
+                    .to_string()
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -375,29 +406,26 @@ fn scheme_name(scheme: rc_network::http::ProxyAuthScheme) -> String {
 
 /// Decode one JSON body as the answer to the request `id`.
 fn decode_response(body: &str, id: &Value) -> Result<Value, McpError> {
-    let value: Value = serde_json::from_str(body).map_err(|error| {
-        McpError::Protocol(format!(
-            "the MCP server answered with invalid JSON `{}`: {error}",
-            shorten(body)
-        ))
-    })?;
+    let value: Value = serde_json::from_str(body)
+        .map_err(|_| McpError::Protocol("the MCP server answered with invalid JSON".into()))?;
     let Some(response) = decode_response_value(&value)? else {
         return Err(McpError::Protocol(
             "the MCP server answered with a notification instead of a response".to_string(),
         ));
     };
     if response.id.as_ref() != Some(id) {
-        return Err(McpError::Protocol(format!(
-            "the MCP server answered with id {} instead of {}",
-            response
-                .id
-                .as_ref()
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "null".to_string()),
-            id
-        )));
+        return Err(McpError::Protocol(
+            "the MCP response id did not match the request".into(),
+        ));
     }
-    response.into_result().map_err(McpError::from_rpc)
+    response.into_result().map_err(remote_rpc_error)
+}
+
+fn remote_rpc_error(error: crate::jsonrpc::RpcError) -> McpError {
+    McpError::Rpc {
+        code: error.code,
+        message: "remote JSON-RPC error".into(),
+    }
 }
 
 fn decode_response_value(value: &Value) -> Result<Option<RpcResponse>, McpError> {
@@ -413,18 +441,7 @@ fn decode_response_value(value: &Value) -> Result<Option<RpcResponse>, McpError>
     }
     RpcResponse::from_value(value)
         .map(Some)
-        .map_err(|error| McpError::Protocol(format!("malformed JSON-RPC response: {error}")))
-}
-
-/// First `n` characters of `text`, with an ellipsis when it was cut.
-fn shorten(text: &str) -> String {
-    const LIMIT: usize = 200;
-    if text.chars().count() <= LIMIT {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(LIMIT).collect();
-    out.push('…');
-    out
+        .map_err(|_| McpError::Protocol("malformed JSON-RPC response".into()))
 }
 
 /// One server-sent event under construction.
@@ -482,6 +499,7 @@ impl EventParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rc_network::egress::{EgressGrant, OriginScope, Zone};
 
     #[test]
     fn events_are_parsed_from_data_lines_only() {
@@ -551,16 +569,65 @@ mod tests {
         );
     }
 
+    /// A test-owned broker that approves exactly one loopback endpoint.
+    ///
+    /// A fixture must say which endpoint it authorizes; the transport no longer
+    /// invents one, which is what "the transport never authorizes itself" means.
+    fn fixture_broker(url: &str) -> Arc<EgressBroker> {
+        let broker = EgressBroker::new(
+            Arc::new(rc_core::policy::Policy::for_user_profile(None)),
+            Arc::new(rc_network::dns::SystemResolver),
+        );
+        broker
+            .grant(
+                EgressGrant::new("fixture", "test endpoint", &[WebOperation::Mcp])
+                    .origin(OriginScope::from_url(url).unwrap())
+                    .zones(&[Zone::Loopback])
+                    .requests(16),
+            )
+            .unwrap();
+        Arc::new(broker)
+    }
+
+    #[test]
+    fn an_http_channel_never_authorizes_itself() {
+        let error = HttpChannel::new(
+            "http://127.0.0.1:8931/mcp",
+            None,
+            ProxySettings::Direct,
+            Duration::from_secs(1),
+            StreamControl::default(),
+            None,
+            "test",
+        )
+        .expect_err("a loopback endpoint is not authorized without a broker");
+        assert!(error.to_string().contains("egress broker"), "{error}");
+    }
+
     #[test]
     fn mechanisms_and_versions_are_reported_without_headers_leaking() {
         let mut headers = rc_network::http::Headers::default();
         headers.push("mcp-protocol-version", "2025-06-18");
-        assert_eq!(
-            negotiated_protocol(&headers),
-            Some("2025-06-18".to_string())
-        );
-        let empty = rc_network::http::Headers::default();
-        assert_eq!(negotiated_protocol(&empty), None);
+        let mut channel = HttpChannel::new(
+            "http://127.0.0.1:8931/mcp",
+            None,
+            ProxySettings::Direct,
+            Duration::from_secs(1),
+            StreamControl::default(),
+            Some(fixture_broker("http://127.0.0.1:8931/mcp")),
+            "test",
+        )
+        .unwrap();
+        channel.protocol = Some("2025-06-18".into());
+        let head = ResponseHead {
+            status: 200,
+            retry_after_seconds: None,
+            headers,
+        };
+        assert!(channel.verify_identity(&head, false).is_ok());
+        let mut headers = rc_network::http::Headers::default();
+        headers.push("proxy-authenticate", "NTLM, unknown-secret");
+        assert_eq!(proxy_mechanisms(&headers), ["ntlm", "other"]);
     }
 
     #[test]
@@ -571,9 +638,11 @@ mod tests {
             ProxySettings::Direct,
             Duration::from_secs(1),
             StreamControl::default(),
+            Some(fixture_broker("http://127.0.0.1:8931/mcp")),
+            "test",
         )
         .unwrap();
-        assert_eq!(channel.path, "/mcp");
+        assert_eq!(channel.destination.path(), "/mcp");
         assert!(channel.session_id().is_none());
         let bare = HttpChannel::new(
             "https://example.test",
@@ -581,13 +650,18 @@ mod tests {
             ProxySettings::Direct,
             Duration::from_secs(1),
             StreamControl::default(),
+            Some(Arc::new(EgressBroker::new(
+                Arc::new(rc_core::policy::Policy::restrictive()),
+                Arc::new(rc_network::dns::SystemResolver),
+            ))),
+            "test",
         );
         if cfg!(any(
             target_os = "linux",
             target_os = "windows",
             target_os = "macos"
         )) {
-            assert_eq!(bare.unwrap().path, "/");
+            assert_eq!(bare.unwrap().destination.path(), "/");
         } else {
             assert!(bare.is_err());
         }
@@ -602,6 +676,8 @@ mod tests {
                 ProxySettings::Direct,
                 Duration::from_secs(1),
                 StreamControl::default(),
+                None,
+                "test",
             )
             .is_err()
         );
@@ -612,6 +688,8 @@ mod tests {
                 ProxySettings::Direct,
                 Duration::from_secs(1),
                 StreamControl::default(),
+                None,
+                "test",
             )
             .is_err()
         );

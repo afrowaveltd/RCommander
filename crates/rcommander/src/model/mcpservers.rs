@@ -18,7 +18,12 @@ use super::{CommandOutcome, Model};
 use rc_core::mcptools::{
     Danger, PromptRecord, PublishedTool, ResourceRecord, ServerRecord, TrustLevel,
 };
+use rc_network::{
+    egress::{EgressBroker, LogicalDestination, Zone},
+    http::StreamControl,
+};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// What a discovery run needs from a connected server, so a test does not need a real one.
 pub trait McpSession {
@@ -110,6 +115,12 @@ pub trait McpConnector: Send + Sync {
 pub struct ClientConnector {
     entries: Vec<rc_core::config::McpServerConfig>,
     proxy: rc_core::network::ProxySettings,
+    /// A broker a test injected; it always wins over the application authority.
+    egress: Option<Arc<EgressBroker>>,
+    /// The application's one egress authority, which owns the broker in production.
+    app: Option<Arc<crate::model::egress::AppEgress>>,
+    policy: Option<rc_core::policy::Policy>,
+    audit_dir: Option<std::path::PathBuf>,
 }
 
 impl ClientConnector {
@@ -118,10 +129,105 @@ impl ClientConnector {
         ClientConnector {
             entries: settings.agent.clients.clone(),
             proxy: settings.proxy.clone(),
+            egress: None,
+            app: None,
+            policy: Some(rc_core::policy::Policy::from_settings(&settings.agent, &[])),
+            audit_dir: None,
         }
     }
 
-    pub(super) fn configuration(
+    /// A connector for one configuration over the application egress authority.
+    pub(crate) fn for_authority(
+        config: &rc_agent::McpClientConfig,
+        authority: Arc<crate::model::egress::AppEgress>,
+        policy: rc_core::policy::Policy,
+    ) -> Self {
+        ClientConnector {
+            entries: vec![rc_core::config::McpServerConfig {
+                name: config.name.clone(),
+                ..Default::default()
+            }],
+            proxy: rc_core::network::ProxySettings::Direct,
+            egress: None,
+            app: Some(authority),
+            policy: Some(policy),
+            audit_dir: None,
+        }
+    }
+
+    pub(crate) fn for_model(model: &Model) -> Self {
+        let mut connector = Self::from_settings(&model.settings);
+        connector.policy = Some(model.policy().clone());
+        // Production authorizes through the application authority, which owns one
+        // broker and one audit trail. No per-connection broker and no separate log.
+        connector.app = Some(Arc::clone(&model.egress));
+        connector.audit_dir = None;
+        connector
+    }
+
+    /// Use the owner's shared egress broker for these configured connections.
+    pub fn with_egress(mut self, broker: Arc<EgressBroker>) -> Self {
+        self.egress = Some(broker);
+        self
+    }
+
+    pub(crate) fn open_client(
+        &self,
+        config: &rc_agent::McpClientConfig,
+        origin: &str,
+        control: &StreamControl,
+    ) -> Result<rc_agent::McpClient, rc_agent::McpError> {
+        if let Some(broker) = &self.egress {
+            return rc_agent::McpClient::connect_with_egress(
+                config,
+                control.clone(),
+                broker.clone(),
+                origin,
+            );
+        }
+        let rc_agent::Transport::Http { url, .. } = &config.transport else {
+            return rc_agent::McpClient::connect_configured(config, control.clone(), origin);
+        };
+        let destination = LogicalDestination::parse(url)
+            .map_err(|error| rc_agent::McpError::Transport(error.to_string()))?;
+        // The owner's policy decides every endpoint, a loopback one included.
+        // Substituting a permissive default here would ignore the deny list, the
+        // working profile and the pre-approval list for a configured local server.
+        let policy = self
+            .policy
+            .clone()
+            .unwrap_or_else(rc_core::policy::Policy::restrictive);
+        let zone = if destination.host().is_localhost() {
+            Zone::Loopback
+        } else {
+            match (destination.is_tls(), config.egress_zone.as_deref()) {
+                (true, Some("public")) => Zone::Public,
+                (true, Some("local")) => Zone::Local,
+                _ => {
+                    return Err(rc_agent::McpError::Transport(
+                        "remote MCP needs an HTTPS endpoint and a saved egress zone".into(),
+                    ));
+                }
+            }
+        };
+        // Without the application authority there is nothing that may authorize this
+        // exchange: a private broker would be a grant the owner cannot see or revoke.
+        let Some(app) = &self.app else {
+            return Err(rc_agent::McpError::Transport(
+                "this connector has no application egress authority; an HTTP MCP endpoint \
+                 cannot authorize itself"
+                    .into(),
+            ));
+        };
+        let broker = app.broker(&policy);
+        let scope = rc_network::egress::OriginScope::from_url(&destination.normalized())
+            .map_err(|error| rc_agent::McpError::Transport(error.to_string()))?;
+        app.authorize_origin(&broker, scope, zone, "configured MCP endpoint")
+            .map_err(rc_agent::McpError::Transport)?;
+        rc_agent::McpClient::connect_with_egress(config, control.clone(), broker, origin)
+    }
+
+    pub(crate) fn configuration(
         &self,
         server: &str,
     ) -> Result<rc_agent::McpClientConfig, &'static str> {
@@ -144,7 +250,7 @@ impl ClientConnector {
 impl McpConnector for ClientConnector {
     fn connect(&self, server: &str) -> Result<Box<dyn McpSession>, String> {
         let config = self.configuration(server)?;
-        rc_agent::McpClient::connect(&config)
+        self.open_client(&config, "ui:mcp-discovery", &StreamControl::default())
             .map(|client| Box::new(client) as Box<dyn McpSession>)
             .map_err(|error| error.to_string())
     }
@@ -203,7 +309,7 @@ impl Model {
     pub fn mcp_connector(&self) -> std::sync::Arc<dyn McpConnector> {
         match &self.mcp_connector_override {
             Some(connector) => connector.clone(),
-            None => std::sync::Arc::new(ClientConnector::from_settings(&self.settings)),
+            None => std::sync::Arc::new(ClientConnector::for_model(self)),
         }
     }
 
@@ -284,7 +390,7 @@ impl Model {
             self.chat_stop();
         }
         self.settings_dirty = true;
-        self.audit.record(
+        self.audit().record(
             &format!("mcp:{server}"),
             "policy",
             &format!("trust:{}", level.name()),
@@ -345,6 +451,141 @@ mod tests {
     use rc_core::location::Location;
     use rc_core::mcptools::ToolTrust;
 
+    #[test]
+    fn the_application_connector_never_falls_back_after_broker_denial() {
+        use rc_network::egress::{EgressGrant, WebOperation};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        for (limit, expected) in [
+            (0, "egress.deny.no_grant"),
+            (3, "egress.deny.requests"),
+            (16, "egress.deny.grant_revoked"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!(
+                "http://{}/mcp?key=fixture-private-value",
+                listener.local_addr().unwrap()
+            );
+            let audit_dir = tempfile::tempdir().unwrap();
+            let audit_path = audit_dir.path().join("mcp.log");
+            let broker = Arc::new(
+                EgressBroker::new(
+                    Arc::new(rc_core::policy::Policy::for_user_profile(None)),
+                    Arc::new(rc_network::dns::SystemResolver),
+                )
+                .with_audit(rc_core::audit::AuditLog::new(&audit_path, true)),
+            );
+            if limit > 0 {
+                broker
+                    .grant(
+                        EgressGrant::new("fixture", "application MCP", &[WebOperation::Mcp])
+                            .origin_url(&url)
+                            .zones(&[Zone::Loopback])
+                            .requests(limit),
+                    )
+                    .unwrap();
+            }
+            let mut settings = Settings::default();
+            settings
+                .agent
+                .clients
+                .push(rc_core::config::McpServerConfig {
+                    name: "fixture".into(),
+                    transport: "http".into(),
+                    url,
+                    ..Default::default()
+                });
+            let connector = ClientConnector::from_settings(&settings).with_egress(broker.clone());
+            if limit == 0 {
+                let control = StreamControl::default();
+                control.cancel();
+                let config = connector.configuration("fixture").unwrap();
+                let cancelled = connector
+                    .open_client(&config, "ui:fixture", &control)
+                    .unwrap_err();
+                assert!(matches!(cancelled, rc_agent::McpError::Cancelled));
+                let error = connector.connect("fixture").err().unwrap();
+                assert!(error.contains(expected), "{error}");
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                continue;
+            }
+            let (remaining, wait_remaining) = std::sync::mpsc::channel();
+            let server = std::thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(5);
+                for method in ["initialize", "notifications/initialized", "tools/list"] {
+                    let mut socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    && Instant::now() < until =>
+                            {
+                                std::thread::sleep(Duration::from_millis(5))
+                            }
+                            Err(error) => panic!("MCP fixture failed to accept: {error}"),
+                        }
+                    };
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some(size) = line.strip_prefix("Content-Length: ") {
+                            length = size.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let message: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(message["method"], method);
+                    let (status, body) = match method {
+                        "initialize" => ("200 OK", serde_json::json!({"jsonrpc":"2.0","id":message["id"],"result":{"protocolVersion":"2025-06-18"}}).to_string()),
+                        "tools/list" => ("200 OK", serde_json::json!({"jsonrpc":"2.0","id":message["id"],"result":{"tools":[]}}).to_string()),
+                        _ => ("202 Accepted", String::new()),
+                    };
+                    write!(
+                        socket,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                wait_remaining.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+            });
+            let mut client = connector.connect("fixture").unwrap();
+            if limit > 3 {
+                assert!(broker.revoke("fixture"));
+            }
+            assert!(client.resources().unwrap_err().contains(expected));
+            drop(client);
+            let reconnect = connector.connect("fixture").err().unwrap();
+            assert!(reconnect.contains(expected), "{reconnect}");
+            remaining.send(()).unwrap();
+            server.join().unwrap();
+            let budget = &broker.grants()[0];
+            assert_eq!(budget.requests, 3);
+            assert!(budget.bytes_used > 0);
+            let audit = std::fs::read_to_string(&audit_path).unwrap();
+            assert!(!audit.contains("fixture-private-value"));
+            assert!(rc_core::audit::verify(&audit_path).is_intact());
+        }
+    }
+
     /// A session that publishes a fixed catalogue, without a server.
     struct FakeSession {
         tools: Vec<(String, String, String)>,
@@ -398,7 +639,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         model
     }
 

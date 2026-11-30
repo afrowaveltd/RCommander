@@ -136,7 +136,7 @@ impl Host {
     pub fn is_localhost(&self) -> bool {
         match self {
             Host::Name(name) => name == "localhost" || name.ends_with(".localhost"),
-            Host::Address(address) => address.is_loopback(),
+            Host::Address(address) => address.to_canonical().is_loopback(),
         }
     }
 
@@ -479,7 +479,47 @@ fn normalize_path(path: &str) -> Result<String, DestinationError> {
     {
         return Err(DestinationError::InvalidPath);
     }
+    // A `.` or `..` segment makes a destination ambiguous: this application
+    // authorizes the literal path, while the peer's own server normalizes it. A
+    // grant scoped to `/docs` would otherwise also permit `/docs/../admin`,
+    // which a mainstream server serves as `/admin`. Percent-encoded spellings are
+    // refused too, because a server may decode them before it normalizes.
+    if path.split('/').skip(1).any(is_dot_segment) {
+        return Err(DestinationError::InvalidPath);
+    }
     Ok(path.to_string())
+}
+
+/// True when this path segment means `.` or `..`, however it is spelled.
+fn is_dot_segment(segment: &str) -> bool {
+    if segment.len() > 9 {
+        return false;
+    }
+    match decode_percent(segment) {
+        Some(decoded) => decoded == "." || decoded == "..",
+        None => false,
+    }
+}
+
+/// Decode the percent escapes of a short segment; `None` when it is not decodable.
+///
+/// The decoded text is used only to recognise a dot segment. The bytes actually
+/// sent are always the original ones.
+fn decode_percent(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = segment.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 fn normalize_query(query: &str) -> Result<String, DestinationError> {

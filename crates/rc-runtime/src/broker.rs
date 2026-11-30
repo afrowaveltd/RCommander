@@ -135,6 +135,15 @@ pub trait ToolTransport: Send + Sync {
             self.call(&request.server, &request.tool, &request.arguments)
         }))
     }
+
+    /// Prepare a call with the caller's cancellation handle.
+    fn prepare_controlled<'a>(
+        &'a self,
+        request: &'a ToolCallRequest,
+        _control: &rc_network::http::StreamControl,
+    ) -> Result<PreparedToolCall<'a>, Denial> {
+        self.prepare(request)
+    }
 }
 
 pub type PreparedToolCall<'a> = Box<dyn FnOnce() -> Result<Value, String> + 'a>;
@@ -249,6 +258,14 @@ impl ToolTransport for std::sync::Arc<dyn ToolTransport> {
     fn prepare<'a>(&'a self, request: &'a ToolCallRequest) -> Result<PreparedToolCall<'a>, Denial> {
         (**self).prepare(request)
     }
+
+    fn prepare_controlled<'a>(
+        &'a self,
+        request: &'a ToolCallRequest,
+        control: &rc_network::http::StreamControl,
+    ) -> Result<PreparedToolCall<'a>, Denial> {
+        (**self).prepare_controlled(request, control)
+    }
 }
 
 /// Runs tool calls that the owner's rules and the policy engine both allow.
@@ -301,6 +318,26 @@ impl<T: ToolTransport> ToolBroker<T> {
         policy: &Policy,
         audit: &mut dyn AuditSink,
         request: &ToolCallRequest,
+        clock: impl Fn() -> i64,
+        admit: impl FnOnce() -> Result<(), Denial>,
+    ) -> ToolOutcome {
+        self.call_controlled(
+            policy,
+            audit,
+            request,
+            &rc_network::http::StreamControl::default(),
+            clock,
+            admit,
+        )
+    }
+
+    /// Carry the caller's cancellation into preparation and invocation.
+    pub fn call_controlled(
+        &self,
+        policy: &Policy,
+        audit: &mut dyn AuditSink,
+        request: &ToolCallRequest,
+        control: &rc_network::http::StreamControl,
         clock: impl Fn() -> i64,
         admit: impl FnOnce() -> Result<(), Denial>,
     ) -> ToolOutcome {
@@ -363,16 +400,19 @@ impl<T: ToolTransport> ToolBroker<T> {
             );
             return ToolOutcome::NeedsApproval { question, receipt };
         }
-        let prepared = self.transport.prepare(request).and_then(|invoke| {
-            let admission_time = clock();
-            let grant = if admission_time == now {
-                grant
-            } else {
-                check_policy(admission_time)?
-            };
-            admit()?;
-            Ok((invoke, grant))
-        });
+        let prepared = self
+            .transport
+            .prepare_controlled(request, control)
+            .and_then(|invoke| {
+                let admission_time = clock();
+                let grant = if admission_time == now {
+                    grant
+                } else {
+                    check_policy(admission_time)?
+                };
+                admit()?;
+                Ok((invoke, grant))
+            });
         let (invoke, grant) = match prepared {
             Ok(prepared) => prepared,
             Err(denial) => {
