@@ -93,7 +93,7 @@ impl ChatSession {
             speaker,
             text: text.into(),
             streaming: false,
-            local_context: false,
+            local_context: self.read_original,
         });
         self.lines.len() - 1
     }
@@ -107,7 +107,7 @@ impl ChatSession {
             speaker: Speaker::Model,
             text: String::new(),
             streaming: true,
-            local_context,
+            local_context: local_context || self.read_original,
         });
         self.lines.len() - 1
     }
@@ -440,7 +440,12 @@ impl Model {
         messages.push(Message::system(system));
         for line in &self.chat_session.lines {
             match line.speaker {
-                Speaker::User => messages.push(Message::user(line.text.clone())),
+                Speaker::User => {
+                    if line.local_context {
+                        local_only.insert(messages.len());
+                    }
+                    messages.push(Message::user(line.text.clone()));
+                }
                 Speaker::Model if !line.streaming && !line.text.is_empty() => {
                     if line.local_context {
                         local_only.insert(messages.len());
@@ -1190,7 +1195,8 @@ impl Model {
                         }
                     }
                     let text = self.tool_note_message(&note);
-                    self.chat_session.push(Speaker::System, text);
+                    let index = self.chat_session.push(Speaker::System, text);
+                    self.chat_session.lines[index].local_context |= job.local_context;
                     self.chat_session.push_streaming(job.local_context);
                     changed = true;
                 }
@@ -1440,6 +1446,7 @@ impl Model {
         }
         self.cancel_chat_job();
         self.chat_session.lines = lines;
+        self.chat_session.read_original = false;
         let count = self.chat_session.lines.len().to_string();
         let message = self.tf("prompt.import.done", &[("count", &count)]);
         self.report_done(message, None);
@@ -1457,11 +1464,12 @@ impl Model {
         text.push_str("format: rcommander-chat\n");
         text.push_str("version: 1\n");
         text.push_str(&format!("exported: {}\n", stamp.to_rfc3339()));
-        text.push_str(&format!("messages: {}\n", self.chat_session.lines.len()));
+        let shareable = self.chat_session.lines.iter().filter(|line| !line.local_context);
+        text.push_str(&format!("messages: {}\n", shareable.clone().count()));
         text.push_str("---\n\n");
         text.push_str("# Conversation\n\n");
         text.push_str(&format!("_{}_\n\n", stamp.format("%Y-%m-%d %H:%M")));
-        for line in &self.chat_session.lines {
+        for line in shareable {
             match line.speaker {
                 Speaker::System => {
                     for part in line.text.lines() {
