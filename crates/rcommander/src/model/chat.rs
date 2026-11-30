@@ -691,9 +691,9 @@ impl Model {
                 if !explicit_reader
                     && context.is_some()
                     && loopback
-                    && provider.model_details(&request_model).is_ok_and(|details| {
-                        details.is_some_and(|details| details.local_weights)
-                    })
+                    && provider
+                        .model_details(&request_model)
+                        .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
                 {
                     round.tools.clear();
                 }
