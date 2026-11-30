@@ -54,7 +54,9 @@ impl ToolRound {
             offered_name: format!("{SERVER}__{TOOL}"),
             server: SERVER.into(),
             tool: TOOL.into(),
-            trust: ToolTrust::Ask,
+            // The user selected this original; the transport still checks the exact
+            // path and read policy, and chat keeps the result local.
+            trust: ToolTrust::Allow,
             danger: Some(Danger::ReadOnly),
             reaches_network: false,
             definition,
