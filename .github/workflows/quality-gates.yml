@@ -83,6 +83,17 @@ jobs:
           $env:RCOMMANDER_CONFIG_DIR = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
           cargo test --locked -p rc-core auth_guard
+          if ($LASTEXITCODE -ne 0) { throw 'Windows authentication guard failed' }
+      - name: Test isolated proxy contracts and provider transport
+        run: |
+          cargo test --locked -p rc-network --lib http::client::proxy_tests
+          if ($LASTEXITCODE -ne 0) { throw 'Shared proxy transport tests failed' }
+          cargo test --locked -p rc-network --lib proxy::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Proxy resolution tests failed' }
+          cargo test --locked -p rc-network --lib proxy::system::tests
+          if ($LASTEXITCODE -ne 0) { throw 'System proxy policy tests failed' }
+          cargo test --locked -p rc-llm
+          if ($LASTEXITCODE -ne 0) { throw 'LLM transport tests failed' }
 
   sftp:
     name: Real SFTP (opt-in)
