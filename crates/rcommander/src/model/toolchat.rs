@@ -1174,7 +1174,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.content, "done");
-        assert_eq!(approved, 1);
+        assert_eq!(approved, 0, "ordinary selected-file reads need no extra approval");
         assert_eq!(requests, 2);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
