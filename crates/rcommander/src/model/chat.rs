@@ -2670,6 +2670,33 @@ mod markdown_tests {
     }
 
     #[test]
+    fn local_context_is_omitted_from_shareable_markdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = fresh_model(dir.path());
+        model.chat_session.push(Speaker::User, "public question");
+        model.chat_session.read_original = true;
+        model.chat_session.push(Speaker::User, "private source question");
+        model.chat_session.push(Speaker::System, "private source tool result");
+        model.chat_session.push(Speaker::Model, "private source answer");
+        let text = model.chat_markdown();
+        assert!(text.contains("public question"));
+        assert!(!text.contains("private source"));
+        assert!(text.contains("messages: 1\n"));
+    }
+
+    #[test]
+    fn original_reader_marks_all_transcript_roles_local() {
+        let mut session = ChatSession {
+            read_original: true,
+            ..ChatSession::default()
+        };
+        session.push(Speaker::User, "private question");
+        session.push(Speaker::System, "private tool result");
+        session.push_streaming(false);
+        assert!(session.lines.iter().all(|line| line.local_context));
+    }
+
+    #[test]
     fn a_file_that_is_not_a_conversation_is_refused_rather_than_half_loaded() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = fresh_model(dir.path());
