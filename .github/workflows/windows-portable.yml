@@ -6,7 +6,7 @@ name: Windows portable test build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, test/windows-original-reader-37]
     paths:
       - ".github/workflows/windows-portable.yml"
 
@@ -101,6 +101,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Theme discovery and contrast tests failed' }
           cargo test --locked -p rcommander --lib model::chat::tests
           if ($LASTEXITCODE -ne 0) { throw 'Chat model tests failed' }
+          cargo test --locked -p rc-core --lib original_text
+          if ($LASTEXITCODE -ne 0) { throw 'Selected original reader tests failed' }
+          cargo test --locked -p rcommander --lib model::toolchat
+          if ($LASTEXITCODE -ne 0) { throw 'Agent tool broker tests failed' }
           # Keep duplicate-ID validation active on case-insensitive Windows filesystems.
           cargo test --locked -p rc-core --lib plugin
           if ($LASTEXITCODE -ne 0) { throw 'Plugin manifest tests failed' }
