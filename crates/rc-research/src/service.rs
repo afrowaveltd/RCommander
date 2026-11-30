@@ -19,7 +19,9 @@ use crate::contracts::{
     ResearchLimits, SearchProvider, SearchRequest, SearchResponse, SourceReference,
 };
 use crate::extract::{self, Extracted};
-use rc_network::egress::{CallerSession, EgressBroker, EgressError, EgressRequest, WebOperation};
+use rc_network::egress::{
+    CallerSession, EgressAccess, EgressBroker, EgressError, EgressRequest, WebOperation,
+};
 use rc_network::http::{ProxySettings, StreamControl};
 use rc_network::proxy::Environment;
 use serde_json::{Value, json};
@@ -43,19 +45,19 @@ pub enum Freshness {
 }
 
 /// One cached retrieval.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct CacheEntry {
     document: FetchedDocument,
     links: Vec<Link>,
     stored_at: i64,
     /// The grant that authorized the original retrieval.
-    grant: String,
+    access: EgressAccess,
 }
 
 /// A bounded, least-recently-used cache of retrieval records.
 #[derive(Debug)]
 struct Cache {
-    entries: BTreeMap<String, CacheEntry>,
+    entries: BTreeMap<String, Arc<CacheEntry>>,
     order: VecDeque<String>,
     capacity: usize,
     fresh_for: i64,
@@ -71,7 +73,7 @@ impl Cache {
         }
     }
 
-    fn get(&mut self, url: &str, now: i64) -> Option<(CacheEntry, CacheState)> {
+    fn get(&mut self, url: &str, now: i64) -> Option<(Arc<CacheEntry>, CacheState)> {
         let entry = self.entries.get(url)?.clone();
         self.touch(url);
         let age = now.saturating_sub(entry.stored_at).max(0);
@@ -90,7 +92,7 @@ impl Cache {
     }
 
     fn insert(&mut self, url: &str, entry: CacheEntry) {
-        self.entries.insert(url.to_string(), entry);
+        self.entries.insert(url.to_string(), Arc::new(entry));
         self.touch(url);
         while self.entries.len() > self.capacity {
             match self.order.pop_front() {
@@ -105,6 +107,16 @@ impl Cache {
     fn touch(&mut self, url: &str) {
         self.order.retain(|existing| existing != url);
         self.order.push_back(url.to_string());
+    }
+
+    fn discard(&mut self, url: &str, entry: &Arc<CacheEntry>) {
+        if self
+            .entries
+            .get(url)
+            .is_some_and(|current| Arc::ptr_eq(entry, current))
+        {
+            self.purge(Some(url));
+        }
     }
 
     fn purge(&mut self, url: Option<&str>) -> usize {
@@ -247,20 +259,6 @@ impl ResearchService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// True when the grant that authorized a cached record is still usable.
-    ///
-    /// Cached content is not a permanent permission: revocation and expiry apply to
-    /// it exactly as they apply to a new request.
-    fn grant_still_valid(&self, id: &str, now: i64) -> bool {
-        self.broker
-            .grants()
-            .iter()
-            .find(|grant| grant.id == id)
-            .is_some_and(|grant| {
-                !grant.revoked && grant.expires.map(|expires| now < expires).unwrap_or(true)
-            })
-    }
-
     /// Retrieve one document, with its evidence.
     pub fn fetch(
         &self,
@@ -287,12 +285,16 @@ impl ResearchService {
         };
         if let Some((entry, state)) = cached {
             // Access is rechecked against the grant, not assumed from the cache.
-            if self.grant_still_valid(&entry.grant, now) {
-                let mut document = entry.document;
+            if self
+                .broker
+                .recheck_access(&self.session, &entry.access)
+                .is_ok()
+            {
+                let mut document = entry.document.clone();
                 document.source.cache = state;
-                return Ok((document, entry.links));
+                return Ok((document, entry.links.clone()));
             }
-            self.cache().purge(Some(url));
+            self.cache().discard(url, &entry);
         }
 
         let request = EgressRequest::parse(WebOperation::Fetch, url)
@@ -305,6 +307,7 @@ impl ResearchService {
             .authorize(&self.session, request)
             .map_err(ResearchError::Denied)?;
         let grant = authorized.grant_id();
+        let access = authorized.access();
         let destination = authorized.destination().normalized();
         let response = authorized
             .get_with_environment(self.proxy.clone(), self.environment.clone(), control)
@@ -362,7 +365,7 @@ impl ResearchService {
             cache: CacheState::Retrieved {
                 retrieved_at: self.now(),
             },
-            grant: grant.clone(),
+            grant,
             anchors: extracted.anchors.clone(),
             license: extracted.license.clone(),
             limitations,
@@ -380,7 +383,7 @@ impl ResearchService {
                 document: document.clone(),
                 links: links.clone(),
                 stored_at: self.now(),
-                grant,
+                access,
             },
         );
         Ok((document, links))

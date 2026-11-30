@@ -999,7 +999,10 @@ fn the_authorized_method_path_and_query_are_sent_on_the_wire() {
             .unwrap();
         request
     });
-    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    let audit_dir = tempfile::tempdir().unwrap();
+    let audit_path = audit_dir.path().join("egress.log");
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()))
+        .with_audit(AuditLog::new(&audit_path, true));
     let url = format!("http://127.0.0.1:{port}/allowed/page?key=value");
     broker
         .grant(
@@ -1022,6 +1025,16 @@ fn the_authorized_method_path_and_query_are_sent_on_the_wire() {
         server.join().unwrap(),
         "GET /allowed/page?key=value HTTP/1.1\r\n"
     );
+    let evidence = broker.evidence();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0].verdict, Verdict::Allowed);
+    assert_eq!(evidence[1].verdict, Verdict::Approved);
+    assert!(
+        evidence
+            .iter()
+            .all(|event| !event.target.contains("key=value"))
+    );
+    assert!(audit::verify(&audit_path).is_intact());
 }
 
 #[test]

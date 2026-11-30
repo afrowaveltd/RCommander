@@ -39,7 +39,7 @@ use rc_core::policy::{Decision, Destination, Policy, Request};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Largest note kept in an audit record, so one long message cannot flood the log.
@@ -472,6 +472,24 @@ impl std::fmt::Display for EgressError {
 
 impl std::error::Error for EgressError {}
 
+/// In-memory evidence for rechecking access to a result of a brokered request.
+/// A successful recheck permits reuse of that result without reserving a new
+/// request. This value cannot be used to open a connection.
+#[derive(Clone)]
+pub struct EgressAccess {
+    broker: Weak<Mutex<Inner>>,
+    session: CallerSession,
+    request: EgressRequest,
+    grant_index: usize,
+    grant_revision: u64,
+}
+
+impl std::fmt::Debug for EgressAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EgressAccess").finish_non_exhaustive()
+    }
+}
+
 /// A one-use reservation bound to a caller, request and grant revision.
 ///
 /// Executing it consumes the permit, including on error. The transport stays
@@ -501,7 +519,10 @@ pub struct AuthorizedEgress {
 impl std::fmt::Debug for AuthorizedEgress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthorizedEgress")
-            .field("destination", &self.destination().normalized())
+            .field(
+                "destination",
+                &sanitize_for_evidence(&self.destination().normalized()),
+            )
             .field("addresses", &self.addresses)
             .field("budget", &self.budget)
             .finish_non_exhaustive()
@@ -519,6 +540,18 @@ impl AuthorizedEgress {
 
     pub fn grant_id(&self) -> String {
         lock(&self.inner).grants[self.grant_index].grant.id.clone()
+    }
+
+    /// Capture the binding before consuming the permit. Cache consumers keep
+    /// this only alongside a result they actually received from the exchange.
+    pub fn access(&self) -> EgressAccess {
+        EgressAccess {
+            broker: Arc::downgrade(&self.inner),
+            session: self.session.clone(),
+            request: self.request.clone(),
+            grant_index: self.grant_index,
+            grant_revision: self.grant_revision,
+        }
     }
 
     pub fn budget(&self) -> Budget {
@@ -624,13 +657,16 @@ impl AuthorizedEgress {
 
     fn begin(&mut self, method: Method, control: &StreamControl) -> Result<(), EgressError> {
         let mut inner = lock(&self.inner);
-        let now = (inner.clock)();
         let result = if self.request.method != method {
             Err(DenialReason::MethodDenied)
         } else {
-            check_caller_policy(&inner, &self.session, &self.request, now).and_then(|_| {
-                check_grant_revision(&inner.grants[self.grant_index], self.grant_revision, now)
-            })
+            recheck_binding(
+                &inner,
+                &self.session,
+                &self.request,
+                self.grant_index,
+                self.grant_revision,
+            )
         };
         result.map_err(|reason| {
             EgressError::Denied(denial(
@@ -898,7 +934,8 @@ impl Inner {
     ) {
         if let Some(audit) = self.audit.as_mut() {
             let note = truncate(note, NOTE_LIMIT);
-            let _ = audit.record(origin, operation, target, destination, verdict, &note);
+            let target = sanitize_for_evidence(target);
+            let _ = audit.record(origin, operation, &target, destination, verdict, &note);
         }
     }
 }
@@ -1052,6 +1089,34 @@ impl EgressBroker {
             .unwrap_or_default()
     }
 
+    /// Recheck the original caller, operation and grant for a cached result.
+    /// This uses live policy and grant time without DNS or budget consumption.
+    pub fn recheck_access(
+        &self,
+        session: &CallerSession,
+        access: &EgressAccess,
+    ) -> Result<(), EgressDenial> {
+        let result =
+            if *session == access.session && access.broker.ptr_eq(&Arc::downgrade(&self.inner)) {
+                recheck_binding(
+                    &lock(&self.inner),
+                    session,
+                    &access.request,
+                    access.grant_index,
+                    access.grant_revision,
+                )
+            } else {
+                Err(DenialReason::UnknownCaller)
+            };
+        result.map_err(|reason| {
+            denial(
+                reason,
+                access.request.operation.name(),
+                access.request.destination.normalized(),
+            )
+        })
+    }
+
     /// Decide one request and reserve its budget against a single grant.
     ///
     /// Caller, policy and origin are checked before DNS, then rechecked before
@@ -1184,6 +1249,18 @@ fn check_grant_revision(state: &GrantState, revision: u64, now: i64) -> Result<(
     } else {
         Ok(())
     }
+}
+
+fn recheck_binding(
+    inner: &Inner,
+    session: &CallerSession,
+    request: &EgressRequest,
+    index: usize,
+    revision: u64,
+) -> Result<(), DenialReason> {
+    let now = (inner.clock)();
+    check_caller_policy(inner, session, request, now)?;
+    check_grant_revision(&inner.grants[index], revision, now)
 }
 
 fn select_grants(

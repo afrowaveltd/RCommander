@@ -345,6 +345,117 @@ fn a_stale_record_is_labelled_and_a_revoked_grant_discards_it() {
 }
 
 #[test]
+fn a_narrowed_grant_cannot_authorize_an_old_cached_document() {
+    let page = Page::serve(PAGE, "text/html", 1);
+    let (now, _) = clock(1_000);
+    let (service, broker) = fixture(&page, &now);
+    let url = page.url("/outside/page");
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    broker
+        .replace_grant(
+            EgressGrant::new("research", "narrowed fixture", &[WebOperation::Fetch])
+                .origin_url(&page.url("/inside"))
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    assert_eq!(
+        service.links(&url, &control).unwrap_err().code(),
+        "egress.deny.origin"
+    );
+    assert_eq!(service.cached(), 0);
+    assert_eq!(broker.grants()[0].requests, 1);
+    page.assert_no_connection();
+}
+
+#[test]
+fn replacing_a_grant_requires_a_new_retrieval_even_when_the_path_still_matches() {
+    let page = Page::serve(PAGE, "text/html", 2);
+    let (now, _) = clock(1_000);
+    let (service, broker) = fixture(&page, &now);
+    let url = page.url("/page");
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    broker
+        .replace_grant(
+            EgressGrant::new("research", "new fixture revision", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let excerpt = service.excerpt(&url, &[], &control).unwrap();
+    assert!(matches!(excerpt.source.cache, CacheState::Retrieved { .. }));
+    assert_eq!(broker.grants()[0].requests, 2);
+    assert_eq!(page.connections(), 2);
+}
+
+#[test]
+fn ending_a_caller_session_withdraws_its_cached_documents() {
+    let page = Page::serve(PAGE, "text/html", 1);
+    let (now, _) = clock(1_000);
+    let (service, broker) = fixture(&page, &now);
+    let url = page.url("/page");
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    assert!(broker.end_session(service.session_ref()));
+    assert_eq!(
+        service.excerpt(&url, &[], &control).unwrap_err().code(),
+        "egress.deny.unknown_caller"
+    );
+    assert_eq!(service.cached(), 0);
+    assert_eq!(broker.grants()[0].requests, 1);
+    page.assert_no_connection();
+}
+
+#[test]
+fn cached_documents_are_rechecked_against_current_policy() {
+    use rc_core::policy::{Grant, Operation};
+
+    let page = Page::serve(PAGE, "text/html", 1);
+    let (time, broker_clock) = clock(100);
+    let mut policy = Policy::restrictive();
+    policy.grant(
+        Grant::new("short", "network for one second", &[Operation::Network])
+            .root("web.fetch")
+            .until(101),
+    );
+    let broker = Arc::new(
+        EgressBroker::new(Arc::new(policy), Arc::new(LookupPool::new(1, 4).unwrap()))
+            .with_clock(broker_clock),
+    );
+    let url = page.url("/page");
+    broker
+        .grant(
+            EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let session = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Fetch]));
+    let service = ResearchService::new(
+        broker.clone(),
+        session,
+        ProxySettings::Direct,
+        ResearchLimits::default(),
+    )
+    .unwrap();
+    let control = StreamControl::default();
+    service.fetch(&url, &control).unwrap();
+
+    time.store(101, Ordering::Release);
+    assert_eq!(
+        service.excerpt(&url, &[], &control).unwrap_err().code(),
+        "agent.deny.expired"
+    );
+    assert_eq!(service.cached(), 0);
+    assert_eq!(broker.grants()[0].requests, 1);
+    page.assert_no_connection();
+}
+
+#[test]
 fn an_excerpt_is_bounded_and_centres_on_a_term() {
     let long = format!(
         "<html><body><p>{}{}{}</p></body></html>",
