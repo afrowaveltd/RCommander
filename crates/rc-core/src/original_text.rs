@@ -2,8 +2,8 @@
 use crate::policy::{Decision, Policy, Request};
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::Mutex;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const MAX_TEXT_BYTES: usize = 8192;
 
@@ -35,9 +35,29 @@ fn supported(path: &Path) -> bool {
         .to_ascii_lowercase();
     if !matches!(
         ext.as_str(),
-        "txt" | "md" | "log" | "csv" | "json" | "xml" | "yaml" | "yml" | "toml"
-            | "rs" | "c" | "h" | "cpp" | "hpp" | "cs" | "py" | "js" | "ts" | "html"
-            | "css" | "sh" | "ps1" | "sql"
+        "txt"
+            | "md"
+            | "log"
+            | "csv"
+            | "json"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "rs"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "cs"
+            | "py"
+            | "js"
+            | "ts"
+            | "html"
+            | "css"
+            | "sh"
+            | "ps1"
+            | "sql"
     ) {
         return false;
     }
@@ -45,11 +65,26 @@ fn supported(path: &Path) -> bool {
         let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
         matches!(
             name.as_str(),
-            ".ssh" | ".gnupg" | ".aws" | ".azure" | ".kube" | ".git" | "secrets" | "proc"
-                | "sys" | "dev"
-        ) || ["credential", "password", "private-key", "secret", "token", ".env"]
-            .iter()
-            .any(|marker| name.contains(marker))
+            ".ssh"
+                | ".gnupg"
+                | ".aws"
+                | ".azure"
+                | ".kube"
+                | ".git"
+                | "secrets"
+                | "proc"
+                | "sys"
+                | "dev"
+        ) || [
+            "credential",
+            "password",
+            "private-key",
+            "secret",
+            "token",
+            ".env",
+        ]
+        .iter()
+        .any(|marker| name.contains(marker))
     })
 }
 
@@ -118,7 +153,10 @@ impl TextTarget {
         // Pin the authorized original's handle at send time; no content is read
         // until the broker has obtained approval for the particular tool call.
         let file = open_checked(&canonical)?;
-        if !same_metadata(&metadata, &file.metadata().map_err(|error| error.to_string())?) {
+        if !same_metadata(
+            &metadata,
+            &file.metadata().map_err(|error| error.to_string())?,
+        ) {
             return Err("The selected original changed; send a new request.".into());
         }
         Ok(Self {
@@ -142,22 +180,35 @@ impl TextTarget {
         {
             return Err("The selected original changed; send a new request.".into());
         }
-        let mut file = self.file.lock().map_err(|_| "The original reader is unavailable.")?;
-        if !same_metadata(&self.metadata, &file.metadata().map_err(|error| error.to_string())?) {
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        if !same_metadata(
+            &self.metadata,
+            &file.metadata().map_err(|error| error.to_string())?,
+        ) {
             return Err("The selected original changed; send a new request.".into());
         }
-        file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
         (&mut *file)
             .take(MAX_TEXT_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
-        if !same_metadata(&self.metadata, &file.metadata().map_err(|error| error.to_string())?) {
+        if !same_metadata(
+            &self.metadata,
+            &file.metadata().map_err(|error| error.to_string())?,
+        ) {
             return Err("The original changed during reading; send a new request.".into());
         }
         let truncated = bytes.len() > MAX_TEXT_BYTES;
         bytes.truncate(MAX_TEXT_BYTES);
-        if bytes.iter().any(|byte| *byte < 32 && !matches!(*byte, b'\n' | b'\r' | b'\t')) {
+        if bytes
+            .iter()
+            .any(|byte| *byte < 32 && !matches!(*byte, b'\n' | b'\r' | b'\t'))
+        {
             return Err("The selected original is not supported plain text.".into());
         }
         let text = match std::str::from_utf8(&bytes) {
@@ -239,7 +290,12 @@ fn open_checked(path: &Path) -> Result<File, String> {
     let mut buffer = vec![0u16; 32768];
     // SAFETY: file handle and writable buffer are valid for the duration of the call.
     let length = unsafe {
-        GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
     } as usize;
     if length == 0 || length >= buffer.len() {
         return Err("Cannot verify the opened original's final path.".into());
