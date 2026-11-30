@@ -207,16 +207,8 @@ fn body(
     if let Some(wait) = model.chat_waiting() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
-        let label = if wait.responding {
-            model.t("ai.wait.responding")
-        } else {
-            match wait.loaded {
-                Some(true) => model.t("ai.wait.loaded"),
-                Some(false) => model.t("ai.wait.loading"),
-                None => model.t("ai.wait.unknown"),
-            }
-        };
-        let elapsed = format!("{}:{:02}", wait.elapsed / 60, wait.elapsed % 60);
+        let label = model.t(wait.status_key());
+        let elapsed = wait.elapsed_label();
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
             ui.label(format!("{label} · {elapsed}"));
