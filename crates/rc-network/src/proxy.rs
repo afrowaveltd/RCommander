@@ -433,6 +433,93 @@ mod tests {
     }
 
     #[test]
+    fn loopback_never_reads_system_proxy_configuration() {
+        let environment = Environment::new(
+            Some("invalid proxy".into()),
+            Some("invalid proxy".into()),
+            "invalid bypass".into(),
+        );
+        for url in [
+            "http://127.0.0.1:11434",
+            "http://127.0.0.2:11434",
+            "http://LOCALHOST.:11434",
+            "http://[::1]:11434",
+            "http://[::ffff:127.0.0.1]:11434",
+        ] {
+            let target = Target::parse(url).unwrap();
+            for settings in [
+                ProxySettings::System,
+                ProxySettings::Environment,
+                ProxySettings::Direct,
+                ProxySettings::manual("proxy.invalid:8080", "").unwrap(),
+            ] {
+                assert_eq!(
+                    resolve_with_system_route(&settings, &environment, &target, true, || {
+                        panic!("local requests must not inspect system proxy settings")
+                    }),
+                    Ok(Route::Direct)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_destination_cannot_claim_loopback_exemption() {
+        let target = Target::parse("http://localhost.example.invalid").unwrap();
+        assert_eq!(
+            resolve_with_system_route(
+                &ProxySettings::Direct,
+                &Environment::default(),
+                &target,
+                true,
+                || Ok(None)
+            ),
+            Err(ProxyError::LocalProxyDenied)
+        );
+        assert_eq!(
+            resolve_with_system_route(
+                &ProxySettings::System,
+                &Environment::default(),
+                &target,
+                false,
+                || Err(ProxyError::SystemUnavailable)
+            ),
+            Err(ProxyError::SystemUnavailable)
+        );
+    }
+
+    #[test]
+    fn static_system_proxy_remains_mandatory_for_remote_destinations() {
+        let mut report = fixture_no_system_proxy();
+        report.http = Some(parse_endpoint("proxy.invalid:8080").unwrap());
+        let target = Target::parse("http://remote.invalid").unwrap();
+        let environment = Environment::default();
+        assert_eq!(
+            resolve_with_test_report(
+                &ProxySettings::Direct,
+                &environment,
+                &target,
+                false,
+                report.clone()
+            ),
+            Err(ProxyError::DirectDenied)
+        );
+        assert_eq!(
+            resolve_with_test_report(
+                &ProxySettings::System,
+                &environment,
+                &target,
+                false,
+                report.clone()
+            ),
+            Ok(Route::Http {
+                endpoint: report.http.unwrap(),
+                source: ProxySource::System,
+            })
+        );
+    }
+
+    #[test]
     fn environment_is_scheme_specific_and_cannot_be_replaced_by_manual_or_direct() {
         let env = Environment::new(
             Some("first.invalid:80".into()),
