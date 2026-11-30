@@ -2,15 +2,15 @@
 //!
 //! `rc-network::http` speaks HTTP; `rc-network::proxy` picks the physical hop.
 //! This module answers the earlier question: **may this caller reach this logical
-//! destination at all, and for how much?** Every adapter that talks to a remote
-//! service — the research tools, the GitHub and Microsoft Learn clients, MCP over
-//! HTTP, the proxy wizard's connectivity test — asks [`EgressBroker`] first.
+//! destination at all, and for how much?** Research fetches and downloads use
+//! [`EgressBroker`]. Further adapters can use the same boundary as they adopt
+//! the broker.
 //!
 //! ```text
 //! caller session ─┐
 //! existing policy ─┼→ authorize ─→ resolve ─→ validate zones ─→ pin addresses
 //! egress grant ───┘      │                                            │
-//!                        └── refusal: typed code + remedy + audit     └→ http::Client
+//!                        └── refusal: typed code + remedy + audit     └→ one-use dispatch
 //! ```
 //!
 //! The pieces are deliberately separate files:

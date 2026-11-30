@@ -219,8 +219,7 @@ impl GrantState {
             .map(|max| max.saturating_sub(self.bytes_used.saturating_add(self.bytes_reserved)))
     }
 
-    /// Claim one request and reserve `bytes` of the total budget.
-    pub fn take(&mut self, bytes: u64) -> Result<(), GrantExhausted> {
+    pub(super) fn check_budget(&self, bytes: u64) -> Result<(), GrantExhausted> {
         if let Some(remaining) = self.remaining_requests()
             && remaining == 0
         {
@@ -231,6 +230,12 @@ impl GrantState {
         {
             return Err(GrantExhausted::Bytes);
         }
+        Ok(())
+    }
+
+    /// Claim one request and reserve `bytes` of the total budget.
+    pub fn take(&mut self, bytes: u64) -> Result<(), GrantExhausted> {
+        self.check_budget(bytes)?;
         self.requests = self.requests.saturating_add(1);
         self.bytes_reserved = self.bytes_reserved.saturating_add(bytes);
         Ok(())

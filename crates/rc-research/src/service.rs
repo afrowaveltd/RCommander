@@ -20,7 +20,8 @@ use crate::contracts::{
 };
 use crate::extract::{self, Extracted};
 use rc_network::egress::{
-    CallerSession, EgressAccess, EgressBroker, EgressError, EgressRequest, WebOperation,
+    AuthorizedEgress, CallerSession, DenialReason, EgressAccess, EgressBroker, EgressError,
+    EgressRequest, WebOperation,
 };
 use rc_network::http::{ProxySettings, StreamControl};
 use rc_network::proxy::Environment;
@@ -229,14 +230,20 @@ impl ResearchService {
         &self.limits
     }
 
-    /// The broker this service authorizes through, for sibling modules in this crate.
-    pub(crate) fn broker_ref(&self) -> &EgressBroker {
-        &self.broker
-    }
-
-    /// The admitted caller, for sibling modules in this crate.
-    pub(crate) fn session_ref(&self) -> &CallerSession {
-        &self.session
+    pub(crate) fn authorize(
+        &self,
+        request: EgressRequest,
+        control: &StreamControl,
+    ) -> Result<AuthorizedEgress, ResearchError> {
+        self.broker
+            .authorize_controlled(&self.session, request, control)
+            .map_err(|denial| {
+                if matches!(denial.reason, DenialReason::Cancelled) {
+                    ResearchError::Cancelled
+                } else {
+                    ResearchError::Denied(denial)
+                }
+            })
     }
 
     /// The configured proxy route.
@@ -302,10 +309,7 @@ impl ResearchService {
             .with_timeout(self.limits.timeout)
             .with_response_limit(self.limits.max_bytes)
             .with_purpose("retrieve a research source");
-        let authorized = self
-            .broker
-            .authorize(&self.session, request)
-            .map_err(ResearchError::Denied)?;
+        let authorized = self.authorize(request, control)?;
         let grant = authorized.grant_id();
         let access = authorized.access();
         let destination = authorized.destination().normalized();

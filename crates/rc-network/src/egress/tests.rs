@@ -357,6 +357,37 @@ fn a_grant_that_runs_out_of_requests_refuses_the_next_one() {
 }
 
 #[test]
+fn an_exhausted_grant_is_rejected_before_starting_dns() {
+    let socket = Socket::new();
+    let url = format!("http://fixture.test:{}/page", socket.port);
+    let (resolver, calls) = counting_resolver(vec![SocketAddr::new(ip("127.0.0.1"), socket.port)]);
+    let broker = EgressBroker::new(policy(), resolver);
+    broker
+        .grant(
+            EgressGrant::new("one", "fixture", &[WebOperation::Fetch])
+                .origin_url(&url)
+                .zones(&[Zone::Loopback])
+                .requests(1),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let request = || EgressRequest::parse(WebOperation::Fetch, &url).unwrap();
+    drop(broker.authorize(&caller, request()).unwrap());
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+
+    assert_eq!(
+        broker.authorize(&caller, request()).unwrap_err().code(),
+        "egress.deny.requests"
+    );
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        1,
+        "exhaustion must be checked before DNS"
+    );
+    socket.assert_no_connection();
+}
+
+#[test]
 fn a_mixed_or_changed_answer_is_refused_and_no_socket_is_opened() {
     let socket = Socket::new();
     let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), socket.port);

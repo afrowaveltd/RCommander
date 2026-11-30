@@ -1,8 +1,8 @@
 //! The shared egress broker: one place where a network request becomes allowed.
 //!
-//! Every adapter (research tools, the GitHub and Learn clients, MCP HTTP, a
-//! future TUI) asks this broker before it opens a socket. The broker combines
-//! four things that must all agree, in this order:
+//! Research fetches and downloads ask this broker before they open a socket.
+//! The broker is the shared authorization boundary for future research and MCP
+//! integrations. It checks four things in order:
 //!
 //! 1. **Caller identity.** A caller is admitted by the runtime, not by itself: it
 //!    receives an opaque [`CallerSession`] and cannot invent one.
@@ -15,10 +15,10 @@
 //!    checked against the grant's zones, then pinned for the transport so a
 //!    changed answer cannot be used.
 //!
-//! The order matters: identity, policy and grant are decided before any name
-//! resolution happens, so a refused request produces no DNS traffic, no proxy
-//! connection and no destination connection. The fixture suite asserts exactly
-//! that with a counting resolver and a listening socket.
+//! Identity, policy, origin and budget are checked before name resolution.
+//! After DNS, a single live grant must cover every address. Dispatch rechecks
+//! the caller and grant revision. The fixtures check these boundaries with a
+//! counting resolver and local sockets.
 //!
 //! A successful proxy connection is never evidence of authorization. The proxy is
 //! the physical hop; the logical destination above is what was authorized, and a
@@ -28,7 +28,7 @@ use super::WebOperation;
 use super::address::{self, AddressRefusal};
 use super::destination::{DestinationError, Host, LogicalDestination, OriginScope, Scheme};
 use super::grant::{EgressGrant, GrantError, GrantExhausted, GrantState, GrantSummary};
-use crate::dns::Resolver;
+use crate::dns::{ResolveError, Resolver};
 use crate::http::{
     AddressScope, Budget, Client, HttpError, HttpErrorKind, LineAction, ProxySettings,
     RequestOptions, Response, ResponseHead, ResponseStream, Scope, StreamControl, Target,
@@ -223,6 +223,8 @@ pub enum DenialReason {
     GrantChanged { id: String },
     /// The method does not match the authorization or operation.
     MethodDenied,
+    /// The caller cancelled before the request was reserved.
+    Cancelled,
     /// The covering grant has no requests or bytes left.
     GrantExhausted { id: String, reason: GrantExhausted },
     /// The destination's addresses are outside the approved zones.
@@ -251,6 +253,7 @@ impl DenialReason {
             DenialReason::GrantRevoked { .. } => "egress.deny.grant_revoked",
             DenialReason::GrantChanged { .. } => "egress.deny.grant_changed",
             DenialReason::MethodDenied => "egress.deny.method",
+            DenialReason::Cancelled => "egress.cancelled",
             DenialReason::GrantExhausted { reason, .. } => reason.code(),
             DenialReason::ZoneDenied(refusal) => refusal.code(),
             DenialReason::ResolutionFailed { code, .. } => code,
@@ -272,7 +275,8 @@ impl DenialReason {
             },
             DenialReason::UnknownCaller
             | DenialReason::CallerNotPermitted { .. }
-            | DenialReason::MethodDenied => Remedy::Stop,
+            | DenialReason::MethodDenied
+            | DenialReason::Cancelled => Remedy::Stop,
             DenialReason::OriginDenied { .. }
             | DenialReason::NoGrant
             | DenialReason::GrantExpired { .. }
@@ -326,6 +330,9 @@ impl std::fmt::Display for DenialReason {
             }
             DenialReason::MethodDenied => {
                 f.write_str("the HTTP method is outside the approved request")
+            }
+            DenialReason::Cancelled => {
+                f.write_str("the request was cancelled before authorization")
             }
             DenialReason::GrantExhausted { id, reason } => {
                 write!(f, "the approval “{id}”: {reason}")
@@ -1126,15 +1133,27 @@ impl EgressBroker {
         session: &CallerSession,
         request: EgressRequest,
     ) -> Result<AuthorizedEgress, EgressDenial> {
+        self.authorize_controlled(session, request, &StreamControl::default())
+    }
+
+    /// Authorize an exchange while observing cancellation during DNS resolution.
+    pub fn authorize_controlled(
+        &self,
+        session: &CallerSession,
+        request: EgressRequest,
+        control: &StreamControl,
+    ) -> Result<AuthorizedEgress, EgressDenial> {
         let resolver = {
             let mut inner = lock(&self.inner);
             let now = (inner.clock)();
             check_caller_policy(&inner, session, &request, now)
                 .and_then(|_| select_grants(&inner.grants, &request, now))
+                .and_then(|candidates| check_grant_budgets(&inner.grants, &candidates, &request))
                 .map_err(|reason| inner.refuse(session, &request, reason))?;
             inner.resolver.clone()
         };
-        let resolved = resolve_destination(resolver, &request.destination, request.timeout);
+        let resolved =
+            resolve_destination(resolver, &request.destination, request.timeout, control);
 
         let mut inner = lock(&self.inner);
         let now = (inner.clock)();
@@ -1143,6 +1162,9 @@ impl EgressBroker {
         let candidates = select_grants(&inner.grants, &request, now)
             .map_err(|reason| inner.refuse(session, &request, reason))?;
         let resolved = resolved.map_err(|reason| inner.refuse(session, &request, reason))?;
+        if control.is_cancelled() {
+            return Err(inner.refuse(session, &request, DenialReason::Cancelled));
+        }
         let (grant_index, budget) =
             reserve_grant(&mut inner.grants, candidates, &request, &resolved)
                 .map_err(|reason| inner.refuse(session, &request, reason))?;
@@ -1328,22 +1350,7 @@ fn reserve_grant(
             outside_zones.get_or_insert(reason);
             continue;
         }
-        let timeout = state
-            .grant
-            .deadline
-            .map_or(request.timeout, |limit| request.timeout.min(limit));
-        let response_bytes = state
-            .grant
-            .max_response_bytes
-            .map_or(request.response_bytes, |limit| {
-                request.response_bytes.min(limit)
-            });
-        let budget = Budget {
-            timeout,
-            connect_timeout: timeout.min(Duration::from_secs(8)),
-            request_bytes: request.request_bytes,
-            response_bytes: usize::try_from(response_bytes).unwrap_or(usize::MAX),
-        };
+        let budget = grant_budget(&state.grant, request);
         match state.take(budget.response_bytes as u64) {
             Ok(()) => return Ok((index, budget)),
             Err(reason) => {
@@ -1359,12 +1366,53 @@ fn reserve_grant(
     }))
 }
 
+fn grant_budget(grant: &EgressGrant, request: &EgressRequest) -> Budget {
+    let timeout = grant
+        .deadline
+        .map_or(request.timeout, |limit| request.timeout.min(limit));
+    let response_bytes = grant
+        .max_response_bytes
+        .map_or(request.response_bytes, |limit| {
+            request.response_bytes.min(limit)
+        });
+    Budget {
+        timeout,
+        connect_timeout: timeout.min(Duration::from_secs(8)),
+        request_bytes: request.request_bytes,
+        response_bytes: usize::try_from(response_bytes).unwrap_or(usize::MAX),
+    }
+}
+
+fn check_grant_budgets(
+    grants: &[GrantState],
+    candidates: &[usize],
+    request: &EgressRequest,
+) -> Result<(), DenialReason> {
+    let mut exhausted = None;
+    for &index in candidates {
+        let state = &grants[index];
+        let bytes = grant_budget(&state.grant, request).response_bytes as u64;
+        match state.check_budget(bytes) {
+            Ok(()) => return Ok(()),
+            Err(reason) => exhausted.get_or_insert_with(|| DenialReason::GrantExhausted {
+                id: state.grant.id.clone(),
+                reason,
+            }),
+        };
+    }
+    Err(exhausted.expect("candidate grants were checked"))
+}
+
 /// Resolve without holding the grant lock. Only the broker may authorize the answer.
 fn resolve_destination(
     resolver: Arc<dyn Resolver>,
     destination: &LogicalDestination,
     timeout: Duration,
+    control: &StreamControl,
 ) -> Result<Vec<SocketAddr>, DenialReason> {
+    if control.is_cancelled() {
+        return Err(DenialReason::Cancelled);
+    }
     let port = destination.port();
     let addresses: Vec<SocketAddr> = match destination.host() {
         // A literal needs no resolver, so an address destination produces no DNS
@@ -1375,22 +1423,26 @@ fn resolve_destination(
             SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
         ],
         Host::Name(name) => {
-            let lookup = resolver.start(name.clone(), port).map_err(|error| {
-                DenialReason::ResolutionFailed {
-                    code: error.code(),
-                    message: error.to_string(),
-                }
-            })?;
+            let lookup = resolver
+                .start(name.clone(), port)
+                .map_err(resolution_denial)?;
             let deadline = Instant::now() + timeout.min(Duration::from_secs(7200));
             lookup
-                .wait(deadline, &|| false)
-                .map_err(|error| DenialReason::ResolutionFailed {
-                    code: error.code(),
-                    message: error.to_string(),
-                })?
+                .wait(deadline, &|| control.is_cancelled())
+                .map_err(resolution_denial)?
         }
     };
     Ok(addresses)
+}
+
+fn resolution_denial(error: ResolveError) -> DenialReason {
+    match error {
+        ResolveError::Cancelled => DenialReason::Cancelled,
+        error => DenialReason::ResolutionFailed {
+            code: error.code(),
+            message: error.to_string(),
+        },
+    }
 }
 
 fn denial(reason: DenialReason, operation: &'static str, destination: String) -> EgressDenial {

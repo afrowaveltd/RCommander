@@ -323,9 +323,11 @@ impl ResearchService {
             .with_response_limit(spec.max_bytes)
             .with_purpose("download an authorized artifact");
         let authorized = self
-            .broker_ref()
-            .authorize(self.session_ref(), request)
-            .map_err(ResearchError::Denied)?;
+            .authorize(request, control)
+            .map_err(|error| match error {
+                ResearchError::Cancelled => DownloadError::Cancelled,
+                other => DownloadError::Research(other),
+            })?;
         let grant = authorized.grant_id();
 
         let destination = authorized.destination().normalized();

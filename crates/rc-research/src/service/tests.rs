@@ -179,6 +179,52 @@ fn a_retrieval_records_reproducible_evidence() {
 }
 
 #[test]
+fn a_cancelled_fetch_never_starts_dns_or_reserves_a_request() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let resolver = LookupPool::scripted(1, 4, {
+        let calls = calls.clone();
+        move |_, port| {
+            calls.fetch_add(1, Ordering::AcqRel);
+            Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+        }
+    })
+    .unwrap();
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(resolver),
+    ));
+    let url = "http://fixture.test/page";
+    broker
+        .grant(
+            EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                .origin_url(url)
+                .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let caller = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Fetch]));
+    let service = ResearchService::new(
+        broker.clone(),
+        caller,
+        ProxySettings::Direct,
+        ResearchLimits::default(),
+    )
+    .unwrap();
+    let control = StreamControl::default();
+    control.cancel();
+
+    assert_eq!(
+        service.fetch(url, &control).unwrap_err(),
+        ResearchError::Cancelled
+    );
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "cancelled work started DNS"
+    );
+    assert_eq!(broker.grants()[0].requests, 0);
+}
+
+#[test]
 fn retrieval_settles_once_with_or_without_a_fixed_environment() {
     for fixed in [false, true] {
         let page = Page::serve("hello", "text/plain", 1);
@@ -400,7 +446,7 @@ fn ending_a_caller_session_withdraws_its_cached_documents() {
     let control = StreamControl::default();
     service.fetch(&url, &control).unwrap();
 
-    assert!(broker.end_session(service.session_ref()));
+    assert!(broker.end_session(&service.session));
     assert_eq!(
         service.excerpt(&url, &[], &control).unwrap_err().code(),
         "egress.deny.unknown_caller"
