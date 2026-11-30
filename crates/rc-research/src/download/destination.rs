@@ -17,7 +17,15 @@ mod unsupported;
 use unsupported as platform;
 
 pub(crate) struct Directory {
-    path: PathBuf,
+    /// The absolute path the caller named.
+    ///
+    /// Local policy is checked against it and every reported path is derived from
+    /// it, so a caller can compare an answer with the directory it approved. On
+    /// Windows `canonicalize` returns a `\\?\`-prefixed verbatim path, and
+    /// reporting that instead would silently break every such comparison.
+    requested: PathBuf,
+    /// The canonical identity used for the guarded file operations.
+    identity: PathBuf,
     guard: platform::Guard,
 }
 
@@ -30,9 +38,10 @@ impl Directory {
             ));
         }
         let guard = platform::Guard::open(path)?;
-        let canonical = std::fs::canonicalize(path)?;
+        let identity = std::fs::canonicalize(path)?;
         let directory = Self {
-            path: canonical,
+            requested: path.to_path_buf(),
+            identity,
             guard,
         };
         directory.recheck()?;
@@ -40,20 +49,22 @@ impl Directory {
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        &self.requested
     }
 
     pub(super) fn recheck(&self) -> io::Result<()> {
-        self.guard.recheck(&self.path)
+        self.guard.recheck(&self.identity)
     }
 
     pub(super) fn stage(&self) -> io::Result<StagedFile> {
         self.recheck()?;
         let mut builder = tempfile::Builder::new();
         builder.prefix(".rc-download-").suffix(".partial");
-        platform::new_stage(&mut builder, &self.guard.storage(&self.path)).map(|file| StagedFile {
-            file,
-            placed: false,
+        platform::new_stage(&mut builder, &self.guard.storage(&self.identity)).map(|file| {
+            StagedFile {
+                file,
+                placed: false,
+            }
         })
     }
 
@@ -64,7 +75,7 @@ impl Directory {
         replace: bool,
     ) -> io::Result<()> {
         self.recheck()?;
-        let target = join_within(&self.guard.storage(&self.path), name)?;
+        let target = join_within(&self.guard.storage(&self.identity), name)?;
         match std::fs::symlink_metadata(&target) {
             Ok(metadata) if !metadata.is_file() || platform::is_link(&metadata) => {
                 return Err(io::Error::new(
