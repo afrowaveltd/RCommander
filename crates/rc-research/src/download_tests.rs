@@ -84,12 +84,14 @@ impl Drop for Server {
 }
 
 fn test_workspace(parent: Option<&Path>) -> tempfile::TempDir {
-    let mut builder = tempfile::Builder::new();
+    let builder = tempfile::Builder::new();
     #[cfg(target_os = "linux")]
-    {
+    let builder = {
         use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
+        builder
+    };
     match parent {
         Some(parent) => builder.tempdir_in(parent),
         None => builder.tempdir(),

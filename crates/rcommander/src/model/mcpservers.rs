@@ -471,6 +471,13 @@ mod tests {
                 });
             let connector = ClientConnector::from_settings(&settings).with_egress(broker.clone());
             if limit == 0 {
+                let control = StreamControl::default();
+                control.cancel();
+                let config = connector.configuration("fixture").unwrap();
+                let cancelled = connector
+                    .open_client(&config, "ui:fixture", &control)
+                    .unwrap_err();
+                assert!(matches!(cancelled, rc_agent::McpError::Cancelled));
                 let error = connector.connect("fixture").err().unwrap();
                 assert!(error.contains(expected), "{error}");
                 assert_eq!(

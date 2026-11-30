@@ -9,6 +9,7 @@ const SHARE_READ_WRITE: u32 = 3;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const READ_WRITE_DELETE: u32 = 0xc001_0000;
+const TRAVERSE_AND_READ_ATTRIBUTES: u32 = 0x0010_00a0;
 
 pub(super) struct Guard(Vec<File>);
 
@@ -104,7 +105,7 @@ fn set_info<T>(file: &File, class: u32, data: &mut T, size: u32) -> io::Result<(
 
 fn open_directory(path: &Path) -> io::Result<File> {
     let file = std::fs::OpenOptions::new()
-        .read(true)
+        .access_mode(TRAVERSE_AND_READ_ATTRIBUTES)
         .share_mode(SHARE_READ_WRITE)
         .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
         .open(path)?;

@@ -768,6 +768,57 @@ fn an_unused_permit_releases_only_its_own_byte_reservation() {
 }
 
 #[test]
+fn a_completed_download_binding_cannot_place_after_grant_replacement() {
+    use rc_core::policy::{Grant, Operation};
+
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndata", 1);
+    let directory = tempfile::tempdir().unwrap();
+    let mut policy = Policy::for_user_profile(None);
+    policy.grant(
+        Grant::new(
+            "write",
+            "fixture workspace",
+            &[Operation::Write, Operation::Create],
+        )
+        .root(directory.path()),
+    );
+    let broker = EgressBroker::new(Arc::new(policy), Arc::new(LookupPool::new(1, 4).unwrap()));
+    let grant = loopback_grant("artifact", fixture.port, &[WebOperation::Download]);
+    broker.grant(grant.clone()).unwrap();
+    let caller = session(&broker, &[WebOperation::Download]);
+    let permit = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Download, &fixture.url()).unwrap(),
+        )
+        .unwrap();
+    let access = permit.access();
+    let body = permit
+        .get(ProxySettings::Direct, &StreamControl::default())
+        .unwrap()
+        .body;
+    assert_eq!(body, "data");
+    broker.replace_grant(grant).unwrap();
+
+    let path = directory.path().join("finished.bin");
+    let result = broker.with_download_destination(
+        &caller,
+        Some(&access),
+        &path,
+        DownloadEffect::Create,
+        || std::fs::write(&path, &body),
+    );
+    assert_eq!(result.unwrap_err().code(), "egress.deny.grant_changed");
+    assert!(
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(broker.grants()[0].bytes_used, 4);
+}
+
+#[test]
 fn a_truncated_body_counts_the_bytes_received() {
     let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabc", 1);
     let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
