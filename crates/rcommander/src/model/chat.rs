@@ -515,7 +515,8 @@ impl Model {
             None
         };
         let routed = self.routing_enabled();
-        let panel_aware = !self.chat_session.context_free || original_round.is_some();
+        let panel_aware =
+            (!self.chat_session.context_free && !self.has_workspace()) || original_round.is_some();
         // Automatic offering is optional: ordinary chat must still work with no
         // selection, denied files or cloud models.
         let automatic_round = if original_round.is_none()
@@ -986,7 +987,8 @@ impl Model {
             None => return Err(self.t("ai.ledger.unavailable")),
         };
         let read_original = original_round.is_some();
-        let panel_aware = !self.chat_session.context_free || read_original;
+        let panel_aware =
+            (!self.chat_session.context_free && !self.has_workspace()) || read_original;
         let allow_remote = self.settings.agent.allow_remote_models && !read_original;
         let mut requires =
             std::collections::BTreeSet::from([rc_core::model_catalog::Capability::Text]);
