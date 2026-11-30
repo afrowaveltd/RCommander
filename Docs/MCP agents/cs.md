@@ -162,3 +162,47 @@ souboru. V Linuxu musí adresář patřit vašemu účtu a nesmí do něj zapiso
 skupina ani ostatní uživatelé. Ve Windows použijte běžný adresář na místním
 disku. Nástroj umístí ověřený soubor atomicky, odmítá přepis a soubor nikdy
 nespouští. Po úpravě rozsahu relaci stdio znovu spusťte.
+
+## Výzkum GitHubu pouze pro čtení přes stdio
+
+`[agent.research.github]` přidává adaptér GitHubu, který pouze čte. Publikuje
+`github.repository`, `github.tree`, `github.file`, `github.readme`,
+`github.issues`, `github.pull_requests`, `github.releases`, `github.compare` a
+`github.license`. Neexistuje nástroj pro zápis, komentář, sloučení, vydání ani
+workflow a nic se neklonuje ani nespouští.
+
+```toml
+[agent.research]
+urls = ["https://docs.example.org/reference/page"]
+zone = "public"
+
+[agent.research.github]
+repositories = ["rust-lang/rustlings"]
+```
+
+- `repositories` je výslovný seznam `owner/name`. Repozitář mimo tento seznam je
+  odmítnut ještě před odesláním požadavku.
+- Pro `api.github.com` je nutné `zone = "public"` a HTTPS. Pro místní testovací
+  server je povolen loopback `api_base`; jiný nešifrovaný koncový bod je odmítnut.
+- `api_base` volitelně určuje instalaci GitHub Enterprise, například
+  `https://github.example.com/api/v3`.
+- `token_account` volitelně určuje účet v existujícím úložišti tajemství. Token
+  zvyšuje limit požadavků a umožňuje soukromé repozitáře. Hodnota se nikdy
+  nezapisuje do `settings.toml`, nikdy se nevypisuje a není v chybě ani v auditu.
+  Bez něj adaptér čte veřejné repozitáře anonymně.
+
+Každá odpověď nese identitu repozitáře, požadovanou referenci, neměnný commit,
+cestu, případný rozsah řádků, SHA-256 těla a výslovné označení `untrusted`.
+Název větve nebo značky se může přesunout, proto je označen jako měnitelný;
+opakovatelný důkaz dává jen 40znakový identifikátor commitu. Stránkování, limity
+položek, zkrácené stromy, příliš velké a binární soubory se hlásí, nikoli skrývají.
+Limit požadavků je typizovaná odpověď s časem obnovení, nikdy tiché opakování.
+
+Vše z repozitáře je pouze data. README, text issue nebo komentář ve zdroji nemůže
+změnit tento úkol, udělit oprávnění ani přidat cíl; načtený text se nikdy
+nepovažuje za instrukci. Rozpoznaná licence není právní názor a veřejný kód nemusí
+být znovu použitelný.
+
+Adaptér je ověřen lokálně proti mock serveru REST API a navíc jedním volitelným
+živým testem pouze pro čtení: `RCOMMANDER_LIVE_GITHUB=1 cargo test --locked
+-p rcommander --test live_github -- --ignored`.
