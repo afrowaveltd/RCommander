@@ -193,6 +193,16 @@ fn body(
     });
     ui.separator();
 
+    if !model.chat_session.read_original {
+        let label = model.t("ai.chat.context_free");
+        let hint = model.t("ai.chat.context_free_hint");
+        ui.add_enabled(
+            !running,
+            egui::Checkbox::new(&mut model.chat_session.context_free, label),
+        )
+        .on_hover_text(hint);
+    }
+
     if model.chat_session.read_original {
         ui.label(RichText::new(model.t("workspace.read_mode")).strong());
         let target = model
