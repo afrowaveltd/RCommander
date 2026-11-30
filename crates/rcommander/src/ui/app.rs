@@ -1376,15 +1376,12 @@ impl RCommanderApp {
                 format!("{percent}% · {current}")
             });
         }
-        if self.model.chat_is_running() {
-            let waiting = self.model.chat_waiting();
-            return Some(match waiting {
-                Some(wait) if !wait.responding => {
-                    let elapsed = format!("{}:{:02}", wait.elapsed / 60, wait.elapsed % 60);
-                    format!("{} · {elapsed}", self.model.t("ai.wait.loading"))
-                }
-                _ => self.model.t("ai.chat.running"),
-            });
+        if let Some(wait) = self.model.chat_waiting() {
+            return Some(format!(
+                "{} · {}",
+                self.model.t(wait.status_key()),
+                wait.elapsed_label()
+            ));
         }
         if self.model.is_searching() {
             return Some(self.model.t("cmd.search"));
