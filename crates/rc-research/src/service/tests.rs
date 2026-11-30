@@ -179,6 +179,64 @@ fn a_retrieval_records_reproducible_evidence() {
 }
 
 #[test]
+fn retrieval_settles_once_with_or_without_a_fixed_environment() {
+    for fixed in [false, true] {
+        let page = Page::serve("hello", "text/plain", 1);
+        let logs = tempfile::tempdir().unwrap();
+        let broker = Arc::new(
+            EgressBroker::new(
+                Arc::new(Policy::for_user_profile(None)),
+                Arc::new(LookupPool::new(1, 4).unwrap()),
+            )
+            .with_audit(rc_core::audit::AuditLog::new(
+                logs.path().join("audit.jsonl"),
+                true,
+            )),
+        );
+        let url = page.url("/page");
+        broker
+            .grant(
+                EgressGrant::new("fixture", "fixture", &[WebOperation::Fetch])
+                    .origin_url(&url)
+                    .zones(&[Zone::Loopback]),
+            )
+            .unwrap();
+        let caller = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Fetch]));
+        let mut service = ResearchService::new(
+            broker.clone(),
+            caller,
+            ProxySettings::Environment,
+            ResearchLimits::default(),
+        )
+        .unwrap();
+        if fixed {
+            service = service.with_environment(Environment::new(
+                Some("proxy.test:8080".into()),
+                None,
+                String::new(),
+            ));
+        }
+        let response = service.fetch(&url, &StreamControl::default()).unwrap();
+        assert_eq!(response.body_bytes, 5);
+        assert_eq!(broker.grants()[0].requests, 1);
+        assert_eq!(
+            broker.grants()[0].bytes_used,
+            5,
+            "fixed environment={fixed}"
+        );
+        let evidence = broker.evidence();
+        assert_eq!(
+            evidence
+                .iter()
+                .filter(|event| event.verdict == rc_core::audit::Verdict::Approved)
+                .count(),
+            1
+        );
+        assert_eq!(page.connections(), 1);
+    }
+}
+
+#[test]
 fn a_denied_retrieval_performs_no_network_activity() {
     let page = Page::serve(
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",

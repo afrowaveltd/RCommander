@@ -30,8 +30,8 @@ use super::destination::{DestinationError, Host, LogicalDestination, OriginScope
 use super::grant::{EgressGrant, GrantError, GrantExhausted, GrantState, GrantSummary};
 use crate::dns::Resolver;
 use crate::http::{
-    AddressScope, Budget, Client, HttpError, HttpErrorKind, ProxySettings, Response, Scope,
-    StreamControl, Target,
+    AddressScope, Budget, Client, HttpError, HttpErrorKind, LineAction, ProxySettings,
+    RequestOptions, Response, ResponseHead, ResponseStream, Scope, StreamControl, Target,
 };
 use crate::proxy::Environment;
 use rc_core::audit::{AuditLog, Verdict};
@@ -113,6 +113,7 @@ impl std::fmt::Debug for CallerSession {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EgressRequest {
     operation: WebOperation,
+    method: Method,
     destination: LogicalDestination,
     timeout: Duration,
     response_bytes: u64,
@@ -120,30 +121,46 @@ pub struct EgressRequest {
     purpose: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Get,
+    JsonPost,
+}
+
+impl Method {
+    fn name(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::JsonPost => "POST",
+        }
+    }
+}
+
 impl EgressRequest {
     /// Build a request for `url`, with the transport defaults.
     pub fn parse(operation: WebOperation, url: &str) -> Result<Self, DestinationError> {
         let destination = LogicalDestination::parse(url)?;
-        Ok(EgressRequest {
-            operation,
-            destination,
-            timeout: Duration::from_secs(20),
-            response_bytes: 4 * 1024 * 1024,
-            request_bytes: 64 * 1024,
-            purpose: operation.default_purpose().to_string(),
-        })
+        Ok(Self::for_destination(operation, destination))
     }
 
     /// Build a request for an already normalized destination.
     pub fn for_destination(operation: WebOperation, destination: LogicalDestination) -> Self {
         EgressRequest {
             operation,
+            method: Method::Get,
             destination,
             timeout: Duration::from_secs(20),
             response_bytes: 4 * 1024 * 1024,
             request_bytes: 64 * 1024,
             purpose: operation.default_purpose().to_string(),
         }
+    }
+
+    /// Request a JSON POST. This method is eligible only for search, which
+    /// already requires policy permission to publish the query.
+    pub fn with_json_post(mut self) -> Self {
+        self.method = Method::JsonPost;
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -202,6 +219,10 @@ pub enum DenialReason {
     GrantExpired { id: String },
     /// The covering grant was revoked.
     GrantRevoked { id: String },
+    /// The grant changed since the request was authorized.
+    GrantChanged { id: String },
+    /// The method does not match the authorization or operation.
+    MethodDenied,
     /// The covering grant has no requests or bytes left.
     GrantExhausted { id: String, reason: GrantExhausted },
     /// The destination's addresses are outside the approved zones.
@@ -228,6 +249,8 @@ impl DenialReason {
             DenialReason::NoGrant => "egress.deny.no_grant",
             DenialReason::GrantExpired { .. } => "egress.deny.grant_expired",
             DenialReason::GrantRevoked { .. } => "egress.deny.grant_revoked",
+            DenialReason::GrantChanged { .. } => "egress.deny.grant_changed",
+            DenialReason::MethodDenied => "egress.deny.method",
             DenialReason::GrantExhausted { reason, .. } => reason.code(),
             DenialReason::ZoneDenied(refusal) => refusal.code(),
             DenialReason::ResolutionFailed { code, .. } => code,
@@ -247,11 +270,14 @@ impl DenialReason {
             DenialReason::Policy { message, .. } => Remedy::ReviewPolicy {
                 message: message.clone(),
             },
-            DenialReason::UnknownCaller | DenialReason::CallerNotPermitted { .. } => Remedy::Stop,
+            DenialReason::UnknownCaller
+            | DenialReason::CallerNotPermitted { .. }
+            | DenialReason::MethodDenied => Remedy::Stop,
             DenialReason::OriginDenied { .. }
             | DenialReason::NoGrant
             | DenialReason::GrantExpired { .. }
             | DenialReason::GrantRevoked { .. }
+            | DenialReason::GrantChanged { .. }
             | DenialReason::GrantExhausted { .. } => Remedy::RequestGrant,
             DenialReason::ZoneDenied(refusal) => Remedy::ChangeDestination {
                 reason: refusal.to_string(),
@@ -294,6 +320,12 @@ impl std::fmt::Display for DenialReason {
             }
             DenialReason::GrantRevoked { id } => {
                 write!(f, "the approval “{id}” was revoked")
+            }
+            DenialReason::GrantChanged { id } => {
+                write!(f, "the approval “{id}” changed and must be checked again")
+            }
+            DenialReason::MethodDenied => {
+                f.write_str("the HTTP method is outside the approved request")
             }
             DenialReason::GrantExhausted { id, reason } => {
                 write!(f, "the approval “{id}”: {reason}")
@@ -390,6 +422,8 @@ impl std::error::Error for EgressDenial {}
 /// Why an authorized request could not be performed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EgressError {
+    /// Live authorization refused the request before dispatch.
+    Denied(EgressDenial),
     /// The transport refused or failed.
     Transport(HttpError),
     /// The authorized scope could not be turned into a transport target.
@@ -400,8 +434,9 @@ pub enum EgressError {
 }
 
 impl EgressError {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
+            EgressError::Denied(denial) => denial.code(),
             EgressError::Transport(error) => match &error.kind {
                 HttpErrorKind::Protocol => "http.protocol",
                 HttpErrorKind::Denied => "http.denied",
@@ -425,6 +460,7 @@ impl EgressError {
 impl std::fmt::Display for EgressError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            EgressError::Denied(denial) => denial.fmt(f),
             EgressError::Transport(error) => f.write_str(&error.to_string()),
             EgressError::Unavailable(message) => f.write_str(message),
             EgressError::Redirect { location } => {
@@ -436,59 +472,36 @@ impl std::fmt::Display for EgressError {
 
 impl std::error::Error for EgressError {}
 
-/// What actually happened, recorded against the grant and in the audit log.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RequestOutcome {
-    /// HTTP status, when a response head was received.
-    pub status: Option<u16>,
-    /// Body bytes transferred.
-    pub bytes: u64,
-    /// Typed failure code, when the request did not complete.
-    pub error: Option<String>,
-    /// Redirect target that was refused instead of followed.
-    pub redirect: Option<String>,
-}
-
-impl RequestOutcome {
-    pub fn success(status: u16, bytes: u64) -> Self {
-        RequestOutcome {
-            status: Some(status),
-            bytes,
-            error: None,
-            redirect: None,
-        }
-    }
-
-    pub fn failure(error: impl Into<String>) -> Self {
-        RequestOutcome {
-            status: None,
-            bytes: 0,
-            error: Some(error.into()),
-            redirect: None,
-        }
-    }
-
-    pub fn is_success(&self) -> bool {
-        self.error.is_none()
-    }
-}
-
-/// The result of a successful authorization: everything the transport needs, and
-/// nothing the transport may widen.
+/// A one-use reservation bound to a caller, request and grant revision.
+///
+/// Executing it consumes the permit, including on error. The transport stays
+/// inside the broker, so there is no API for substituting a URL or reusing it.
+///
+/// ```compile_fail
+/// use rc_network::egress::AuthorizedEgress;
+/// use rc_network::http::{ProxySettings, StreamControl};
+/// fn retry(permit: AuthorizedEgress, control: &StreamControl) {
+///     let _ = permit.get(ProxySettings::Direct, control);
+///     let _ = permit.get(ProxySettings::Direct, control);
+/// }
+/// ```
 pub struct AuthorizedEgress {
     inner: Arc<Mutex<Inner>>,
+    session: CallerSession,
+    request: EgressRequest,
     grant_index: usize,
-    reserved: u64,
-    destination: LogicalDestination,
+    grant_revision: u64,
     addresses: Vec<IpAddr>,
     budget: Budget,
     origin: String,
+    active: Option<u64>,
+    settled: bool,
 }
 
 impl std::fmt::Debug for AuthorizedEgress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthorizedEgress")
-            .field("destination", &self.destination.normalized())
+            .field("destination", &self.destination().normalized())
             .field("addresses", &self.addresses)
             .field("budget", &self.budget)
             .finish_non_exhaustive()
@@ -496,164 +509,310 @@ impl std::fmt::Debug for AuthorizedEgress {
 }
 
 impl AuthorizedEgress {
-    /// Normalized destination that was authorized.
     pub fn destination(&self) -> &LogicalDestination {
-        &self.destination
+        self.request.destination()
     }
 
-    /// Addresses that may be dialed, in resolver order.
     pub fn addresses(&self) -> &[IpAddr] {
         &self.addresses
     }
 
-    /// The id of the grant that allowed it.
     pub fn grant_id(&self) -> String {
         lock(&self.inner).grants[self.grant_index].grant.id.clone()
     }
 
-    /// Transport budget bound to the grant.
     pub fn budget(&self) -> Budget {
         self.budget
     }
 
-    /// Build a transport bound to exactly this destination and address set.
-    ///
-    /// The scope re-checks that the transport's target equals the authorized one,
-    /// so a caller cannot reuse this authorization for a different host.
-    pub fn transport(&self, proxy: ProxySettings) -> Result<Client, EgressError> {
-        self.transport_with(proxy, None)
-    }
-
-    /// Build a transport with a fixed environment, for embedders and fixtures.
-    pub fn transport_with(
-        &self,
-        proxy: ProxySettings,
-        environment: Option<Environment>,
-    ) -> Result<Client, EgressError> {
-        let target = Target::parse(&format!(
-            "{}://{}",
-            self.destination.scheme().as_str(),
-            self.destination.origin_authority()
-        ))
-        .map_err(|error| EgressError::Unavailable(error.to_string()))?;
-        let expected = self.destination.clone();
-        let scope = Scope::authorize(
-            target,
-            AddressScope::Pinned(self.addresses.clone()),
-            |target| {
-                target.host == expected.host().as_str()
-                    && target.port == expected.port()
-                    && target.is_tls() == expected.is_tls()
-            },
-        )
-        .map_err(EgressError::Transport)?;
-        let resolver = lock(&self.inner).resolver.clone();
-        let mut client = Client::new(scope, proxy).with_resolver(resolver);
-        if let Some(environment) = environment {
-            client = client.with_environment(environment);
-        }
-        Ok(client)
-    }
-
-    /// Perform the authorized GET and record the outcome.
     pub fn get(
-        &self,
+        self,
         proxy: ProxySettings,
         control: &StreamControl,
     ) -> Result<Response, EgressError> {
-        let started = Instant::now();
-        let result = self.transport(proxy).and_then(|client| {
-            client
-                .get(&self.destination.request_target(), self.budget, control)
-                .map_err(EgressError::Transport)
-        });
-        self.finish(result, started)
+        self.get_with_environment(proxy, None, control)
     }
 
-    /// Perform the authorized JSON POST and record the outcome.
+    pub fn get_with_environment(
+        self,
+        proxy: ProxySettings,
+        environment: Option<Environment>,
+        control: &StreamControl,
+    ) -> Result<Response, EgressError> {
+        self.get_stream(proxy, environment, control)?.complete()
+    }
+
     pub fn post_json(
-        &self,
+        self,
         proxy: ProxySettings,
         body: &str,
         control: &StreamControl,
     ) -> Result<Response, EgressError> {
-        let started = Instant::now();
-        let result = self.transport(proxy).and_then(|client| {
-            client
-                .post_json(
-                    &self.destination.request_target(),
+        self.open(proxy, None, control, Method::JsonPost, Some(body))?
+            .complete()
+    }
+
+    pub fn get_stream<'a>(
+        self,
+        proxy: ProxySettings,
+        environment: Option<Environment>,
+        control: &'a StreamControl,
+    ) -> Result<EgressResponse<'a>, EgressError> {
+        self.open(proxy, environment, control, Method::Get, None)
+    }
+
+    fn client(
+        &self,
+        proxy: ProxySettings,
+        environment: Option<Environment>,
+    ) -> Result<Client, EgressError> {
+        let destination = self.destination();
+        let target = Target::parse(&format!(
+            "{}://{}",
+            destination.scheme().as_str(),
+            destination.origin_authority()
+        ))
+        .map_err(|error| EgressError::Unavailable(error.to_string()))?;
+        let scope = Scope::authorize(
+            target,
+            AddressScope::Pinned(self.addresses.clone()),
+            |target| {
+                target.host == destination.host().as_str()
+                    && target.port == destination.port()
+                    && target.is_tls() == destination.is_tls()
+            },
+        )
+        .map_err(EgressError::Transport)?;
+        let resolver = lock(&self.inner).resolver.clone();
+        let client = Client::new(scope, proxy).with_resolver(resolver);
+        Ok(match environment {
+            Some(environment) => client.with_environment(environment),
+            None => client,
+        })
+    }
+
+    fn open<'a>(
+        mut self,
+        proxy: ProxySettings,
+        environment: Option<Environment>,
+        control: &'a StreamControl,
+        method: Method,
+        body: Option<&str>,
+    ) -> Result<EgressResponse<'a>, EgressError> {
+        let result = self.begin(method, control).and_then(|()| {
+            self.client(proxy, environment)?
+                .send(
+                    method.name(),
+                    &self.destination().request_target(),
                     body,
+                    &RequestOptions::new(),
                     self.budget,
                     control,
                 )
-                .map_err(EgressError::Transport)
+                .map_err(exchange_error)
         });
-        self.finish(result, started)
+        let stream = match result {
+            Ok(stream) => stream,
+            Err(error) => return self.finish(None, 0, Err(error)),
+        };
+        Ok(EgressResponse {
+            stream,
+            permit: self,
+            control,
+        })
     }
 
-    /// Record the outcome of a request the caller performed itself.
-    pub fn complete(&self, outcome: RequestOutcome) {
+    fn begin(&mut self, method: Method, control: &StreamControl) -> Result<(), EgressError> {
         let mut inner = lock(&self.inner);
-        let state = &mut inner.grants[self.grant_index];
-        state.settle(self.reserved, outcome.bytes);
-        let status = outcome
-            .status
-            .map(|status| format!("status={status}"))
-            .unwrap_or_else(|| "no-response".to_string());
-        let detail = match (&outcome.error, &outcome.redirect) {
-            (Some(error), _) => format!("error={error}"),
-            (None, Some(location)) => format!("redirect-refused={location}"),
-            (None, None) => "completed".to_string(),
+        let now = (inner.clock)();
+        let result = if self.request.method != method {
+            Err(DenialReason::MethodDenied)
+        } else {
+            check_caller_policy(&inner, &self.session, &self.request, now).and_then(|_| {
+                check_grant_revision(&inner.grants[self.grant_index], self.grant_revision, now)
+            })
         };
+        result.map_err(|reason| {
+            EgressError::Denied(denial(
+                reason,
+                self.request.operation.name(),
+                self.destination().normalized(),
+            ))
+        })?;
+        let id = inner.next_handle();
+        inner.active.insert(
+            id,
+            ActiveExchange {
+                session: self.session.handle,
+                grant_index: self.grant_index,
+                control: control.clone(),
+            },
+        );
+        self.active = Some(id);
+        Ok(())
+    }
+
+    fn finish<T>(
+        &mut self,
+        status: Option<u16>,
+        bytes: u64,
+        mut result: Result<T, EgressError>,
+    ) -> Result<T, EgressError> {
+        let shared = self.inner.clone();
+        let mut inner = lock(&shared);
+        if self
+            .active
+            .and_then(|id| inner.active.get(&id))
+            .is_some_and(|active| active.control.is_cancelled())
+        {
+            result = Err(cancelled_exchange());
+        }
+        let error = result.as_ref().err();
+        self.settle(
+            &mut inner,
+            status,
+            bytes,
+            error.map(EgressError::code),
+            error.map_or("", redirect_target),
+        );
+        result
+    }
+
+    fn settle(
+        &mut self,
+        inner: &mut Inner,
+        status: Option<u16>,
+        bytes: u64,
+        error: Option<&str>,
+        redirect: &str,
+    ) {
+        self.settled = true;
+        if let Some(id) = self.active.take() {
+            inner.active.remove(&id);
+        }
+        let state = &mut inner.grants[self.grant_index];
+        state.settle(self.budget.response_bytes as u64, bytes);
+        let status = status.map_or_else(
+            || "no-response".to_string(),
+            |status| format!("status={status}"),
+        );
         let note = format!(
-            "grant={} {} bytes={} {detail}",
-            state.grant.id, status, outcome.bytes
+            "grant={} operation={} method={} {status} bytes={bytes} {} {redirect}",
+            state.grant.id,
+            self.request.operation.name(),
+            self.request.method.name(),
+            error.unwrap_or("completed"),
         );
         inner.record(
             &self.origin,
             "request",
-            &self.destination.normalized(),
+            &self.destination().normalized(),
             &address_list(&self.addresses),
-            if outcome.is_success() && outcome.error.is_none() {
-                Verdict::Approved
-            } else {
+            if error.is_some() {
                 Verdict::Refused
+            } else {
+                Verdict::Approved
             },
-            &note,
+            note.trim_end(),
         );
     }
+}
 
-    fn finish(
-        &self,
-        result: Result<Response, EgressError>,
-        started: Instant,
-    ) -> Result<Response, EgressError> {
-        // A redirect is reported as a refusal with the sanitized target, so the
-        // caller can authorize that destination explicitly and the audit record
-        // shows what was refused instead of following it.
-        let result = match result {
-            Err(EgressError::Transport(error))
-                if error.kind == HttpErrorKind::Redirect && error.redirect.is_some() =>
-            {
-                Err(EgressError::Redirect {
-                    location: error.redirect.clone().unwrap_or_default(),
-                })
+impl Drop for AuthorizedEgress {
+    fn drop(&mut self) {
+        if !self.settled {
+            // An unused permit has no body. An abandoned dispatched exchange
+            // may have buffered unread data or unwound in a consumer callback.
+            let bytes = if self.active.is_some() {
+                self.budget.response_bytes as u64
+            } else {
+                0
+            };
+            let shared = self.inner.clone();
+            self.settle(
+                &mut lock(&shared),
+                None,
+                bytes,
+                Some("egress.abandoned"),
+                "",
+            );
+        }
+    }
+}
+
+/// A single brokered response. Dropping it closes the stream and settles its
+/// reservation. Reading it consumes the response and applies the reserved limit.
+pub struct EgressResponse<'a> {
+    stream: ResponseStream<'a>,
+    permit: AuthorizedEgress,
+    control: &'a StreamControl,
+}
+
+impl EgressResponse<'_> {
+    pub fn head(&self) -> ResponseHead {
+        self.stream.head()
+    }
+
+    fn complete(self) -> Result<Response, EgressError> {
+        let Self {
+            stream, mut permit, ..
+        } = self;
+        let status = stream.status();
+        let limit = permit
+            .budget
+            .response_bytes
+            .min(Budget::new(permit.budget.timeout).response_bytes);
+        let mut bytes = 0;
+        let result = stream
+            .complete_observed(limit, |count| bytes += count as u64)
+            .map_err(exchange_error);
+        permit.finish(Some(status), bytes, result)
+    }
+
+    pub fn for_each_chunk(
+        self,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), HttpError>,
+    ) -> Result<(), EgressError> {
+        let Self {
+            mut stream,
+            mut permit,
+            control,
+        } = self;
+        let status = stream.status();
+        let mut bytes = 0;
+        let result = stream.for_each_chunk(permit.budget.response_bytes, &mut |chunk| {
+            bytes += chunk.len() as u64;
+            if control.is_cancelled() {
+                return Err(cancelled_http_request());
             }
-            other => other,
-        };
-        let outcome = match &result {
-            Ok(response) => RequestOutcome::success(response.status, response.body.len() as u64),
-            Err(EgressError::Redirect { location }) => RequestOutcome {
-                status: None,
-                bytes: 0,
-                error: Some("http.redirect".to_string()),
-                redirect: Some(location.clone()),
-            },
-            Err(error) => RequestOutcome::failure(error.code()),
-        };
-        let _ = started.elapsed();
-        self.complete(outcome);
-        result
+            sink(chunk).map(|()| LineAction::Continue)
+        });
+        let result = stream.check_completion(result).map_err(exchange_error);
+        drop(stream);
+        permit.finish(Some(status), bytes, result)
+    }
+}
+
+fn cancelled_http_request() -> HttpError {
+    HttpError::classified(HttpErrorKind::Cancelled, "HTTP request cancelled")
+}
+
+fn cancelled_exchange() -> EgressError {
+    EgressError::Transport(cancelled_http_request())
+}
+
+fn exchange_error(mut error: HttpError) -> EgressError {
+    if let Some(location) = error.redirect.take() {
+        EgressError::Redirect { location }
+    } else {
+        EgressError::Transport(error)
+    }
+}
+
+fn redirect_target(error: &EgressError) -> &str {
+    match error {
+        EgressError::Redirect { location } => location,
+        _ => "",
     }
 }
 
@@ -670,13 +829,32 @@ struct Inner {
     policy: Arc<Policy>,
     grants: Vec<GrantState>,
     sessions: BTreeMap<u64, CallerScope>,
+    active: BTreeMap<u64, ActiveExchange>,
     audit: Option<AuditLog>,
     resolver: Arc<dyn Resolver>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     next_handle: u64,
 }
 
+struct ActiveExchange {
+    session: u64,
+    grant_index: usize,
+    control: StreamControl,
+}
+
 impl Inner {
+    fn next_handle(&mut self) -> u64 {
+        let handle = self.next_handle;
+        self.next_handle = handle.wrapping_add(1).max(1);
+        handle
+    }
+
+    fn cancel_active(&self, matches: impl Fn(&ActiveExchange) -> bool) {
+        for exchange in self.active.values().filter(|exchange| matches(exchange)) {
+            exchange.control.cancel();
+        }
+    }
+
     fn refuse(
         &mut self,
         session: &CallerSession,
@@ -771,6 +949,7 @@ impl EgressBroker {
                 policy,
                 grants: Vec::new(),
                 sessions: BTreeMap::new(),
+                active: BTreeMap::new(),
                 audit: None,
                 resolver,
                 clock: Arc::new(|| {
@@ -799,15 +978,19 @@ impl EgressBroker {
     /// Admit a caller. The runtime calls this; a caller never calls it for itself.
     pub fn admit(&self, scope: CallerScope) -> CallerSession {
         let mut inner = lock(&self.inner);
-        let handle = inner.next_handle;
-        inner.next_handle = inner.next_handle.wrapping_add(1).max(1);
+        let handle = inner.next_handle();
         inner.sessions.insert(handle, scope);
         CallerSession { handle }
     }
 
-    /// Withdraw a caller; its existing authorizations keep their own limits.
+    /// Withdraw the caller and request cancellation of its active exchanges.
     pub fn end_session(&self, session: &CallerSession) -> bool {
-        lock(&self.inner).sessions.remove(&session.handle).is_some()
+        let mut inner = lock(&self.inner);
+        if inner.sessions.remove(&session.handle).is_none() {
+            return false;
+        }
+        inner.cancel_active(|exchange| exchange.session == session.handle);
+        true
     }
 
     /// Register a grant. A grant that permits nothing is refused.
@@ -831,7 +1014,10 @@ impl EgressBroker {
             .position(|state| state.grant.id == grant.id)
         {
             // Keep the counters: widening a scope must not refill a budget.
-            Some(index) => inner.grants[index].replace(grant),
+            Some(index) => {
+                inner.grants[index].replace(grant);
+                inner.cancel_active(|exchange| exchange.grant_index == index);
+            }
             None => inner.grants.push(GrantState::new(grant)),
         }
         Ok(())
@@ -840,13 +1026,12 @@ impl EgressBroker {
     /// Revoke a grant; it stays visible so the audit log can name it.
     pub fn revoke(&self, id: &str) -> bool {
         let mut inner = lock(&self.inner);
-        match inner.grants.iter_mut().find(|state| state.grant.id == id) {
-            Some(state) => {
-                state.revoke();
-                true
-            }
-            None => false,
-        }
+        let Some(index) = inner.grants.iter().position(|state| state.grant.id == id) else {
+            return false;
+        };
+        inner.grants[index].revoke();
+        inner.cancel_active(|exchange| exchange.grant_index == index);
+        true
     }
 
     /// Every registered grant, for the security page and diagnostics.
@@ -897,7 +1082,9 @@ impl EgressBroker {
             reserve_grant(&mut inner.grants, candidates, &request, &resolved)
                 .map_err(|reason| inner.refuse(session, &request, reason))?;
 
-        let grant = &inner.grants[grant_index].grant;
+        let state = &inner.grants[grant_index];
+        let grant_revision = state.revision;
+        let grant = &state.grant;
         let origin = inner.sessions[&session.handle].origin.clone();
         let addresses: Vec<_> = resolved.iter().map(SocketAddr::ip).collect();
         let note = format!(
@@ -924,12 +1111,15 @@ impl EgressBroker {
 
         Ok(AuthorizedEgress {
             inner: Arc::clone(&self.inner),
+            session: session.clone(),
+            request,
             grant_index,
-            reserved: budget.response_bytes as u64,
-            destination: request.destination,
+            grant_revision,
             addresses,
             budget,
             origin,
+            active: None,
+            settled: false,
         })
     }
 
@@ -959,6 +1149,9 @@ fn check_caller_policy(
             operation: request.operation,
         });
     }
+    if request.method == Method::JsonPost && request.operation != WebOperation::Search {
+        return Err(DenialReason::MethodDenied);
+    }
     let policy_request = Request {
         operation: request.operation.policy_operation(),
         resource: Some(PathBuf::from(request.operation.name())),
@@ -977,6 +1170,19 @@ fn check_caller_policy(
             code: denial.reason.key().to_string(),
             message: denial.message,
         }),
+    }
+}
+
+fn check_grant_revision(state: &GrantState, revision: u64, now: i64) -> Result<(), DenialReason> {
+    let id = || state.grant.id.clone();
+    if state.grant.revoked {
+        Err(DenialReason::GrantRevoked { id: id() })
+    } else if !state.grant.is_active(now) {
+        Err(DenialReason::GrantExpired { id: id() })
+    } else if state.revision != revision {
+        Err(DenialReason::GrantChanged { id: id() })
+    } else {
+        Ok(())
     }
 }
 

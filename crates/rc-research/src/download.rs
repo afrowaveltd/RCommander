@@ -22,11 +22,9 @@
 //! correctly licensed or safe to run, and the record says so.
 
 use crate::contracts::{CacheState, ResearchError, ResearchLimits, SourceReference};
-use crate::service::ResearchService;
-use rc_network::egress::{
-    AuthorizedEgress, EgressError, EgressRequest, RequestOutcome, WebOperation,
-};
-use rc_network::http::{LineAction, StreamControl};
+use crate::service::{ResearchService, transport_error};
+use rc_network::egress::{EgressError, EgressRequest, WebOperation};
+use rc_network::http::{HttpError, HttpErrorKind, StreamControl};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -330,24 +328,17 @@ impl ResearchService {
             .map_err(ResearchError::Denied)?;
         let grant = authorized.grant_id();
 
-        let stream = self
-            .open_download(&authorized, control)
-            .map_err(|error| match error {
-                EgressError::Transport(error)
-                    if error.kind == rc_network::http::HttpErrorKind::Cancelled =>
-                {
-                    DownloadError::Cancelled
-                }
-                EgressError::Transport(error)
-                    if error.kind == rc_network::http::HttpErrorKind::Budget =>
-                {
-                    DownloadError::TooLarge
-                }
-                other => DownloadError::Research(ResearchError::Transport(other)),
+        let destination = authorized.destination().normalized();
+        let (proxy, environment) = self.proxy_settings();
+        let stream = authorized
+            .get_stream(proxy, environment, control)
+            .map_err(|error| match transport_error(error) {
+                ResearchError::Cancelled => DownloadError::Cancelled,
+                ResearchError::TooLarge => DownloadError::TooLarge,
+                other => DownloadError::Research(other),
             })?;
         let head = stream.head();
-        if !(200..300).contains(&head.status) {
-            authorized.complete(RequestOutcome::failure("http.status"));
+        if !head.is_success() {
             return Err(DownloadError::Refused(format!(
                 "the server answered HTTP {}",
                 head.status
@@ -375,24 +366,15 @@ impl ResearchService {
 
         let mut hasher = Sha256::new();
         let mut bytes = 0_u64;
-        let mut stream = stream;
-        let limit = usize::try_from(spec.max_bytes).unwrap_or(usize::MAX);
-        let written = stream.for_each_chunk(limit, &mut |chunk| {
-            if control.is_cancelled() {
-                return Err(rc_network::http::HttpError::classified(
-                    rc_network::http::HttpErrorKind::Cancelled,
-                    "download cancelled",
-                ));
-            }
+        let written = stream.for_each_chunk(&mut |chunk| {
             hasher.update(chunk);
             bytes += chunk.len() as u64;
             file.write_all(chunk).map_err(|_| {
-                rc_network::http::HttpError::classified(
-                    rc_network::http::HttpErrorKind::Protocol,
+                HttpError::classified(
+                    HttpErrorKind::Protocol,
                     "could not write the temporary file",
                 )
-            })?;
-            Ok(LineAction::Continue)
+            })
         });
         let flushed = file.flush().is_ok();
         drop(file);
@@ -401,11 +383,16 @@ impl ResearchService {
             Ok(()) => Err(DownloadError::Destination(
                 "the temporary file could not be flushed".to_string(),
             )),
-            Err(error) => Err(self.map_stream_error(error, &temporary)),
+            Err(EgressError::Transport(error)) if error.kind == HttpErrorKind::Cancelled => {
+                Err(DownloadError::Cancelled)
+            }
+            Err(EgressError::Transport(error)) if error.kind == HttpErrorKind::Budget => {
+                Err(DownloadError::TooLarge)
+            }
+            Err(error) => Err(DownloadError::Interrupted(error.to_string())),
         };
         if let Err(error) = outcome {
             let _ = std::fs::remove_file(&temporary);
-            authorized.complete(RequestOutcome::failure(error.code()));
             return Err(error);
         }
 
@@ -414,7 +401,6 @@ impl ResearchService {
             && expected != actual
         {
             let _ = std::fs::remove_file(&temporary);
-            authorized.complete(RequestOutcome::failure("download.checksum_mismatch"));
             return Err(DownloadError::ChecksumMismatch {
                 expected: expected.to_string(),
                 actual,
@@ -433,7 +419,6 @@ impl ResearchService {
             let _ = std::fs::remove_file(&temporary);
             DownloadError::Destination(format!("{}: {error}", final_path.display()))
         })?;
-        authorized.complete(RequestOutcome::success(head.status, bytes));
 
         let renamed = final_path.file_name().and_then(|name| name.to_str()) != Some(name.as_str());
         let mut limitations = vec![
@@ -450,7 +435,7 @@ impl ResearchService {
         }
         let source = SourceReference {
             requested_url: spec.url.clone(),
-            final_url: authorized.destination().normalized(),
+            final_url: destination,
             title: None,
             retrieved_at: self.now_public(),
             published: None,
@@ -477,39 +462,6 @@ impl ResearchService {
             renamed,
             limitations,
         })
-    }
-
-    /// Open the authorized stream for a download.
-    fn open_download<'c>(
-        &self,
-        authorized: &AuthorizedEgress,
-        control: &'c StreamControl,
-    ) -> Result<rc_network::http::ResponseStream<'c>, EgressError> {
-        let client = authorized.transport(self.proxy_settings())?;
-        let options = rc_network::http::RequestOptions::new();
-        client
-            .send(
-                "GET",
-                &authorized.destination().request_target(),
-                None,
-                &options,
-                authorized.budget(),
-                control,
-            )
-            .map_err(EgressError::Transport)
-    }
-
-    fn map_stream_error(
-        &self,
-        error: rc_network::http::HttpError,
-        temporary: &Path,
-    ) -> DownloadError {
-        let _ = temporary;
-        match error.kind {
-            rc_network::http::HttpErrorKind::Cancelled => DownloadError::Cancelled,
-            rc_network::http::HttpErrorKind::Budget => DownloadError::TooLarge,
-            _ => DownloadError::Interrupted(error.to_string()),
-        }
     }
 
     /// Resolve the final path, honouring the overwrite policy.

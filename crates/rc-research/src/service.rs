@@ -228,8 +228,8 @@ impl ResearchService {
     }
 
     /// The configured proxy route.
-    pub(crate) fn proxy_settings(&self) -> ProxySettings {
-        self.proxy.clone()
+    pub(crate) fn proxy_settings(&self) -> (ProxySettings, Option<Environment>) {
+        (self.proxy.clone(), self.environment.clone())
     }
 
     /// Current time on the injected clock.
@@ -305,42 +305,16 @@ impl ResearchService {
             .authorize(&self.session, request)
             .map_err(ResearchError::Denied)?;
         let grant = authorized.grant_id();
-        let response = match &self.environment {
-            // The environment is fixed for embedders and fixtures only.
-            Some(environment) => {
-                self.authorized_client(&authorized, environment)
-                    .and_then(|client| {
-                        client
-                            .get(
-                                &authorized.destination().request_target(),
-                                authorized.budget(),
-                                control,
-                            )
-                            .map_err(EgressError::Transport)
-                    })
-            }
-            None => authorized.get(self.proxy.clone(), control),
-        };
-        let response = match response {
-            Ok(response) => response,
-            Err(error) => {
-                authorized.complete(rc_network::egress::RequestOutcome::failure(error.code()));
-                return Err(transport_error(error));
-            }
-        };
-        authorized.complete(rc_network::egress::RequestOutcome::success(
-            response.status,
-            response.body.len() as u64,
-        ));
+        let destination = authorized.destination().normalized();
+        let response = authorized
+            .get_with_environment(self.proxy.clone(), self.environment.clone(), control)
+            .map_err(transport_error)?;
 
-        let format = DocumentFormat::detect(
-            response.headers.get("content-type"),
-            &authorized.destination().normalized(),
-        );
+        let format = DocumentFormat::detect(response.headers.get("content-type"), &destination);
         let extracted = extract::extract_bounded(
             format,
             &response.body,
-            &authorized.destination().normalized(),
+            &destination,
             self.limits.max_text_chars,
         );
         let mut limitations = Vec::new();
@@ -376,7 +350,7 @@ impl ResearchService {
         }
         let source = SourceReference {
             requested_url: url.to_string(),
-            final_url: authorized.destination().normalized(),
+            final_url: destination,
             title: extracted.title.clone(),
             retrieved_at: self.now(),
             published: extracted.published.clone(),
@@ -410,15 +384,6 @@ impl ResearchService {
             },
         );
         Ok((document, links))
-    }
-
-    /// Build a client for a fixed environment.
-    fn authorized_client(
-        &self,
-        authorized: &rc_network::egress::AuthorizedEgress,
-        environment: &Environment,
-    ) -> Result<rc_network::http::Client, EgressError> {
-        authorized.transport_with(self.proxy.clone(), Some(environment.clone()))
     }
 
     /// A bounded excerpt of one document.
@@ -613,8 +578,9 @@ fn error_json(error: &ResearchError) -> String {
     .to_string()
 }
 
-fn transport_error(error: EgressError) -> ResearchError {
+pub(crate) fn transport_error(error: EgressError) -> ResearchError {
     match error {
+        EgressError::Denied(denial) => ResearchError::Denied(denial),
         EgressError::Transport(error)
             if error.kind == rc_network::http::HttpErrorKind::Cancelled =>
         {

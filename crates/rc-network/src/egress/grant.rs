@@ -180,6 +180,7 @@ impl std::error::Error for GrantError {}
 #[derive(Clone, Debug)]
 pub struct GrantState {
     pub grant: EgressGrant,
+    pub(super) revision: u64,
     requests: u64,
     bytes_used: u64,
     bytes_reserved: u64,
@@ -189,6 +190,7 @@ impl GrantState {
     pub fn new(grant: EgressGrant) -> Self {
         GrantState {
             grant,
+            revision: 0,
             requests: 0,
             bytes_used: 0,
             bytes_reserved: 0,
@@ -237,6 +239,7 @@ impl GrantState {
     /// Replace the grant definition, keeping the consumption counters so that
     /// widening a scope never refills a budget.
     pub fn replace(&mut self, grant: EgressGrant) {
+        self.revision += 1;
         self.grant = grant;
     }
 
