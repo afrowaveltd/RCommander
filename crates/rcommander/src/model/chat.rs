@@ -411,8 +411,7 @@ impl Model {
                 || self.ai_provider().is_some_and(|provider| {
                     rc_core::providers::ProviderConnection::new("reader", provider.base_url())
                         .looks_local()
-                }))
-        {
+                })) {
             let round = self.tool_round();
             if round.tools.is_empty() {
                 self.automatic_original_path(placement, &input)
@@ -2589,11 +2588,7 @@ mod tests {
             model.automatic_original_path(Some(Side::Right), "REPORT.TXT"),
             Some(left.join("Report.txt"))
         );
-        assert!(
-            model
-                .automatic_original_path(None, "REPORT.TXT")
-                .is_none()
-        );
+        assert!(model.automatic_original_path(None, "REPORT.TXT").is_none());
     }
 
     #[test]
