@@ -193,6 +193,17 @@ fn body(
     });
     ui.separator();
 
+    if model.chat_session.read_original {
+        ui.label(RichText::new(model.t("workspace.read_mode")).strong());
+        let target = model
+            .selected_original_path(placement)
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| model.t("workspace.read_select"));
+        ui.label(target);
+        ui.label(model.t("workspace.read_limit"));
+        ui.separator();
+    }
+
     if let Some(wait) = model.chat_waiting() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
