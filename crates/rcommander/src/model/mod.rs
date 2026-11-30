@@ -17,6 +17,7 @@ pub mod desktop_sound {
 }
 pub mod chat;
 pub mod chatpane;
+pub mod checkpoint;
 pub mod columns;
 pub mod commands;
 pub mod dialogs;

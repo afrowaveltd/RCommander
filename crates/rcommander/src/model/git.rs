@@ -756,8 +756,46 @@ impl Model {
         CommandOutcome::Ok
     }
 
+    /// Record a verified checkpoint of the working copy before a destructive Git step.
+    ///
+    /// Returns the record on success. A failure is reported and returned so the
+    /// caller performs no Git operation at all: an agent that cannot prove where the
+    /// work was must not move it.
+    fn checkpoint_before_git(
+        &mut self,
+        reason: &str,
+    ) -> Result<crate::model::checkpoint::WorkCheckpoint, String> {
+        let Some(root) = self.active().location().git_root().map(|p| p.to_path_buf()) else {
+            return Err(self.t("git.needs_git_panel"));
+        };
+        let directory = self.config_dir().join("checkpoints");
+        let created = chrono::Local::now().timestamp();
+        match crate::model::checkpoint::record(&root, &directory, reason, created) {
+            Ok(checkpoint) => {
+                // Reported here, so the operation's own message stays the last word.
+                let message = self.tf(
+                    "git.checkpoint_recorded",
+                    &[
+                        ("path", &checkpoint.path.display().to_string()),
+                        ("recover", &checkpoint.recovery_hint()),
+                    ],
+                );
+                self.report(message);
+                Ok(checkpoint)
+            }
+            Err(error) => {
+                let message = self.tf("git.checkpoint_failed", &[("reason", &error.to_string())]);
+                self.report_error(&message);
+                Err(message)
+            }
+        }
+    }
+
     /// Check out a branch in the panel's repository and reload the panel.
     pub fn git_checkout(&mut self, name: &str, allow_dirty: bool) -> CommandOutcome {
+        if let Err(message) = self.checkpoint_before_git("switch branch") {
+            return CommandOutcome::Failed(message);
+        }
         let Some(root) = self.active().location().git_root().map(|p| p.to_path_buf()) else {
             return CommandOutcome::Failed(self.t("git.needs_git_panel"));
         };
@@ -792,6 +830,9 @@ impl Model {
 
     /// Create a branch at `HEAD`, switch to it and reload the panel.
     pub fn git_create_branch(&mut self, name: &str) -> CommandOutcome {
+        if let Err(message) = self.checkpoint_before_git("create branch") {
+            return CommandOutcome::Failed(message);
+        }
         let Some(root) = self.active().location().git_root().map(|p| p.to_path_buf()) else {
             return CommandOutcome::Failed(self.t("git.needs_git_panel"));
         };

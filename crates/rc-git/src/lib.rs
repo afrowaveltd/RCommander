@@ -188,6 +188,24 @@ impl std::fmt::Debug for GitRepo {
 }
 
 impl GitRepo {
+    /// Create an empty repository at `path` whose first branch is `initial_head`.
+    ///
+    /// The initial branch is explicit so a fixture (or a new project) does not
+    /// inherit whatever `init.defaultBranch` this machine happens to set.
+    pub fn init(path: impl AsRef<Path>, initial_head: &str) -> Result<GitRepo, GitError> {
+        let path = path.as_ref();
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head(initial_head);
+        let repo = git2::Repository::init_opts(path, &options).map_err(convert)?;
+        Ok(GitRepo {
+            root: repo
+                .workdir()
+                .map(|workdir| workdir.to_path_buf())
+                .unwrap_or_else(|| path.to_path_buf()),
+            repo,
+        })
+    }
+
     /// Open the repository that contains `path` (walking upwards like git does).
     pub fn open(path: impl AsRef<Path>) -> Result<GitRepo, GitError> {
         let path = path.as_ref();
