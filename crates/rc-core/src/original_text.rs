@@ -6,6 +6,247 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_TEXT_BYTES: usize = 8192;
 
+/// The exact original selected for one turn, never a model-supplied arbitrary path.
+#[derive(Clone)]
+pub struct TextTarget {
+    path: PathBuf,
+    canonical: PathBuf,
+    metadata: Metadata,
+}
+
+pub struct TextRead {
+    pub text: String,
+    pub truncated: bool,
+}
+
+fn permitted(policy: &Policy, path: &Path, now: i64) -> Result<(), String> {
+    match policy.check(&Request::read(path, "agent original text"), now) {
+        Decision::Allow { .. } => Ok(()),
+        _ => Err("Read access to the selected original is not granted.".into()),
+    }
+}
+
+fn supported(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "txt" | "md" | "log" | "csv" | "json" | "xml" | "yaml" | "yml" | "toml"
+            | "rs" | "c" | "h" | "cpp" | "hpp" | "cs" | "py" | "js" | "ts" | "html"
+            | "css" | "sh" | "ps1" | "sql"
+    ) {
+        return false;
+    }
+    !path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(
+            name.as_str(),
+            ".ssh" | ".gnupg" | ".aws" | ".azure" | ".kube" | ".git" | "secrets" | "proc"
+                | "sys" | "dev"
+        ) || ["credential", "password", "private-key", "secret", "token", ".env"]
+            .iter()
+            .any(|marker| name.contains(marker))
+    })
+}
+
+fn regular_metadata(path: &Path) -> Result<Metadata, String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err("The selected original is not a regular non-link file.".into());
+    }
+    Ok(metadata)
+}
+
+fn is_link(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn same_metadata(before: &Metadata, after: &Metadata) -> bool {
+    if !after.is_file() || is_link(after) || before.len() != after.len() {
+        return false;
+    }
+    let same_time = before
+        .modified()
+        .is_ok_and(|time| after.modified().is_ok_and(|other| time == other));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        same_time && before.dev() == after.dev() && before.ino() == after.ino()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        same_time && before.creation_time() == after.creation_time()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        same_time
+    }
+}
+
+impl TextTarget {
+    pub fn capture(path: &Path, policy: &Policy, now: i64) -> Result<Self, String> {
+        if !path.is_absolute() || !supported(path) || path.to_str().is_none() {
+            return Err("Select one supported ordinary text file.".into());
+        }
+        permitted(policy, path, now)?;
+        let metadata = regular_metadata(path)?;
+        let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+        if !supported(&canonical) {
+            return Err("The resolved original is not an allowed text target.".into());
+        }
+        permitted(policy, &canonical, now)?;
+        // A linked parent is not an implicit grant to a different target.
+        for parent in path.ancestors().skip(1) {
+            let meta = std::fs::symlink_metadata(parent).map_err(|error| error.to_string())?;
+            if is_link(&meta) {
+                return Err("Linked parent directories are not supported for analysis.".into());
+            }
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            canonical,
+            metadata,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn read(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
+        permitted(policy, &self.path, now)?;
+        permitted(policy, &self.canonical, now)?;
+        let current = std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?;
+        if current != self.canonical
+            || !same_metadata(&self.metadata, &regular_metadata(&self.path)?)
+        {
+            return Err("The selected original changed; send a new request.".into());
+        }
+        let mut file = open_checked(&self.canonical)?;
+        if !same_metadata(&self.metadata, &file.metadata().map_err(|error| error.to_string())?) {
+            return Err("The selected original changed; send a new request.".into());
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(MAX_TEXT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if !same_metadata(&self.metadata, &file.metadata().map_err(|error| error.to_string())?) {
+            return Err("The original changed during reading; send a new request.".into());
+        }
+        let truncated = bytes.len() > MAX_TEXT_BYTES;
+        bytes.truncate(MAX_TEXT_BYTES);
+        if bytes.iter().any(|byte| *byte < 32 && !matches!(*byte, b'\n' | b'\r' | b'\t')) {
+            return Err("The selected original is not supported plain text.".into());
+        }
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text.to_string(),
+            Err(error) if truncated && error.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..error.valid_up_to()])
+                    .map_err(|error| error.to_string())?
+                    .to_string()
+            }
+            Err(_) => return Err("Only UTF-8 text is supported in this reader.".into()),
+        };
+        Ok(TextRead { text, truncated })
+    }
+}
+
+// Walk the canonical path with directory handles. Neither a swapped parent symlink nor
+// a final symlink can redirect the read; nonblocking open avoids waiting on a swapped FIFO.
+#[cfg(unix)]
+fn open_checked(path: &Path) -> Result<File, String> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let mut file = File::open("/").map_err(|error| error.to_string())?;
+    let mut parts = path.components().peekable();
+    if parts.next() != Some(Component::RootDir) {
+        return Err("Expected an absolute original path.".into());
+    }
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err("Invalid original path component.".into());
+        };
+        let name = CString::new(name.as_bytes()).map_err(|error| error.to_string())?;
+        let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        if parts.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        // SAFETY: the directory fd and NUL-terminated component live through the call.
+        let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // SAFETY: a successful openat returned a newly owned descriptor.
+        file = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_checked(path: &Path) -> Result<File, String> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, Prefix};
+
+    if !matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    ) {
+        return Err("Only local drive paths are supported for original analysis.".into());
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut c_void,
+            buffer: *mut u16,
+            length: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    // FILE_FLAG_OPEN_REPARSE_POINT: do not follow a final reparse point.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x00200000)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let mut buffer = vec![0u16; 32768];
+    // SAFETY: file handle and writable buffer are valid for the duration of the call.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0)
+    } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err("Cannot verify the opened original's final path.".into());
+    }
+    let opened = PathBuf::from(OsString::from_wide(&buffer[..length]));
+    if opened != path {
+        return Err("The opened original resolved to another path.".into());
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_checked(_path: &Path) -> Result<File, String> {
+    Err("Guarded original reading is unavailable on this platform.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
