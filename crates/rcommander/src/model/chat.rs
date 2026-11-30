@@ -261,7 +261,8 @@ impl ChatUsage {
             Some((input, characters, at)) => (
                 self.input.saturating_add(input),
                 self.output.saturating_add(characters.div_ceil(4)),
-                self.elapsed.saturating_add(now.saturating_duration_since(at)),
+                self.elapsed
+                    .saturating_add(now.saturating_duration_since(at)),
             ),
             None => (self.input, self.output, self.elapsed),
         };
@@ -1174,8 +1175,8 @@ impl Model {
                         }
                         let now = chrono::Local::now().timestamp();
                         let started = Instant::now();
-                        let _ = stream_sender
-                            .send(ChatEvent::RoundStarted(one.prompt_tokens, started));
+                        let _ =
+                            stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens, started));
                         let outcome = dispatcher.dispatch_stream(
                             &catalogue,
                             &mut guard,
