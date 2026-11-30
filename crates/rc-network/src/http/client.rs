@@ -603,3 +603,6 @@ impl ResponseStream<'_> {
         Err(HttpError::with_notice(response))
     }
 }
+
+#[cfg(test)]
+mod proxy_tests;
