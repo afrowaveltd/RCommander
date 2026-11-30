@@ -20,6 +20,8 @@
 //! The loop is bounded in rounds and in calls per round: a model that keeps asking for tools ends
 //! the turn with an explanation instead of running forever.
 
+mod original;
+
 use super::Model;
 use super::chat::ChatEvent;
 use super::mcpservers::ClientConnector;
@@ -84,10 +86,14 @@ impl OfferedTool {
     pub fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             self.offered_name.clone(),
-            format!(
-                "The tool “{}” of the MCP server “{}”",
-                self.tool, self.server
-            ),
+            if self.server == original::SERVER && self.tool == original::TOOL {
+                "Read the first 8192 bytes of the exact selected original as UTF-8 text. Read-only; no copies or writes. Ask the user before reading. A truncated result is not the complete file.".into()
+            } else {
+                format!(
+                    "The tool “{}” of the MCP server “{}”",
+                    self.tool, self.server
+                )
+            },
             serde_json::from_str(&self.definition.input_schema).unwrap_or(Value::Bool(false)),
         )
     }
@@ -379,6 +385,9 @@ impl Model {
         let mut servers: Vec<_> = self.settings.agent.mcp_servers.iter().collect();
         servers.sort_by(|left, right| left.server.cmp(&right.server));
         for record in servers {
+            if record.server == original::SERVER {
+                continue;
+            }
             let mut tools: Vec<_> = record
                 .tools
                 .iter()
@@ -857,7 +866,9 @@ where
                         }
                         request.trust = ToolTrust::Allow;
                         outcome = call_tool(&mut audit, &request);
-                        if answer.decision == ApprovalDecision::Always {
+                        if answer.decision == ApprovalDecision::Always
+                            && offered.server != original::SERVER
+                        {
                             permanent_confirmation = Some(answer.confirmation);
                         }
                     }
