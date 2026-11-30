@@ -256,6 +256,7 @@ pub enum ChatRoutingFailure {
 pub(crate) enum ChatEvent {
     Probe(Option<bool>),
     LocalContext,
+    OriginalContext,
     Activity,
     LoadDuration(Duration),
     Chunk(String),
@@ -402,6 +403,34 @@ impl Model {
             None
         };
         let routed = self.routing_enabled();
+        // Automatic offering is optional: ordinary chat must still work with no
+        // selection, denied files, cloud models or an existing MCP tool catalogue.
+        let automatic_round = if original_round.is_none()
+            && !self.has_workspace()
+            && (routed
+                || self.ai_provider().is_some_and(|provider| {
+                    rc_core::providers::ProviderConnection::new("reader", provider.base_url())
+                        .looks_local()
+                }))
+        {
+            let round = self.tool_round();
+            if round.tools.is_empty() {
+                self.automatic_original_path(placement, &input)
+                    .and_then(|path| {
+                        rc_core::original_text::TextTarget::capture(
+                            &path,
+                            &self.policy,
+                            chrono::Utc::now().timestamp(),
+                        )
+                        .ok()
+                    })
+                    .map(|target| round.with_original_reader(target))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if original_round.is_some()
             && !routed
             && !self.ai_provider().is_some_and(|provider| {
@@ -474,7 +503,14 @@ impl Model {
         // keys it on the single configured provider.
         let estimate_key;
         if routed {
-            match self.spawn_routed_chat(history, placement, original_round, &control, &sender) {
+            match self.spawn_routed_chat(
+                history,
+                placement,
+                original_round,
+                automatic_round,
+                &control,
+                &sender,
+            ) {
                 Ok(key) => estimate_key = key,
                 Err(message) => {
                     self.abort_chat_request(&message);
@@ -497,7 +533,7 @@ impl Model {
                     .looks_local();
             let context = loopback.then(|| self.panel_context(placement)).flatten();
             let request_model = model.clone();
-            let read_original = original_round.is_some();
+            let explicit_reader = original_round.is_some();
             let mut round = original_round.unwrap_or_else(|| self.tool_round());
             round.model.clone_from(&model);
             let local_required = self.t("workspace.read_local_only");
@@ -537,6 +573,20 @@ impl Model {
                 }
                 // The same tool loop as the routed path: offering tools, brokering each call and
                 // quoting the result is not a feature of metering, so both paths get it.
+                let mut read_original = explicit_reader;
+                if let Some(mut automatic) = automatic_round
+                    && loopback
+                    && provider.model_details(&request_model).is_ok_and(|details| {
+                        details.is_some_and(|details| {
+                            details.local_weights
+                                && details.capabilities.iter().any(|cap| cap == "tools")
+                        })
+                    })
+                {
+                    automatic.model.clone_from(&request_model);
+                    round = automatic;
+                    read_original = true;
+                }
                 let mut history = history.into_messages(
                     context,
                     || {
@@ -548,7 +598,7 @@ impl Model {
                     &sender,
                 );
                 if read_original {
-                    let _ = sender.send(ChatEvent::LocalContext);
+                    let _ = sender.send(ChatEvent::OriginalContext);
                 }
                 let mut emit = |event: ChatEvent| {
                     let _ = sender.send(event);
@@ -629,6 +679,44 @@ impl Model {
         CommandOutcome::Ok
     }
 
+    /// Bind one file from visible local panels. An unambiguous literal filename
+    /// in the user's question takes precedence over the current selection.
+    /// Never search the filesystem or resolve a model-supplied path.
+    fn automatic_original_path(
+        &self,
+        placement: Option<Side>,
+        input: &str,
+    ) -> Option<std::path::PathBuf> {
+        let sides = match placement {
+            Some(Side::Left) => &[Side::Right][..],
+            Some(Side::Right) => &[Side::Left][..],
+            None => &[Side::Left, Side::Right][..],
+        };
+        let mut named = std::collections::BTreeSet::new();
+        for &side in sides {
+            if self.panel_shows_chat(side) {
+                continue;
+            }
+            let panel = self.panel(side);
+            if !matches!(panel.location(), rc_core::location::Location::Local(_)) {
+                continue;
+            }
+            for entry in panel.entries() {
+                if entry.kind == rc_core::entry::EntryKind::File
+                    && !entry.name.is_empty()
+                    && input.contains(&entry.name)
+                {
+                    named.insert(entry.path.clone());
+                }
+            }
+        }
+        match named.len() {
+            0 => self.selected_original_path(placement),
+            1 => named.into_iter().next(),
+            _ => None,
+        }
+    }
+
     /// Snapshot only existing, visible local directory metadata. Never open a file,
     /// follow a link, list a new directory, or grant an operation on the user's behalf.
     fn panel_context(&self, placement: Option<Side>) -> Option<Message> {
@@ -650,6 +738,9 @@ impl Model {
         let panels: Vec<_> = sides
             .iter()
             .filter_map(|&side| {
+                if self.panel_shows_chat(side) {
+                    return None;
+                }
                 let panel = self.panel(side);
                 let rc_core::location::Location::Local(path) = panel.location() else {
                     return None;
@@ -740,6 +831,7 @@ impl Model {
         mut history: OutgoingHistory,
         placement: Option<Side>,
         original_round: Option<super::toolchat::ToolRound>,
+        automatic_round: Option<super::toolchat::ToolRound>,
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<String, String> {
@@ -884,7 +976,24 @@ impl Model {
         let worker_control = control.clone();
         let worker_sender = sender.clone();
         let local_required = self.t("workspace.read_local_only");
+        let automatic_round = automatic_round.filter(|_| {
+            local_binding.is_some()
+                && context.is_some()
+                && entry
+                    .effective_capabilities()
+                    .contains(&rc_core::model_catalog::Capability::ToolCalling)
+        });
         std::thread::spawn(move || {
+            let mut read_original = read_original;
+            if let Some(mut automatic) = automatic_round
+                && local_binding
+                    .as_ref()
+                    .is_some_and(|resolved| backend.has_local_weights(resolved))
+            {
+                automatic.model.clone_from(&round.model);
+                round = automatic;
+                read_original = true;
+            }
             let mut history = history.into_messages(
                 context,
                 || {
@@ -895,7 +1004,7 @@ impl Model {
                 &worker_sender,
             );
             if read_original {
-                let _ = worker_sender.send(ChatEvent::LocalContext);
+                let _ = worker_sender.send(ChatEvent::OriginalContext);
             }
             let dispatcher = Dispatcher::new(backend.clone());
             let mut rounds = 0u64;
@@ -1132,7 +1241,17 @@ impl Model {
         let mut failure: Option<String> = None;
         loop {
             match job.receiver.try_recv() {
-                Ok(ChatEvent::LocalContext) => {
+                Ok(event @ (ChatEvent::LocalContext | ChatEvent::OriginalContext)) => {
+                    if matches!(event, ChatEvent::OriginalContext)
+                        && let Some(line) = self
+                            .chat_session
+                            .lines
+                            .iter_mut()
+                            .rev()
+                            .find(|line| line.speaker == Speaker::User)
+                    {
+                        line.local_context = true;
+                    }
                     job.local_context = true;
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
