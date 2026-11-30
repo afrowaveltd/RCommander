@@ -71,6 +71,8 @@ pub struct ChatSession {
     pub input: String,
     /// Explicit local-only analysis of the currently selected original.
     pub read_original: bool,
+    /// Explicit opt-out of local panel context for ordinary external-tool chat.
+    pub context_free: bool,
     /// The system prompt sent before the conversation.
     pub system: String,
     /// A running answer.
@@ -513,30 +515,27 @@ impl Model {
             None
         };
         let routed = self.routing_enabled();
+        let panel_aware = !self.chat_session.context_free || original_round.is_some();
         // Automatic offering is optional: ordinary chat must still work with no
-        // selection, denied files, cloud models or an existing MCP tool catalogue.
+        // selection, denied files or cloud models.
         let automatic_round = if original_round.is_none()
+            && panel_aware
             && !self.has_workspace()
             && (routed
                 || self.ai_provider().is_some_and(|provider| {
                     rc_core::providers::ProviderConnection::new("reader", provider.base_url())
                         .looks_local()
                 })) {
-            let round = self.tool_round();
-            if round.tools.is_empty() {
-                self.automatic_original_path(placement, &input)
-                    .and_then(|path| {
-                        rc_core::original_text::TextTarget::capture(
-                            &path,
-                            &self.policy,
-                            chrono::Utc::now().timestamp(),
-                        )
-                        .ok()
-                    })
-                    .map(|target| round.with_original_reader(target))
-            } else {
-                None
-            }
+            self.automatic_original_path(placement, &input)
+                .and_then(|path| {
+                    rc_core::original_text::TextTarget::capture(
+                        &path,
+                        &self.policy,
+                        chrono::Utc::now().timestamp(),
+                    )
+                    .ok()
+                })
+                .map(|target| self.tool_round().with_original_reader(target))
         } else {
             None
         };
@@ -641,7 +640,9 @@ impl Model {
             let loopback =
                 rc_core::providers::ProviderConnection::new("legacy", provider.base_url())
                     .looks_local();
-            let context = loopback.then(|| self.panel_context(placement)).flatten();
+            let context = (loopback && panel_aware)
+                .then(|| self.panel_context(placement))
+                .flatten();
             let request_model = model.clone();
             let explicit_reader = original_round.is_some();
             let mut round = original_round.unwrap_or_else(|| self.tool_round());
@@ -684,6 +685,17 @@ impl Model {
                 // The same tool loop as the routed path: offering tools, brokering each call and
                 // quoting the result is not a feature of metering, so both paths get it.
                 let mut read_original = explicit_reader;
+                // Private panel context and arbitrary external tool arguments must
+                // not coexist until a separate disclosure contract is available.
+                if !explicit_reader
+                    && context.is_some()
+                    && loopback
+                    && provider.model_details(&request_model).is_ok_and(|details| {
+                        details.is_some_and(|details| details.local_weights)
+                    })
+                {
+                    round.tools.clear();
+                }
                 if let Some(mut automatic) = automatic_round
                     && loopback
                     && provider.model_details(&request_model).is_ok_and(|details| {
@@ -703,7 +715,8 @@ impl Model {
                         // An external tool may receive model-generated arguments.
                         // Keep implicit private context out of those conversations
                         // until there is an explicit disclosure contract.
-                        (read_original || round.tools.is_empty())
+                        (panel_aware || read_original)
+                            && (read_original || round.tools.is_empty())
                             && loopback
                             && provider.model_details(&request_model).is_ok_and(|details| {
                                 details.is_some_and(|details| details.local_weights)
@@ -973,6 +986,7 @@ impl Model {
             None => return Err(self.t("ai.ledger.unavailable")),
         };
         let read_original = original_round.is_some();
+        let panel_aware = !self.chat_session.context_free || read_original;
         let allow_remote = self.settings.agent.allow_remote_models && !read_original;
         let mut requires =
             std::collections::BTreeSet::from([rc_core::model_catalog::Capability::Text]);
@@ -1027,7 +1041,8 @@ impl Model {
             .unwrap_or(workload.max_output_tokens)
             .min(workload.max_output_tokens);
         let mut context = None;
-        if local_binding.is_some()
+        if panel_aware
+            && local_binding.is_some()
             && let Some(snapshot) = self.panel_context(placement)
         {
             let index = history.messages.len() - 1;
@@ -1113,6 +1128,14 @@ impl Model {
         });
         std::thread::spawn(move || {
             let mut read_original = read_original;
+            if !read_original
+                && context.is_some()
+                && local_binding
+                    .as_ref()
+                    .is_some_and(|resolved| backend.has_local_weights(resolved))
+            {
+                round.tools.clear();
+            }
             if let Some(mut automatic) = automatic_round
                 && local_binding
                     .as_ref()
@@ -1126,7 +1149,8 @@ impl Model {
                 context,
                 || {
                     // Same disclosure boundary as the legacy chat path.
-                    (read_original || round.tools.is_empty())
+                    (panel_aware || read_original)
+                        && (read_original || round.tools.is_empty())
                         && local_binding
                             .as_ref()
                             .is_some_and(|resolved| backend.has_local_weights(resolved))
@@ -2144,6 +2168,7 @@ mod tests {
             }
             let requests = Arc::new(Mutex::new(Vec::new()));
             model.ai_backend = Some(Arc::new(ToolBackend(requests.clone())));
+            model.chat_session.context_free = true;
             model.chat_session.input = "read one note".into();
             assert!(matches!(model.chat_send(), CommandOutcome::Ok));
             if action != "allow" {
@@ -2698,6 +2723,7 @@ mod tests {
         model.settings.agent.mcp_servers.push(record);
         assert!(!model.chat_tools().is_empty());
 
+        model.chat_session.context_free = true;
         model.chat_session.input = "Read a note".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         settle(&mut model);
@@ -2736,6 +2762,7 @@ mod tests {
             .insert(rc_core::model_catalog::Capability::ToolCalling);
         assert!(!model.chat_tools().is_empty());
 
+        model.chat_session.context_free = true;
         model.chat_session.input = "Read a note".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         settle(&mut model);
@@ -2772,9 +2799,24 @@ mod tests {
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         settle(&mut model);
         let requests = seen.lock().unwrap();
-        assert!(requests[0].messages.iter().any(|message| message.content.contains("fstab")));
-        assert!(requests[0].tools.iter().any(|tool| tool.name == "rcommander_builtin__read_selected_text"));
-        assert!(!requests[0].tools.iter().any(|tool| tool.name == "notes__read_note"));
+        assert!(
+            requests[0]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("fstab"))
+        );
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == "rcommander_builtin__read_selected_text")
+        );
+        assert!(
+            !requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == "notes__read_note")
+        );
     }
 
     #[test]
