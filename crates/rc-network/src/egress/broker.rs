@@ -599,9 +599,20 @@ impl AuthorizedEgress {
         body: &str,
         control: &StreamControl,
     ) -> Result<Response, EgressError> {
+        self.post_json_with_environment(proxy, None, body, control)
+    }
+
+    /// Perform the approved POST using a fixed proxy environment when supplied.
+    pub fn post_json_with_environment(
+        self,
+        proxy: ProxySettings,
+        environment: Option<Environment>,
+        body: &str,
+        control: &StreamControl,
+    ) -> Result<Response, EgressError> {
         self.open(
             proxy,
-            None,
+            environment,
             control,
             Method::JsonPost,
             Some(body),

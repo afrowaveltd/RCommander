@@ -15,7 +15,7 @@
 //!   that the text was cut, so a reader never mistakes a partial quote for the
 //!   whole document.
 
-use rc_network::http::StreamControl;
+use rc_network::{egress::LogicalDestination, http::Response};
 use serde::Serialize;
 use std::fmt;
 use std::time::Duration;
@@ -341,20 +341,30 @@ pub struct SearchResponse {
     pub limitations: Vec<String>,
 }
 
-/// A source of search results.
+/// A provider's proposed request data, dispatched by the research service.
+pub struct SearchExchange {
+    /// The logical destination for the query including any URL parameters.
+    pub destination: LogicalDestination,
+    /// A JSON body chooses POST. Without a body the service uses GET.
+    pub json_body: Option<serde_json::Value>,
+}
+
+/// An encoder and decoder for a search service.
 ///
-/// Implementations must send only the approved query and must not scrape a
-/// result page as a fallback. A provider that is unavailable reports
-/// [`ResearchError::Provider`] instead of pretending to have found nothing.
+/// Implement these methods as data transformations. The research service owns
+/// publication approval, transport, limits and settlement of the exchange.
 pub trait SearchProvider: Send + Sync {
     /// Stable provider name, used in evidence and citations.
     fn name(&self) -> &str;
 
-    /// Run one query.
-    fn search(
+    /// Prepare one request with the query fields the provider needs.
+    fn prepare(&self, request: &SearchRequest) -> Result<SearchExchange, ResearchError>;
+
+    /// Decode the bounded response fetched by the broker.
+    fn decode(
         &self,
         request: &SearchRequest,
-        control: &StreamControl,
+        response: &Response,
     ) -> Result<SearchResponse, ResearchError>;
 }
 

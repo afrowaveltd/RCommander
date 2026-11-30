@@ -542,71 +542,116 @@ fn an_excerpt_is_bounded_and_centres_on_a_term() {
 #[test]
 fn query_publication_and_snippets_are_distinguished() {
     struct Fake {
+        endpoint: rc_network::egress::LogicalDestination,
         calls: Arc<AtomicUsize>,
     }
     impl SearchProvider for Fake {
         fn name(&self) -> &str {
             "fake"
         }
-        fn search(
+        fn prepare(&self, request: &SearchRequest) -> Result<crate::SearchExchange, ResearchError> {
+            Ok(crate::SearchExchange {
+                destination: self.endpoint.clone(),
+                json_body: Some(json!({ "query": request.query })),
+            })
+        }
+        fn decode(
             &self,
             request: &SearchRequest,
-            _control: &StreamControl,
+            response: &rc_network::http::Response,
         ) -> Result<SearchResponse, ResearchError> {
+            assert_eq!(response.body, "decoded only after retrieval");
             self.calls.fetch_add(1, Ordering::AcqRel);
+            let mut snippet =
+                SearchResult::new("A result", "https://example.test/a", "a snippet", 99);
+            snippet.snippet_is_retrieved = true;
             Ok(SearchResponse {
-                provider: "fake".to_string(),
+                provider: "untrusted response label".into(),
                 query: request.query.clone(),
-                results: vec![SearchResult::new(
-                    "A result",
-                    "https://example.test/a",
-                    "a snippet",
-                    1,
-                )],
+                results: vec![snippet],
                 retrieved_at: 1_000,
                 total_estimate: Some(1),
                 limitations: Vec::new(),
             })
         }
     }
+
+    let page = Page::serve("decoded only after retrieval", "text/plain", 1);
+    let url = page.url("/search");
     let calls = Arc::new(AtomicUsize::new(0));
-    let broker = Arc::new(EgressBroker::new(
-        Arc::new(Policy::for_user_profile(None)),
-        Arc::new(LookupPool::new(1, 4).unwrap()),
-    ));
-    let session = broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Search]));
-    let service = ResearchService::new(
-        broker,
-        session,
-        ProxySettings::Direct,
-        ResearchLimits::default(),
-    )
-    .unwrap()
-    .with_provider(Arc::new(Fake {
-        calls: Arc::clone(&calls),
-    }));
-    let response = service
-        .search(
-            &SearchRequest::new("rust unions", 5),
-            &StreamControl::default(),
+    let provider = Arc::new(Fake {
+        calls: calls.clone(),
+        endpoint: rc_network::egress::LogicalDestination::parse(&url).unwrap(),
+    });
+    let connect = |publish, grant| {
+        let mut policy = Policy::for_user_profile(None);
+        if publish {
+            policy.approve_for_session(rc_core::policy::Operation::Publish);
+        }
+        let broker = Arc::new(EgressBroker::new(
+            Arc::new(policy),
+            Arc::new(LookupPool::new(1, 4).unwrap()),
+        ));
+        if grant {
+            broker
+                .grant(
+                    EgressGrant::new("search", "fixture", &[WebOperation::Search])
+                        .origin_url(&url)
+                        .zones(&[Zone::Loopback]),
+                )
+                .unwrap();
+        }
+        let session =
+            broker.admit(CallerScope::new("agent:test").allowing(&[WebOperation::Search]));
+        let service = ResearchService::new(
+            broker.clone(),
+            session,
+            ProxySettings::Direct,
+            ResearchLimits::default(),
         )
-        .expect("search");
+        .unwrap()
+        .with_provider(provider.clone())
+        .with_clock(Arc::new(|| 2_000));
+        (service, broker)
+    };
+    let control = StreamControl::default();
+    let request = SearchRequest::new("rust unions", 5);
+
+    let (service, _) = connect(false, true);
+    assert_eq!(
+        service.search(&request, &control).unwrap_err().code(),
+        "egress.deny.approval_required"
+    );
+    let (service, _) = connect(true, false);
+    assert_eq!(
+        service.search(&request, &control).unwrap_err().code(),
+        "egress.deny.no_grant"
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 0);
+    page.assert_no_connection();
+
+    let (service, broker) = connect(true, true);
+    let response = service.search(&request, &control).expect("search");
     assert_eq!(response.provider, "fake");
+    assert_eq!(response.query, "rust unions");
+    assert_eq!(response.retrieved_at, 2_000);
     assert_eq!(response.results.len(), 1);
     assert!(!response.results[0].snippet_is_retrieved);
+    assert_eq!(response.results[0].rank, 1);
     assert!(
         response
             .limitations
             .iter()
-            .any(|note| note.contains("nothing in this answer") || note.contains("snippets")),
-        "{:?}",
-        response.limitations
+            .any(|note| note.contains("snippets"))
     );
     assert_eq!(calls.load(Ordering::Acquire), 1);
-    // The query is validated before the provider is called.
+    assert_eq!(broker.grants()[0].requests, 1);
+    assert_eq!(broker.grants()[0].bytes_used, 28);
+    assert_eq!(page.connections(), 1);
+
     assert!(
         service
-            .search(&SearchRequest::new("", 5), &StreamControl::default())
+            .search(&SearchRequest::new("", 5), &control)
             .is_err()
     );
     assert_eq!(calls.load(Ordering::Acquire), 1);

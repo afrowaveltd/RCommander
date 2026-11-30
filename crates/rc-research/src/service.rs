@@ -482,10 +482,40 @@ impl ResearchService {
             limit: request.limit.min(self.limits.max_results),
             page: request.page,
         };
-        let mut response = provider.search(&bounded, control)?;
+        if control.is_cancelled() {
+            return Err(ResearchError::Cancelled);
+        }
+        let exchange = provider.prepare(&bounded)?;
+        let mut request =
+            EgressRequest::for_destination(WebOperation::Search, exchange.destination)
+                .with_timeout(self.limits.timeout)
+                .with_response_limit(self.limits.max_bytes);
+        if exchange.json_body.is_some() {
+            request = request.with_json_post();
+        }
+        let permit = self.authorize(request, control)?;
+        let (proxy, environment) = self.proxy_settings();
+        let response = match exchange.json_body {
+            Some(body) => {
+                permit.post_json_with_environment(proxy, environment, &body.to_string(), control)
+            }
+            None => permit.get_with_environment(proxy, environment, control),
+        }
+        .map_err(transport_error)?;
+        if !response.is_success() {
+            return Err(ResearchError::Provider(format!(
+                "the search endpoint answered HTTP {}",
+                response.status
+            )));
+        }
+        let mut response = provider.decode(&bounded, &response)?;
+        response.provider = provider.name().to_string();
+        response.query = bounded.query;
+        response.retrieved_at = self.now();
         response.results.truncate(self.limits.max_results);
         for (index, result) in response.results.iter_mut().enumerate() {
             result.rank = index + 1;
+            result.snippet_is_retrieved = false;
         }
         if !response
             .limitations

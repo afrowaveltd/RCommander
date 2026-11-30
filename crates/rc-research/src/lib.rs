@@ -38,7 +38,8 @@ pub mod tools;
 
 pub use contracts::{
     Anchor, CacheState, DocumentExcerpt, DocumentFormat, FetchedDocument, Link, ResearchError,
-    ResearchLimits, SearchProvider, SearchRequest, SearchResponse, SearchResult, SourceReference,
+    ResearchLimits, SearchExchange, SearchProvider, SearchRequest, SearchResponse, SearchResult,
+    SourceReference,
 };
 pub use download::{
     DownloadError, DownloadSpec, DownloadedArtifact, Overwrite, download_limits, safe_file_name,
