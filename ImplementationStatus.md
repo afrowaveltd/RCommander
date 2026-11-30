@@ -4332,3 +4332,68 @@ Owner Windows screenshot: chat correctly reported a loaded model waiting for its
 ### Contextual status bar and chat usage (#39, 2026-11-30)
 
 Implemented first display slice on PR #38. Numeric per-turn chat usage accumulates each successful provider call (including tool-call rounds) and retains a snapshot on stop/failure/completion. Prompt estimate uses existing chars/4 convention; output estimate uses visible streamed characters, not chunks, and may omit hidden reasoning or structured calls. Replace available estimates with actual provider counts, mark missing completed output without visible text unknown. Speed is average client-observed output tokens per provider-call second, including loading/prefill, not native generation throughput; no tool-approval wait included in completed rounds. Counts are not charges and do not write to the quota ledger. Right-aligned compact usage with EN/CS/AR hint; idle file context shows a single marked/cursor file's name, exact byte size and known modification date without reading content. Multiple marks retain existing selection totals; higher-priority operations retain activity row. Tests added for multi-round usage, absent counts, cursor/mark and hidden chat. No durable performance store, provider-native eval speed or full Status screen yet; see #39. CI and native Windows acceptance pending, local Rust tools unavailable.
+
+## Stage B egress hardening and Stage C cache access (2026-11-30)
+
+Review branch `work/egress-research-hardening` started at `508bed11646da47f8b9b26a1752f76a15e2e1291`.
+The verified source revision is `3204bb337bc6b9146f754ea0f725b28051a6da7a`.
+This slice addresses NET-01–03 and RES-01 in the
+[network/research review](Docs/NetworkResearchReview-2026-11-29.md).
+Phase 37 and the controlled self-development gate remain open.
+
+| Steps | Implementation and evidence |
+| --- | --- |
+| 37.1 / 16.36, NET-02 (`e54a080`, `3204bb3`) | `rc-network::egress` checks budget eligibility before DNS, releases the broker lock for bounded lookup and rechecks caller, policy and grant before reservation. One eligible grant must cover the entire answer. Regression fixtures cover disjoint zones, expiry and revocation during DNS, exhausted budgets and zero unauthorized socket connections. |
+| 37.1 / 16.36, NET-01 (`ef492f0`, `976b531`, `3204bb3`) | `rc-network::egress::{broker,grant}` and `http::client` consume a permit once for its approved method and exact target. Live session and grant revision are checked at dispatch. Ending a session, replacing a grant or revoking it cancels its active exchanges. The broker owns settlement, counts decoded bytes even on truncated responses and redacts queries from audit targets. A dropped unused permit releases its byte reservation and retains the request-count debit. Dropping an opened unread response charges its reserved ceiling. Fixtures cover method mismatch, delayed dispatch, revocation before connection, overlapping reservations, truncated responses and precise request targets on the wire. |
+| 37.2 / 37.5, NET-03 (`ef492f0`, `3204bb3`) | `rc-research::{service,download}` consume the broker response in buffered and streaming modes. Fetch uses one settlement path with and without a fixed proxy environment. The stream enforces the grant ceiling and download checksum/placement stays a separate result. Both paths use caller cancellation during authorization. |
+| 37.2 / 37.6, RES-01 (`976b531`) | The research cache uses an in-memory binding for the original caller, target, operation and grant revision. Reuse rechecks current broker policy and grant validity without DNS or a new request debit. Fixtures cover ended sessions, policy expiry, narrowed grants and fresh retrieval after replacement. |
+| Stage sequencing (`4269d8d`) | Linked owner issues #33–36 and #39 from the authoritative roadmap. The production changes are limited to the network/research rows above. |
+
+### Verification
+
+Local Linux x86_64, Rust/Cargo 1.97.1, with isolated
+`RCOMMANDER_CONFIG_DIR` directories. Logs and exit codes are in
+`target/egress-hardening-evidence/`. The focused baseline passed 137 tests.
+Before implementation the new assertions reproduced three grant-selection
+failures, five permit/accounting failures, one fetch settlement failure,
+four cache failures, one audit query leak and two pre-DNS failures. The
+corresponding `*-red.log` files preserve those results. An initial overlapping
+workspace run encountered a missing `agent_approval` test executable.
+The final workspace test and all-targets commands completed in sequence.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked -p rc-network -p rc-research -p rc-runtime` | 213 passed, 0 failed, 0 ignored, exit 0 |
+| `cargo test --locked --workspace` | 2,151 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,128 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `cargo build --locked --workspace --release` | both exit 0 |
+| `cargo +1.88.0 check --locked -p rc-network -p rc-research -p rc-runtime` | exit 0 |
+| `cargo +1.88.0 test --locked -p rc-network -p rc-research` | 153 passed, 0 failed, 0 ignored, exit 0 |
+| `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-network -p rc-research` | cross-linked, exit 0, existing `SystemProxyReport::unsupported` dead-code warning on this target |
+
+`sftp_against_a_real_server` and `render_snapshots` were the existing opt-ins.
+The socket fixtures exercised Linux loopback HTTP and TLS with scripted DNS
+and proxy fixtures. Native Windows execution, external services and workplace
+proxy authentication remain unverified. Hosted Linux and Windows jobs passed
+on the [starting main revision](https://github.com/afrowaveltd/RCommander/actions/runs/46455782303).
+The review branch is local, with hosted checks and independent review pending.
+
+### Handoff
+
+- **NET-04 (8 / 16.31–32 / 37.1)** is the next shared gate. Route MCP HTTP
+  exchanges through the existing egress broker and preserve the registry,
+  tool identity, session and trust checks. Verify revocation and connection
+  refusal through the application adapter before enabling public research.
+- **DL-01 and DL-02 (16.0f–h / 37.5)** remain open. Local write authorization
+  and safe atomic placement are still required. DL-02 can proceed independently
+  of MCP transport. The download service remains headless and its temporary
+  file and replacement behavior still needs the review's acceptance tests.
+- **RES-02 (37.2–4 / 16.32)** remains open. Production tool registration and
+  authorized provider query disclosure belong here after the earlier gates.
+  Terminating an admitted exchange cannot reverse a request the peer already
+  received. DNS authorization and HTTP dispatch have distinct time bounds.
+- Embedders should migrate from the removed raw client and manual completion
+  to the consuming `get`, `post_json` or `get_stream` methods. Obtain independent
+  review and exact-branch hosted verification before integration.
