@@ -2746,6 +2746,38 @@ mod tests {
     }
 
     #[test]
+    fn configured_mcp_does_not_hide_the_local_work_panel() {
+        use crate::model::{Panel, Side};
+        let (dir, mut model, seen) = chat_model(vec!["answer"], None);
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).unwrap();
+        std::fs::write(files.join("fstab"), b"fixture text").unwrap();
+        model.left = Panel::new(Location::local(files), &model.settings);
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        let mut record = rc_core::mcptools::ServerRecord {
+            server: "notes".into(),
+            ..rc_core::mcptools::ServerRecord::default()
+        };
+        record.merge(vec![("read_note".into(), "Read note".into(), "{}".into())]);
+        model.settings.agent.mcp_servers.push(record);
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["answer".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: true,
+            tool_support: true,
+        })));
+        model.chat().input = "Explain fstab".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert!(requests[0].messages.iter().any(|message| message.content.contains("fstab")));
+        assert!(requests[0].tools.iter().any(|tool| tool.name == "rcommander_builtin__read_selected_text"));
+        assert!(!requests[0].tools.iter().any(|tool| tool.name == "notes__read_note"));
+    }
+
+    #[test]
     fn ordinary_local_chat_offers_reader_for_selected_and_named_files() {
         use crate::model::{Panel, Side};
         let (dir, mut model, seen) = chat_model(vec!["answer"], None);
