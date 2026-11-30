@@ -238,6 +238,25 @@ pub struct ChatWaiting {
     pub ask: bool,
 }
 
+impl ChatWaiting {
+    /// One authoritative presentation state for every chat surface.
+    pub fn status_key(&self) -> &'static str {
+        if self.responding {
+            "ai.wait.responding"
+        } else {
+            match self.loaded {
+                Some(true) => "ai.wait.loaded",
+                Some(false) => "ai.wait.loading",
+                None => "ai.wait.unknown",
+            }
+        }
+    }
+
+    pub fn elapsed_label(&self) -> String {
+        format!("{}:{:02}", self.elapsed / 60, self.elapsed % 60)
+    }
+}
+
 /// Why a routed request never produced an answer.
 ///
 /// Kept as data until the UI thread turns it into a sentence, because the sentence has to be in
