@@ -4777,3 +4777,19 @@ pre-existing opt-ins and the opt-in live read-only GitHub smoke test.
    Feedback Registry), which are the two open items above.
 3. Keep the 1.0 controlled self-development acceptance gate open until the
    end-to-end demonstration is independently verified.
+
+### Hosted CI on the exact verified revision
+
+[Run 46511514796](https://github.com/afrowaveltd/RCommander/actions/runs/46511514796)
+dispatched on `review/github-research-37-3` at
+`f4eb56ef4576917d262e81c63243a30da78fd344`:
+
+| Job | Result |
+| --- | --- |
+| Linux workspace (format, workspace tests, clippy `-D warnings`, release build) | passed, 9m41s |
+| Windows authentication guard — native `windows-latest`, `rc-agent` and `rc-research` including the guarded-placement, junction and MCP HTTP suites | passed, 4m34s; 125 `rc-research` tests passed, 0 failed |
+| Real SFTP (opt-in) and Headless UI snapshots (opt-in) | not dispatched — unexecuted for this revision |
+
+The two opt-in jobs were deliberately not run: they need a live SFTP fixture and a
+window, and neither is required by this assignment. They remain unverified here
+and are not claimed as passes.
