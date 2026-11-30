@@ -188,7 +188,13 @@ pub fn inspect_system() -> Result<SystemProxyReport, ProxyError> {
 
 /// The route the static settings produce for one destination.
 pub(super) fn route(target: &Target) -> Result<Option<Option<ProxyEndpoint>>, ProxyError> {
-    let report = inspect_system()?;
+    route_from_report(inspect_system()?, target)
+}
+
+pub(super) fn route_from_report(
+    report: SystemProxyReport,
+    target: &Target,
+) -> Result<Option<Option<ProxyEndpoint>>, ProxyError> {
     if !report.supported {
         return Ok(None);
     }
