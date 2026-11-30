@@ -1441,13 +1441,20 @@ impl RCommanderApp {
                 || self.model.panel_shows_chat(self.model.focus)
                 || self.model.show_chat_panel
         });
-        if activity.is_some() || usage.is_some() {
+        let file_details = activity
+            .is_none()
+            .then(|| self.model.status_file_details())
+            .flatten();
+        if activity.is_some() || usage.is_some() || file_details.is_some() {
             ui.horizontal(|ui| {
                 if let Some(activity) = activity {
                     ui.spinner();
                     ui.label(egui::RichText::new(activity).small().color(palette.accent));
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(150));
+                } else if let Some(details) = file_details {
+                    ui.add(egui::Label::new(egui::RichText::new(&details).small()).truncate())
+                        .on_hover_text(details);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(usage) = usage {
