@@ -170,13 +170,9 @@ pub fn resolve(
     target: &Target,
     protected_loopback: bool,
 ) -> Result<Route, ProxyError> {
-    resolve_with_system_route(
-        settings,
-        environment,
-        target,
-        protected_loopback,
-        system::route(target)?,
-    )
+    resolve_with_system_route(settings, environment, target, protected_loopback, || {
+        system::route(target)
+    })
 }
 
 #[cfg(test)]
@@ -199,13 +195,9 @@ pub(crate) fn resolve_with_test_report(
     protected_loopback: bool,
     report: SystemProxyReport,
 ) -> Result<Route, ProxyError> {
-    resolve_with_system_route(
-        settings,
-        environment,
-        target,
-        protected_loopback,
-        system::route_from_report(report, target)?,
-    )
+    resolve_with_system_route(settings, environment, target, protected_loopback, || {
+        system::route_from_report(report, target)
+    })
 }
 
 fn resolve_with_system_route(
@@ -213,13 +205,19 @@ fn resolve_with_system_route(
     environment: &Environment,
     target: &Target,
     protected_loopback: bool,
-    system_route: Option<Option<ProxyEndpoint>>,
+    system_route: impl FnOnce() -> Result<Option<Option<ProxyEndpoint>>, ProxyError>,
 ) -> Result<Route, ProxyError> {
-    if let Some(route) = system_route {
+    // Local traffic must never be disclosed to a proxy, and even unreadable or
+    // malformed system proxy settings must not prevent local-only requests.
+    // Classify the actual target before consulting any proxy source.
+    if target.is_loopback() {
+        return Ok(Route::Direct);
+    }
+    if protected_loopback {
+        return Err(ProxyError::LocalProxyDenied);
+    }
+    if let Some(route) = system_route()? {
         if let Some(endpoint) = route {
-            if protected_loopback {
-                return Err(ProxyError::LocalProxyDenied);
-            }
             if matches!(settings, ProxySettings::Direct) {
                 return Err(ProxyError::DirectDenied);
             }
@@ -229,13 +227,10 @@ fn resolve_with_system_route(
             });
         }
         // A system bypass permits direct access. An explicit manual profile can still be safer
-        // for an off-device destination, and local-only traffic never goes through that hop.
-        if matches!(settings, ProxySettings::System) || protected_loopback {
+        // for an off-device destination.
+        if matches!(settings, ProxySettings::System) {
             return Ok(Route::Direct);
         }
-    }
-    if protected_loopback {
-        return Ok(Route::Direct);
     }
     match settings {
         ProxySettings::System | ProxySettings::Environment => Ok(environment
@@ -430,6 +425,93 @@ mod tests {
             protected_loopback,
             fixture_no_system_proxy(),
         )
+    }
+
+    #[test]
+    fn loopback_never_reads_system_proxy_configuration() {
+        let environment = Environment::new(
+            Some("invalid proxy".into()),
+            Some("invalid proxy".into()),
+            "invalid bypass".into(),
+        );
+        for url in [
+            "http://127.0.0.1:11434",
+            "http://127.0.0.2:11434",
+            "http://LOCALHOST.:11434",
+            "http://[::1]:11434",
+            "http://[::ffff:127.0.0.1]:11434",
+        ] {
+            let target = Target::parse(url).unwrap();
+            for settings in [
+                ProxySettings::System,
+                ProxySettings::Environment,
+                ProxySettings::Direct,
+                ProxySettings::manual("proxy.invalid:8080", "").unwrap(),
+            ] {
+                assert_eq!(
+                    resolve_with_system_route(&settings, &environment, &target, true, || {
+                        panic!("local requests must not inspect system proxy settings")
+                    }),
+                    Ok(Route::Direct)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_destination_cannot_claim_loopback_exemption() {
+        let target = Target::parse("http://localhost.example.invalid").unwrap();
+        assert_eq!(
+            resolve_with_system_route(
+                &ProxySettings::Direct,
+                &Environment::default(),
+                &target,
+                true,
+                || Ok(None)
+            ),
+            Err(ProxyError::LocalProxyDenied)
+        );
+        assert_eq!(
+            resolve_with_system_route(
+                &ProxySettings::System,
+                &Environment::default(),
+                &target,
+                false,
+                || Err(ProxyError::SystemUnavailable)
+            ),
+            Err(ProxyError::SystemUnavailable)
+        );
+    }
+
+    #[test]
+    fn static_system_proxy_remains_mandatory_for_remote_destinations() {
+        let mut report = fixture_no_system_proxy();
+        report.http = Some(parse_endpoint("proxy.invalid:8080").unwrap());
+        let target = Target::parse("http://remote.invalid").unwrap();
+        let environment = Environment::default();
+        assert_eq!(
+            resolve_with_test_report(
+                &ProxySettings::Direct,
+                &environment,
+                &target,
+                false,
+                report.clone()
+            ),
+            Err(ProxyError::DirectDenied)
+        );
+        assert_eq!(
+            resolve_with_test_report(
+                &ProxySettings::System,
+                &environment,
+                &target,
+                false,
+                report.clone()
+            ),
+            Ok(Route::Http {
+                endpoint: report.http.unwrap(),
+                source: ProxySource::System,
+            })
+        );
     }
 
     #[test]
