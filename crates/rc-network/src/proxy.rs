@@ -170,13 +170,9 @@ pub fn resolve(
     target: &Target,
     protected_loopback: bool,
 ) -> Result<Route, ProxyError> {
-    resolve_with_system_route(
-        settings,
-        environment,
-        target,
-        protected_loopback,
-        || system::route(target),
-    )
+    resolve_with_system_route(settings, environment, target, protected_loopback, || {
+        system::route(target)
+    })
 }
 
 #[cfg(test)]
@@ -199,13 +195,9 @@ pub(crate) fn resolve_with_test_report(
     protected_loopback: bool,
     report: SystemProxyReport,
 ) -> Result<Route, ProxyError> {
-    resolve_with_system_route(
-        settings,
-        environment,
-        target,
-        protected_loopback,
-        || system::route_from_report(report, target),
-    )
+    resolve_with_system_route(settings, environment, target, protected_loopback, || {
+        system::route_from_report(report, target)
+    })
 }
 
 fn resolve_with_system_route(
