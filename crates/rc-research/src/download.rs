@@ -298,6 +298,15 @@ impl ResearchService {
         spec: &DownloadSpec,
         control: &StreamControl,
     ) -> Result<DownloadedArtifact, DownloadError> {
+        self.download_observed(spec, control, |_| {})
+    }
+
+    fn download_observed(
+        &self,
+        spec: &DownloadSpec,
+        control: &StreamControl,
+        mut staged_bytes: impl FnMut(u64),
+    ) -> Result<DownloadedArtifact, DownloadError> {
         if spec.max_bytes == 0 {
             return Err(DownloadError::Invalid(
                 "a download needs a positive size limit".to_string(),
@@ -418,6 +427,7 @@ impl ResearchService {
                 })?;
                 hasher.update(chunk);
                 bytes += chunk.len() as u64;
+                staged_bytes(bytes);
                 Ok(())
             })
             .map_err(stream_error)?;

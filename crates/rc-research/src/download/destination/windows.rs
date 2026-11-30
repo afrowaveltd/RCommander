@@ -56,15 +56,16 @@ impl Guard {
         target: &Path,
         replace: bool,
     ) -> io::Result<()> {
-        let root = self.0.last().expect("the volume root is pinned");
+        // The guard keeps the target's full directory chain open without
+        // delete sharing. Win32 accepts an absolute destination with a null
+        // root handle for a same-directory rename.
         let mut info = RenameInfo {
             flags: u32::from(replace),
-            root: root.as_raw_handle(),
+            root: std::ptr::null_mut(),
             len: 0,
-            name: [0; 256],
+            name: [0; 32_768],
         };
-        let name = target.file_name().ok_or_else(invalid_path)?;
-        for word in name.encode_wide() {
+        for word in target.as_os_str().encode_wide() {
             let index = info.len as usize / 2;
             if index >= info.name.len() - 1 {
                 return Err(invalid_path());
@@ -82,7 +83,7 @@ struct RenameInfo {
     flags: u32,
     root: RawHandle,
     len: u32,
-    name: [u16; 256],
+    name: [u16; 32_768],
 }
 
 #[link(name = "kernel32")]

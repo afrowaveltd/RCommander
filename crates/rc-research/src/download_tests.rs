@@ -317,20 +317,17 @@ fn a_late_collision_or_revocation_cannot_publish_staged_bytes() {
         let spec = DownloadSpec::new(format!("http://{address}/release.bin"), directory.path());
         let final_path = directory.path().join("release.bin");
         std::thread::scope(|scope| {
-            let worker = scope.spawn(|| service.download(&spec, &StreamControl::default()));
-            let until = Instant::now() + Duration::from_secs(3);
-            while !std::fs::read_dir(directory.path()).unwrap().any(|entry| {
-                entry
-                    .unwrap()
-                    .metadata()
-                    .is_ok_and(|metadata| metadata.len() == 4)
-            }) {
-                assert!(
-                    Instant::now() < until,
-                    "the fixture never staged the first block"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let (staged, wait_staged) = mpsc::channel();
+            let service = &service;
+            let spec = &spec;
+            let worker = scope.spawn(move || {
+                service.download_observed(spec, &StreamControl::default(), |bytes| {
+                    if bytes == 4 {
+                        staged.send(()).unwrap();
+                    }
+                })
+            });
+            wait_staged.recv_timeout(Duration::from_secs(3)).unwrap();
             if revocation {
                 assert!(broker.revoke("artifacts"));
             } else {
