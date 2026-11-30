@@ -101,6 +101,7 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_AiDiagnostics", "ai.diag.title"),
             ("cm_Prompts", "prompt.page.manage"),
             ("cm_PromptPicker", "prompt.pick"),
+            ("cm_AnalyzeWithAgent", "workspace.analyze"),
             ("cm_ProcessWithAgent", "toolbar.process_agent"),
             ("cm_ReviewWorkspace", "toolbar.review_workspace"),
             ("cm_OpenWorkspace", "toolbar.open_workspace"),
