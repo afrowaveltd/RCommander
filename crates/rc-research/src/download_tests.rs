@@ -403,6 +403,43 @@ fn linked_destinations_and_existing_links_are_refused() {
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_windows_junction_is_refused_before_egress() {
+    let server = Server::serve(BODY, "application/octet-stream", 0);
+    let workspace = test_workspace(None);
+    let outside = test_workspace(None);
+    let junction = workspace.path().join("junction");
+    let output = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(outside.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let (service, broker) = authorized_service(
+        server.port,
+        workspace.path(),
+        write_policy(workspace.path(), false),
+    );
+    let spec = DownloadSpec::new(server.url("/release.bin"), &junction);
+    assert_eq!(
+        service
+            .download(&spec, &StreamControl::default())
+            .unwrap_err()
+            .code(),
+        "download.destination"
+    );
+    assert_eq!(broker.grants()[0].requests, 0);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    std::fs::remove_dir(junction).unwrap();
+}
+
 #[test]
 fn a_matching_checksum_is_recorded_and_a_mismatch_places_nothing() {
     let server = Server::serve(BODY, "application/octet-stream", 2);
