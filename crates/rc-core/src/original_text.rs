@@ -344,10 +344,26 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_text_is_recognized_by_content_not_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::for_user_profile(None);
+        for name in ["fstab", "hosts", "Makefile", "service.conf", "unknown.custom"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "ordinary text\n").unwrap();
+            let target = TextTarget::capture(&path, &policy, 0).unwrap();
+            assert_eq!(target.read(&policy, 0).unwrap().text, "ordinary text\n");
+        }
+        let path = dir.path().join("opaque");
+        std::fs::write(&path, b"abc\0def").unwrap();
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        assert!(target.read(&policy, 0).is_err());
+    }
+
+    #[test]
     fn sensitive_names_and_binary_data_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let policy = Policy::for_user_profile(None);
-        for name in ["credentials.json", ".env", "private-key.txt"] {
+        for name in ["credentials.json", ".env", "private-key.txt", "shadow", "gshadow", "server.key", "krb5.keytab"] {
             let path = dir.path().join(name);
             std::fs::write(&path, "test").unwrap();
             assert!(TextTarget::capture(&path, &policy, 0).is_err());
