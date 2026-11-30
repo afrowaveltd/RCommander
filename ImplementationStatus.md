@@ -4397,3 +4397,65 @@ The review branch is local, with hosted checks and independent review pending.
 - Embedders should migrate from the removed raw client and manual completion
   to the consuming `get`, `post_json` or `get_stream` methods. Obtain independent
   review and exact-branch hosted verification before integration.
+
+## Stage B/C MCP HTTP, scoped download and research registration (2026-11-30)
+
+The second assignment started on `work/egress-research-hardening` at
+`0028fffd64c392f832861ecce06068c62a6922de`. The source and test revision is
+`d50d38d1fcdf355e6ae1aa2b0b8b4a4cc3cf89e8`. This extends the preceding
+NET-01–03 and RES-01 evidence. The 1.0 controlled self-development gate remains
+open pending independent end-to-end acceptance.
+
+| Steps | Implementation and evidence |
+| --- | --- |
+| 8 / 16.31–32 / 37.1, NET-04 (`6339a5e`, `2d74b73`) | `rc-agent::{client,http}`, `rc-network::{egress,http}` and the application connector broker every MCP HTTP exchange, including handshake, notification, tool discovery, invocation and best-effort shutdown. The existing tool broker carries chat cancellation into connection and exchange. The application requires an explicit saved zone, HTTPS and current publication policy for off-device endpoints. Identity changes invalidate the session, redirects are refused, error bodies are excluded from diagnostics, and exchange receipts record decoded response bytes. Tests use actual connectors for denial, cancellation, exhaustion, revoked reconnect and audit redaction. |
+| 16.0f–h / 37.5, DL-01/02 (`09124d9`, `24d4f93`, `d50d38d`) | `rc-research::download` captures a separate authorized workspace, checks local Create/Write before network, and checks Delete for a named replacement. The broker rechecks the grant and local policy at staging and placement. Unique exclusive staging, file synchronization and platform atomic rename replace the predictable partial path. Linux uses pinned non-link directory handles and `RENAME_NOREPLACE`. Windows checks guarded directory handles and uses handle-based rename. Tests cover no-effect denials, traversal, links, interrupted writes, stale grant revisions, late collisions, mid-transfer revocation, charged bytes and preservation of old files. The native Windows suite includes a junction test. |
+| 37.2 / 37.5–6 / 16.32, RES-02 (`f4ea5f4`, `e013318`) | `rcommander::research_host`, `agent_host`, `rc-agent::McpServer` and `rc-runtime::ResearchTransport` register `web.fetch`, `web.extract`, `web.links` and optionally `web.download` in the real stdio catalogue. Owner-configured exact URLs and a zone scope the same `ResearchService` and broker used in headless tests. The download tool accepts a URL and optional checksum and uses the configured local workspace and no-overwrite mode. Search adapters now encode request data and decode results only. The service owns the publication decision, grant, transport and settlement. The stdio catalogue offers the four working scoped capabilities and reports search provider unavailability through the headless service. |
+| Integrated application workflow (`f4ea5f4`, `24d4f93`) | `rcommander/tests/research_workflow.rs` launches `rcommander mcp` with a temporary profile and loopback server and discovers the scoped tools alongside existing file tools. It retrieves source text with revision and hash, checks the cache avoids a second fetch, places the inert artifact, verifies separate byte receipts and refuses an unapproved URL. The production host fixture revokes the grant and proves the cache is withdrawn without a second socket connection. Workspace tests also cover the ordinary file manager, chat, local models and stdio MCP. |
+
+### Verification
+
+Linux x86_64, Rust/Cargo 1.97.1 and separate `RCOMMANDER_CONFIG_DIR` fixtures.
+Logs and exit codes are in `target/egress-hardening-second/`. The red runs
+reproduced remote diagnostic disclosure, changed MCP identity, a clobbered
+partial file, a network grant usable without local write authority, missing
+application registration, ungated search publication and a stale agent panel
+session after a deny-list change. An earlier strict Clippy run flagged a test
+fixture that discarded a socket read count. The fixture now checks it and
+the final strict run passed.
+
+| Sequential check | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --no-fail-fast -p rc-network -p rc-agent -p rc-runtime -p rc-research` | 347 passed, 0 failed, 0 ignored, exit 0 on `bc7f21b` before the application-only panel fix and Windows-only junction fixture |
+| `cargo test --locked -p rcommander --lib a_changed_deny_list_disconnects_a_previous_client` and `cargo test --locked -p rcommander --test research_workflow` | 1 passed each, exit 0 |
+| `cargo test --locked --workspace` | 2,163 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,140 passed, 0 failed, 2 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `cargo build --locked --workspace --release` | both exit 0 |
+| `cargo +1.88.0 check --locked -p rc-core -p rc-network -p rc-agent -p rc-runtime -p rc-research` | exit 0 on `bc7f21b`. Later changes affect only app code and a Windows-only test |
+| `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-agent -p rc-research -p rc-network` | exit 0, cross-link only, with existing proxy and protocol-fixture warnings |
+
+The two ignored tests are the existing real SFTP and UI snapshot opt-ins.
+Local verification uses real loopback sockets and temporary files. Native
+Windows execution belongs to the extended hosted quality job. Workplace
+proxies, third-party MCP servers and public search services remain unverified.
+Platform API references for guarded directory and atomic placement work are
+[Linux open and openat](https://www.man7.org/linux/man-pages/man2/openat.2.html)
+and [Windows FILE_RENAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info).
+
+### Remaining work and independent review
+
+- Validate native Windows placement, collision behavior and junction rejection
+  on the PR revision. Review local directory-handle assumptions and the
+  replacement boundary. Recovery after process or power loss and hostile
+  same-account changes remain outside the verified filesystem contract.
+- Review the actual MCP policy and audit paths, including saved scope changes,
+  in-flight cancellation and redaction. Existing HTTP session teardown is
+  best-effort and remote providers may require their own session expiry.
+  For stdio research, restart the process after editing scope. The tests
+  exercise live revocation through the production host's broker.
+- The next dependent Stage C item is 37.3, a read-only GitHub source adapter
+  with exact ref and path evidence, followed by 37.4 provider-specific
+  verification. Begin public adapter exposure after hosted verification and
+  independent review of these shared boundaries.
