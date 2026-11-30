@@ -4525,6 +4525,7 @@ Confirmed correct by inspection and by the existing fixtures:
 | Medium | A configured **loopback** MCP endpoint was authorized under a substituted `Policy::for_user_profile(None)`, discarding the owner's deny list, working profile and pre-approvals. `ClientConnector::open_client` now applies the owner's policy to every endpoint and keeps only the zone decision. |
 | Low (latent) | `settle` was not idempotent. A second internal call would have released another exchange's reservation and counted one transfer twice. It is now refused, and `settlement_is_idempotent_under_repeated_finish` plus `an_unread_response_charges_its_reserved_ceiling_once` pin the accounting. |
 | Medium (found by the live read) | GitHub rejects an API request with no `User-Agent` and answers `403` with no body. The adapter now sends `RCommander/<version>`. This was reproduced against api.github.com and is asserted in the mock suite. |
+| High on Windows (found by hosted CI) | Hosted Windows CI on PR #40 fails three download tests. The guard needs the canonical identity of the workspace, but the *reported* artifact path was that canonical `\\?\C:\...` form rather than the path the caller approved, so `artifact.path == workspace.join(name)` and `starts_with(workspace)` were both false on Windows. `Directory` now keeps the caller's absolute path for policy checks and reported paths and the canonical identity for the pinned descriptor and the rename. Verified by native Windows CI, not by cross-compilation. |
 | Documentation | The catalogue was described inconsistently with the runtime: `web.download` *does* create a local file. It stays non-destructive because it can never replace an existing one, and the distinction is now stated and tested (`the_catalogue_is_mutating_for_a_download_and_never_destructive`). |
 
 ### Phase 37.3 — read-only GitHub and remote Git research
@@ -4576,11 +4577,27 @@ service availability must never decide whether the ordinary suite is green.
   references and files, truncated trees, exact commit and line resolution,
   malformed answers, redirects, cancellation, revocation, grant exhaustion, path
   escape and cache isolation with zero unauthorized socket connections.
-- **Windows:** cross-compiled only. `cargo test --locked --no-run --target
-  x86_64-pc-windows-gnu` covers the touched crates; that is not native Windows
-  execution. The GitHub adapter adds no platform-specific code.
-- **Hosted CI:** not run for this branch; it is local and unpushed at the time of
-  writing.
+- **Windows, native:** the hosted `Windows authentication guard` job runs
+  `cargo test` for `rc-agent` and `rc-research` on `windows-latest`, including the
+  guarded-placement and junction suite: 125 tests passed in `rc-research`, 0
+  failed. This is native Windows execution, not cross-compilation, and it is what
+  caught the reported-path defect above.
+- **Windows, cross-compiled:** `cargo test --locked --no-run --target
+  x86_64-pc-windows-gnu -p rc-network -p rc-research -p rc-agent -p rc-runtime`
+  exits 0 with only the two pre-existing cross-target warnings
+  (`SystemProxyReport::unsupported` and an unused `mut` in a protocol fixture).
+  That is a build check, not runtime verification.
+- **Hosted CI on this branch:** green.
+  [Run 46505444904](https://github.com/afrowaveltd/RCommander/actions/runs/46505444904)
+  at `29a001a` passed the `Linux workspace` job (format, workspace tests, clippy
+  with `-D warnings`, and the release build) and the
+  `Windows authentication guard` job. The earlier run of the same branch
+  ([46503430357](https://github.com/afrowaveltd/RCommander/actions/runs/46503430357))
+  passed Linux and failed Windows on exactly the three download tests fixed here,
+  which is the red evidence for that correction.
+- **Hosted CI on the base branch:** `work/egress-research-hardening` (PR #40) is
+  **red on Windows** for the same three download tests at the reviewed revision.
+  This branch fixes it; merging this branch is what makes that job green.
 
 ### Known limitations and remaining risk
 
@@ -4611,6 +4628,15 @@ service availability must never decide whether the ordinary suite is green.
   resistance is a property of the surrounding agent prompt, not of this crate;
   what this crate guarantees is that retrieved text carries no authority and is
   flagged untrusted on every answer.
+
+### Pull request
+
+[#41](https://github.com/afrowaveltd/RCommander/pull/41) targets
+`work/egress-research-hardening`, because that branch's work is not in `main`
+yet; `main` should receive both together after its own verification. Nothing here
+was merged, force-pushed or published to `main`. The two opt-in live/snapshot
+jobs were not dispatched, so the real SFTP round trip and the UI snapshots remain
+unexecuted for this revision.
 
 ### Recommended next assignment
 
