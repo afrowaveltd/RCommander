@@ -4298,3 +4298,9 @@ the new revision's native Windows regression and hosted full gates remain
 pending. Independent review and real workplace proxy acceptance are not
 claimed. Merge only after exact-head mandatory checks pass; the portable
 workflow change triggers a fresh build on main.
+
+### PR #26 follow-up — platform timing and randomized vault fixture
+
+Hosted Quality gates [46365035168](https://github.com/afrowaveltd/RCommander/actions/runs/46365035168), head `f007e1c`: formatting, focused Linux model/tool contracts and both authentication checks passed. Windows proxy fixtures: 7 passed, 1 failed (closed loopback proxy port consumed the deadline rather than returning an immediate connection refusal). Linux application library: 563 passed, 1 failed (random encrypted bytes contained the two-byte marker "pw"). Later Linux Clippy/release gates were not executed.
+
+Commits `4236fbe` and `4fe6347` change tests only. The socket fixture recognizes the two legitimate failure classifications (refusal or deadline), and now independently asserts zero resolver calls using a counting resolver; a new deterministic named-proxy failure fixture checks exact ProxyConnection classification and records only the proxy lookup. No real origin DNS or policy bypass. The application vault integration fixture uses a distinctive longer secret, checks raw bytes and the versioned header, round-trip recovery, wrong-passphrase refusal and authentication failure after tampering. No crypto or production networking change. Exact-head hosted verification pending; local Cargo unavailable. Do not merge or publish until required gates pass.
