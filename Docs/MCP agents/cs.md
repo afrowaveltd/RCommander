@@ -142,3 +142,23 @@ Přenos je `stdio` (spustí se příkaz a komunikuje se přes standardní vstup/
 nebo `http` (koncový bod JSON-RPC, vyžaduje `url`). Položky, kterým chybí povinné
 pole, se ignorují, takže překlep nemůže panel rozbít. Pomalé či nedostupné
 servery hlásí časový limit místo zablokování okna.
+## Síťová oprávnění a výzkum přes stdio
+
+Každý HTTP požadavek MCP kontroluje společný správce síťových oprávnění.
+Pro server mimo toto zařízení použijte adresu HTTPS. V příslušném záznamu
+`[[agent.clients]]` nastavte `egress_zone` na `public`, případně `local` pro
+interní adresu. Platná pravidla musí dovolovat přístup k síti i odeslání dat
+na schválený server. Přesměrování vyžaduje nové výslovné schválení cíle.
+
+Příkaz `rcommander mcp` zpřístupní `web.fetch`, `web.extract` a `web.links`,
+pokud vlastník nastaví `[agent.research]`. V `urls` uveďte přesné povolené
+adresy včetně parametrů dotazu. `zone` má hodnotu `public` pro zdroje HTTPS
+nebo `loopback` pro schválenou službu na tomto zařízení. Pravidla přístupu
+k síti platí i tady.
+
+Pro `web.download` přidejte absolutní cestu `workspace` uvnitř povoleného
+adresáře z `agent.sandbox_roots`. Pravidla musí povolit vytvoření a zápis
+souboru. V Linuxu musí adresář patřit vašemu účtu a nesmí do něj zapisovat
+skupina ani ostatní uživatelé. Ve Windows použijte běžný adresář na místním
+disku. Nástroj umístí ověřený soubor atomicky, odmítá přepis a soubor nikdy
+nespouští. Po úpravě rozsahu relaci stdio znovu spusťte.

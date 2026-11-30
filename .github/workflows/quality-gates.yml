@@ -94,6 +94,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'System proxy policy tests failed' }
           cargo test --locked -p rc-llm
           if ($LASTEXITCODE -ne 0) { throw 'LLM transport tests failed' }
+      - name: Test MCP HTTP and guarded artifact placement on Windows
+        run: |
+          $env:RCOMMANDER_CONFIG_DIR = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
+          cargo test --locked -p rc-agent -p rc-research
+          if ($LASTEXITCODE -ne 0) { throw 'MCP and research transport tests failed' }
 
   sftp:
     name: Real SFTP (opt-in)

@@ -146,3 +146,33 @@ A transport is `stdio` (a command is started and spoken to over stdin/stdout) or
 `http` (a JSON-RPC endpoint, `url` is required). Entries that lack the required
 field are ignored, so a typo cannot break the panel. Servers that are slow or
 unreachable report a timeout instead of blocking the window.
+
+Each HTTP exchange uses the shared egress broker. Loopback endpoints use the
+saved URL. For a server off this device, use an HTTPS URL and set `egress_zone`
+on its `[[agent.clients]]` entry to `public` or `local` for an internal address.
+The active policy must allow both network access and publication to the
+approved endpoint. Redirects require a new explicit configuration and are
+never followed with existing credentials. A proxy that resolves an approved
+hostname outside RCommander's address checks is refused.
+
+## Scoped research over stdio
+
+`rcommander mcp` publishes `web.fetch`, `web.extract` and `web.links` when the
+owner configures `[agent.research]`. List each approved URL exactly, including
+any query string. Use `zone = "public"` for HTTPS sources or `zone = "loopback"`
+for an explicitly approved local service. The network policy still applies.
+
+```toml
+[agent.research]
+urls = ["https://docs.example.org/reference/page", "https://docs.example.org/assets/sample.zip"]
+zone = "public"
+```
+
+To offer `web.download`, add an absolute `workspace` inside a configured
+`agent.sandbox_roots` directory that the active policy lets the session write.
+On Linux the workspace and download directory must belong to your account
+and exclude group and other writers. On Windows choose an ordinary directory
+on a local drive. The tool places an inert file atomically, refuses collisions,
+and can check an expected SHA-256. It never opens or executes the artifact.
+Restart the stdio session after editing the scope. Fetch and download audit
+receipts are stored in the profile when auditing is enabled.
