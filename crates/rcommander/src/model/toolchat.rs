@@ -1157,7 +1157,10 @@ mod tests {
         assert_eq!(result.content, "done");
         assert_eq!(approved, 1);
         assert_eq!(requests, 2);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "sample original text");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "sample original text"
+        );
         assert!(!dir.path().join("agent-workspaces").exists());
     }
 
