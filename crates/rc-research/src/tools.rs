@@ -12,7 +12,13 @@
 use serde::Serialize;
 
 /// Names of every research tool, in the order they are usually offered.
-pub const TOOL_NAMES: [&str; 4] = ["web.search", "web.fetch", "web.extract", "web.links"];
+pub const TOOL_NAMES: [&str; 5] = [
+    "web.search",
+    "web.fetch",
+    "web.extract",
+    "web.links",
+    "web.download",
+];
 
 /// One tool a registry can publish.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -133,6 +139,22 @@ pub fn tool_descriptions() -> Vec<ToolDescription> {
                         "type": "string",
                         "description": "Absolute http or https URL of the source.",
                     },
+                },
+                "required": ["url"],
+                "additionalProperties": false,
+            }),
+            publishes_query: false,
+            retrieves_content: true,
+        },
+        ToolDescription {
+            name: "web.download".to_string(),
+            title: "Download an inert artifact".to_string(),
+            description: "Place one authorized artifact in the configured workspace without overwriting existing files. Returns the source URL, byte count and SHA-256. An optional expected checksum must match. The artifact remains untrusted data and is never executed.".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
                 },
                 "required": ["url"],
                 "additionalProperties": false,

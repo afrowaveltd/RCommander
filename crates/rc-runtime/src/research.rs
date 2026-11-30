@@ -55,7 +55,7 @@ impl ResearchTransport {
 
     /// The tool names this transport answers, without the `web.` prefix.
     pub fn tools() -> &'static [&'static str] {
-        &["search", "fetch", "extract", "links"]
+        &["search", "fetch", "extract", "links", "download"]
     }
 
     /// Whether a call sends data away from this machine beyond the URL itself.
@@ -69,7 +69,10 @@ impl ResearchTransport {
     /// broker adds is what makes the call approval-worthy, and a retrieval is not a
     /// mutation of anything this machine owns.
     pub fn danger(tool: &str) -> Option<Danger> {
-        Self::tools().contains(&tool).then_some(Danger::ReadOnly)
+        match tool {
+            "download" => Some(Danger::Mutating),
+            _ => Self::tools().contains(&tool).then_some(Danger::ReadOnly),
+        }
     }
 
     /// Whether the tool reaches the network. Always true here.
@@ -96,7 +99,11 @@ mod tests {
     fn the_transport_only_owns_its_own_server() {
         assert!(ResearchTransport::owns("web"));
         assert!(!ResearchTransport::owns("rcommander"));
-        assert_eq!(ResearchTransport::tools().len(), 4);
+        assert_eq!(ResearchTransport::tools().len(), 5);
+        assert_eq!(
+            ResearchTransport::danger("download"),
+            Some(Danger::Mutating)
+        );
         assert!(ResearchTransport::danger("fetch").is_some());
         assert!(ResearchTransport::danger("delete_everything").is_none());
         assert!(ResearchTransport::reaches_network("links"));

@@ -229,6 +229,15 @@ pub struct McpServer<H: FileManagerHost> {
     host: Arc<H>,
     config: ServerConfig,
     state: RwLock<ServerState>,
+    research: Option<Arc<dyn ResearchHost>>,
+}
+
+/// Host-owned research registration for the server's `web.*` namespace.
+pub trait ResearchHost: Send + Sync {
+    /// Descriptors enabled for this session, after owner configuration.
+    fn tools(&self) -> Vec<ToolDescriptor>;
+    /// Dispatch an enabled research operation through the host's policy boundary.
+    fn call(&self, name: &str, arguments: &Value) -> Result<Value, String>;
 }
 
 impl<H: FileManagerHost> std::fmt::Debug for McpServer<H> {
@@ -246,6 +255,7 @@ impl<H: FileManagerHost> McpServer<H> {
         McpServer {
             host,
             config,
+            research: None,
             state: RwLock::new(ServerState {
                 log_level: LogLevel::Info,
                 shutdown: false,
@@ -254,6 +264,12 @@ impl<H: FileManagerHost> McpServer<H> {
                 git_host: None,
             }),
         }
+    }
+
+    /// Publish the explicitly configured research tools through the existing catalogue.
+    pub fn with_research(mut self, host: Arc<dyn ResearchHost>) -> Self {
+        self.research = Some(host);
+        self
     }
 
     /// Register the approval callback (builder style).
@@ -321,6 +337,14 @@ impl<H: FileManagerHost> McpServer<H> {
     /// Tools this server publishes, in the order they appear in `tools/list`.
     pub fn tools(&self) -> Vec<ToolDescriptor> {
         let mut tools = self.catalogue();
+        if let Some(research) = &self.research {
+            tools.extend(
+                research
+                    .tools()
+                    .into_iter()
+                    .filter(|tool| tool.name.starts_with("web.")),
+            );
+        }
         for tool in &mut tools {
             tool.requires_confirmation = tool.destructive
                 || self
@@ -620,6 +644,14 @@ impl<H: FileManagerHost> McpServer<H> {
     // -------------------------------------------------------------- tool bodies
 
     fn run_tool(&self, name: &str, arguments: &Value) -> Result<Value, RpcError> {
+        if name.starts_with("web.")
+            && let Some(research) = &self.research
+        {
+            return Ok(match research.call(name, arguments) {
+                Ok(result) => text_result(result.to_string()),
+                Err(error) => error_result(error),
+            });
+        }
         let args = Args::new(arguments);
         match name {
             "list_directory" => {

@@ -14,6 +14,7 @@ pub mod keys;
 pub mod model;
 pub mod ops_runner;
 pub mod paths;
+mod research_host;
 pub mod settings_writer;
 pub mod system_open;
 pub mod theme;

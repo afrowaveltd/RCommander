@@ -23,6 +23,7 @@ rc-help = { path = "../rc-help" }
 rc-llm = { path = "../rc-llm" }
 rc-runtime = { path = "../rc-runtime" }
 rc-network = { path = "../rc-network" }
+rc-research = { path = "../rc-research" }
 rc-agent = { path = "../rc-agent" }
 rc-git = { path = "../rc-git" }
 rc-remote = { path = "../rc-remote", features = ["sftp"] }

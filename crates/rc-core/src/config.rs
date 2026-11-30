@@ -1035,6 +1035,9 @@ pub struct Agent {
     /// Kept in the settings file so a second connection does not ask the same questions again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<crate::mcptools::ServerRecord>,
+    /// Owner-reviewed destinations for the research tools on the stdio MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research: Option<ResearchScope>,
     /// Operations the human permanently pre-approved in the approval dialog.
     ///
     /// Written only by an explicit, typed confirmation; every use is still audited.
@@ -1083,9 +1086,22 @@ impl Default for Agent {
             model_catalog: crate::model_catalog::ModelCatalog::default(),
             allow_remote_models: false,
             mcp_servers: Vec::new(),
+            research: None,
             preapproved: Vec::new(),
         }
     }
+}
+
+/// Explicit opt-in for the built-in research catalogue.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResearchScope {
+    /// Exact resource URLs, including any query string.
+    pub urls: Vec<String>,
+    /// One approved address zone: `loopback` or `public`.
+    pub zone: String,
+    /// Optional local download workspace. It must also be writable under policy.
+    pub workspace: Option<PathBuf>,
 }
 
 /// Configuration of an MCP server the built-in client may connect to.

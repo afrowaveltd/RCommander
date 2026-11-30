@@ -3627,6 +3627,7 @@ dependencies = [
  "rc-llm",
  "rc-network",
  "rc-remote",
+ "rc-research",
  "rc-runtime",
  "rc-viewer",
  "read-fonts",

@@ -570,6 +570,24 @@ impl ResearchService {
                     .map_err(|error| error_json(&error))?;
                 Ok(json!({ "source": source, "links": links }))
             }
+            "web.download" => {
+                let url = string_arg(arguments, "url")?;
+                let workspace = self
+                    .download_workspace
+                    .as_ref()
+                    .ok_or_else(|| "no download workspace is approved".to_string())?;
+                let mut spec = crate::DownloadSpec::new(url, workspace.path());
+                if arguments.get("sha256").is_some() {
+                    spec = spec.with_checksum(string_arg(arguments, "sha256")?);
+                }
+                let artifact = self.download(&spec, &control).map_err(|error| {
+                    json!({
+                        "code": error.code(), "message": error.to_string(),
+                    })
+                    .to_string()
+                })?;
+                serde_json::to_value(artifact).map_err(|error| error.to_string())
+            }
             other => Err(format!("unknown research tool `{other}`")),
         }
     }
