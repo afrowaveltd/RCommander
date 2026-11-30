@@ -2523,6 +2523,41 @@ mod tests {
     }
 
     #[test]
+    fn external_tool_chat_cannot_receive_private_original_history() {
+        use super::*;
+        let (_dir, mut model, seen) = chat_model(vec!["answer"], None);
+        model.chat_session.read_original = true;
+        model
+            .chat_session
+            .push(Speaker::User, "private source question");
+        model
+            .chat_session
+            .push(Speaker::Model, "private source bytes");
+        model.chat_session.read_original = false;
+        let mut record = rc_core::mcptools::ServerRecord {
+            server: "notes".into(),
+            ..rc_core::mcptools::ServerRecord::default()
+        };
+        record.merge(vec![("read_note".into(), "Read note".into(), "{}".into())]);
+        model.settings.agent.mcp_servers.push(record);
+        assert!(!model.chat_tools().is_empty());
+
+        model.chat_session.input = "Read a note".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].tools.is_empty());
+        assert!(
+            requests[0]
+                .messages
+                .iter()
+                .all(|message| !message.content.contains("private source"))
+        );
+        assert_eq!(requests[0].messages.last().unwrap().content, "Read a note");
+    }
+
+    #[test]
     fn ordinary_local_chat_offers_reader_for_selected_and_named_files() {
         use crate::model::{Panel, Side};
         let (dir, mut model, seen) = chat_model(vec!["answer"], None);
