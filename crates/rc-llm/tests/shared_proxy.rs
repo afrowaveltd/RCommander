@@ -1,7 +1,5 @@
 use rc_llm::StreamControl;
-use rc_llm::http::{
-    AddressScope, Budget, Client, HttpErrorKind, ProxySettings, Scope, Target,
-};
+use rc_llm::http::{AddressScope, Budget, Client, HttpErrorKind, ProxySettings, Scope, Target};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::time::Duration;
