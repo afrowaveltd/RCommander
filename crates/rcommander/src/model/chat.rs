@@ -2762,6 +2762,29 @@ mod tests {
     }
 
     #[test]
+    fn chat_wait_status_distinguishes_loading_ready_unknown_and_responding() {
+        use super::*;
+        let mut wait = ChatWaiting {
+            elapsed: 68,
+            loaded: None,
+            responding: false,
+            estimate: Some(300),
+            ask: false,
+        };
+        assert_eq!(wait.status_key(), "ai.wait.unknown");
+        assert_eq!(wait.elapsed_label(), "1:08");
+        wait.loaded = Some(false);
+        assert_eq!(wait.status_key(), "ai.wait.loading");
+        wait.loaded = Some(true);
+        assert_eq!(wait.status_key(), "ai.wait.loaded");
+        wait.responding = true;
+        for loaded in [None, Some(false), Some(true)] {
+            wait.loaded = loaded;
+            assert_eq!(wait.status_key(), "ai.wait.responding");
+        }
+    }
+
+    #[test]
     fn wait_question_repeats_after_another_interval() {
         use super::*;
         let (_profile, mut model, _) = chat_model(vec!["answer"], None);
