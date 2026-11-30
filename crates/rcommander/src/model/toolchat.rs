@@ -87,7 +87,7 @@ impl OfferedTool {
         ToolSpec::new(
             self.offered_name.clone(),
             if self.server == original::SERVER && self.tool == original::TOOL {
-                "Read the first 8192 bytes of the exact selected original as UTF-8 text. Read-only; no copies or writes. Ask the user before reading. A truncated result is not the complete file.".into()
+                "Read the first 8192 bytes of the exact selected original as UTF-8 text. Read-only; no copies or writes. Read access is limited to this selection. A truncated result is not the complete file.".into()
             } else {
                 format!(
                     "The tool “{}” of the MCP server “{}”",
@@ -1174,7 +1174,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.content, "done");
-        assert_eq!(approved, 0, "ordinary selected-file reads need no extra approval");
+        assert_eq!(
+            approved, 0,
+            "ordinary selected-file reads need no extra approval"
+        );
         assert_eq!(requests, 2);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
