@@ -110,21 +110,80 @@ fn redirects_never_open_a_connection_to_a_different_destination() {
 
 #[test]
 fn proxy_failure_does_not_resolve_or_dial_the_origin() {
+    use crate::dns::{Lookup, ResolveError, Resolver};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct NoOriginLookup(AtomicUsize);
+
+    impl Resolver for NoOriginLookup {
+        fn start(&self, _host: String, _port: u16) -> Result<Lookup, ResolveError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(ResolveError::Failed("unexpected DNS lookup".into()))
+        }
+    }
+
     let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reserved.local_addr().unwrap().port();
     drop(reserved);
+    let resolver = Arc::new(NoOriginLookup::default());
     let error = routed(
         "http://no-direct-fallback.invalid",
         (Ipv4Addr::LOCALHOST, port).into(),
     )
+    .with_resolver(resolver.clone())
     .get(
         "/",
         Budget::new(Duration::from_secs(2)),
         &StreamControl::default(),
     )
     .unwrap_err();
-    // A direct attempt would yield a DNS error for this reserved name.
+    // A closed port may be refused immediately or consume the connection deadline.
+    // Neither outcome may cause a direct fallback, even if DNS would fail quickly.
+    assert!(matches!(
+        error.kind,
+        HttpErrorKind::ProxyConnection | HttpErrorKind::TimedOut
+    ));
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn proxy_dns_failure_is_classified_without_resolving_the_origin() {
+    use crate::dns::{Lookup, ResolveError, Resolver};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct RecordingResolver(Mutex<Vec<(String, u16)>>);
+
+    impl Resolver for RecordingResolver {
+        fn start(&self, host: String, port: u16) -> Result<Lookup, ResolveError> {
+            self.0.lock().unwrap().push((host, port));
+            Err(ResolveError::Failed("fixture proxy unavailable".into()))
+        }
+    }
+
+    let target = Target::parse("http://origin.invalid").unwrap();
+    let scope = Scope::authorize(target, AddressScope::Configured, |_| true).unwrap();
+    let resolver = Arc::new(RecordingResolver::default());
+    let error = Client::new(
+        scope,
+        ProxySettings::manual("http://proxy.invalid:8080", "").unwrap(),
+    )
+    .with_environment(Default::default())
+    .with_test_system_report(crate::proxy::fixture_no_system_proxy())
+    .with_resolver(resolver.clone())
+    .get(
+        "/",
+        Budget::new(Duration::from_secs(2)),
+        &StreamControl::default(),
+    )
+    .unwrap_err();
     assert_eq!(error.kind, HttpErrorKind::ProxyConnection);
+    assert_eq!(
+        *resolver.0.lock().unwrap(),
+        vec![("proxy.invalid".to_string(), 8080)]
+    );
 }
 
 #[test]
