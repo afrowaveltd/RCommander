@@ -2781,6 +2781,41 @@ mod tests {
     }
 
     #[test]
+    fn chat_usage_accumulates_rounds_and_replaces_estimates_with_reported_counts() {
+        use super::*;
+        let mut usage = ChatUsage::default();
+        let now = Instant::now();
+        usage.start(100, now);
+        usage.chunk("abcdefgh");
+        let live = usage.snapshot(now + Duration::from_secs(2)).unwrap();
+        assert_eq!((live.input, live.output), (100, Some(2)));
+        assert!(live.input_estimated && live.output_estimated);
+        usage.finish(Some(120), Some(10), Duration::from_secs(2));
+        usage.start(200, now + Duration::from_secs(50));
+        usage.chunk("abcd");
+        usage.finish(Some(240), Some(20), Duration::from_secs(3));
+        let done = usage.snapshot(now + Duration::from_secs(60)).unwrap();
+        assert_eq!((done.input, done.output), (360, Some(30)));
+        assert!(!done.input_estimated && !done.output_estimated);
+        assert_eq!(done.rate, Some(6.0));
+    }
+
+    #[test]
+    fn chat_usage_missing_counts_and_incomplete_rounds_are_not_exact() {
+        use super::*;
+        let mut usage = ChatUsage::default();
+        let now = Instant::now();
+        assert!(usage.snapshot(now).is_none());
+        usage.start(50, now);
+        assert_eq!(usage.snapshot(now).unwrap().rate, None);
+        usage.finish(None, None, Duration::from_secs(1));
+        let done = usage.snapshot(now).unwrap();
+        assert_eq!(done.output, None);
+        assert!(done.input_estimated);
+        assert_eq!(done.rate, None);
+    }
+
+    #[test]
     fn chat_wait_status_distinguishes_loading_ready_unknown_and_responding() {
         use super::*;
         let mut wait = ChatWaiting {
