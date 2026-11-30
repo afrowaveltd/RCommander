@@ -1124,7 +1124,10 @@ fn row_menu_items(model: &Model, side: Side, entry: &Entry) -> Vec<MenuItem> {
     // The agent: the feature this file manager is built around, right where the file is.
     if !model.has_workspace()
         && entry.kind == rc_core::entry::EntryKind::File
-        && matches!(model.panel(side).location(), rc_core::location::Location::Local(_))
+        && matches!(
+            model.panel(side).location(),
+            rc_core::location::Location::Local(_)
+        )
     {
         push(
             model.t("workspace.analyze"),
