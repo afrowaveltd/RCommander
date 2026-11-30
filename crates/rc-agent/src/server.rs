@@ -232,12 +232,22 @@ pub struct McpServer<H: FileManagerHost> {
     research: Option<Arc<dyn ResearchHost>>,
 }
 
-/// Host-owned research registration for the server's `web.*` namespace.
+/// Host-owned research registration for the server's `web.*` and `github.*`
+/// namespaces.
 pub trait ResearchHost: Send + Sync {
     /// Descriptors enabled for this session, after owner configuration.
     fn tools(&self) -> Vec<ToolDescriptor>;
     /// Dispatch an enabled research operation through the host's policy boundary.
     fn call(&self, name: &str, arguments: &Value) -> Result<Value, String>;
+    /// Whether this host answers `name`.
+    ///
+    /// The default is the research `web.` group; a host that also publishes the
+    /// read-only GitHub tools widens it. The server uses the same answer for
+    /// `tools/list` and for `tools/call`, so a name cannot be listed and then be
+    /// dispatched somewhere else.
+    fn owns(&self, name: &str) -> bool {
+        name.starts_with("web.")
+    }
 }
 
 impl<H: FileManagerHost> std::fmt::Debug for McpServer<H> {
@@ -342,7 +352,7 @@ impl<H: FileManagerHost> McpServer<H> {
                 research
                     .tools()
                     .into_iter()
-                    .filter(|tool| tool.name.starts_with("web.")),
+                    .filter(|tool| research.owns(&tool.name)),
             );
         }
         for tool in &mut tools {
@@ -644,8 +654,8 @@ impl<H: FileManagerHost> McpServer<H> {
     // -------------------------------------------------------------- tool bodies
 
     fn run_tool(&self, name: &str, arguments: &Value) -> Result<Value, RpcError> {
-        if name.starts_with("web.")
-            && let Some(research) = &self.research
+        if let Some(research) = &self.research
+            && research.owns(name)
         {
             return Ok(match research.call(name, arguments) {
                 Ok(result) => text_result(result.to_string()),

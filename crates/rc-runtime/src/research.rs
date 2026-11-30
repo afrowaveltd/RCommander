@@ -22,8 +22,11 @@ use rc_research::ResearchService;
 use serde_json::Value;
 use std::sync::Arc;
 
-/// The synthetic server name the research tools appear under.
+/// The synthetic server name the web research tools appear under.
 pub const RESEARCH_SERVER: &str = "web";
+
+/// The synthetic server name the read-only GitHub tools appear under.
+pub const GITHUB_SERVER: &str = "github";
 
 /// A transport that answers `web.*` tool calls through the research service.
 pub struct ResearchTransport {
@@ -48,9 +51,30 @@ impl ResearchTransport {
         &self.service
     }
 
-    /// Whether this tool name belongs to the research server.
+    /// Whether this server name belongs to the research transport.
     pub fn owns(server: &str) -> bool {
-        server == RESEARCH_SERVER
+        server == RESEARCH_SERVER || server == GITHUB_SERVER
+    }
+
+    /// The read-only GitHub tool names, without the `github.` prefix.
+    pub fn github_tools() -> &'static [&'static str] {
+        &[
+            "repository",
+            "tree",
+            "file",
+            "readme",
+            "issues",
+            "pull_requests",
+            "releases",
+            "compare",
+            "license",
+        ]
+    }
+
+    /// Whether the name belongs to a namespace this transport answers.
+    pub fn owns_name(name: &str) -> bool {
+        name.split_once('.')
+            .is_some_and(|(server, _)| Self::owns(server))
     }
 
     /// The tool names this transport answers, without the `web.` prefix.
@@ -71,13 +95,16 @@ impl ResearchTransport {
     pub fn danger(tool: &str) -> Option<Danger> {
         match tool {
             "download" => Some(Danger::Mutating),
-            _ => Self::tools().contains(&tool).then_some(Danger::ReadOnly),
+            _ if Self::tools().contains(&tool) || Self::github_tools().contains(&tool) => {
+                Some(Danger::ReadOnly)
+            }
+            _ => None,
         }
     }
 
     /// Whether the tool reaches the network. Always true here.
     pub fn reaches_network(tool: &str) -> bool {
-        Self::tools().contains(&tool)
+        Self::tools().contains(&tool) || Self::github_tools().contains(&tool)
     }
 }
 
@@ -87,7 +114,7 @@ impl ToolTransport for ResearchTransport {
             return Err(format!("the research transport does not serve `{server}`"));
         }
         self.service
-            .call_tool(&format!("{RESEARCH_SERVER}.{tool}"), arguments)
+            .call_tool(&format!("{server}.{tool}"), arguments)
     }
 }
 
@@ -108,6 +135,18 @@ mod tests {
         assert!(ResearchTransport::danger("delete_everything").is_none());
         assert!(ResearchTransport::reaches_network("links"));
         assert!(!ResearchTransport::reaches_network("not_a_tool"));
+    }
+
+    #[test]
+    fn the_transport_owns_the_github_namespace_too() {
+        assert!(ResearchTransport::owns(GITHUB_SERVER));
+        assert!(ResearchTransport::owns_name("github.file"));
+        assert!(ResearchTransport::owns_name("web.fetch"));
+        assert!(!ResearchTransport::owns_name("list_directory"));
+        assert_eq!(ResearchTransport::github_tools().len(), 9);
+        assert_eq!(ResearchTransport::danger("compare"), Some(Danger::ReadOnly));
+        assert!(ResearchTransport::reaches_network("license"));
+        assert!(!ResearchTransport::requires_publication("file"));
     }
 
     #[test]

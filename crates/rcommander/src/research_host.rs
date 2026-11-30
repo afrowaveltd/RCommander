@@ -1,11 +1,17 @@
 //! Owner-scoped research registration for the application's stdio MCP server.
 use rc_agent::{ResearchHost, ToolDescriptor};
-use rc_core::{audit::AuditLog, config::ResearchScope, policy::Policy};
+use rc_core::{
+    audit::AuditLog,
+    config::{GitHubScope, ResearchScope},
+    policy::Policy,
+};
 use rc_network::egress::{
     CallerScope, DownloadEffect, EgressBroker, EgressGrant, LogicalDestination, OriginScope,
     WebOperation, Zone,
 };
-use rc_research::{ResearchLimits, ResearchService, tool_descriptions};
+use rc_research::{
+    RepositoryRef, ResearchLimits, ResearchService, github_tool_descriptions, tool_descriptions,
+};
 use rc_runtime::{ResearchTransport, ToolTransport};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -26,6 +32,7 @@ impl AppResearch {
         policy: Policy,
         proxy: rc_core::network::ProxySettings,
         audit: AuditLog,
+        secrets: Option<&dyn rc_core::secrets::SecretStore>,
     ) -> Result<Self, String> {
         use rc_core::policy::Operation;
         if !rc_runtime::broker::profile_offers(policy.profile, Operation::Network) {
@@ -56,7 +63,7 @@ impl AppResearch {
             EgressBroker::new(Arc::new(policy), Arc::new(rc_network::dns::SystemResolver))
                 .with_audit(audit),
         );
-        Self::register(config, proxy, approved, zone, broker)
+        Self::register(config, proxy, approved, zone, broker, secrets)
     }
 
     fn register(
@@ -65,6 +72,7 @@ impl AppResearch {
         approved: Vec<LogicalDestination>,
         zone: Zone,
         broker: Arc<EgressBroker>,
+        secrets: Option<&dyn rc_core::secrets::SecretStore>,
     ) -> Result<Self, String> {
         let operations = if config.workspace.is_some() {
             vec![WebOperation::Fetch, WebOperation::Download]
@@ -86,7 +94,7 @@ impl AppResearch {
         let mut service = ResearchService::new(
             broker.clone(),
             caller.clone(),
-            proxy,
+            proxy.clone(),
             ResearchLimits::default(),
         )
         .map_err(|error| error.to_string())?;
@@ -99,11 +107,19 @@ impl AppResearch {
                 .with_download_workspace(workspace)
                 .map_err(|error| error.to_string())?;
         }
-        let tools = tool_descriptions()
+        let mut tools: Vec<_> = tool_descriptions()
             .into_iter()
             .filter(|tool| {
                 !tool.publishes_query && (tool.name != "web.download" || config.workspace.is_some())
             })
+            .collect();
+        if let Some(scope) = config.github.as_ref() {
+            let github = Self::github(scope, &broker, &caller, proxy, zone, secrets)?;
+            service = service.with_github(Arc::new(github));
+            tools.extend(github_tool_descriptions());
+        }
+        let tools: Vec<ToolDescriptor> = tools
+            .into_iter()
             .map(|tool| ToolDescriptor {
                 name: tool.name,
                 title: tool.title,
@@ -132,6 +148,11 @@ impl ResearchHost for AppResearch {
         self.tools.clone()
     }
 
+    /// Whether this host answers `name`, using one table for listing and calling.
+    fn owns(&self, name: &str) -> bool {
+        self.tools.iter().any(|tool| tool.name == name)
+    }
+
     fn call(&self, name: &str, arguments: &Value) -> Result<Value, String> {
         let descriptor = self
             .tools
@@ -145,10 +166,15 @@ impl ResearchHost for AppResearch {
         if !validator.is_valid(arguments) {
             return Err("arguments do not match the research capability schema".to_string());
         }
-        let approved = arguments["url"]
-            .as_str()
-            .and_then(|url| LogicalDestination::parse(url).ok())
-            .is_some_and(|destination| self.approved.contains(&destination));
+        // The exact-URL allowlist guards the `web.*` tools. A `github.*` tool names a
+        // repository instead, and the adapter's own approved-repository list plus
+        // its single-origin grant are the equivalent boundary.
+        let needs_url_approval = name.starts_with("web.");
+        let approved = !needs_url_approval
+            || arguments["url"]
+                .as_str()
+                .and_then(|url| LogicalDestination::parse(url).ok())
+                .is_some_and(|destination| self.approved.contains(&destination));
         if !approved {
             return Err(json!({
                 "code": "research.destination_denied",
@@ -156,8 +182,89 @@ impl ResearchHost for AppResearch {
             })
             .to_string());
         }
-        self.transport
-            .call("web", name.trim_start_matches("web."), arguments)
+        let (server, tool) = name
+            .split_once('.')
+            .ok_or_else(|| "research capability names need a namespace".to_string())?;
+        self.transport.call(server, tool, arguments)
+    }
+}
+
+impl AppResearch {
+    /// Build the read-only GitHub adapter for the owner's repository list.
+    ///
+    /// The adapter gets its own grant for the exact API origin, so it cannot read
+    /// any other destination, and it is restricted to the approved repositories.
+    /// A token is read from the existing secret store by account id; it never
+    /// appears in the configuration file.
+    fn github(
+        scope: &GitHubScope,
+        broker: &Arc<EgressBroker>,
+        caller: &rc_network::egress::CallerSession,
+        proxy: rc_core::network::ProxySettings,
+        zone: Zone,
+        secrets: Option<&dyn rc_core::secrets::SecretStore>,
+    ) -> Result<rc_research::GitHubResearch, String> {
+        if scope.repositories.is_empty() {
+            return Err("approve at least one GitHub repository as owner/name".into());
+        }
+        let repositories = scope
+            .repositories
+            .iter()
+            .map(|text| RepositoryRef::parse(text).map_err(|error| error.to_string()))
+            .collect::<Result<Vec<_>, String>>()?;
+        let api_base = scope
+            .api_base
+            .clone()
+            .unwrap_or_else(|| rc_research::github::PUBLIC_API_BASE.to_string());
+        let destination =
+            LogicalDestination::parse(&api_base).map_err(|error| error.to_string())?;
+        let api_zone = if destination.host().is_localhost() {
+            Zone::Loopback
+        } else {
+            if zone != Zone::Public {
+                return Err("GitHub research needs the research zone set to public".into());
+            }
+            if !destination.is_tls() {
+                return Err("a GitHub API endpoint off this device must use HTTPS".into());
+            }
+            Zone::Public
+        };
+        broker
+            .grant(
+                EgressGrant::new(
+                    "github-research",
+                    "read the owner-approved GitHub repositories",
+                    &[WebOperation::Fetch],
+                )
+                .zones(&[api_zone])
+                .origin(OriginScope::from_url(&api_base).map_err(|error| error.to_string())?)
+                .requests(512)
+                .total_bytes(256 * 1024 * 1024),
+            )
+            .map_err(|error| error.to_string())?;
+        let mut github = rc_research::GitHubResearch::new(
+            Arc::clone(broker),
+            caller.clone(),
+            proxy,
+            ResearchLimits::default(),
+        )
+        .map_err(|error| error.to_string())?
+        .with_api_base(&api_base)
+        .map_err(|error| error.to_string())?
+        .with_repositories(&repositories);
+        if let Some(account) = scope.token_account.as_deref() {
+            let store = secrets.ok_or_else(|| {
+                "a GitHub token account is configured but no secret store is available".to_string()
+            })?;
+            let secret = store
+                .get(account)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| {
+                    "the configured GitHub token account has no stored secret".to_string()
+                })?;
+            github = github.with_token(rc_research::GitHubToken::new(secret));
+        }
+        Ok(github)
     }
 }
 
@@ -212,6 +319,7 @@ mod tests {
             urls: vec![url.clone()],
             zone: "loopback".into(),
             workspace: None,
+            github: None,
         };
         let broker = Arc::new(EgressBroker::new(
             Arc::new(Policy::for_user_profile(None)),
@@ -224,6 +332,7 @@ mod tests {
             vec![allowed],
             Zone::Loopback,
             broker.clone(),
+            None,
         )
         .unwrap();
         let args = json!({"url":url});
@@ -263,6 +372,7 @@ mod tests {
             urls: vec!["https://api.github.com/".to_string()],
             zone: "public".into(),
             workspace,
+            github: None,
         }
     }
 
@@ -290,6 +400,7 @@ mod tests {
             writable_policy(),
             rc_core::network::ProxySettings::Direct,
             AuditLog::new(directory.path().join("audit.log"), false),
+            None,
         )
         .unwrap();
         let tools = host.tools();
@@ -322,6 +433,7 @@ mod tests {
             Policy::for_user_profile(None),
             rc_core::network::ProxySettings::Direct,
             AuditLog::new(directory.path().join("audit.log"), false),
+            None,
         )
         .unwrap();
         let names: Vec<String> = host.tools().into_iter().map(|tool| tool.name).collect();
@@ -332,6 +444,226 @@ mod tests {
         assert!(names.iter().any(|name| name == "web.fetch"), "{names:?}");
     }
 
+    /// A loopback GitHub API fixture: enough routes for a real dispatch.
+    struct GitHubApi {
+        port: u16,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl GitHubApi {
+        fn start() -> GitHubApi {
+            use std::io::{BufRead, BufReader, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let journal = Arc::clone(&seen);
+            let flag = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                while !flag.load(std::sync::atomic::Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut socket, _)) => {
+                            let _ =
+                                socket.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                            let mut reader = BufReader::new(socket.try_clone().unwrap());
+                            let mut request_line = String::new();
+                            if reader.read_line(&mut request_line).is_err() {
+                                continue;
+                            }
+                            loop {
+                                let mut line = String::new();
+                                match reader.read_line(&mut line) {
+                                    Ok(0) => break,
+                                    Ok(_) if line == "\r\n" => break,
+                                    Ok(_) => {}
+                                    Err(_) => break,
+                                }
+                            }
+                            let target = request_line
+                                .split_whitespace()
+                                .nth(1)
+                                .unwrap_or_default()
+                                .to_string();
+                            journal.lock().unwrap().push(target.clone());
+                            let body = if target.ends_with("/repos/acme/widget") {
+                                r#"{"full_name":"acme/widget","default_branch":"main","description":"a widget","license":{"spdx_id":"Apache-2.0"}}"#
+                            } else {
+                                r#"{"message":"Not Found"}"#
+                            };
+                            let status = if body.starts_with("{\"message\"") {
+                                404
+                            } else {
+                                200
+                            };
+                            let head = format!(
+                                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = socket.write_all(head.as_bytes());
+                            let _ = socket.write_all(body.as_bytes());
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(3)),
+                    }
+                }
+            });
+            GitHubApi {
+                port,
+                seen,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn base(&self) -> String {
+            format!("http://127.0.0.1:{}", self.port)
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for GitHubApi {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn github_scope(
+        api: &GitHubApi,
+        repositories: &[&str],
+        token_account: Option<&str>,
+    ) -> ResearchScope {
+        ResearchScope {
+            urls: vec![api.base()],
+            zone: "loopback".into(),
+            workspace: None,
+            github: Some(GitHubScope {
+                repositories: repositories
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
+                api_base: Some(api.base()),
+                token_account: token_account.map(str::to_string),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_application_publishes_the_github_tools_and_dispatches_them() {
+        let api = GitHubApi::start();
+        let directory = private_workspace();
+        let host = AppResearch::new(
+            &github_scope(&api, &["acme/widget"], None),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+            None,
+        )
+        .unwrap();
+
+        let names: Vec<String> = host.tools().into_iter().map(|tool| tool.name).collect();
+        for expected in rc_research::GITHUB_TOOL_NAMES {
+            assert!(
+                names.iter().any(|name| name == expected),
+                "missing {expected} in {names:?}"
+            );
+        }
+
+        let metadata = host
+            .call("github.repository", &json!({"repository": "acme/widget"}))
+            .unwrap();
+        assert_eq!(metadata["default_branch"], "main");
+        assert_eq!(metadata["evidence"]["untrusted"], true);
+        assert_eq!(metadata["evidence"]["repository"], "acme/widget");
+        assert_eq!(
+            metadata["evidence"]["content_hash"].as_str().unwrap().len(),
+            64
+        );
+        assert_eq!(
+            api.requests(),
+            vec!["/repos/acme/widget".to_string()],
+            "exactly the approved repository was read"
+        );
+
+        // Another repository is outside the approved scope and never reaches the API.
+        let error = host
+            .call("github.repository", &json!({"repository": "acme/other"}))
+            .unwrap_err();
+        assert!(error.contains("github.repository_not_approved"), "{error}");
+        assert_eq!(api.requests().len(), 1);
+    }
+
+    #[test]
+    fn a_configured_token_is_read_from_the_secret_store_and_never_printed() {
+        let api = GitHubApi::start();
+        let directory = private_workspace();
+        let mut store = rc_core::secrets::MemoryStore::new();
+        rc_core::secrets::SecretStore::set(&mut store, "github/research", "ghp_stored_secret")
+            .unwrap();
+        let host = AppResearch::new(
+            &github_scope(&api, &["acme/widget"], Some("github/research")),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+            Some(&store),
+        )
+        .unwrap();
+        let metadata = host
+            .call("github.repository", &json!({"repository": "acme/widget"}))
+            .unwrap();
+        let rendered = metadata.to_string();
+        assert!(!rendered.contains("ghp_stored_secret"), "the token leaked");
+        assert_eq!(metadata["evidence"]["untrusted"], true);
+    }
+
+    #[test]
+    fn a_missing_token_account_fails_registration_instead_of_sending_nothing_quietly() {
+        let api = GitHubApi::start();
+        let store = rc_core::secrets::MemoryStore::new();
+        let error = AppResearch::new(
+            &github_scope(&api, &["acme/widget"], Some("github/missing")),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(std::env::temp_dir().join("rc-audit.log"), false),
+            Some(&store),
+        )
+        .err()
+        .expect("a missing token account must fail registration");
+        assert!(error.contains("no stored secret"), "{error}");
+        assert!(api.requests().is_empty());
+    }
+
+    #[test]
+    fn a_github_tool_needs_no_url_allowlist_and_a_web_tool_still_does() {
+        let api = GitHubApi::start();
+        let directory = private_workspace();
+        let host = AppResearch::new(
+            &github_scope(&api, &["acme/widget"], None),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+            None,
+        )
+        .unwrap();
+        // A repository argument is not a URL, and the exact-URL list must not be
+        // consulted for a GitHub call.
+        let metadata = host
+            .call("github.repository", &json!({"repository": "acme/widget"}))
+            .unwrap();
+        assert_eq!(metadata["full_name"], "acme/widget");
+        let error = host
+            .call("web.fetch", &json!({"url": "https://example.test/x"}))
+            .unwrap_err();
+        assert!(error.contains("research.destination_denied"), "{error}");
+    }
+
     #[test]
     fn an_unapproved_url_is_refused_before_any_request() {
         let directory = tempfile::tempdir().unwrap();
@@ -340,6 +672,7 @@ mod tests {
             Policy::for_user_profile(None),
             rc_core::network::ProxySettings::Direct,
             AuditLog::new(directory.path().join("audit.log"), false),
+            None,
         )
         .unwrap();
         let error = host

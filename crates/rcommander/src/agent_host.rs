@@ -41,6 +41,7 @@ pub fn serve_streams<R: std::io::BufRead, W: std::io::Write>(
             model.policy().clone(),
             model.settings.proxy.clone(),
             audit,
+            Some(&*model.secrets),
         ) {
             Ok(host) => Some(Arc::new(host) as Arc<dyn rc_agent::ResearchHost>),
             Err(error) => {
