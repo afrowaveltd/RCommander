@@ -402,6 +402,17 @@ impl Model {
             None
         };
         let routed = self.routing_enabled();
+        if original_round.is_some()
+            && !routed
+            && !self.ai_provider().is_some_and(|provider| {
+                rc_core::providers::ProviderConnection::new("reader", provider.base_url())
+                    .looks_local()
+            })
+        {
+            let message = self.t("workspace.read_local_only");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
         let model = if routed {
             // The catalogue, not the legacy picker, owns model selection in routed mode.
             String::new()
@@ -482,7 +493,8 @@ impl Model {
             let context = loopback.then(|| self.panel_context(placement)).flatten();
             let request_model = model.clone();
             let read_original = original_round.is_some();
-            let round = original_round.unwrap_or_else(|| self.tool_round());
+            let mut round = original_round.unwrap_or_else(|| self.tool_round());
+            round.model.clone_from(&model);
             let local_required = self.t("workspace.read_local_only");
             std::thread::spawn(move || {
                 let initial =
@@ -842,6 +854,7 @@ impl Model {
             })
         );
         let mut round = original_round.unwrap_or_else(|| self.tool_round());
+        round.model.clone_from(&entry.model_id);
         if !entry
             .effective_capabilities()
             .contains(&rc_core::model_catalog::Capability::ToolCalling)
