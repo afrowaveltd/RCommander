@@ -1710,12 +1710,19 @@ mod tests {
                     1 => {
                         let mut reply = answer();
                         reply.content =
-                            "<tool_call><function=notes__create_note></function></tool_call>".into();
+                            "<tool_call><function=notes__create_note></function></tool_call>"
+                                .into();
                         reply
                     }
                     2 => {
                         assert_eq!(transport.call_count(), 0);
-                        assert!(history.last().unwrap().content.contains("No tool was executed"));
+                        assert!(
+                            history
+                                .last()
+                                .unwrap()
+                                .content
+                                .contains("No tool was executed")
+                        );
                         ask("notes__create_note")
                     }
                     _ => answer(),
