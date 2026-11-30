@@ -170,7 +170,52 @@ pub fn resolve(
     target: &Target,
     protected_loopback: bool,
 ) -> Result<Route, ProxyError> {
-    if let Some(route) = system::route(target)? {
+    resolve_with_system_route(
+        settings,
+        environment,
+        target,
+        protected_loopback,
+        system::route(target)?,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_no_system_proxy() -> SystemProxyReport {
+    SystemProxyReport {
+        supported: true,
+        auto: AutoProxy::None,
+        http: None,
+        https: None,
+        bypass: String::new(),
+        notes: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_with_test_report(
+    settings: &ProxySettings,
+    environment: &Environment,
+    target: &Target,
+    protected_loopback: bool,
+    report: SystemProxyReport,
+) -> Result<Route, ProxyError> {
+    resolve_with_system_route(
+        settings,
+        environment,
+        target,
+        protected_loopback,
+        system::route_from_report(report, target)?,
+    )
+}
+
+fn resolve_with_system_route(
+    settings: &ProxySettings,
+    environment: &Environment,
+    target: &Target,
+    protected_loopback: bool,
+    system_route: Option<Option<ProxyEndpoint>>,
+) -> Result<Route, ProxyError> {
+    if let Some(route) = system_route {
         if let Some(endpoint) = route {
             if protected_loopback {
                 return Err(ProxyError::LocalProxyDenied);
@@ -368,9 +413,24 @@ fn bypass_authority(rule: &str) -> Result<(&str, Option<u16>), ProxyError> {
     Ok((host, port))
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve(
+        settings: &ProxySettings,
+        environment: &Environment,
+        target: &Target,
+        protected_loopback: bool,
+    ) -> Result<Route, ProxyError> {
+        resolve_with_test_report(
+            settings,
+            environment,
+            target,
+            protected_loopback,
+            fixture_no_system_proxy(),
+        )
+    }
 
     #[test]
     fn environment_is_scheme_specific_and_cannot_be_replaced_by_manual_or_direct() {

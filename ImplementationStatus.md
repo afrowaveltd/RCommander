@@ -4267,3 +4267,42 @@ or full-gate result is claimed. The remaining work is live verification with
 the user's model and a discovered, approved filesystem tool, or a separately
 reviewed constrained local-file adapter under Phase 16.3. Do not merge before
 the current hosted mandatory gates pass.
+
+
+## Handoff — Windows portable proxy fixture isolation (2026-11-30)
+
+Baseline: main `7aa144c`, PR #25. Main Quality gates run
+[46359605043](https://github.com/afrowaveltd/RCommander/actions/runs/46359605043)
+passed. Native Windows portable run
+[46359605115](https://github.com/afrowaveltd/RCommander/actions/runs/46359605115)
+failed before release compilation: `rc-llm --test shared_proxy` had 2
+passes and 7 failures; the fixture's manual proxy was preempted by the
+runner's real automatic proxy configuration
+(`SystemAutoProxyUnsupported`). Previous portable runs also failed.
+
+The seven shared HTTP transport tests now live in the owning `rc-network`
+unit-test module. Their assertions and loopback fixtures are retained.
+The two provider-boundary tests remain in `rc-llm`. A fixed system report
+can only be injected into the client under `cfg(test)`, and uses the
+same resolver and transport as production. No registry, environment,
+system proxy precedence, TLS validation or fail-closed production policy
+is relaxed. The previously non-Windows-only proxy resolver tests now use
+a deterministic report on both platforms. Added PAC/WPAD refusal tests
+including zero socket effects. Native Windows Quality gates and the
+portable workflow explicitly execute the moved tests, resolver tests,
+system policy tests and existing provider suite; no test is ignored.
+
+Tests were added before the implementation, but this environment cannot
+execute Cargo or rustfmt. The actual baseline failure is recorded above;
+the new revision's native Windows regression and hosted full gates remain
+pending. Independent review and real workplace proxy acceptance are not
+claimed. Merge only after exact-head mandatory checks pass; the portable
+workflow change triggers a fresh build on main.
+
+### PR #26 follow-up — platform timing and randomized vault fixture
+
+Hosted Quality gates [46365035168](https://github.com/afrowaveltd/RCommander/actions/runs/46365035168), head `f007e1c`: formatting, focused Linux model/tool contracts and both authentication checks passed. Windows proxy fixtures: 7 passed, 1 failed (closed loopback proxy port consumed the deadline rather than returning an immediate connection refusal). Linux application library: 563 passed, 1 failed (random encrypted bytes contained the two-byte marker "pw"). Later Linux Clippy/release gates were not executed.
+
+Commits `4236fbe` and `4fe6347` change tests only. The socket fixture recognizes the two legitimate failure classifications (refusal or deadline), and now independently asserts zero resolver calls using a counting resolver; a new deterministic named-proxy failure fixture checks exact ProxyConnection classification and records only the proxy lookup. No real origin DNS or policy bypass. The application vault integration fixture uses a distinctive longer secret, checks raw bytes and the versioned header, round-trip recovery, wrong-passphrase refusal and authentication failure after tampering. No crypto or production networking change. Exact-head hosted verification pending; local Cargo unavailable. Do not merge or publish until required gates pass.
+
+Hosted [46367260303](https://github.com/afrowaveltd/RCommander/actions/runs/46367260303), head `9304ece`: all Linux workspace gates passed including Clippy and release; Windows authentication and proxy fixtures passed, but rc-llm unavailable-server fixture failed (18 passed, 1 failed) because Windows reported a deadline instead of immediate refusal. Commit `b6ed8d8` checks the exact typed Connection or TimedOut classification and corresponding diagnostic, retaining the availability assertion. No production change or policy relaxation. Await exact-head CI.

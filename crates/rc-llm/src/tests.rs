@@ -151,10 +151,19 @@ fn a_question_is_answered_and_the_request_shape_is_right() {
 
 #[test]
 fn a_server_that_is_not_there_explains_itself() {
-    // Port 1 on the loopback interface refuses connections.
+    // An unavailable loopback port may refuse immediately or consume the
+    // connection deadline, depending on the operating system.
     let provider = OllamaProvider::new("http://127.0.0.1:1").with_timeout(Duration::from_secs(2));
     let error = provider.list_models().unwrap_err();
-    assert!(error.to_string().contains("cannot reach"), "{error}");
+    match error.transport {
+        Some(rc_network::http::HttpErrorKind::Connection) => {
+            assert!(error.to_string().contains("cannot reach"), "{error}");
+        }
+        Some(rc_network::http::HttpErrorKind::TimedOut) => {
+            assert!(error.to_string().contains("deadline expired"), "{error}");
+        }
+        _ => panic!("unexpected transport error: {error}"),
+    }
     assert!(!provider.is_available());
 }
 

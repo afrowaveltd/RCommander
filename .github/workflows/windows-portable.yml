@@ -2,7 +2,7 @@ name: Windows portable test build
 
 # Build on manual dispatch or packaging-workflow changes.
 # Frequent normal source commits do not launch expensive builds.
-# Owner-requested portable build for chat tool protocol recovery (PR #25).
+# Owner-requested portable build with isolated proxy transport tests.
 on:
   workflow_dispatch:
   push:
@@ -88,6 +88,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Prompt catalogue tests failed' }
           cargo test --locked -p rcommander --test ui_smoke the_prompt_picker_offers_the_catalogue_and_inserts_the_filled_text
           if ($LASTEXITCODE -ne 0) { throw 'Prompt picker UI test failed' }
+          cargo test --locked -p rc-network --lib http::client::proxy_tests
+          if ($LASTEXITCODE -ne 0) { throw 'Shared proxy transport tests failed' }
+          cargo test --locked -p rc-network --lib proxy::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Proxy resolution tests failed' }
+          cargo test --locked -p rc-network --lib proxy::system::tests
+          if ($LASTEXITCODE -ne 0) { throw 'System proxy policy tests failed' }
           cargo test --locked -p rc-llm
           if ($LASTEXITCODE -ne 0) { throw 'LLM transport tests failed' }
           # Validate the shipped TOML palettes on the native Windows runner as well.

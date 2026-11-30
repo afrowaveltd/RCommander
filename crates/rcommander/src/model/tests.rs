@@ -2314,27 +2314,42 @@ fn the_encrypted_store_can_replace_the_memory_store() {
     let (_l, _r, mut model) = fixture();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("secrets.enc");
+    const SECRET: &str = "rcommander-fixture-secret-not-plaintext-2026";
     let connection = rc_core::config::SavedConnection {
         host: "example.com".into(),
         user: "bob".into(),
         port: 21,
         protocol: "ftp".into(),
-        password: "pw".into(),
+        password: SECRET.into(),
         ..Default::default()
     };
     assert!(model.remember_password(&connection).is_ok());
     // Swap in an encrypted store, migrate the in-memory value, persist it.
     let mut store = rc_core::secrets::EncryptedStore::new(path.clone());
-    store.insert(connection.account_id(), "pw");
+    store.insert(connection.account_id(), SECRET);
     store.save("master-passphrase").unwrap();
     model.set_secret_store(Box::new(store));
-    assert_eq!(model.stored_password(&connection).as_deref(), Some("pw"));
+    assert_eq!(model.stored_password(&connection).as_deref(), Some(SECRET));
     // Reopening the file with the same passphrase yields the same secret.
-    let reopened = rc_core::secrets::EncryptedStore::load(path, "master-passphrase").unwrap();
-    assert_eq!(reopened.get_secret(&connection.account_id()), Some("pw"));
-    // The file on disk never contains the plain password.
-    let bytes = std::fs::read(dir.path().join("secrets.enc")).unwrap();
-    assert!(!String::from_utf8_lossy(&bytes).contains("pw"));
+    let reopened = rc_core::secrets::EncryptedStore::load(&path, "master-passphrase").unwrap();
+    assert_eq!(reopened.get_secret(&connection.account_id()), Some(SECRET));
+    // A two-byte password can occur by chance in randomized ciphertext. Use a
+    // distinctive fixture marker and verify the authenticated envelope as well.
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert!(
+        !bytes
+            .windows(SECRET.len())
+            .any(|part| part == SECRET.as_bytes())
+    );
+    assert!(bytes.starts_with(rc_core::secrets::MAGIC));
+    assert_eq!(
+        bytes[rc_core::secrets::MAGIC.len()],
+        rc_core::secrets::VERSION
+    );
+    assert!(rc_core::secrets::EncryptedStore::load(&path, "wrong-passphrase").is_err());
+    *bytes.last_mut().unwrap() ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    assert!(rc_core::secrets::EncryptedStore::load(&path, "master-passphrase").is_err());
 }
 
 // ---------------- SFTP / SSH connection setup (Phase 13) ----------------

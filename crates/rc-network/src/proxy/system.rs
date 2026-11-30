@@ -188,7 +188,13 @@ pub fn inspect_system() -> Result<SystemProxyReport, ProxyError> {
 
 /// The route the static settings produce for one destination.
 pub(super) fn route(target: &Target) -> Result<Option<Option<ProxyEndpoint>>, ProxyError> {
-    let report = inspect_system()?;
+    route_from_report(inspect_system()?, target)
+}
+
+pub(super) fn route_from_report(
+    report: SystemProxyReport,
+    target: &Target,
+) -> Result<Option<Option<ProxyEndpoint>>, ProxyError> {
     if !report.supported {
         return Ok(None);
     }
@@ -239,6 +245,27 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn automatic_system_proxy_is_fail_closed_for_remote_destinations() {
+        let remote = Target::parse("https://target.invalid").unwrap();
+        let local = Target::parse("http://127.0.0.1:11434").unwrap();
+        for auto in [AutoProxy::PacConfigured, AutoProxy::WpadEnabled] {
+            let report = SystemProxyReport {
+                supported: true,
+                auto,
+                http: None,
+                https: None,
+                bypass: String::new(),
+                notes: Vec::new(),
+            };
+            assert_eq!(
+                route_from_report(report.clone(), &remote),
+                Err(ProxyError::SystemAutoProxyUnsupported)
+            );
+            assert_eq!(route_from_report(report, &local), Ok(None));
+        }
     }
 
     #[test]
