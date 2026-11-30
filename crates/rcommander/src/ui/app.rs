@@ -1466,16 +1466,12 @@ impl RCommanderApp {
                         let output = usage.output.map_or_else(
                             || "—".into(),
                             |count| {
-                                format!(
-                                    "{}{count}",
-                                    if usage.output_estimated { "≈" } else { "" }
-                                )
+                                format!("{}{count}", if usage.output_estimated { "≈" } else { "" })
                             },
                         );
-                        let rate = usage.rate.map_or_else(
-                            || "—".into(),
-                            |rate| format!("≈{rate:.1}"),
-                        );
+                        let rate = usage
+                            .rate
+                            .map_or_else(|| "—".into(), |rate| format!("≈{rate:.1}"));
                         let text = self.model.tf(
                             "ai.usage.status",
                             &[("input", &input), ("output", &output), ("rate", &rate)],
