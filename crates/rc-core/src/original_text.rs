@@ -27,38 +27,15 @@ fn permitted(policy: &Policy, path: &Path, now: i64) -> Result<(), String> {
     }
 }
 
+// Text detection belongs to the bounded reader, not to an extension allow-list.
+// Keep sensitive targets and special filesystem namespaces out of this reader.
 fn supported(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if !matches!(
-        ext.as_str(),
-        "txt"
-            | "md"
-            | "log"
-            | "csv"
-            | "json"
-            | "xml"
-            | "yaml"
-            | "yml"
-            | "toml"
-            | "rs"
-            | "c"
-            | "h"
-            | "cpp"
-            | "hpp"
-            | "cs"
-            | "py"
-            | "js"
-            | "ts"
-            | "html"
-            | "css"
-            | "sh"
-            | "ps1"
-            | "sql"
-    ) {
+    if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "key" | "pem" | "p12" | "pfx" | "keytab" | "kdbx"
+        )
+    }) {
         return false;
     }
     !path.components().any(|part| {
@@ -71,6 +48,14 @@ fn supported(path: &Path) -> bool {
                 | ".azure"
                 | ".kube"
                 | ".git"
+                | ".docker"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | "shadow"
+                | "gshadow"
+                | "shadow-"
+                | "gshadow-"
                 | "secrets"
                 | "proc"
                 | "sys"
