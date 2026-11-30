@@ -49,6 +49,7 @@ pub fn config_from_entry(entry: &McpServerConfig) -> Option<rc_agent::McpClientC
     Some(rc_agent::McpClientConfig {
         name: configured_name(entry).to_string(),
         transport,
+        egress_zone: entry.egress_zone.clone(),
         ..Default::default()
     })
 }
@@ -73,24 +74,50 @@ pub struct AgentUi {
     pub pending: Vec<rc_agent::McpClientConfig>,
     pub error: Option<String>,
     pub loaded: bool,
+    authority: String,
 }
 
 impl AgentUi {
     /// Load the configured servers once (idempotent).
     pub fn ensure_loaded(&mut self, settings: &Settings) {
-        if self.loaded {
+        let authority = rc_core::transaction::hash_bytes(
+            &serde_json::to_vec(&(
+                &settings.agent.clients,
+                &settings.agent.profile,
+                &settings.agent.preapproved,
+                &settings.agent.require_approval,
+                &settings.proxy,
+            ))
+            .expect("MCP settings serialize"),
+        );
+        if self.loaded && self.authority == authority {
             return;
         }
+        for server in &self.servers {
+            server.client.control().cancel();
+        }
+        self.servers.clear();
+        self.authority = authority;
         self.loaded = true;
         self.pending = configs_from_settings(settings);
     }
 
     /// Connect to the configured server with `index`.
     pub fn connect(&mut self, index: usize) -> Result<(), String> {
+        self.connect_using(index, rc_agent::McpClient::connect)
+    }
+
+    fn connect_using(
+        &mut self,
+        index: usize,
+        connect: impl FnOnce(
+            &rc_agent::McpClientConfig,
+        ) -> Result<rc_agent::McpClient, rc_agent::McpError>,
+    ) -> Result<(), String> {
         let Some(config) = self.pending.get(index).cloned() else {
             return Err("no such server".to_string());
         };
-        match rc_agent::McpClient::connect(&config) {
+        match connect(&config) {
             Ok(client) => {
                 let tools = client.tools();
                 // Remember the catalogue the moment the server connects: the danger estimate and
@@ -367,7 +394,13 @@ pub fn show(ctx: &Context, model: &mut Model, ui_state: &mut AgentUi, palette: &
                 });
         });
     if let Some(index) = action
-        && let Err(error) = ui_state.connect(index)
+        && let Err(error) = ui_state.connect_using(index, |config| {
+            let connector = crate::model::mcpservers::ClientConnector::for_model(model);
+            let current = connector
+                .configuration(&config.name)
+                .map_err(|error| rc_agent::McpError::Transport(error.into()))?;
+            connector.open_client(&current, "ui:mcp-panel", &rc_llm::StreamControl::default())
+        })
     {
         model.report_error(error);
     }
@@ -400,6 +433,7 @@ mod tests {
             command: "npx".into(),
             args: vec!["-y".into(), "server".into()],
             url: String::new(),
+            egress_zone: None,
             env,
         }]);
         let configs = configs_from_settings(&settings);
@@ -423,6 +457,7 @@ mod tests {
             command: String::new(),
             args: Vec::new(),
             url: "http://127.0.0.1:9000".into(),
+            egress_zone: None,
             env: BTreeMap::new(),
         }]);
         let configs = configs_from_settings(&settings);

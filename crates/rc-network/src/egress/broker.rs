@@ -147,7 +147,11 @@ impl EgressRequest {
     pub fn for_destination(operation: WebOperation, destination: LogicalDestination) -> Self {
         EgressRequest {
             operation,
-            method: Method::Get,
+            method: if operation == WebOperation::Mcp {
+                Method::JsonPost
+            } else {
+                Method::Get
+            },
             destination,
             timeout: Duration::from_secs(20),
             response_bytes: 4 * 1024 * 1024,
@@ -588,8 +592,33 @@ impl AuthorizedEgress {
         body: &str,
         control: &StreamControl,
     ) -> Result<Response, EgressError> {
-        self.open(proxy, None, control, Method::JsonPost, Some(body))?
-            .complete()
+        self.open(
+            proxy,
+            None,
+            control,
+            Method::JsonPost,
+            Some(body),
+            &RequestOptions::new(),
+        )?
+        .complete()
+    }
+
+    /// Send one MCP exchange with adapter-supplied protocol headers.
+    pub fn post_mcp<'a>(
+        self,
+        proxy: ProxySettings,
+        control: &'a StreamControl,
+        body: &str,
+        options: &RequestOptions,
+    ) -> Result<EgressResponse<'a>, EgressError> {
+        if self.request.operation != WebOperation::Mcp {
+            return Err(EgressError::Denied(denial(
+                DenialReason::MethodDenied,
+                self.request.operation.name(),
+                self.destination().normalized(),
+            )));
+        }
+        self.open(proxy, None, control, Method::JsonPost, Some(body), options)
     }
 
     pub fn get_stream<'a>(
@@ -598,7 +627,14 @@ impl AuthorizedEgress {
         environment: Option<Environment>,
         control: &'a StreamControl,
     ) -> Result<EgressResponse<'a>, EgressError> {
-        self.open(proxy, environment, control, Method::Get, None)
+        self.open(
+            proxy,
+            environment,
+            control,
+            Method::Get,
+            None,
+            &RequestOptions::new(),
+        )
     }
 
     fn client(
@@ -638,6 +674,7 @@ impl AuthorizedEgress {
         control: &'a StreamControl,
         method: Method,
         body: Option<&str>,
+        options: &RequestOptions,
     ) -> Result<EgressResponse<'a>, EgressError> {
         let result = self.begin(method, control).and_then(|()| {
             self.client(proxy, environment)?
@@ -645,7 +682,7 @@ impl AuthorizedEgress {
                     method.name(),
                     &self.destination().request_target(),
                     body,
-                    &RequestOptions::new(),
+                    options,
                     self.budget,
                     control,
                 )
@@ -797,6 +834,10 @@ impl EgressResponse<'_> {
     }
 
     fn complete(self) -> Result<Response, EgressError> {
+        self.complete_limited(usize::MAX)
+    }
+
+    pub fn complete_limited(self, limit: usize) -> Result<Response, EgressError> {
         let Self {
             stream, mut permit, ..
         } = self;
@@ -804,11 +845,38 @@ impl EgressResponse<'_> {
         let limit = permit
             .budget
             .response_bytes
-            .min(Budget::new(permit.budget.timeout).response_bytes);
+            .min(Budget::new(permit.budget.timeout).response_bytes)
+            .min(limit);
         let mut bytes = 0;
         let result = stream
             .complete_observed(limit, |count| bytes += count as u64)
             .map_err(exchange_error);
+        permit.finish(Some(status), bytes, result)
+    }
+
+    pub fn for_each_line(
+        self,
+        sink: &mut dyn FnMut(&str) -> Result<LineAction, HttpError>,
+    ) -> Result<(), EgressError> {
+        let Self {
+            mut stream,
+            mut permit,
+            control,
+        } = self;
+        let status = stream.status();
+        let mut bytes = 0;
+        let result = stream.for_each_line_observed(
+            permit.budget.response_bytes,
+            &mut |count| bytes += count as u64,
+            &mut |line| {
+                if control.is_cancelled() {
+                    return Err(cancelled_http_request());
+                }
+                sink(line)
+            },
+        );
+        let result = stream.check_completion(result).map_err(exchange_error);
+        drop(stream);
         permit.finish(Some(status), bytes, result)
     }
 
@@ -1236,10 +1304,12 @@ fn check_caller_policy(
             operation: request.operation,
         });
     }
-    if request.method == Method::JsonPost && request.operation != WebOperation::Search {
+    if request.method == Method::JsonPost
+        && !matches!(request.operation, WebOperation::Search | WebOperation::Mcp)
+    {
         return Err(DenialReason::MethodDenied);
     }
-    let policy_request = Request {
+    let mut policy_request = Request {
         operation: request.operation.policy_operation(),
         resource: Some(PathBuf::from(request.operation.name())),
         destination: Some(Destination::Remote {
@@ -1248,7 +1318,17 @@ fn check_caller_policy(
         }),
         origin: scope.origin.clone(),
     };
-    match inner.policy.check(&policy_request, now) {
+    let grant = policy_grant(&inner.policy, &policy_request, now)?;
+    if request.operation == WebOperation::Mcp && !request.destination.host().is_localhost() {
+        policy_request.operation = rc_core::policy::Operation::Publish;
+        let publish = policy_grant(&inner.policy, &policy_request, now)?;
+        return Ok(format!("{grant} + {publish}"));
+    }
+    Ok(grant)
+}
+
+fn policy_grant(policy: &Policy, request: &Request, now: i64) -> Result<String, DenialReason> {
+    match policy.check(request, now) {
         Decision::Allow { grant } => Ok(grant),
         Decision::NeedsApproval { reason } => {
             Err(DenialReason::ApprovalRequired { message: reason })

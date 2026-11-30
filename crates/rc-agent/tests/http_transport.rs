@@ -399,3 +399,43 @@ fn a_refused_endpoint_is_not_retried() {
     // One request only: rejected credentials are never replayed automatically.
     assert_eq!(fixture.connections(), 1);
 }
+
+#[test]
+fn http_failure_does_not_quote_the_remote_body() {
+    let body = "sensitive-fixture-text";
+    let server = Fixture::start(vec![format!(
+        "HTTP/1.1 500 Error\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )]);
+    let config = McpClientConfig::http("failure", server.url.clone()).with_timeout_ms(3_000);
+    let error = McpClient::connect(&config).unwrap_err().to_string();
+    assert!(error.contains("500"));
+    assert!(!error.contains(body));
+    assert_eq!(server.connections(), 1);
+}
+
+#[test]
+fn an_established_http_session_rejects_identity_changes() {
+    for changed in [
+        "Mcp-Session-Id: changed",
+        "MCP-Protocol-Version: 2020-01-01",
+    ] {
+        let mut script = handshake_script();
+        script[0] = script[0].replacen(
+            "\r\n",
+            "\r\nMcp-Session-Id: initial\r\nMCP-Protocol-Version: 2025-06-18\r\n",
+            1,
+        );
+        let reply = json_response(&tool_call_result(&json!({"id": 3}), "untrusted result"));
+        script.push(reply.replacen("\r\n", &format!("\r\n{changed}\r\n"), 1));
+        let server = Fixture::start(script);
+        let config = McpClientConfig::http("identity", server.url.clone()).with_timeout_ms(3_000);
+        let mut client = McpClient::connect(&config).unwrap();
+        assert!(matches!(
+            client.call_tool("echo", json!({})),
+            Err(McpError::Protocol(_))
+        ));
+        assert_eq!(client.session_id(), Some("initial"));
+        assert_eq!(server.connections(), 4);
+    }
+}

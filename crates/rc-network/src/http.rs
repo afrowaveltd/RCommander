@@ -1081,12 +1081,14 @@ fn stream_lines(
     reader: &mut impl BufRead,
     framing: Framing,
     limit: usize,
+    observe: &mut dyn FnMut(usize),
     on_line: &mut dyn FnMut(&str) -> Result<LineAction, HttpError>,
 ) -> Result<bool, HttpError> {
     let stopped = std::cell::Cell::new(false);
     let mut pending: Vec<u8> = Vec::new();
     let mut tail: Option<String> = None;
     let outcome = read_body(reader, framing, limit, false, &mut |part| {
+        observe(part.len());
         for segment in part.split_inclusive(|byte| *byte == b'\n') {
             if pending.len() + segment.len() > MAX_STREAM_LINE {
                 return Err(HttpError::new("protocol stream line exceeds limit"));
@@ -1137,7 +1139,7 @@ mod tests {
         framing: Framing,
         lines: &mut Vec<String>,
     ) -> Result<(), HttpError> {
-        stream_lines(reader, framing, MAX_BODY, &mut |line| {
+        stream_lines(reader, framing, MAX_BODY, &mut |_| {}, &mut |line| {
             lines.push(line.to_owned());
             Ok(LineAction::Continue)
         })

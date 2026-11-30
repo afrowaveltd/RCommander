@@ -1098,6 +1098,9 @@ pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
     pub url: String,
+    /// Optional owner-approved zone for an HTTPS MCP endpoint off this device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress_zone: Option<String>,
     pub env: BTreeMap<String, String>,
 }
 

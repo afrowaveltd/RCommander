@@ -3624,6 +3624,7 @@ dependencies = [
  "rc-help",
  "rc-i18n",
  "rc-llm",
+ "rc-network",
  "rc-remote",
  "rc-runtime",
  "rc-viewer",

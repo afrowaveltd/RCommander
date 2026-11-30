@@ -579,13 +579,22 @@ impl ResponseStream<'_> {
         limit: usize,
         on_line: &mut dyn FnMut(&str) -> Result<LineAction, HttpError>,
     ) -> Result<(), HttpError> {
+        self.for_each_line_observed(limit, &mut |_| {}, on_line)
+    }
+
+    pub(crate) fn for_each_line_observed(
+        &mut self,
+        limit: usize,
+        observe: &mut dyn FnMut(usize),
+        on_line: &mut dyn FnMut(&str) -> Result<LineAction, HttpError>,
+    ) -> Result<(), HttpError> {
         if !self.head.is_success() {
             return Err(HttpError::new(format!(
                 "the server answered HTTP {}",
                 self.head.status
             )));
         }
-        stream_lines(&mut self.reader, self.head.framing, limit, on_line).map(|_| ())
+        stream_lines(&mut self.reader, self.head.framing, limit, observe, on_line).map(|_| ())
     }
 
     /// Deliver the body as raw bytes, in blocks, until the callback stops or the
@@ -632,10 +641,16 @@ impl ResponseStream<'_> {
     /// Deliver body lines into a caller that reads text.
     fn lines(mut self, limit: usize, on_line: &mut dyn FnMut(&str)) -> Result<(), HttpError> {
         if self.head.is_success() {
-            return stream_lines(&mut self.reader, self.head.framing, limit, &mut |line| {
-                on_line(line);
-                Ok(LineAction::Continue)
-            })
+            return stream_lines(
+                &mut self.reader,
+                self.head.framing,
+                limit,
+                &mut |_| {},
+                &mut |line| {
+                    on_line(line);
+                    Ok(LineAction::Continue)
+                },
+            )
             .map(|_| ());
         }
         let response = self.complete(ERROR_SAMPLE.min(limit))?;

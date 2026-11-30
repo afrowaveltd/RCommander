@@ -81,6 +81,9 @@ pub struct McpClientConfig {
     pub name: String,
     /// How to reach the server.
     pub transport: Transport,
+    /// Saved endpoint zone, included in the fingerprint. The host supplies the matching grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_zone: Option<String>,
     /// Per-request timeout in milliseconds.
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
@@ -107,6 +110,7 @@ impl Default for McpClientConfig {
                 env: BTreeMap::new(),
             },
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            egress_zone: None,
             proxy: ProxySettings::default(),
         }
     }
@@ -132,6 +136,7 @@ impl McpClientConfig {
                 env: BTreeMap::new(),
             },
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            egress_zone: None,
             proxy: ProxySettings::default(),
         }
     }
@@ -145,6 +150,7 @@ impl McpClientConfig {
                 token: None,
             },
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            egress_zone: None,
             proxy: ProxySettings::default(),
         }
     }
@@ -239,6 +245,9 @@ pub enum McpError {
     /// The exchange was cancelled by the caller.
     #[error("the MCP exchange was cancelled")]
     Cancelled,
+    /// The shared egress broker refused this exchange before transport.
+    #[error(transparent)]
+    EgressDenied(rc_network::egress::EgressDenial),
     /// An underlying I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -258,6 +267,7 @@ impl McpError {
             McpError::Closed => McpError::Closed,
             McpError::Authentication { status } => McpError::Authentication { status },
             McpError::Cancelled => McpError::Cancelled,
+            McpError::EgressDenied(denial) => McpError::EgressDenied(denial),
             McpError::ProxyAuthentication { mechanisms } => {
                 McpError::ProxyAuthentication { mechanisms }
             }
@@ -318,11 +328,63 @@ fn transport_kind(transport: &Transport) -> &'static str {
 }
 
 impl McpClient {
+    /// Create a bounded egress broker for a host-approved HTTP endpoint and policy.
+    pub fn endpoint_egress(
+        config: &McpClientConfig,
+        policy: rc_core::policy::Policy,
+        zone: rc_network::egress::Zone,
+    ) -> Result<rc_network::egress::EgressBroker, McpError> {
+        let Transport::Http { url, .. } = &config.transport else {
+            return Err(McpError::Transport(
+                "MCP egress is only used for HTTP endpoints".into(),
+            ));
+        };
+        let destination = rc_network::egress::LogicalDestination::parse(url)
+            .map_err(|error| McpError::Transport(error.to_string()))?;
+        crate::http::endpoint_egress(&destination, policy, zone)
+    }
+
     /// Connect, run the `initialize` handshake and fetch the tool list.
     pub fn connect(config: &McpClientConfig) -> Result<Self, McpError> {
-        // One cancellation handle for the whole session, shared with the transport
-        // so that cancelling it stops the request that is actually running.
-        let control = StreamControl::default();
+        Self::connect_controlled(config, StreamControl::default())
+    }
+
+    /// Connect with a cancellation handle that the caller can use during the handshake.
+    pub fn connect_controlled(
+        config: &McpClientConfig,
+        control: StreamControl,
+    ) -> Result<Self, McpError> {
+        Self::connect_configured(config, control, "ui:mcp")
+    }
+
+    /// Connect to a configured local endpoint with the host's audit attribution.
+    pub fn connect_configured(
+        config: &McpClientConfig,
+        control: StreamControl,
+        origin: &str,
+    ) -> Result<Self, McpError> {
+        Self::connect_inner(config, control, None, origin)
+    }
+
+    /// Connect using an owner-configured egress broker. The broker decides every HTTP exchange.
+    pub fn connect_with_egress(
+        config: &McpClientConfig,
+        control: StreamControl,
+        egress: Arc<rc_network::egress::EgressBroker>,
+        origin: &str,
+    ) -> Result<Self, McpError> {
+        Self::connect_inner(config, control, Some(egress), origin)
+    }
+
+    fn connect_inner(
+        config: &McpClientConfig,
+        control: StreamControl,
+        egress: Option<Arc<rc_network::egress::EgressBroker>>,
+        origin: &str,
+    ) -> Result<Self, McpError> {
+        if control.is_cancelled() {
+            return Err(McpError::Cancelled);
+        }
         let channel = match &config.transport {
             Transport::Stdio { command, args, env } => {
                 Channel::Io(IoChannel::spawn(command, args, env)?)
@@ -335,6 +397,8 @@ impl McpClient {
                     config.proxy.clone(),
                     timeout,
                     control.clone(),
+                    egress,
+                    origin,
                 )?))
             }
         };
@@ -721,7 +785,7 @@ impl Channel {
     fn close(&mut self) {
         match self {
             Channel::Io(io) => io.close(),
-            Channel::Http(http) => http.cancel(),
+            Channel::Http(_) => (),
         }
     }
 }

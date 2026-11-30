@@ -136,7 +136,7 @@ impl Host {
     pub fn is_localhost(&self) -> bool {
         match self {
             Host::Name(name) => name == "localhost" || name.ends_with(".localhost"),
-            Host::Address(address) => address.is_loopback(),
+            Host::Address(address) => address.to_canonical().is_loopback(),
         }
     }
 
