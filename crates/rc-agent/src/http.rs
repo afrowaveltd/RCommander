@@ -26,8 +26,8 @@
 use crate::client::McpError;
 use crate::jsonrpc::RpcResponse;
 use rc_network::egress::{
-    CallerScope, CallerSession, DenialReason, EgressBroker, EgressError, EgressGrant,
-    EgressRequest, EgressResponse, LogicalDestination, OriginScope, WebOperation, Zone,
+    CallerScope, CallerSession, DenialReason, EgressBroker, EgressError, EgressRequest,
+    EgressResponse, LogicalDestination, WebOperation,
 };
 use rc_network::http::{
     HttpError, HttpErrorKind, LineAction, ProxySettings, RequestOptions, ResponseHead,
@@ -99,21 +99,16 @@ impl HttpChannel {
                 "remote MCP bearer credentials require HTTPS".into(),
             ));
         }
-        let broker = match egress {
-            Some(broker) => broker,
-            None => {
-                if !destination.host().is_localhost() {
-                    return Err(McpError::Transport(
-                        "remote MCP needs an explicit egress grant and publication permission"
-                            .into(),
-                    ));
-                }
-                Arc::new(endpoint_egress(
-                    &destination,
-                    rc_core::policy::Policy::for_user_profile(None),
-                    Zone::Loopback,
-                )?)
-            }
+        // The transport never authorizes itself. It used to build a private broker
+        // from a *default* policy for a loopback endpoint, so the owner's deny list,
+        // profile and pre-approvals did not apply and a grant nobody could see or
+        // revoke authorized the exchange. An embedder must supply the broker.
+        let Some(broker) = egress else {
+            return Err(McpError::Transport(
+                "the HTTP MCP transport needs the application's egress broker; a loopback \
+                 endpoint is not authorized by itself"
+                    .into(),
+            ));
         };
         let caller = broker.admit(CallerScope::new(origin).allowing(&[WebOperation::Mcp]));
         Ok(HttpChannel {
@@ -345,30 +340,6 @@ impl Drop for HttpChannel {
     }
 }
 
-pub(crate) fn endpoint_egress(
-    destination: &LogicalDestination,
-    policy: rc_core::policy::Policy,
-    zone: Zone,
-) -> Result<EgressBroker, McpError> {
-    let broker = EgressBroker::new(Arc::new(policy), Arc::new(rc_network::dns::SystemResolver));
-    let scope = OriginScope::from_url(&destination.normalized())
-        .map_err(|error| McpError::Transport(error.to_string()))?;
-    broker
-        .grant(
-            EgressGrant::new(
-                "configured-mcp",
-                "configured MCP endpoint",
-                &[WebOperation::Mcp],
-            )
-            .origin(scope)
-            .zones(&[zone])
-            .requests(256)
-            .total_bytes(128 * 1024 * 1024),
-        )
-        .map_err(|error| McpError::Transport(error.to_string()))?;
-    Ok(broker)
-}
-
 fn status_error(head: &ResponseHead) -> Option<McpError> {
     match head.status {
         200..=299 => None,
@@ -528,6 +499,7 @@ impl EventParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rc_network::egress::{EgressGrant, OriginScope, Zone};
 
     #[test]
     fn events_are_parsed_from_data_lines_only() {
@@ -597,6 +569,41 @@ mod tests {
         );
     }
 
+    /// A test-owned broker that approves exactly one loopback endpoint.
+    ///
+    /// A fixture must say which endpoint it authorizes; the transport no longer
+    /// invents one, which is what "the transport never authorizes itself" means.
+    fn fixture_broker(url: &str) -> Arc<EgressBroker> {
+        let broker = EgressBroker::new(
+            Arc::new(rc_core::policy::Policy::for_user_profile(None)),
+            Arc::new(rc_network::dns::SystemResolver),
+        );
+        broker
+            .grant(
+                EgressGrant::new("fixture", "test endpoint", &[WebOperation::Mcp])
+                    .origin(OriginScope::from_url(url).unwrap())
+                    .zones(&[Zone::Loopback])
+                    .requests(16),
+            )
+            .unwrap();
+        Arc::new(broker)
+    }
+
+    #[test]
+    fn an_http_channel_never_authorizes_itself() {
+        let error = HttpChannel::new(
+            "http://127.0.0.1:8931/mcp",
+            None,
+            ProxySettings::Direct,
+            Duration::from_secs(1),
+            StreamControl::default(),
+            None,
+            "test",
+        )
+        .expect_err("a loopback endpoint is not authorized without a broker");
+        assert!(error.to_string().contains("egress broker"), "{error}");
+    }
+
     #[test]
     fn mechanisms_and_versions_are_reported_without_headers_leaking() {
         let mut headers = rc_network::http::Headers::default();
@@ -607,7 +614,7 @@ mod tests {
             ProxySettings::Direct,
             Duration::from_secs(1),
             StreamControl::default(),
-            None,
+            Some(fixture_broker("http://127.0.0.1:8931/mcp")),
             "test",
         )
         .unwrap();
@@ -631,7 +638,7 @@ mod tests {
             ProxySettings::Direct,
             Duration::from_secs(1),
             StreamControl::default(),
-            None,
+            Some(fixture_broker("http://127.0.0.1:8931/mcp")),
             "test",
         )
         .unwrap();

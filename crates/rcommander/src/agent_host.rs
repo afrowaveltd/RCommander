@@ -41,6 +41,7 @@ pub fn serve_streams<R: std::io::BufRead, W: std::io::Write>(
             model.policy().clone(),
             model.settings.proxy.clone(),
             audit,
+            Some(&*model.secrets),
         ) {
             Ok(host) => Some(Arc::new(host) as Arc<dyn rc_agent::ResearchHost>),
             Err(error) => {
@@ -716,7 +717,7 @@ mod git_host_tests {
             Location::local(&root),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         model.settings.agent.profile = profile.to_string();
         model.settings.agent.sandbox_roots = vec![root.to_string_lossy().to_string()];
         model.refresh_policy();

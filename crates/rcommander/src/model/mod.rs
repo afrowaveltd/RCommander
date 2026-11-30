@@ -17,9 +17,11 @@ pub mod desktop_sound {
 }
 pub mod chat;
 pub mod chatpane;
+pub mod checkpoint;
 pub mod columns;
 pub mod commands;
 pub mod dialogs;
+pub mod egress;
 pub mod fonts;
 pub mod git;
 pub mod mcpservers;
@@ -587,7 +589,12 @@ pub struct Model {
     /// Capability policy for everything with side effects (Phase 16.0).
     pub policy: rc_core::policy::Policy,
     /// Append-only trail of what was allowed, refused and approved.
-    pub audit: rc_core::audit::AuditLog,
+    ///
+    /// Shared with the egress broker so a local decision and the exchange it
+    /// permitted land in one verified hash chain.
+    pub audit: rc_core::audit::SharedAudit,
+    /// The application's one egress authority for outbound exchanges.
+    pub egress: std::sync::Arc<crate::model::egress::AppEgress>,
     /// A push started by "commit on save", running on a worker thread.
     pub git_push_job: Option<git::GitNetJob>,
     /// Colour themes found on disk plus the built-ins.
@@ -807,7 +814,16 @@ impl Model {
             ai_test_job: None,
             verification_gate: Default::default(),
             policy: rc_core::policy::Policy::restrictive(),
-            audit: rc_core::audit::AuditLog::new(crate::paths::audit_path(), false),
+            audit: rc_core::audit::shared(rc_core::audit::AuditLog::new(
+                crate::paths::audit_path(),
+                false,
+            )),
+            egress: std::sync::Arc::new(crate::model::egress::AppEgress::new(
+                rc_core::audit::shared(rc_core::audit::AuditLog::new(
+                    crate::paths::audit_path(),
+                    false,
+                )),
+            )),
             git_push_job: None,
             theme_set: rc_core::theme::ThemeSet::with_builtins(),
             themes_dir_override: None,
@@ -834,10 +850,10 @@ impl Model {
         };
         model.load_sessions();
         model.load_themes();
-        model.audit = rc_core::audit::AuditLog::new(
+        model.set_audit(rc_core::audit::AuditLog::new(
             model.config_file("audit.log"),
             settings_audit_enabled(&model),
-        );
+        ));
         model.refresh_policy();
         model.status = model.strings.get("status.ready");
         model

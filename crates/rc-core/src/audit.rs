@@ -118,6 +118,18 @@ fn sanitise(text: &str) -> String {
     text.replace(['\t', '\n', '\r'], " ")
 }
 
+/// A trail several components append to, one event at a time.
+///
+/// The egress broker and the local policy engine must produce **one** hash chain:
+/// two `AuditLog` values appending to the same file would each keep a stale
+/// "previous" hash and `verify` would report the file as tampered with.
+pub type SharedAudit = std::sync::Arc<std::sync::Mutex<AuditLog>>;
+
+/// Wrap one log so several components can append to it.
+pub fn shared(log: AuditLog) -> SharedAudit {
+    std::sync::Arc::new(std::sync::Mutex::new(log))
+}
+
 /// The audit trail on disk.
 pub struct AuditLog {
     path: PathBuf,

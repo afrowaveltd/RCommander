@@ -162,6 +162,7 @@ pub struct ResearchService {
     clock: Clock,
     cache: Mutex<Cache>,
     provider: Option<Arc<dyn SearchProvider>>,
+    github: Option<Arc<crate::github::GitHubResearch>>,
     pub(crate) download_workspace: Option<crate::download::destination::Directory>,
 }
 
@@ -199,6 +200,7 @@ impl ResearchService {
             clock: system_clock(),
             cache: Mutex::new(Cache::new(CACHE_CAPACITY, DEFAULT_FRESH_SECONDS)),
             provider: None,
+            github: None,
             download_workspace: None,
         })
     }
@@ -213,6 +215,20 @@ impl ResearchService {
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Attach the read-only GitHub adapter.
+    ///
+    /// The adapter makes its own brokered exchanges through the same broker and
+    /// caller session, so `github.*` calls are authorized exactly like `web.*`.
+    pub fn with_github(mut self, github: Arc<crate::github::GitHubResearch>) -> Self {
+        self.github = Some(github);
+        self
+    }
+
+    /// True when the read-only GitHub tools are configured.
+    pub fn has_github(&self) -> bool {
+        self.github.is_some()
     }
 
     /// Override the cache size and freshness window.
@@ -599,6 +615,16 @@ impl ResearchService {
                     .links(&url, &control)
                     .map_err(|error| error_json(&error))?;
                 Ok(json!({ "source": source, "links": links }))
+            }
+            name if name.starts_with("github.") => {
+                let github = self.github.as_ref().ok_or_else(|| {
+                    json!({
+                        "code": "github.unavailable",
+                        "message": "GitHub research is not configured for this session",
+                    })
+                    .to_string()
+                })?;
+                github.call_tool(name, arguments)
             }
             "web.download" => {
                 let url = string_arg(arguments, "url")?;

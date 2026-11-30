@@ -115,7 +115,10 @@ pub trait McpConnector: Send + Sync {
 pub struct ClientConnector {
     entries: Vec<rc_core::config::McpServerConfig>,
     proxy: rc_core::network::ProxySettings,
+    /// A broker a test injected; it always wins over the application authority.
     egress: Option<Arc<EgressBroker>>,
+    /// The application's one egress authority, which owns the broker in production.
+    app: Option<Arc<crate::model::egress::AppEgress>>,
     policy: Option<rc_core::policy::Policy>,
     audit_dir: Option<std::path::PathBuf>,
 }
@@ -127,7 +130,27 @@ impl ClientConnector {
             entries: settings.agent.clients.clone(),
             proxy: settings.proxy.clone(),
             egress: None,
+            app: None,
             policy: Some(rc_core::policy::Policy::from_settings(&settings.agent, &[])),
+            audit_dir: None,
+        }
+    }
+
+    /// A connector for one configuration over the application egress authority.
+    pub(crate) fn for_authority(
+        config: &rc_agent::McpClientConfig,
+        authority: Arc<crate::model::egress::AppEgress>,
+        policy: rc_core::policy::Policy,
+    ) -> Self {
+        ClientConnector {
+            entries: vec![rc_core::config::McpServerConfig {
+                name: config.name.clone(),
+                ..Default::default()
+            }],
+            proxy: rc_core::network::ProxySettings::Direct,
+            egress: None,
+            app: Some(authority),
+            policy: Some(policy),
             audit_dir: None,
         }
     }
@@ -135,7 +158,10 @@ impl ClientConnector {
     pub(crate) fn for_model(model: &Model) -> Self {
         let mut connector = Self::from_settings(&model.settings);
         connector.policy = Some(model.policy().clone());
-        connector.audit_dir = model.settings.agent.audit.then(|| model.config_dir());
+        // Production authorizes through the application authority, which owns one
+        // broker and one audit trail. No per-connection broker and no separate log.
+        connector.app = Some(Arc::clone(&model.egress));
+        connector.audit_dir = None;
         connector
     }
 
@@ -164,13 +190,17 @@ impl ClientConnector {
         };
         let destination = LogicalDestination::parse(url)
             .map_err(|error| rc_agent::McpError::Transport(error.to_string()))?;
-        let (zone, policy) = if destination.host().is_localhost() {
-            (
-                Zone::Loopback,
-                rc_core::policy::Policy::for_user_profile(None),
-            )
+        // The owner's policy decides every endpoint, a loopback one included.
+        // Substituting a permissive default here would ignore the deny list, the
+        // working profile and the pre-approval list for a configured local server.
+        let policy = self
+            .policy
+            .clone()
+            .unwrap_or_else(rc_core::policy::Policy::restrictive);
+        let zone = if destination.host().is_localhost() {
+            Zone::Loopback
         } else {
-            let zone = match (destination.is_tls(), config.egress_zone.as_deref()) {
+            match (destination.is_tls(), config.egress_zone.as_deref()) {
                 (true, Some("public")) => Zone::Public,
                 (true, Some("local")) => Zone::Local,
                 _ => {
@@ -178,24 +208,23 @@ impl ClientConnector {
                         "remote MCP needs an HTTPS endpoint and a saved egress zone".into(),
                     ));
                 }
-            };
-            let policy = self
-                .policy
-                .clone()
-                .unwrap_or_else(rc_core::policy::Policy::restrictive);
-            (zone, policy)
+            }
         };
-        let mut broker = rc_agent::McpClient::endpoint_egress(config, policy, zone)?;
-        if let Some(directory) = &self.audit_dir {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            broker = broker.with_audit(rc_core::audit::AuditLog::new(
-                directory.join(format!("mcp-egress-{}-{id}.log", std::process::id())),
-                true,
+        // Without the application authority there is nothing that may authorize this
+        // exchange: a private broker would be a grant the owner cannot see or revoke.
+        let Some(app) = &self.app else {
+            return Err(rc_agent::McpError::Transport(
+                "this connector has no application egress authority; an HTTP MCP endpoint \
+                 cannot authorize itself"
+                    .into(),
             ));
-        }
-        rc_agent::McpClient::connect_with_egress(config, control.clone(), Arc::new(broker), origin)
+        };
+        let broker = app.broker(&policy);
+        let scope = rc_network::egress::OriginScope::from_url(&destination.normalized())
+            .map_err(|error| rc_agent::McpError::Transport(error.to_string()))?;
+        app.authorize_origin(&broker, scope, zone, "configured MCP endpoint")
+            .map_err(rc_agent::McpError::Transport)?;
+        rc_agent::McpClient::connect_with_egress(config, control.clone(), broker, origin)
     }
 
     pub(crate) fn configuration(
@@ -361,7 +390,7 @@ impl Model {
             self.chat_stop();
         }
         self.settings_dirty = true;
-        self.audit.record(
+        self.audit().record(
             &format!("mcp:{server}"),
             "policy",
             &format!("trust:{}", level.name()),
@@ -610,7 +639,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         model
     }
 

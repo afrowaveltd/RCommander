@@ -58,6 +58,40 @@ The project owner determines scope and accepts the final result.
 - If missing knowledge or an unavailable toolchain makes implementation or
   verification unsafe, report the blocker. Do not invent APIs or results.
 
+### Git safety and recoverable work (owner direction, 2026-11-30)
+
+An incident in this project destroyed uncommitted work with `git reset --hard`.
+These rules are mandatory, and the same rules are the requirement recorded in
+[Docs/AgentWorkspaceSafety-2026-11-30.md](Docs/AgentWorkspaceSafety-2026-11-30.md).
+
+- **Never discard uncommitted work without explicit owner authorization.** No
+  `reset --hard`, `checkout -- .`, `clean -fd`, `restore` of a modified path or
+  branch deletion while the working tree holds changes you did not create or have
+  not committed.
+- **Inspect before you change anything structural.** Run `git status --short` and
+  `git log --oneline -1` before a branch switch, a rebase, a merge, a stash or any
+  operation that can move a ref. If the tree is dirty, commit or ask first.
+- **Create and verify a recoverable checkpoint before a destructive operation.**
+  A commit or a tag you have read back is a checkpoint; an intention is not. For
+  the application's own destructive Git commands this is automated:
+  `model::checkpoint` records branch, HEAD and dirty state and refuses the
+  operation when the record cannot be verified.
+- **Prefer an isolated worktree per agent** when two agents work on the same
+  repository: `git worktree add ../RCommander-<task> <branch>` keeps one agent's
+  dirty tree out of another's path.
+- **Commit completed, verified work units incrementally.** A slice that compiles,
+  passes its focused tests and has its status note is a commit. Do not carry an
+  hour of uncommitted work across further edits.
+- **Never force-push or rewrite shared history without explicit authorization.**
+  Do not amend or rebase a commit another contributor can already see.
+- **Report accidental data loss and recovery honestly**, including what was lost,
+  what was rebuilt and what could not be recovered.
+
+Potentially destructive Git operations an agent performs through the application
+must go through the existing authorization broker (Phase 16.0f–16.32), not around
+it. Reuse the Phase 32 checkpoint references and the Phase 25.7–25.8 safe-point
+protocol; do not build a second checkpoint engine.
+
 ## 3. Test First and independent verification
 
 - Establish the requirement, acceptance criteria and baseline. Write or extend

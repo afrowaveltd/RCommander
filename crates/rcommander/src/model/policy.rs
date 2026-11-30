@@ -146,9 +146,30 @@ impl Model {
         self.policy = Policy::from_settings(&self.settings.agent, &fallback);
     }
 
-    /// The audit trail (reads it when needed).
-    pub fn audit(&self) -> &AuditLog {
-        &self.audit
+    /// The audit trail, shared with the egress broker.
+    ///
+    /// One hash chain: a local decision and the brokered exchange it permitted are
+    /// appended to the same file by the same log.
+    pub fn audit(&self) -> std::sync::MutexGuard<'_, AuditLog> {
+        self.audit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Replace the trail (boot, a profile change, or a test).
+    ///
+    /// The egress authority is rebuilt over the new trail so there is never a
+    /// broker writing to the previous log.
+    pub fn set_audit(&mut self, log: AuditLog) {
+        self.audit = rc_core::audit::shared(log);
+        self.egress = std::sync::Arc::new(crate::model::egress::AppEgress::new(
+            std::sync::Arc::clone(&self.audit),
+        ));
+    }
+
+    /// The application's egress broker for the policy currently in force.
+    pub fn egress_broker(&self) -> std::sync::Arc<rc_network::egress::EgressBroker> {
+        self.egress.broker(&self.policy)
     }
 
     /// Check a request, log the decision, and either run it or ask the user.
@@ -170,7 +191,7 @@ impl Model {
             .unwrap_or_default();
         match decision {
             Decision::Allow { grant } => {
-                self.audit.record(
+                self.audit().record(
                     &request.origin,
                     crate::model::policy::operation_name(request.operation),
                     &target,
@@ -181,7 +202,7 @@ impl Model {
                 Ok(())
             }
             Decision::NeedsApproval { reason } => {
-                self.audit.record(
+                self.audit().record(
                     &request.origin,
                     operation_name(request.operation),
                     &target,
@@ -192,7 +213,7 @@ impl Model {
                 Err(format!("approval required: {reason}"))
             }
             Decision::Deny(denial) => {
-                self.audit.record(
+                self.audit().record(
                     &request.origin,
                     operation_name(request.operation),
                     &target,
@@ -326,7 +347,7 @@ impl Model {
                 CommandOutcome::Ok
             }
             Decision::Deny(denial) => {
-                self.audit.record(
+                self.audit().record(
                     &request.origin,
                     operation_name(request.operation),
                     &pending.target,
@@ -414,7 +435,7 @@ impl Model {
             .unwrap_or_default();
         if !self.policy.preapprove(operation, note.clone()) {
             let message = self.t("agent.always.profile_caps");
-            self.audit.record(
+            self.audit().record(
                 &request.origin,
                 operation_name(operation),
                 &target,
@@ -445,7 +466,7 @@ impl Model {
             let message = error.to_string();
             self.report_error(format!("settings not saved: {message}"));
         }
-        self.audit.record(
+        self.audit().record(
             &request.origin,
             operation_name(operation),
             &target,
@@ -517,7 +538,7 @@ impl Model {
             grant.expires = None;
             self.policy.grant(grant);
         }
-        self.audit.record(
+        self.audit().record(
             &request.origin,
             operation_name(request.operation),
             request
@@ -558,7 +579,7 @@ impl Model {
         }
         let request = state.request.clone();
         let bridge_id = state.bridge_id;
-        self.audit.record(
+        self.audit().record(
             &request.origin,
             operation_name(request.operation),
             request
@@ -619,7 +640,7 @@ impl Model {
 
     /// Verify the audit log's hash chain, for the diagnostics page.
     pub fn audit_state(&self) -> ChainState {
-        rc_core::audit::verify(self.audit.path())
+        rc_core::audit::verify(self.audit().path())
     }
 
     /// True when the policy would let `request` run without asking.
@@ -673,7 +694,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(AuditLog::new(dir.join("audit.log"), true));
         model.refresh_policy();
         model
     }

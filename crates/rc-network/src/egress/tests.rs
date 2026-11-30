@@ -1330,3 +1330,197 @@ fn a_loopback_fixture_needs_no_resolver_at_all() {
         TcpStream::connect(("127.0.0.1", fixture.port)).unwrap()
     };
 }
+
+// ------------------------------------------- independent-review regressions
+
+/// A path-scoped grant must not be walkable with `.` or `..` segments.
+///
+/// The original finding: `OriginScope::permits` compares a literal prefix on
+/// segment boundaries, and neither the parser nor the matcher rejected a
+/// dot segment. A grant for `/docs` therefore also permitted `/docs/../admin`,
+/// which every mainstream server normalizes to `/admin` — a request outside the
+/// destination the owner approved.
+#[test]
+fn a_dot_segment_cannot_escape_a_path_scoped_grant() {
+    let socket = Socket::new();
+    let scope = OriginScope::new(Scheme::Http, "127.0.0.1", socket.port, "/docs").unwrap();
+    assert!(!scope.permits(&LogicalDestination::parse(&socket.url()).unwrap()));
+
+    for escape in [
+        format!("http://127.0.0.1:{}/docs/../admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/..", socket.port),
+        format!("http://127.0.0.1:{}/docs/./admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/%2e%2e/admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/%2E%2E/admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/.%2e/admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/page/../../admin", socket.port),
+        format!("http://127.0.0.1:{}/docs/../docs/page", socket.port),
+    ] {
+        assert!(
+            LogicalDestination::parse(&escape).is_err(),
+            "{escape} must be refused as an ambiguous destination"
+        );
+    }
+    // The approved destination itself still parses, and a segment that merely
+    // contains dots is not a dot segment.
+    assert!(
+        LogicalDestination::parse(&format!("http://127.0.0.1:{}/docs/page", socket.port)).is_ok()
+    );
+    assert!(
+        LogicalDestination::parse(&format!("http://127.0.0.1:{}/docs/v1.0.0/x", socket.port))
+            .is_ok()
+    );
+    socket.assert_no_connection();
+}
+
+/// The same rule at the grant boundary: an approved scope cannot be widened by
+/// authorizing a request that normalizes outside it.
+#[test]
+fn an_authorized_request_carries_no_dot_segment() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(
+            EgressGrant::new("scoped", "read one page", &[WebOperation::Fetch])
+                .origin(OriginScope::new(Scheme::Http, "127.0.0.1", fixture.port, "/docs").unwrap())
+                .zones(&[Zone::Loopback])
+                .requests(4),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+
+    let approved = format!("http://127.0.0.1:{}/docs/page", fixture.port);
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &approved).unwrap(),
+        )
+        .expect("the approved path is authorized");
+    assert_eq!(authorized.destination().path(), "/docs/page");
+
+    for escape in [
+        format!("http://127.0.0.1:{}/docs/../admin", fixture.port),
+        format!("http://127.0.0.1:{}/docs/%2E%2E/admin", fixture.port),
+    ] {
+        assert!(
+            EgressRequest::parse(WebOperation::Fetch, &escape).is_err(),
+            "{escape} must not become a request"
+        );
+    }
+    assert_eq!(fixture.connections(), 0);
+}
+
+/// Requests, bytes and the remaining budget of one registered grant.
+fn grant_state(broker: &EgressBroker) -> (u64, u64, Option<u64>) {
+    let inner = lock(&broker.inner);
+    let state = &inner.grants[0];
+    (
+        state.requests(),
+        state.bytes_used(),
+        state.remaining_bytes(),
+    )
+}
+
+/// Settlement is exactly-once even if an internal caller settles twice.
+#[test]
+fn settlement_is_idempotent_under_repeated_finish() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(
+            loopback_grant("fixture", fixture.port, &[WebOperation::Fetch])
+                .requests(4)
+                .total_bytes(1024),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+    let mut authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(64),
+        )
+        .expect("authorized");
+    assert!(
+        authorized
+            .begin(Method::Get, &StreamControl::default())
+            .is_ok()
+    );
+    let inner = Arc::clone(&authorized.inner);
+    let mut guard = lock(&inner);
+    authorized.settle(&mut guard, Some(200), 5, None, "");
+    let after_first = (guard.grants[0].requests(), guard.grants[0].bytes_used());
+    let remaining_first = guard.grants[0].remaining_bytes();
+    authorized.settle(&mut guard, Some(200), 5, None, "");
+    assert_eq!(
+        (guard.grants[0].requests(), guard.grants[0].bytes_used()),
+        after_first,
+        "a repeated settle must not charge the grant twice"
+    );
+    assert_eq!(
+        guard.grants[0].remaining_bytes(),
+        remaining_first,
+        "a repeated settle must not release another caller's reservation"
+    );
+    assert_eq!(after_first, (1, 5));
+}
+
+/// A response that is dropped before it is read still settles its reservation.
+#[test]
+fn an_unread_response_charges_its_reserved_ceiling_once() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(
+            loopback_grant("fixture", fixture.port, &[WebOperation::Fetch])
+                .requests(4)
+                .total_bytes(1024),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+
+    // A permit that is never dispatched releases its byte reservation but keeps
+    // the request debit.
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(64),
+        )
+        .expect("authorized");
+    assert_eq!(authorized.budget().response_bytes, 64);
+    assert_eq!(grant_state(&broker), (1, 0, Some(1024 - 64)));
+    drop(authorized);
+    assert_eq!(
+        grant_state(&broker),
+        (1, 0, Some(1024)),
+        "an abandoned permit releases its reservation and keeps the request debit"
+    );
+
+    // A response that was opened but never read is charged its ceiling once.
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(64),
+        )
+        .expect("authorized");
+    let control = StreamControl::default();
+    let response = authorized
+        .get_stream(ProxySettings::Direct, None, &control)
+        .expect("stream");
+    drop(response);
+    assert_eq!(
+        grant_state(&broker),
+        (2, 64, Some(1024 - 64)),
+        "an opened, unread response is charged its reserved ceiling"
+    );
+    assert_eq!(
+        fixture.connections(),
+        1,
+        "only the dispatched request connected"
+    );
+}

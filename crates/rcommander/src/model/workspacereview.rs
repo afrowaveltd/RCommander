@@ -238,7 +238,7 @@ impl Model {
         }
         // The audit entry: who did what, to which file, and that a backup exists.
         for item in &approved {
-            self.audit.record(
+            self.audit().record(
                 "process with agent",
                 "write",
                 &item.original.display().to_string(),
@@ -303,7 +303,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         model
     }
 
