@@ -1,9 +1,12 @@
 //! HTTP transport contract fixtures; never consult the runner's real proxy settings.
-use super::*;
+use super::{
+    AddressScope, Budget, Client, HttpErrorKind, ProxySettings, Scope, StreamControl, Target,
+};
 use crate::http::ProxyAuthScheme;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::mpsc;
+use std::time::Duration;
 
 fn proxy(reply: impl Into<String>) -> (SocketAddr, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -226,4 +229,35 @@ fn connect_success_still_requires_a_verified_tls_handshake() {
         .unwrap_err();
     assert_eq!(error.kind, HttpErrorKind::Tls);
     proxy.join().unwrap();
+}
+
+#[test]
+fn automatic_proxy_policy_blocks_manual_route_before_any_socket_effect() {
+    let peer = TcpListener::bind("127.0.0.1:0").unwrap();
+    peer.set_nonblocking(true).unwrap();
+    for auto in [
+        crate::proxy::AutoProxy::PacConfigured,
+        crate::proxy::AutoProxy::WpadEnabled,
+    ] {
+        let mut report = crate::proxy::fixture_no_system_proxy();
+        report.auto = auto;
+        let error = routed("https://target.invalid", peer.local_addr().unwrap())
+            .with_test_system_report(report)
+            .get(
+                "/",
+                Budget::new(Duration::from_secs(2)),
+                &StreamControl::default(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.kind,
+            HttpErrorKind::ProxyConfiguration(
+                crate::proxy::ProxyError::SystemAutoProxyUnsupported
+            )
+        );
+        assert_eq!(
+            peer.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }
