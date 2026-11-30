@@ -175,7 +175,7 @@ pub fn resolve(
         environment,
         target,
         protected_loopback,
-        system::route(target)?,
+        || system::route(target),
     )
 }
 
@@ -204,7 +204,7 @@ pub(crate) fn resolve_with_test_report(
         environment,
         target,
         protected_loopback,
-        system::route_from_report(report, target)?,
+        || system::route_from_report(report, target),
     )
 }
 
@@ -213,13 +213,19 @@ fn resolve_with_system_route(
     environment: &Environment,
     target: &Target,
     protected_loopback: bool,
-    system_route: Option<Option<ProxyEndpoint>>,
+    system_route: impl FnOnce() -> Result<Option<Option<ProxyEndpoint>>, ProxyError>,
 ) -> Result<Route, ProxyError> {
-    if let Some(route) = system_route {
+    // Local traffic must never be disclosed to a proxy, and even unreadable or
+    // malformed system proxy settings must not prevent local-only requests.
+    // Classify the actual target before consulting any proxy source.
+    if target.is_loopback() {
+        return Ok(Route::Direct);
+    }
+    if protected_loopback {
+        return Err(ProxyError::LocalProxyDenied);
+    }
+    if let Some(route) = system_route()? {
         if let Some(endpoint) = route {
-            if protected_loopback {
-                return Err(ProxyError::LocalProxyDenied);
-            }
             if matches!(settings, ProxySettings::Direct) {
                 return Err(ProxyError::DirectDenied);
             }
@@ -229,13 +235,10 @@ fn resolve_with_system_route(
             });
         }
         // A system bypass permits direct access. An explicit manual profile can still be safer
-        // for an off-device destination, and local-only traffic never goes through that hop.
-        if matches!(settings, ProxySettings::System) || protected_loopback {
+        // for an off-device destination.
+        if matches!(settings, ProxySettings::System) {
             return Ok(Route::Direct);
         }
-    }
-    if protected_loopback {
-        return Ok(Route::Direct);
     }
     match settings {
         ProxySettings::System | ProxySettings::Environment => Ok(environment
