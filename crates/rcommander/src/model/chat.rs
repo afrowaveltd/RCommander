@@ -396,8 +396,9 @@ impl Model {
         let mut messages: Vec<Message> = Vec::new();
         let mut local_only = std::collections::BTreeSet::new();
         let system = if self.chat_session.system.trim().is_empty() {
-            "You are the assistant inside RCommander, a dual-pane file manager. Answer briefly \
-             and concretely. You cannot touch files unless a tool gives you access."
+            "You assist in RCommander, a dual-pane file manager, not an R language runtime. \
+             Panel listings are not file contents. Use only offered structured tools, never \
+             printed calls. Without a suitable tool or result, state the limitation. Answer briefly."
                 .to_string()
         } else {
             self.chat_session.system.clone()

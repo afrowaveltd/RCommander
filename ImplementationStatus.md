@@ -4237,3 +4237,33 @@ but the editing environment has no Cargo/Rust toolchain or direct GitHub git
 network access. No red/green execution, formatting, native UI smoke, independent
 review or full workspace gates are claimed. Hosted PR checks must be reviewed
 on the final revision before integration. Phase 14.9 stays partial.
+
+
+## Handoff — printed tool calls in chat (2026-11-29)
+
+Owner's native Linux screenshot showed a model returning a literal
+`<tool_call><function=readFile>…</function></tool_call>` as assistant text.
+Both chat paths already share the bounded MCP tool loop; only structured
+provider calls reach its broker. The actual local configuration and model
+capability declaration were not available for inspection. Panel metadata
+does not expose file content, and the chat catalogue does not automatically
+offer the built-in file-manager host's read methods.
+
+The default system prompt now distinguishes metadata from content and
+RCommander from an R runtime. Custom prompts and preflight token accounting
+are preserved. The shared loop recognizes the observed trailing, non-fenced
+pseudo-call shape for diagnosis only: no text is parsed into tool arguments
+or executed. With offered schemas it requests one corrective structured
+round, and without them (or on repetition) reports a failure rather than
+successful completion. All actual calls continue through the existing
+broker, policy, approval, schema validation and audit paths. EN/CS help
+documents the limitation. No new filesystem permissions or tools were added.
+
+Three regression tests cover no-tools failure, a successful structured
+retry with zero premature transport calls, and bounded retry/fenced examples.
+Test assertions were added before the initial implementation; local execution
+and native testing of the reported model are unavailable, so no red/green
+or full-gate result is claimed. The remaining work is live verification with
+the user's model and a discovered, approved filesystem tool, or a separately
+reviewed constrained local-file adapter under Phase 16.3. Do not merge before
+the current hosted mandatory gates pass.

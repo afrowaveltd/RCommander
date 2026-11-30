@@ -734,6 +734,7 @@ where
     R: Into<RoundReply>,
 {
     let specs: Vec<ToolSpec> = round.tools.iter().map(OfferedTool::spec).collect();
+    let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
         broker.call_with_clock(
@@ -766,7 +767,33 @@ where
             return Err(RoundError::Message("request cancelled".to_string()));
         }
         if !reply.wants_tools() {
-            return Ok(reply);
+            if !looks_like_printed_tool_call(&reply.content) {
+                return Ok(reply);
+            }
+            // Never parse or execute text as arguments: only a provider's structured call
+            // may reach the broker. One corrective round is allowed, with the same schemas.
+            if specs.is_empty() {
+                return Err(RoundError::Message(
+                    "The model printed a tool call, but no callable tools are available. No tool was executed."
+                        .into(),
+                ));
+            }
+            if retried_printed_call {
+                return Err(RoundError::Message(
+                    "The model printed another tool call instead of using the structured protocol. No printed call was executed."
+                        .into(),
+                ));
+            }
+            retried_printed_call = true;
+            emit(ChatEvent::Tool(ToolNote::Failed {
+                label: "tool protocol".into(),
+                error: "Printed call ignored; retrying with the structured protocol.".into(),
+            }));
+            messages.push(Message::assistant(reply.content));
+            messages.push(Message::user(
+                "No tool was executed. Use the offered structured tool-call interface, not XML or text. If no appropriate tool exists, explain the limitation.",
+            ));
+            continue;
         }
         if rounds >= MAX_TOOL_ROUNDS {
             return Err(RoundError::Message(format!(
@@ -908,6 +935,17 @@ where
             }
         }
     }
+}
+
+/// Recognize the trailing non-fenced pseudo-call emitted by some chat models.
+/// It is a protocol diagnostic only, not a parser or a source of authorization.
+fn looks_like_printed_tool_call(content: &str) -> bool {
+    let content = content.trim_end();
+    !content.contains("```")
+        && content.ends_with("</tool_call>")
+        && content
+            .rsplit_once("<tool_call>")
+            .is_some_and(|(_, call)| call.trim_start().starts_with("<function="))
 }
 
 /// A short, provider-readable description of what the model asked for.
@@ -1626,6 +1664,103 @@ mod tests {
             0,
             "a cancelled turn touches nothing"
         );
+    }
+
+    #[test]
+    fn a_printed_tool_call_is_not_executed_or_reported_as_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Deny);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::system("assistant"), Message::user("read")];
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], specs: &[ToolSpec]| {
+                assert!(specs.is_empty());
+                let mut reply = answer();
+                reply.content =
+                    "Looking. <tool_call><function=readFile></function></tool_call>".into();
+                Ok(reply)
+            },
+        );
+        assert!(matches!(result, Err(RoundError::Message(_))));
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn printed_markup_can_only_retry_through_the_structured_tool_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::system("assistant"), Message::user("make a note")];
+        let mut rounds = 0;
+        let reply = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                rounds += 1;
+                assert_eq!(specs.len(), 1);
+                Ok(match rounds {
+                    1 => {
+                        let mut reply = answer();
+                        reply.content =
+                            "<tool_call><function=notes__create_note></function></tool_call>"
+                                .into();
+                        reply
+                    }
+                    2 => {
+                        assert_eq!(transport.call_count(), 0);
+                        assert!(
+                            history
+                                .last()
+                                .unwrap()
+                                .content
+                                .contains("No tool was executed")
+                        );
+                        ask("notes__create_note")
+                    }
+                    _ => answer(),
+                })
+            },
+        )
+        .expect("structured call and final answer");
+        assert_eq!(reply.content, "done");
+        assert_eq!(rounds, 3);
+        assert_eq!(transport.call_count(), 1);
+    }
+
+    #[test]
+    fn a_second_printed_call_ends_the_turn_and_code_examples_stay_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::user("read")];
+        let mut rounds = 0;
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[ToolSpec]| {
+                rounds += 1;
+                let mut reply = answer();
+                reply.content = "<tool_call><function=readFile></function></tool_call>".into();
+                Ok(reply)
+            },
+        );
+        assert!(matches!(result, Err(RoundError::Message(_))));
+        assert_eq!(rounds, 2);
+        assert_eq!(transport.call_count(), 0);
+        assert!(!looks_like_printed_tool_call(
+            "```xml\n<tool_call><function=readFile></function></tool_call>\n```"
+        ));
     }
 
     #[test]

@@ -48,6 +48,9 @@ If Ollama cannot confirm local weights, or the provider runs elsewhere,
 RCommander withholds the snapshot and earlier answers that might contain its
 metadata. If you share a chat export, review its replies for sensitive names.
 
+
+Panel metadata does not include file contents. Chat can call only the discovered and permitted MCP tools offered to a tool-capable model. If a model prints XML-like tool calls as text, RCommander does not execute them. With tools available it requests one structured retry; otherwise it reports the limitation. Configure and discover an appropriate filesystem tool before requesting file contents.
+
 ## Models
 
 With a configured model catalogue, the chat uses the Chat route (or the
