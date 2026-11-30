@@ -2528,7 +2528,7 @@ mod tests {
         let (dir, mut model, seen) = chat_model(vec!["answer"], None);
         let files = dir.path().join("files");
         std::fs::create_dir(&files).unwrap();
-        for name in ["selected.txt", "named.ps1"] {
+        for name in ["selected.txt", "Named.ps1", "Příkaz.ps1"] {
             std::fs::write(files.join(name), b"private fixture bytes").unwrap();
         }
         model.left = Panel::new(Location::local(files), &model.settings);
@@ -2545,12 +2545,18 @@ mod tests {
         model.chat().input = "Explain the selected file".into();
         model.chat_send_from(Some(Side::Right));
         settle(&mut model);
-        model.chat().input = "Explain named.ps1".into();
+        model.chat().input = "Explain NAMED.PS1".into();
+        model.chat_send_from(Some(Side::Right));
+        settle(&mut model);
+        model.chat().input = "Explain PŘÍKAZ.PS1".into();
         model.chat_send_from(Some(Side::Right));
         settle(&mut model);
         let requests = seen.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        for (request, name) in requests.iter().zip(["selected.txt", "named.ps1"]) {
+        assert_eq!(requests.len(), 3);
+        for (request, name) in requests
+            .iter()
+            .zip(["selected.txt", "Named.ps1", "Příkaz.ps1"])
+        {
             let tool = request
                 .tools
                 .iter()
@@ -2564,6 +2570,29 @@ mod tests {
                     .any(|message| message.content.contains("private fixture bytes"))
             );
         }
+    }
+
+    #[test]
+    fn case_insensitive_named_file_lookup_refuses_ambiguous_panel_matches() {
+        use crate::model::{Panel, Side};
+        let (dir, mut model, _) = chat_model(vec!["answer"], None);
+        let left = dir.path().join("left");
+        let right = dir.path().join("right");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::create_dir(&right).unwrap();
+        std::fs::write(left.join("Report.txt"), b"left").unwrap();
+        std::fs::write(right.join("report.txt"), b"right").unwrap();
+        model.left = Panel::new(Location::local(left.clone()), &model.settings);
+        model.right = Panel::new(Location::local(right), &model.settings);
+        assert_eq!(
+            model.automatic_original_path(Some(Side::Right), "REPORT.TXT"),
+            Some(left.join("Report.txt"))
+        );
+        assert!(
+            model
+                .automatic_original_path(None, "REPORT.TXT")
+                .is_none()
+        );
     }
 
     #[test]
