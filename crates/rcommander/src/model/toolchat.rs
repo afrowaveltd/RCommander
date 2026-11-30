@@ -1108,6 +1108,87 @@ mod tests {
     }
 
     #[test]
+    fn original_reader_uses_the_existing_broker_and_returns_data_to_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.txt");
+        std::fs::write(&path, "sample original text").unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let target = rc_core::original_text::TextTarget::capture(
+            &path,
+            &model.policy,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        let mut round = model.tool_round().with_original_reader(target);
+        round.approval_timeout = std::time::Duration::from_millis(300);
+        let mut messages = vec![Message::user("read the selected file")];
+        let mut requests = 0;
+        let mut approved = 0;
+        let mut emit = |event: ChatEvent| {
+            if let ChatEvent::ToolQuestion { reply, .. } = event {
+                approved += 1;
+                assert!(reply.send(ApprovalDecision::Once, ""));
+            }
+        };
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut emit,
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                requests += 1;
+                assert_eq!(specs.len(), 1);
+                if requests == 1 {
+                    let mut reply = ask("rcommander_builtin__read_selected_text");
+                    reply.tool_calls[0].arguments = json!({"path": path.to_str()});
+                    Ok(reply)
+                } else {
+                    assert!(
+                        history
+                            .iter()
+                            .any(|message| message.role == rc_llm::Role::Tool
+                                && message.content.contains("sample original text"))
+                    );
+                    Ok(answer())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(result.content, "done");
+        assert_eq!(approved, 1);
+        assert_eq!(requests, 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "sample original text");
+        assert!(!dir.path().join("agent-workspaces").exists());
+    }
+
+    #[test]
+    fn original_reader_refuses_other_paths_even_after_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.txt");
+        let other = dir.path().join("other.txt");
+        std::fs::write(&path, "original").unwrap();
+        std::fs::write(&other, "outside selection").unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let target = rc_core::original_text::TextTarget::capture(
+            &path,
+            &model.policy,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        let round = model.tool_round().with_original_reader(target);
+        assert!(
+            round
+                .transport
+                .call(
+                    "rcommander_builtin",
+                    "read_selected_text",
+                    &json!({"path": other.to_str()}),
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
     fn a_denied_chat_tool_decision_never_grants_trust() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
