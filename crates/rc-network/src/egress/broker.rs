@@ -639,6 +639,21 @@ impl AuthorizedEgress {
         self.open(proxy, None, control, Method::JsonPost, Some(body), options)
     }
 
+    /// Send one GET with adapter-supplied request headers.
+    ///
+    /// The method, destination, caller and grant revision are the ones the permit
+    /// was issued for; `options` can only add headers the transport does not own.
+    /// A GET carries no body, so this cannot be used to publish one.
+    pub fn get_request<'a>(
+        self,
+        proxy: ProxySettings,
+        environment: Option<Environment>,
+        control: &'a StreamControl,
+        options: &RequestOptions,
+    ) -> Result<EgressResponse<'a>, EgressError> {
+        self.open(proxy, environment, control, Method::Get, None, options)
+    }
+
     pub fn get_stream<'a>(
         self,
         proxy: ProxySettings,
@@ -784,6 +799,14 @@ impl AuthorizedEgress {
         error: Option<&str>,
         redirect: &str,
     ) {
+        if self.settled {
+            // Settlement is exactly-once by construction. The guard is here so a
+            // future internal caller cannot release another exchange's reserved
+            // bytes or count the same transfer twice: charging twice would be a
+            // budget error in the caller's favour, so it is refused silently
+            // rather than asserted.
+            return;
+        }
         self.settled = true;
         if let Some(id) = self.active.take() {
             inner.active.remove(&id);

@@ -164,13 +164,17 @@ impl ClientConnector {
         };
         let destination = LogicalDestination::parse(url)
             .map_err(|error| rc_agent::McpError::Transport(error.to_string()))?;
-        let (zone, policy) = if destination.host().is_localhost() {
-            (
-                Zone::Loopback,
-                rc_core::policy::Policy::for_user_profile(None),
-            )
+        // The owner's policy decides every endpoint, a loopback one included.
+        // Substituting a permissive default here would ignore the deny list, the
+        // working profile and the pre-approval list for a configured local server.
+        let policy = self
+            .policy
+            .clone()
+            .unwrap_or_else(rc_core::policy::Policy::restrictive);
+        let zone = if destination.host().is_localhost() {
+            Zone::Loopback
         } else {
-            let zone = match (destination.is_tls(), config.egress_zone.as_deref()) {
+            match (destination.is_tls(), config.egress_zone.as_deref()) {
                 (true, Some("public")) => Zone::Public,
                 (true, Some("local")) => Zone::Local,
                 _ => {
@@ -178,12 +182,7 @@ impl ClientConnector {
                         "remote MCP needs an HTTPS endpoint and a saved egress zone".into(),
                     ));
                 }
-            };
-            let policy = self
-                .policy
-                .clone()
-                .unwrap_or_else(rc_core::policy::Policy::restrictive);
-            (zone, policy)
+            }
         };
         let mut broker = rc_agent::McpClient::endpoint_egress(config, policy, zone)?;
         if let Some(directory) = &self.audit_dir {

@@ -109,6 +109,12 @@ impl AppResearch {
                 title: tool.title,
                 description: tool.description,
                 input_schema: tool.input_schema,
+                // `destructive` means "can destroy or overwrite user data".
+                // `web.download` creates one new file in the owner-configured
+                // workspace and refuses to replace an existing one, so it is
+                // mutating (see `ResearchTransport::danger`) but not destructive,
+                // and publishing it as destructive would make every download
+                // unusable in a headless stdio session with no approval handler.
                 destructive: false,
                 requires_confirmation: false,
             })
@@ -235,5 +241,110 @@ mod tests {
             server.join().unwrap().accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    /// A policy that can also write inside the fixture workspace.
+    fn writable_policy() -> Policy {
+        use rc_core::policy::{Grant, Operation};
+        let mut policy = Policy::for_user_profile(None);
+        policy.grant(
+            Grant::new(
+                "test-write",
+                "write inside the fixture workspace",
+                &[Operation::Create, Operation::Write, Operation::Delete],
+            )
+            .any_root(),
+        );
+        policy
+    }
+
+    fn scoped_config(workspace: Option<std::path::PathBuf>) -> ResearchScope {
+        ResearchScope {
+            urls: vec!["https://api.github.com/".to_string()],
+            zone: "public".into(),
+            workspace,
+        }
+    }
+
+    /// A temporary workspace that only the current user can write to.
+    ///
+    /// `tempfile` derives the mode from the umask, and this container runs with a
+    /// permissive one, so the mode is set explicitly: a download destination has
+    /// to exclude other writers on every platform that enforces it.
+    fn private_workspace() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        directory
+    }
+
+    #[test]
+    fn the_catalogue_is_mutating_for_a_download_and_never_destructive() {
+        let directory = private_workspace();
+        let host = AppResearch::new(
+            &scoped_config(Some(directory.path().to_path_buf())),
+            writable_policy(),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+        )
+        .unwrap();
+        let tools = host.tools();
+        let download = tools
+            .iter()
+            .find(|tool| tool.name == "web.download")
+            .expect("a configured workspace publishes the download tool");
+        // The two vocabularies are deliberately different: `web.download` changes
+        // the local file system (mutating) but never replaces or destroys an
+        // existing file (`Overwrite::Refuse` is the only mode the tool offers).
+        assert_eq!(
+            ResearchTransport::danger("download"),
+            Some(rc_core::mcptools::Danger::Mutating)
+        );
+        assert!(!download.destructive, "a download never overwrites a file");
+        for tool in &tools {
+            assert!(!tool.destructive, "{} is not destructive", tool.name);
+        }
+        assert!(
+            download.description.contains("without overwriting"),
+            "the description states the no-overwrite behaviour"
+        );
+    }
+
+    #[test]
+    fn without_a_workspace_the_download_tool_is_not_published() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = AppResearch::new(
+            &scoped_config(None),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+        )
+        .unwrap();
+        let names: Vec<String> = host.tools().into_iter().map(|tool| tool.name).collect();
+        assert!(
+            !names.iter().any(|name| name == "web.download"),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|name| name == "web.fetch"), "{names:?}");
+    }
+
+    #[test]
+    fn an_unapproved_url_is_refused_before_any_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = AppResearch::new(
+            &scoped_config(None),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+        )
+        .unwrap();
+        let error = host
+            .call("web.fetch", &json!({"url": "https://example.test/other"}))
+            .unwrap_err();
+        assert!(error.contains("research.destination_denied"), "{error}");
     }
 }
