@@ -982,7 +982,7 @@ struct Inner {
     grants: Vec<GrantState>,
     sessions: BTreeMap<u64, CallerScope>,
     active: BTreeMap<u64, ActiveExchange>,
-    audit: Option<AuditLog>,
+    audit: Option<rc_core::audit::SharedAudit>,
     resolver: Arc<dyn Resolver>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     next_handle: u64,
@@ -1048,9 +1048,12 @@ impl Inner {
         verdict: Verdict,
         note: &str,
     ) {
-        if let Some(audit) = self.audit.as_mut() {
+        if let Some(audit) = self.audit.as_ref() {
             let note = truncate(note, NOTE_LIMIT);
             let target = sanitize_for_evidence(target);
+            let mut audit = audit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let _ = audit.record(origin, operation, &target, destination, verdict, &note);
         }
     }
@@ -1118,6 +1121,14 @@ impl EgressBroker {
 
     /// Record sanitized evidence in the existing audit log.
     pub fn with_audit(self, audit: AuditLog) -> Self {
+        self.with_shared_audit(rc_core::audit::shared(audit))
+    }
+
+    /// Record evidence in a trail shared with the caller's own policy engine.
+    ///
+    /// One shared trail keeps one hash chain: the local decision and the exchange it
+    /// permitted land in the same verified log instead of two files.
+    pub fn with_shared_audit(self, audit: rc_core::audit::SharedAudit) -> Self {
         lock(&self.inner).audit = Some(audit);
         self
     }
@@ -1198,10 +1209,14 @@ impl EgressBroker {
 
     /// Authorization evidence recorded so far (empty when no audit log is set).
     pub fn evidence(&self) -> Vec<rc_core::audit::Event> {
-        lock(&self.inner)
-            .audit
-            .as_ref()
-            .map(AuditLog::read)
+        let audit = lock(&self.inner).audit.clone();
+        audit
+            .map(|audit| {
+                audit
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .read()
+            })
             .unwrap_or_default()
     }
 

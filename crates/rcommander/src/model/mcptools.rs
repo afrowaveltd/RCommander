@@ -106,7 +106,7 @@ impl Model {
         // Allowing a destructive tool is a decision with consequences, so it goes to the audit log
         // as well as the settings file.
         if trust == ToolTrust::Allow {
-            self.audit.record(
+            self.audit().record(
                 &format!("mcp:{server}"),
                 "policy",
                 tool,
@@ -140,7 +140,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         model
     }
 

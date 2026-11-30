@@ -92,28 +92,78 @@ pub trait McpCaller: Send + Sync {
 /// handshake per refresh, which the status line reports as a wait.
 pub struct ServerCaller {
     config: rc_agent::McpClientConfig,
+    /// The application egress authority and the policy it must apply.
+    ///
+    /// An HTTP endpoint is authorized like every other outbound exchange, so a
+    /// plugin source cannot reach a server the owner's policy refuses. Without this
+    /// the call fails; the transport no longer authorizes itself.
+    egress: Option<(
+        std::sync::Arc<crate::model::egress::AppEgress>,
+        rc_core::policy::Policy,
+    )>,
 }
 
 impl ServerCaller {
     /// Build a caller for one configured server.
     pub fn new(config: rc_agent::McpClientConfig) -> ServerCaller {
-        ServerCaller { config }
+        ServerCaller {
+            config,
+            egress: None,
+        }
+    }
+
+    /// Build a caller that authorizes through the application egress authority.
+    pub fn with_egress(
+        config: rc_agent::McpClientConfig,
+        egress: std::sync::Arc<crate::model::egress::AppEgress>,
+        policy: rc_core::policy::Policy,
+    ) -> ServerCaller {
+        ServerCaller {
+            config,
+            egress: Some((egress, policy)),
+        }
     }
 
     /// The server this caller reaches, for messages.
     pub fn name(&self) -> &str {
         &self.config.name
     }
+
+    /// The client for this server, authorized as the application authorizes it.
+    fn client(&self) -> CoreResult<rc_agent::McpClient> {
+        match &self.egress {
+            None => rc_agent::McpClient::connect(&self.config).map_err(|error| {
+                CoreError::Invalid(format!(
+                    "cannot reach the MCP server “{}”: {error}",
+                    self.config.name
+                ))
+            }),
+            Some((authority, policy)) => {
+                let connector = crate::model::mcpservers::ClientConnector::for_authority(
+                    &self.config,
+                    std::sync::Arc::clone(authority),
+                    policy.clone(),
+                );
+                connector
+                    .open_client(
+                        &self.config,
+                        "plugin:source",
+                        &rc_llm::StreamControl::default(),
+                    )
+                    .map_err(|error| {
+                        CoreError::Invalid(format!(
+                            "cannot reach the MCP server “{}”: {error}",
+                            self.config.name
+                        ))
+                    })
+            }
+        }
+    }
 }
 
 impl McpCaller for ServerCaller {
     fn call(&self, tool: &str, arguments: serde_json::Value) -> CoreResult<serde_json::Value> {
-        let mut client = rc_agent::McpClient::connect(&self.config).map_err(|error| {
-            CoreError::Invalid(format!(
-                "cannot reach the MCP server “{}”: {error}",
-                self.config.name
-            ))
-        })?;
+        let mut client = self.client()?;
         let result = client.call_tool(tool, arguments).map_err(|error| {
             CoreError::Invalid(format!(
                 "“{}” on “{}” failed: {error}",
@@ -185,6 +235,19 @@ impl ManifestSource {
         manifest: PluginManifest,
         settings: &rc_core::config::Settings,
     ) -> Result<ManifestSource, rc_core::plugin::ManifestError> {
+        ManifestSource::from_manifest_with_egress(manifest, settings, None)
+    }
+
+    /// Build the source a manifest asks for, authorizing an MCP backend through
+    /// the application egress authority.
+    pub fn from_manifest_with_egress(
+        manifest: PluginManifest,
+        settings: &rc_core::config::Settings,
+        egress: Option<(
+            std::sync::Arc<crate::model::egress::AppEgress>,
+            rc_core::policy::Policy,
+        )>,
+    ) -> Result<ManifestSource, rc_core::plugin::ManifestError> {
         match manifest.source.backend {
             rc_core::plugin::Backend::Command => {
                 Ok(ManifestSource::new(manifest, Box::new(ProcessRunner)))
@@ -213,7 +276,12 @@ impl ManifestSource {
                 };
                 Ok(ManifestSource::with_tools(
                     manifest,
-                    Box::new(ServerCaller::new(config)),
+                    Box::new(match egress {
+                        Some((authority, policy)) => {
+                            ServerCaller::with_egress(config, authority, policy)
+                        }
+                        None => ServerCaller::new(config),
+                    }),
                 ))
             }
         }
@@ -518,7 +586,11 @@ impl Model {
                     .insert(manifest.plugin.id.clone(), packs);
                 // Kept before the manifest is moved into the source, for the problem's path.
                 let manifest_path = manifest.directory.join("plugin.toml");
-                match ManifestSource::from_manifest(manifest, &settings) {
+                match ManifestSource::from_manifest_with_egress(
+                    manifest,
+                    &settings,
+                    Some((std::sync::Arc::clone(&self.egress), self.policy().clone())),
+                ) {
                     Ok(source) => {
                         let summary = PluginSummary {
                             id: source.id().to_string(),

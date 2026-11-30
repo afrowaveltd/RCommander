@@ -631,7 +631,7 @@ impl Model {
         };
         let mut written = 0;
         while let Ok(line) = receiver.try_recv() {
-            self.audit.record(
+            self.audit().record(
                 &line.origin,
                 &line.operation,
                 &line.target,
@@ -1070,7 +1070,7 @@ mod tests {
             Location::local(dir),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         let mut record = rc_core::mcptools::ServerRecord {
             server: "notes".into(),
             ..rc_core::mcptools::ServerRecord::default()

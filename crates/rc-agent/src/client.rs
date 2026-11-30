@@ -328,22 +328,6 @@ fn transport_kind(transport: &Transport) -> &'static str {
 }
 
 impl McpClient {
-    /// Create a bounded egress broker for a host-approved HTTP endpoint and policy.
-    pub fn endpoint_egress(
-        config: &McpClientConfig,
-        policy: rc_core::policy::Policy,
-        zone: rc_network::egress::Zone,
-    ) -> Result<rc_network::egress::EgressBroker, McpError> {
-        let Transport::Http { url, .. } = &config.transport else {
-            return Err(McpError::Transport(
-                "MCP egress is only used for HTTP endpoints".into(),
-            ));
-        };
-        let destination = rc_network::egress::LogicalDestination::parse(url)
-            .map_err(|error| McpError::Transport(error.to_string()))?;
-        crate::http::endpoint_egress(&destination, policy, zone)
-    }
-
     /// Connect, run the `initialize` handshake and fetch the tool list.
     pub fn connect(config: &McpClientConfig) -> Result<Self, McpError> {
         Self::connect_controlled(config, StreamControl::default())

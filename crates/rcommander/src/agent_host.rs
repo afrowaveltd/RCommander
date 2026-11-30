@@ -717,7 +717,7 @@ mod git_host_tests {
             Location::local(&root),
         );
         model.config_dir_override = Some(dir.to_path_buf());
-        model.audit = rc_core::audit::AuditLog::new(dir.join("audit.log"), true);
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
         model.settings.agent.profile = profile.to_string();
         model.settings.agent.sandbox_roots = vec![root.to_string_lossy().to_string()];
         model.refresh_policy();
