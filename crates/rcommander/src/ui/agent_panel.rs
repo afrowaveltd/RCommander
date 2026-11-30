@@ -75,6 +75,7 @@ pub struct AgentUi {
     pub error: Option<String>,
     pub loaded: bool,
     authority: String,
+    policy: Option<rc_core::policy::Policy>,
 }
 
 impl AgentUi {
@@ -86,6 +87,8 @@ impl AgentUi {
                 &settings.agent.profile,
                 &settings.agent.preapproved,
                 &settings.agent.require_approval,
+                &settings.agent.deny_paths,
+                settings.agent.audit,
                 &settings.proxy,
             ))
             .expect("MCP settings serialize"),
@@ -93,13 +96,24 @@ impl AgentUi {
         if self.loaded && self.authority == authority {
             return;
         }
+        self.disconnect();
+        self.authority = authority;
+        self.loaded = true;
+        self.pending = configs_from_settings(settings);
+    }
+
+    fn refresh_policy(&mut self, policy: &rc_core::policy::Policy) {
+        if self.policy.as_ref() != Some(policy) {
+            self.disconnect();
+            self.policy = Some(policy.clone());
+        }
+    }
+
+    fn disconnect(&mut self) {
         for server in &self.servers {
             server.client.control().cancel();
         }
         self.servers.clear();
-        self.authority = authority;
-        self.loaded = true;
-        self.pending = configs_from_settings(settings);
     }
 
     /// Connect to the configured server with `index`.
@@ -182,7 +196,8 @@ impl AgentUi {
 
 /// Render the agent panel; returns true when the user closed it.
 pub fn show(ctx: &Context, model: &mut Model, ui_state: &mut AgentUi, palette: &Palette) -> bool {
-    ui_state.ensure_loaded(&model.settings.clone());
+    ui_state.ensure_loaded(&model.settings);
+    ui_state.refresh_policy(model.policy());
     let mut open = true;
     let mut action: Option<usize> = None;
     let mut call: Option<usize> = None;
@@ -539,5 +554,34 @@ mod tests {
         // A second call must not duplicate the list.
         ui_state.ensure_loaded(&settings);
         assert_eq!(ui_state.pending.len(), 1);
+    }
+
+    #[test]
+    fn a_changed_deny_list_disconnects_a_previous_client() {
+        let mut settings = settings_with(vec![McpServerConfig {
+            name: "fixture".into(),
+            command: "unused".into(),
+            ..Default::default()
+        }]);
+        let replies = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n"
+        );
+        let mut panel = AgentUi::default();
+        panel.ensure_loaded(&settings);
+        panel
+            .connect_using(0, |config| {
+                rc_agent::McpClient::connect_with_io(
+                    config,
+                    std::io::Cursor::new(replies),
+                    std::io::sink(),
+                )
+            })
+            .unwrap();
+        let control = panel.servers[0].client.control();
+        settings.agent.deny_paths.push("mcp.http".into());
+        panel.ensure_loaded(&settings);
+        assert!(panel.servers.is_empty());
+        assert!(control.is_cancelled());
     }
 }
