@@ -4650,3 +4650,130 @@ unexecuted for this revision.
 3. Keep 37.6 (research records, source notebook and cache) after that; the 1.0
    controlled self-development acceptance gate stays open until the end-to-end
    demonstration is independently verified.
+
+## NET-04 completion and Git-safety safeguards (2026-11-30, second assignment)
+
+Continuation branch `review/github-research-37-3` (PR #41), started from
+`aab9cf30c4a94345a9a2f45c2e99cf2a167f70b0`, which was the reviewed head of the
+first continuation. The reviewed code revision is
+`cfe5f9531f3b10d59b36b98c6e2b33b36a5ed772`. Phase 37.4 and the 1.0 controlled
+self-development gate remain open.
+
+### NET-04 — one application egress authority (highest priority)
+
+The review had recorded the outstanding half of NET-04: the agent panel, the chat
+tool loop, plugin sources and the AI diagnostics page each reached an HTTP MCP
+endpoint through a broker they built themselves — from a **default** policy, with
+a `mcp-egress-<pid>-<n>.log` per connection — while `rc_agent` minted the grant.
+
+**Reproduced first** (`target/review-2026-11-30/net04-red.log`): a plugin call
+reached an endpoint the owner had put on the deny list, and an MCP exchange left
+no event in the application audit trail.
+
+| Correction | Evidence |
+| --- | --- |
+| `rc_agent` no longer authorizes itself: `HttpChannel` requires the caller's `EgressBroker`, the permissive loopback fallback is gone, and the public grant-minting `McpClient::endpoint_egress` was removed, so the transport crate cannot produce a grant at all. | `a_denied_policy_stops_production_mcp_discovery_without_a_connection`, `a_denied_policy_stops_the_plugin_caller_without_a_connection`, `an_http_channel_never_authorizes_itself`; every `rc-agent` fixture now names the endpoint it approved. |
+| `rc_core::audit::SharedAudit` + `EgressBroker::with_shared_audit`: the local policy engine and the broker append to one hash chain instead of two files. | `every_mcp_http_exchange_is_recorded_in_the_application_audit_trail` asserts an `mcp.http` event in `audit.log` **and** that no `mcp-egress-*` file exists. |
+| `rcommander::model::egress::AppEgress` owns one broker for the owner's policy, rebuilds it exactly when the policy changes, and registers one bounded grant per exact endpoint origin. | `the_security_page_can_see_and_revoke_the_exchange_grant`: the grant is enumerable through `Model::egress_broker()`, revocable, and revocation is **sticky** — the next connection is refused with `egress.deny.grant_revoked` and opens no socket. |
+| `ClientConnector::for_model` and the new `for_authority`, `ServerCaller` (plugin source) and the discovery path all authorize through it; a connector with neither a test broker nor the authority refuses an HTTP endpoint. | The four tests above, plus the whole existing `rc-agent` and `rcommander` suites re-run unchanged in behaviour. |
+| `Model::audit` became the shared trail with `audit()`/`set_audit()` accessors, so every local decision and every brokered exchange are recorded once. | `cargo test --locked --workspace` (2,252 passes) including the existing audit-chain tests. |
+
+**Inventory of remaining raw HTTP consumers, classified rather than removed**
+(owner instruction: distinguish a scoped transport from a bypass):
+
+- `rc_llm` — one HTTP client bound at construction to the **single configured
+  provider origin** (`Scope::authorize(target, …)`), admitted upstream by
+  `allow_remote_models` and model verification. Legitimate scoped transport; it is
+  not an arbitrary-destination client. Migrating inference to one-shot egress
+  permits would change streaming and token accounting and is a reviewed
+  refactoring, not an opportunistic edit.
+- `rc_network::diagnostics` — the connectivity probe for the proxy/model pages,
+  also bound to one configured target. Legitimate scoped transport; the egress
+  broker already offers `WebOperation::Probe` for a future migration.
+- The MCP HTTP transport — now strictly inside the application authority (above).
+- The approval bridge (`rc_agent::bridge`) — inbound-initiated loopback IPC with
+  its own token, not an outbound web request. Recorded here so a future reviewer
+  does not mistake it for a bypass.
+
+No API was removed to make a test pass, and no provider integration was broken.
+
+### Git safety and agent workspace (owner direction, AG-01…AG-06)
+
+[AGENTS.md](AGENTS.md) now carries the seven safeguards the incident taught
+(discard nothing uncommitted without the owner, inspect the tree first, verify a
+recoverable checkpoint, prefer an isolated worktree, commit verified units,
+never rewrite shared history, report data loss honestly).
+
+[Docs/AgentWorkspaceSafety-2026-11-30.md](Docs/AgentWorkspaceSafety-2026-11-30.md)
+records the acceptance requirement with stable IDs, each naming the phase that
+already owns the mechanism (25.1–25.10, 32.1–32.2, 15.8, 16.0f–16.32, the Agent
+Feedback Registry). It states plainly what is implemented, what is deliberately
+**not** built (no second checkpoint engine, no silent auto-commit, no claim of
+crash recovery) and what evidence is still required.
+
+The runtime slice the architecture supports is implemented:
+
+| ID | Implemented | Evidence |
+| --- | --- | --- |
+| AG-02 | `model::checkpoint` records repository, branch, `HEAD`, dirty count, reason and time in one JSON file under `<config>/checkpoints/`, written through a temporary file and an atomic rename, then read back and compared field by field. | `a_checkpoint_records_the_branch_and_head_and_reads_back`, `a_truncated_record_is_refused_instead_of_half_trusted` |
+| AG-02 / AG-03 | `Model::git_checkout` and `Model::git_create_branch` record the checkpoint **first** and refuse to touch the repository when it cannot be recorded; recording stages, stashes and discards nothing. | `a_branch_switch_records_a_checkpoint_the_owner_can_return_to`, `an_unwritable_checkpoint_directory_is_a_failure_not_a_warning`, `dirty_state_is_counted_without_changing_the_repository` |
+| AG-04 | Recovery is executed, not assumed: the test switches to a new branch, then returns to the recorded branch and commit. | `recovery_from_a_recorded_checkpoint_actually_restores_the_branch` |
+| AG-01, AG-05 | Open. Branch-per-assignment is practice; the Feedback Registry is still a contract, not a running queue. | recorded above, not claimed as done |
+
+`rc_git::GitRepo::init` was added so a repository's initial branch is explicit
+instead of inherited from `init.defaultBranch`. Two status strings were added in
+all three bundled packs (`locales/` and `crates/rc-i18n/locales/`, which the crate
+includes).
+
+### Verification (this assignment)
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated profile directories, logs in
+`target/review-2026-11-30/`.
+
+| Sequential command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo test --locked --workspace` | 2,252 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo test --locked --workspace --all-targets` | 2,229 passed, 0 failed, 3 ignored, exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace` and `--release` | both exit 0 |
+
+12 tests were added in this assignment (4 NET-04 authority tests, 7 checkpoint
+tests, 1 transport regression). The three ignored tests are unchanged: the two
+pre-existing opt-ins and the opt-in live read-only GitHub smoke test.
+
+### Known limitations and remaining risk
+
+- `AppEgress` rebuilds the broker when the policy *value* changes. A policy
+  object mutated in place elsewhere is still invisible to a live broker; the
+  application replaces `Model::policy` wholesale, so this is consistent today, and
+  a future in-place mutation would need an explicit rebuild call.
+- The plugin caller and the discovery path now fail closed without the
+  application authority. An embedder that builds `ClientConnector::from_settings`
+  directly gets an error for an HTTP endpoint instead of a silent default policy —
+  intended, but it is a behaviour change for such an embedder.
+- `rc_llm` and `diagnostics` remain scoped transports, not brokered exchanges
+  (classified above). Closing that gap is a reviewed refactoring with streaming
+  and accounting impact.
+- The checkpoint guards the two branch commands that exist. Stage, commit, merge,
+  pull and push already go through the policy engine and their own confirmations;
+  they do not yet record a work checkpoint, and AG-01/AG-05 are open.
+- `Directory` on Windows still relies on share-mode locks rather than an inode
+  identity check, and macOS has no download destination guard (unchanged from the
+  previous assignment).
+
+### Recommended next assignment
+
+1. **Phase 37.4 — Microsoft Learn.** The endpoint is the documented
+   `https://learn.microsoft.com/api/mcp`, a streamable-HTTP MCP server whose
+   published tools are `microsoft_docs_search`, `microsoft_docs_fetch` and
+   `microsoft_code_sample_search`. Implement it as an **MCP client** through the
+   transport that already exists (`rc_agent::McpClient` + the application egress
+   authority), not as a second HTTP client: discover the tool schemas at runtime
+   rather than hard-coding them, and note that the service rejects a request whose
+   `Accept` header omits `text/event-stream` — verify the header the transport
+   actually sends before claiming compatibility.
+2. Then AG-01 (enforced worktree isolation) and AG-05 (mistake evidence in the
+   Feedback Registry), which are the two open items above.
+3. Keep the 1.0 controlled self-development acceptance gate open until the
+   end-to-end demonstration is independently verified.
