@@ -589,7 +589,11 @@ impl Model {
                 let mut history = history.into_messages(
                     context,
                     || {
-                        loopback
+                        // An external tool may receive model-generated arguments.
+                        // Keep implicit private context out of those conversations
+                        // until there is an explicit disclosure contract.
+                        (read_original || round.tools.is_empty())
+                            && loopback
                             && provider.model_details(&request_model).is_ok_and(|details| {
                                 details.is_some_and(|details| details.local_weights)
                             })
@@ -997,9 +1001,11 @@ impl Model {
             let mut history = history.into_messages(
                 context,
                 || {
-                    local_binding
-                        .as_ref()
-                        .is_some_and(|resolved| backend.has_local_weights(resolved))
+                    // Same disclosure boundary as the legacy chat path.
+                    (read_original || round.tools.is_empty())
+                        && local_binding
+                            .as_ref()
+                            .is_some_and(|resolved| backend.has_local_weights(resolved))
                 },
                 &worker_sender,
             );
