@@ -87,7 +87,7 @@ impl OfferedTool {
         ToolSpec::new(
             self.offered_name.clone(),
             if self.server == original::SERVER && self.tool == original::TOOL {
-                "Read the first 8192 bytes of the exact selected original as UTF-8 text. Read-only; no copies or writes. Read access is limited to this selection. A truncated result is not the complete file.".into()
+                "Read a bounded UTF-8 range (4–8192 bytes maximum) of the exact selected original. Omit offset and maximum_bytes for the first 8192 bytes. Continue at next_offset until eof; offsets are bytes, not lines. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed.".into()
             } else {
                 format!(
                     "The tool “{}” of the MCP server “{}”",
