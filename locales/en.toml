@@ -872,7 +872,7 @@ authors = ["RCommander contributors"]
 "ai.chat.clear" = "New conversation"
 "ai.chat.stop" = "Stop"
 "ai.wait.title" = "Waiting for the model"
-"ai.wait.question" = "The model has not sent a response yet. This operation may take a while. Keep waiting?"
+"ai.wait.question" = "The provider has not sent further data for a while. Keep waiting?"
 "ai.wait.continue" = "Keep waiting"
 "ai.wait.cancel" = "Cancel"
 "ai.wait.loading" = "Ollama is responding; model not listed as loaded yet"
@@ -1188,7 +1188,7 @@ authors = ["RCommander contributors"]
 "session.auth_guard_busy" = "Another connection attempt for this account is running."
 "session.auth_guard_storage" = "Authentication protection storage is unavailable. Connection refused."
 
-"ai.chat.incomplete" = "Answer incomplete: {reason}. Any received text has been preserved."
+"ai.chat.incomplete" = "Answer incomplete. Any received text has been preserved."
 "ai.chat.output_limit" = "The provider reached its output limit"
 "ai.chat.worker_disconnected" = "The chat worker disconnected before reporting completion"
 "ai.wait.approval" = "Waiting for your tool approval"
