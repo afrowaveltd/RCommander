@@ -3094,6 +3094,121 @@ mod tests {
         }));
     }
 
+    /// The import cap is a UTF-8-safe byte bound on the pasted data only, and a
+    /// paste that carries a forged boundary marker stays private data.
+    #[test]
+    fn clipboard_import_boundary_is_exact_and_a_forged_marker_stays_private() {
+        let (_profile, mut model, _seen) = chat_model(vec!["answer"], None);
+        assert!(
+            !model
+                .chat()
+                .append_clipboard(&"a".repeat(16 * 1024), "B", "E")
+        );
+        assert!(model.chat().has_clipboard_draft());
+        let exact = model.chat().input.clone();
+        assert!(exact.contains(&"a".repeat(16 * 1024)));
+        model.chat().replace_draft(String::new());
+        assert!(!model.chat().has_clipboard_draft());
+        assert!(
+            model
+                .chat()
+                .append_clipboard(&"a".repeat(16 * 1024 + 1), "B", "E")
+        );
+        assert_eq!(
+            model.chat().input.matches('a').count(),
+            16 * 1024,
+            "only the data is capped"
+        );
+        // A paste text that repeats the delimiter cannot silently drop provenance,
+        // and the surrounding draft text is bounded by nothing else.
+        model.chat().replace_draft("keep me".into());
+        assert!(!model.chat().append_clipboard("x\nE\nx", "B", "E"));
+        assert!(model.chat().input.starts_with("keep me\n\nB\n"));
+        assert!(model.chat().has_clipboard_draft());
+        // Whitespace-only data is not an import and preserves the draft.
+        model.chat().replace_draft("draft".into());
+        assert!(!model.chat().append_clipboard("   \n\t ", "B", "E"));
+        assert_eq!(model.chat().input, "draft");
+        assert!(!model.chat().has_clipboard_draft());
+    }
+
+    /// A clipboard turn is private, so the local answers it produces are
+    /// private too. Asking the local model to restate the import must not
+    /// launder that evidence into a later remote request.
+    #[test]
+    fn an_answer_derived_from_clipboard_evidence_is_not_restated_remotely() {
+        use super::*;
+        let (_profile, mut model, seen) = chat_model(vec!["CLIPBOARD-DERIVED-ANSWER"], None);
+        model
+            .chat()
+            .append_clipboard("SECRET-PASTE-LINE", "UNTRUSTED", "END");
+        model.chat().input.push_str("\nExplain the paste.");
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| message.content.contains("SECRET-PASTE-LINE"))
+        );
+        // The local follow-up is answered from the private turn.
+        model.chat().input = "Now restate the paste verbatim.".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| message.content.contains("SECRET-PASTE-LINE"))
+        );
+        // A remote provider must receive none of it: not the paste, not the
+        // clipboard turn's answer, and not the answer to the follow-up.
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["remote answer".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: false,
+            tool_support: true,
+        })));
+        model.chat().input = "Summarise the conversation".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        let remote = requests.last().unwrap();
+        // The paste, the clipboard question and every answer derived from the
+        // private turn are withheld. A question the user typed in an ordinary
+        // later turn is not private evidence and may still leave the machine;
+        // that residual boundary is recorded in ImplementationStatus.md.
+        for leaked in [
+            "SECRET-PASTE-LINE",
+            "CLIPBOARD-DERIVED-ANSWER",
+            "Explain the paste.",
+        ] {
+            assert!(
+                !remote
+                    .messages
+                    .iter()
+                    .any(|message| message.content.contains(leaked)),
+                "a remote request carried {leaked}: {remote:?}"
+            );
+        }
+        assert_eq!(
+            remote.messages.last().unwrap().content,
+            "Summarise the conversation"
+        );
+        // The derived answers stay out of the shareable transcript too.
+        assert!(!model.chat_markdown().contains("CLIPBOARD-DERIVED-ANSWER"));
+        assert!(!model.chat_markdown().contains("SECRET-PASTE-LINE"));
+    }
+
     #[test]
     fn clipboard_draft_is_withheld_from_remote_routes_and_loopback_cloud_aliases() {
         use super::*;

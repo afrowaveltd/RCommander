@@ -1275,6 +1275,36 @@ mod tests {
         assert_eq!(source, "Write-Output '✓'  ");
     }
 
+    /// Copy text has to be the code and nothing else. One structural break before
+    /// a closing fence is excluded, every other separator is preserved exactly,
+    /// and an empty body never gains a newline.
+    #[test]
+    fn copy_text_strips_exactly_one_structural_break_and_no_more() {
+        let source_of = |text: &str| match &parse_markdown(text)[0] {
+            Block::CodeBlock { source, .. } => source.clone(),
+            other => panic!("expected a fenced block, got {other:?}"),
+        };
+        assert_eq!(source_of("```\n```"), "");
+        assert_eq!(source_of("```\n\n```"), "");
+        // A run that does not start its own line is code, not a fence.
+        assert_eq!(source_of("```\ncode```"), "code```");
+        // One trailing blank line in the body is content, not the fence break.
+        assert_eq!(source_of("```\ncode\n\n```"), "code\n");
+        assert_eq!(source_of("```\ncode\n\n\n```"), "code\n\n");
+        // Interior separators survive verbatim; only the last one, the break
+        // before the closing fence, is removed.
+        assert_eq!(source_of("```\r\na\rb\nc\r\n```"), "a\rb\nc");
+        assert_eq!(source_of("```\na\rb\n```"), "a\rb");
+        // A longer closing fence and trailing spaces still close the block.
+        assert_eq!(source_of("```\ncode\n\t```  "), "code");
+        // A shorter run is part of the code, not a fence.
+        assert_eq!(source_of("````\n```\n````"), "```");
+        // An unterminated fence has no structural break to remove, so the last
+        // separator of the document stays part of the copied code.
+        assert_eq!(source_of("```bash\necho hi\n"), "echo hi\n");
+        assert_eq!(source_of("```bash\necho hi"), "echo hi");
+    }
+
     #[test]
     fn heading_inside_fence_is_code() {
         let blocks = parse_markdown("```\n# not a heading\n```");
