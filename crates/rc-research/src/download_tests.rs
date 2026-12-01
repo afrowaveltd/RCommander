@@ -16,6 +16,43 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Read one complete GET request header before answering. A TCP read can
+/// return only part of the header, even on loopback.
+fn read_request_head(reader: &mut impl Read) -> std::io::Result<()> {
+    let mut tail = [0_u8; 4];
+    for _ in 0..16 * 1024 {
+        let mut byte = [0_u8; 1];
+        reader.read_exact(&mut byte)?;
+        tail.rotate_left(1);
+        tail[3] = byte[0];
+        if tail == *b"\r\n\r\n" {
+            return Ok(());
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "download fixture request header exceeds limit",
+    ))
+}
+
+#[test]
+fn the_fixture_requires_a_complete_bounded_request_header() {
+    let mut request = &b"GET /file HTTP/1.1\r\nHost: local\r\n\r\nrest"[..];
+    read_request_head(&mut request).unwrap();
+    assert_eq!(request, b"rest");
+    let mut partial = &b"GET /file HTTP/1.1\r\nHost: local\r\n"[..];
+    assert_eq!(
+        read_request_head(&mut partial).unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    let oversized = [b'x'; 16 * 1024 + 1];
+    let mut request = &oversized[..];
+    assert_eq!(
+        read_request_head(&mut request).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+}
+
 /// A server that answers every connection with the same raw body.
 struct Server {
     port: u16,
@@ -47,17 +84,19 @@ impl Server {
                     Ok((mut socket, _)) => {
                         counter.fetch_add(1, Ordering::AcqRel);
                         served += 1;
+                        // Accepted sockets may inherit the listener's mode.
+                        socket.set_nonblocking(false).unwrap();
                         socket
                             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                             .unwrap();
-                        let mut buffer = [0_u8; 4096];
-                        let _ = socket.read(&mut buffer);
+                        read_request_head(&mut socket).expect("complete fixture request");
                         let head = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             length
                         );
                         let _ = socket.write_all(head.as_bytes());
                         let _ = socket.write_all(body);
+                        let _ = socket.shutdown(std::net::Shutdown::Write);
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
                 }
@@ -298,16 +337,17 @@ fn a_late_collision_or_revocation_cannot_publish_staged_bytes() {
                     Err(error) => panic!("download fixture: {error}"),
                 }
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
-            let mut request = [0; 4096];
-            assert!(socket.read(&mut request).unwrap() > 0);
+            read_request_head(&mut socket).expect("complete fixture request");
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\npart")
                 .unwrap();
             wait_resume.recv_timeout(Duration::from_secs(4)).unwrap();
             let _ = socket.write_all(b"rest");
+            let _ = socket.shutdown(std::net::Shutdown::Write);
         });
         let (service, broker) = authorized_service(
             address.port(),

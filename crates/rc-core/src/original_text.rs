@@ -27,38 +27,19 @@ fn permitted(policy: &Policy, path: &Path, now: i64) -> Result<(), String> {
     }
 }
 
+// Text detection belongs to the bounded reader, not to an extension allow-list.
+// Keep sensitive targets and special filesystem namespaces out of this reader.
 fn supported(path: &Path) -> bool {
-    let ext = path
+    if path
         .extension()
         .and_then(|ext| ext.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if !matches!(
-        ext.as_str(),
-        "txt"
-            | "md"
-            | "log"
-            | "csv"
-            | "json"
-            | "xml"
-            | "yaml"
-            | "yml"
-            | "toml"
-            | "rs"
-            | "c"
-            | "h"
-            | "cpp"
-            | "hpp"
-            | "cs"
-            | "py"
-            | "js"
-            | "ts"
-            | "html"
-            | "css"
-            | "sh"
-            | "ps1"
-            | "sql"
-    ) {
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "key" | "pem" | "p12" | "pfx" | "keytab" | "kdbx"
+            )
+        })
+    {
         return false;
     }
     !path.components().any(|part| {
@@ -71,6 +52,14 @@ fn supported(path: &Path) -> bool {
                 | ".azure"
                 | ".kube"
                 | ".git"
+                | ".docker"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | "shadow"
+                | "gshadow"
+                | "shadow-"
+                | "gshadow-"
                 | "secrets"
                 | "proc"
                 | "sys"
@@ -133,8 +122,11 @@ fn same_metadata(before: &Metadata, after: &Metadata) -> bool {
 
 impl TextTarget {
     pub fn capture(path: &Path, policy: &Policy, now: i64) -> Result<Self, String> {
-        if !path.is_absolute() || !supported(path) || path.to_str().is_none() {
-            return Err("Select one supported ordinary text file.".into());
+        if !path.is_absolute() || path.to_str().is_none() {
+            return Err("Select one ordinary local file with a valid absolute path.".into());
+        }
+        if !supported(path) {
+            return Err("The selected file is protected from agent text analysis.".into());
         }
         permitted(policy, path, now)?;
         let metadata = regular_metadata(path)?;
@@ -150,8 +142,8 @@ impl TextTarget {
                 return Err("Linked parent directories are not supported for analysis.".into());
             }
         }
-        // Pin the authorized original's handle at send time; no content is read
-        // until the broker has obtained approval for the particular tool call.
+        // Pin the authorized original's handle at send time; content is read
+        // only through the brokered, policy-checked call.
         let file = open_checked(&canonical)?;
         if !same_metadata(
             &metadata,
@@ -344,10 +336,40 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_text_is_recognized_by_content_not_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::for_user_profile(None);
+        for name in [
+            "fstab",
+            "hosts",
+            "Makefile",
+            "service.conf",
+            "unknown.custom",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "ordinary text\n").unwrap();
+            let target = TextTarget::capture(&path, &policy, 0).unwrap();
+            assert_eq!(target.read(&policy, 0).unwrap().text, "ordinary text\n");
+        }
+        let path = dir.path().join("opaque");
+        std::fs::write(&path, b"abc\0def").unwrap();
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        assert!(target.read(&policy, 0).is_err());
+    }
+
+    #[test]
     fn sensitive_names_and_binary_data_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let policy = Policy::for_user_profile(None);
-        for name in ["credentials.json", ".env", "private-key.txt"] {
+        for name in [
+            "credentials.json",
+            ".env",
+            "private-key.txt",
+            "shadow",
+            "gshadow",
+            "server.key",
+            "krb5.keytab",
+        ] {
             let path = dir.path().join(name);
             std::fs::write(&path, "test").unwrap();
             assert!(TextTarget::capture(&path, &policy, 0).is_err());

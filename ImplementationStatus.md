@@ -4793,3 +4793,51 @@ dispatched on `review/github-research-37-3` at
 The two opt-in jobs were deliberately not run: they need a live SFTP fixture and a
 window, and neither is required by this assignment. They remain unverified here
 and are not claimed as passes.
+
+## Local chat file reading and visible panel context regression (2026-11-30)
+
+Owner observed that ordinary extensionless and configuration files were refused,
+selected text reads repeatedly requested confirmation, and the chat lost
+awareness of the opposite file panel. Static inspection identified the fixed
+extension allow-list, the built-in reader's unconditional Ask trust, and the
+external-tool/context exclusion in both chat routes.
+
+The review branch removes the extension allow-list while retaining guarded
+regular-file handles, sensitive-target exclusions, the existing UTF-8/8192-byte
+limit and content validation. The exact selected original's read-only local
+capability uses Allow subject to the existing policy and authorization
+invalidation; no new write or network permission is granted. Default work
+chat prefers the authorized local panel snapshot and selected reader for a
+verified local model, even with MCP tools configured. External tools are withheld
+from such turns; the explicit context-free mode allows external tools without
+private panel history. Cloud and unverified local-weight providers still receive
+no implicit panel data. Existing bounded snapshot limitations remain.
+
+Regression coverage: extensionless and unknown-extension text, binary and
+sensitive targets, no redundant confirmation, named-file and panel context with
+configured MCP, explicit context-free external-tool behavior. EN/CS/AR locale
+copies updated. These are implementation and proposed regression evidence only:
+local compilation, test execution, hosted CI and independent review pending.
+
+
+### Follow-up CI corrections (2026-12-01)
+
+PR #42 at 844f16c failed Linux formatting and two Windows download tests
+(run 46518938398). The exact rustfmt diagnostics were applied. At 24ebbc7,
+formatting and the authentication/proxy checks passed, but Linux model/tool
+contract compilation failed (E0433, missing CommandOutcome import in the new
+test) and Windows rc-research reported 124 passes and one failure
+(a_collision_can_be_renamed_instead_of_replaced, socket error 10053;
+run 46529067206). Remaining Linux workspace/Clippy/release gates were not run.
+
+Corrected the missing test import (ecbf52b). The loopback download fixture
+previously did a single TCP read, ignored its result and immediately sent
+the response. It now makes accepted sockets blocking with bounded read
+timeouts, consumes a complete bounded GET header before responding, and
+shuts down its response write side. The same setup applies to the staged
+collision/revocation fixture. Added complete, incomplete and oversized
+header checks (5c75cf8, 6fcd0c9). Production download/authorization code and
+all original security assertions are unchanged. This corrects an identified
+fixture defect; whether it resolves the observed Windows error remains to
+be verified by native CI. No local Rust toolchain available in this review
+environment. Exact-head hosted gates, independent review and merge pending.
