@@ -4794,6 +4794,37 @@ The two opt-in jobs were deliberately not run: they need a live SFTP fixture and
 window, and neither is required by this assignment. They remain unverified here
 and are not claimed as passes.
 
+## Progressive original-file reader — bounded core ranges (2026-12-01)
+
+First independent implementation slice of issue #30. The existing guarded
+`TextTarget` now supports `read_range(policy, now, offset, maximum_bytes)`,
+with a 4–8192 byte limit, explicit inclusive start and exclusive next offset,
+captured size, EOF and truncation. Existing `read` delegates to the first
+range and remains compatible. Each call checks policy and the pinned
+original, retains UTF-8 boundaries and validates the expected number of
+bytes and path metadata after reading. No write/copy, new permission or
+arbitrary path resolution. EOF proves only that the requested range reached
+the recorded end, not that previous ranges were inspected.
+
+Test-first commit 8c762b1: reconstruct a synthetic multi-block log with
+distinct start/middle/end and a split UTF-8 character, assert exact contiguous
+coverage and unchanged original, empty file/EOF, invalid offsets and limits,
+and recheck denial and changed identity between reads. Implementation
+aceb440; native Windows original-text suite added to the existing quality
+gate (f4e459d). No local Rust toolchain available; exact-head hosted tests and
+independent review pending. No claim of executed red/green.
+
+Remaining: tool schema and exact-selected-path integration, adaptive byte
+budget, deterministic progress/cursor and rolling summaries, source evidence,
+durable resume identity, line-aware blocks, cancellation and provider/tool
+round accounting, UI and real end-to-end acceptance. Metadata/handle checks
+retain the existing identity model, not an immutable snapshot or a
+cryptographic guarantee against same-metadata content changes. A range can
+only validate the bytes it reads, not certify the rest of the file as text.
+Keep the existing privacy and broker checks; do not simply lift the
+four-tool-round limit. No conflict with the separate chat reliability work
+in PR #43 is intended.
+
 ## Local chat file reading and visible panel context regression (2026-11-30)
 
 Owner observed that ordinary extensionless and configuration files were refused,
@@ -4841,6 +4872,40 @@ all original security assertions are unchanged. This corrects an identified
 fixture defect; whether it resolves the observed Windows error remains to
 be verified by native CI. No local Rust toolchain available in this review
 environment. Exact-head hosted gates, independent review and merge pending.
+
+
+## Selected original range tool — next slice of #30 (2026-12-01)
+
+Base PR #44 (8fa5332) passed all required hosted quality gates, including the
+native Windows guarded text tests, Linux workspace/Clippy/release build
+(run 46616206314). Independent review is not yet recorded. This stacked
+branch leaves that verified revision unchanged.
+
+The existing local-only read_selected_text tool accepts optional byte
+offset and maximum_bytes (4–8192), with unchanged path-only defaults.
+Returns actual start_offset, next_offset, total_bytes, eof, truncation,
+requested maximum and text. Strict object/path/key/integer validation
+retains exact selected-file scope; underlying reader rechecks policy and
+identity. Tool definition fingerprint bumped; no added remote tools,
+permission, execution or copy. Existing four-round/call limits retained.
+Regression commit 7be3616 precedes the transport change b31b7d5; additional
+broker integration test 4f40cf9 exercises two reads without an extra
+approval, and invalid range/path/argument cases are covered directly.
+No local Rust toolchain, no executed red/green claim for this slice.
+Requires exact-head hosted CI and independent review, after the base PR.
+
+This is model-directed range inspection, not deterministic whole-file
+analysis. EOF is not proof of contiguous coverage. Still needed: bounded
+cursor and summary workflow, coverage/provenance, progress, context budget,
+safe resume and cancel, real GUI/model acceptance. Do not lift the generic
+tool-loop cap just to make a whole-file claim.
+
+
+### Integration evidence and CI targeting (2026-12-01)
+
+- PR #43 at a20f3993: required gates passed (run 46628317233); Linux workspace 2262 passed, 0 failed, 3 ignored; Windows focused suites 301 passed, 0 failed. Both the GitHub symlink rejection and fragmented-header regression passed on native Windows. Independent re-review remains outstanding.
+- PR #44 at 8fa5332: required gates passed (run 46616206314); Linux workspace 2258 passed, 0 failed, 3 ignored; Windows focused suites 306 passed, 0 failed. Independent review remains outstanding.
+- PR #45 originally targeted the #44 feature branch, outside the automatic quality-gate trigger (main only), so no tests had run for its range-tool slice. Retargeted to main to test the combined #44/#45 tree; retain separate review history. This documentation commit supplies a synchronize event without altering implementation or weakening gates. Exact-head and combined integration verification remain required. SFTP and UI snapshot opt-in jobs were not dispatched for either verified PR.
 
 
 ## Chat interaction and stream termination review (2026-12-01)
@@ -4909,3 +4974,18 @@ HTTP or GitHub security assertions relaxed. This is a plausible fixture
 correction, not a proven cause of the Windows failure. Exact-head gates and
 independent re-review remain pending. The prior review correction
 (b5c794e) and warning marker (5ba61ac) are preserved.
+
+
+### Integration handoff (2026-12-01)
+
+PR #44 (8fa5332) and #45 (ff745b0) passed required Linux and native
+Windows gates (46616206314 and 46648960552) and were merged in dependency
+order into main (1582133 and e61ee46). PR #43 (a20f3993) passed its own
+required gates (46628317233). The merge conflict with the new main is
+reconciled on fix/chat-interaction-reliability: both status histories,
+the selected-original range description and broker regression, and all
+chat reliability fixes are retained. The combined revision requires its
+own fresh CI. Independent review/re-review is still outstanding; the
+owner authorized integration of green revisions for further development,
+not final feature acceptance. The next agent should read current main and
+this open PR before starting; do not reimplement these changes.

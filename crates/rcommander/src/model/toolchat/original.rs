@@ -16,20 +16,48 @@ struct OriginalReadTransport {
 
 impl ToolTransport for OriginalReadTransport {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
+        let args = arguments
+            .as_object()
+            .ok_or("Expected an object for selected original reading.")?;
         if server != SERVER
             || tool != TOOL
-            || arguments != &json!({"path": self.target.path().to_str()})
+            || args.get("path").and_then(Value::as_str) != self.target.path().to_str()
         {
             return Err("Only the exact selected original may be read.".into());
         }
-        let result = self
-            .target
-            .read(&self.policy, chrono::Utc::now().timestamp())?;
+        if args
+            .keys()
+            .any(|key| !matches!(key.as_str(), "path" | "offset" | "maximum_bytes"))
+        {
+            return Err("Unsupported selected-original range argument.".into());
+        }
+        let offset = match args.get("offset") {
+            Some(value) => value.as_u64().ok_or("Invalid byte offset.")?,
+            None => 0,
+        };
+        let maximum_bytes = match args.get("maximum_bytes") {
+            Some(value) => value
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| (4..=MAX_TEXT_BYTES).contains(value))
+                .ok_or("Invalid maximum byte count.")?,
+            None => MAX_TEXT_BYTES,
+        };
+        let result = self.target.read_range(
+            &self.policy,
+            chrono::Utc::now().timestamp(),
+            offset,
+            maximum_bytes,
+        )?;
         Ok(json!({
             "path": self.target.path().to_str(),
             "text": result.text,
             "truncated": result.truncated,
-            "maximum_bytes": MAX_TEXT_BYTES,
+            "start_offset": result.start_offset,
+            "next_offset": result.next_offset,
+            "total_bytes": result.total_bytes,
+            "eof": result.eof,
+            "maximum_bytes": maximum_bytes,
         }))
     }
 }
@@ -40,15 +68,28 @@ impl ToolRound {
         let definition = ToolDefinition {
             input_schema: json!({
                 "type": "object",
-                "properties": {"path": {
-                    "type": "string",
-                    "enum": [target.path().to_str()]
-                }},
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "enum": [target.path().to_str()]
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Byte offset; omit for zero. Continue at the returned next_offset."
+                    },
+                    "maximum_bytes": {
+                        "type": "integer",
+                        "minimum": 4,
+                        "maximum": MAX_TEXT_BYTES,
+                        "description": "Maximum UTF-8 bytes returned; omit for 8192."
+                    }
+                },
                 "required": ["path"],
                 "additionalProperties": false
             })
             .to_string(),
-            fingerprint: "builtin-original-text-v1".into(),
+            fingerprint: "builtin-original-text-v2".into(),
         };
         self.tools = vec![OfferedTool {
             offered_name: format!("{SERVER}__{TOOL}"),
@@ -67,5 +108,61 @@ impl ToolRound {
             policy: self.policy.clone(),
         });
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_selected_range_reports_real_coverage_and_rejects_bad_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.log");
+        std::fs::write(&path, "abcdž🙂END").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let transport = OriginalReadTransport { target, policy };
+        let first = transport
+            .call(
+                SERVER,
+                TOOL,
+                &json!({"path": path.to_str(), "maximum_bytes": 4}),
+            )
+            .unwrap();
+        assert_eq!(first["text"], "abcd");
+        assert_eq!(first["start_offset"], 0);
+        assert_eq!(first["next_offset"], 4);
+        assert_eq!(first["total_bytes"], 13);
+        assert_eq!(first["eof"], false);
+        let second = transport
+            .call(
+                SERVER,
+                TOOL,
+                &json!({"path": path.to_str(), "offset": first["next_offset"]}),
+            )
+            .unwrap();
+        assert_eq!(second["text"], "ž🙂END");
+        assert_eq!(second["start_offset"], 4);
+        assert_eq!(second["next_offset"], 13);
+        assert_eq!(second["eof"], true);
+        let legacy = transport
+            .call(SERVER, TOOL, &json!({"path": path.to_str()}))
+            .unwrap();
+        assert_eq!(legacy["text"], "abcdž🙂END");
+        for arguments in [
+            json!({"path": dir.path().join("other.log").to_str(), "offset": 4}),
+            json!({"path": path.to_str(), "offset": -1}),
+            json!({"path": path.to_str(), "offset": 5}),
+            json!({"path": path.to_str(), "offset": 14}),
+            json!({"path": path.to_str(), "offset": "4"}),
+            json!({"path": path.to_str(), "maximum_bytes": 0}),
+            json!({"path": path.to_str(), "maximum_bytes": MAX_TEXT_BYTES + 1}),
+            json!({"path": path.to_str(), "maximum_bytes": null}),
+            json!({"path": path.to_str(), "unexpected": true}),
+        ] {
+            assert!(transport.call(SERVER, TOOL, &arguments).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abcdž🙂END");
     }
 }

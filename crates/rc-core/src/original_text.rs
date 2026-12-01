@@ -17,7 +17,16 @@ pub struct TextTarget {
 
 pub struct TextRead {
     pub text: String,
+    /// More bytes remain in this pinned original.
     pub truncated: bool,
+    /// Inclusive byte offset of the returned text.
+    pub start_offset: u64,
+    /// Exclusive byte offset; use this for the next contiguous read.
+    pub next_offset: u64,
+    /// Size recorded when this original was captured.
+    pub total_bytes: u64,
+    /// The returned range reaches the recorded end of this original.
+    pub eof: bool,
 }
 
 fn permitted(policy: &Policy, path: &Path, now: i64) -> Result<(), String> {
@@ -164,6 +173,21 @@ impl TextTarget {
     }
 
     pub fn read(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
+        self.read_range(policy, now, 0, MAX_TEXT_BYTES)
+    }
+
+    /// Read a bounded UTF-8 range from the same authorized, pinned file.
+    /// Offsets are bytes, not characters or line numbers. A limit of at
+    /// least four bytes allows every UTF-8 character to make progress.
+    /// The caller must track contiguous coverage; EOF alone does not prove
+    /// that all preceding ranges were inspected.
+    pub fn read_range(
+        &self,
+        policy: &Policy,
+        now: i64,
+        offset: u64,
+        maximum_bytes: usize,
+    ) -> Result<TextRead, String> {
         permitted(policy, &self.path, now)?;
         permitted(policy, &self.canonical, now)?;
         let current = std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?;
@@ -182,11 +206,16 @@ impl TextTarget {
         ) {
             return Err("The selected original changed; send a new request.".into());
         }
-        file.seek(SeekFrom::Start(0))
+        let total_bytes = self.metadata.len();
+        if !(4..=MAX_TEXT_BYTES).contains(&maximum_bytes) || offset > total_bytes {
+            return Err("Invalid original text range or byte limit.".into());
+        }
+        let expected = (total_bytes - offset).min(maximum_bytes as u64 + 1);
+        file.seek(SeekFrom::Start(offset))
             .map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
         (&mut *file)
-            .take(MAX_TEXT_BYTES as u64 + 1)
+            .take(maximum_bytes as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
         if !same_metadata(
@@ -195,8 +224,15 @@ impl TextTarget {
         ) {
             return Err("The original changed during reading; send a new request.".into());
         }
-        let truncated = bytes.len() > MAX_TEXT_BYTES;
-        bytes.truncate(MAX_TEXT_BYTES);
+        if bytes.len() as u64 != expected
+            || std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?
+                != self.canonical
+            || !same_metadata(&self.metadata, &regular_metadata(&self.path)?)
+        {
+            return Err("The original changed during reading; send a new request.".into());
+        }
+        let truncated = bytes.len() > maximum_bytes;
+        bytes.truncate(maximum_bytes);
         if bytes
             .iter()
             .any(|byte| *byte < 32 && !matches!(*byte, b'\n' | b'\r' | b'\t'))
@@ -212,7 +248,16 @@ impl TextTarget {
             }
             Err(_) => return Err("Only UTF-8 text is supported in this reader.".into()),
         };
-        Ok(TextRead { text, truncated })
+        let next_offset = offset + text.len() as u64;
+        let eof = next_offset == total_bytes;
+        Ok(TextRead {
+            text,
+            truncated: !eof,
+            start_offset: offset,
+            next_offset,
+            total_bytes,
+            eof,
+        })
     }
 }
 
@@ -321,6 +366,103 @@ mod tests {
         assert!(result.truncated);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn bounded_ranges_reconstruct_large_utf8_original_without_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let content = format!(
+            "START\n{}ž🙂\nMIDDLE\n{}\nEND",
+            "a".repeat(MAX_TEXT_BYTES - 7),
+            "b".repeat(MAX_TEXT_BYTES * 6)
+        );
+        std::fs::write(&path, &content).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let mut offset = 0;
+        let mut reconstructed = String::new();
+        let mut blocks = 0;
+        loop {
+            let block = target
+                .read_range(&policy, 0, offset, MAX_TEXT_BYTES)
+                .unwrap();
+            assert_eq!(block.start_offset, offset);
+            assert_eq!(block.total_bytes, content.len() as u64);
+            assert_eq!(block.next_offset - offset, block.text.len() as u64);
+            assert!(block.text.len() <= MAX_TEXT_BYTES);
+            if blocks == 0 {
+                assert_eq!(block.next_offset, (MAX_TEXT_BYTES - 1) as u64);
+            }
+            reconstructed.push_str(&block.text);
+            blocks += 1;
+            assert_eq!(block.eof, !block.truncated);
+            if block.eof {
+                assert_eq!(block.next_offset, content.len() as u64);
+                break;
+            }
+            assert!(block.next_offset > offset);
+            offset = block.next_offset;
+            assert!(blocks < 20);
+        }
+        assert!(blocks > 4);
+        assert_eq!(reconstructed, content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ranges_handle_empty_eof_invalid_offsets_and_utf8_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report");
+        let policy = Policy::for_user_profile(None);
+        std::fs::write(&path, "").unwrap();
+        let empty = TextTarget::capture(&path, &policy, 0).unwrap();
+        let result = empty.read_range(&policy, 0, 0, 4).unwrap();
+        assert!(result.eof);
+        assert!(result.text.is_empty());
+        assert_eq!(result.next_offset, 0);
+        assert!(empty.read_range(&policy, 0, 1, 4).is_err());
+        drop(empty);
+
+        std::fs::write(&path, "a🙂b").unwrap();
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let first = target.read_range(&policy, 0, 0, 4).unwrap();
+        assert_eq!(first.text, "a");
+        assert_eq!(first.next_offset, 1);
+        let second = target.read_range(&policy, 0, 1, 4).unwrap();
+        assert_eq!(second.text, "🙂");
+        assert_eq!(second.next_offset, 5);
+        let last = target.read_range(&policy, 0, 5, 4).unwrap();
+        assert_eq!(last.text, "b");
+        assert!(last.eof);
+        let end = target.read_range(&policy, 0, 6, 4).unwrap();
+        assert!(end.eof);
+        assert!(end.text.is_empty());
+        for offset in [2, 3, 4, 7, u64::MAX] {
+            assert!(target.read_range(&policy, 0, offset, 4).is_err());
+        }
+        for limit in [0, 3, MAX_TEXT_BYTES + 1] {
+            assert!(target.read_range(&policy, 0, 0, limit).is_err());
+        }
+    }
+
+    #[test]
+    fn subsequent_ranges_recheck_policy_and_original_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report");
+        let policy = Policy::for_user_profile(None);
+        std::fs::write(&path, "abcdefgh").unwrap();
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let first = target.read_range(&policy, 0, 0, 4).unwrap();
+        assert_eq!(first.text, "abcd");
+        assert!(
+            target
+                .read_range(&Policy::restrictive(), 0, first.next_offset, 4)
+                .is_err()
+        );
+        std::fs::write(&path, "changed length").unwrap();
+        assert!(target.read_range(&policy, 0, first.next_offset, 4).is_err());
     }
 
     #[test]

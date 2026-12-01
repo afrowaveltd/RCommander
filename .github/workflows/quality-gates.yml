@@ -84,6 +84,10 @@ jobs:
           New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
           cargo test --locked -p rc-core auth_guard
           if ($LASTEXITCODE -ne 0) { throw 'Windows authentication guard failed' }
+      - name: Test guarded original text ranges on Windows
+        run: |
+          cargo test --locked -p rc-core --lib original_text::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Guarded original text tests failed' }
       - name: Test isolated proxy contracts and provider transport
         run: |
           cargo test --locked -p rc-network --lib http::client::proxy_tests
