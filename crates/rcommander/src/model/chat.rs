@@ -2776,7 +2776,7 @@ mod tests {
 
     #[test]
     fn configured_mcp_does_not_hide_the_local_work_panel() {
-        use crate::model::{Panel, Side};
+        use crate::model::{CommandOutcome, Panel, Side};
         let (dir, mut model, seen) = chat_model(vec!["answer"], None);
         let files = dir.path().join("files");
         std::fs::create_dir(&files).unwrap();
