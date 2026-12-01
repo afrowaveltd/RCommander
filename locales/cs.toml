@@ -1195,6 +1195,7 @@ authors = ["RCommander contributors"]
 
 "ai.chat.incomplete" = "Odpověď není dokončená. Dosud přijatý text zůstal zachován."
 "ai.chat.output_limit" = "Poskytovatel dosáhl limitu délky odpovědi"
+"ai.chat.context_too_small" = "Otázka a aktuální výsledky nástrojů se do kontextu modelu nevejdou. Zkuste kratší otázku nebo model s větším kontextem."
 "ai.chat.worker_disconnected" = "Pracovní vlákno chatu se odpojilo bez potvrzení dokončení"
 "ai.wait.approval" = "Čekám na vaše povolení nástroje"
 "agent.tool.scope" = "Povolujete uvedený nástroj, nikoli obecný přístup k souborům nebo spouštění programů."

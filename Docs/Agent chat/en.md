@@ -8,8 +8,10 @@ can ask about what you are looking at without switching windows. Open it from
 
 - The answer is **streamed**: text appears while the model is still generating.
   *Stop* keeps what already arrived instead of throwing it away.
-- Follow-up questions use the conversation history. Answers that may contain
-  automatic panel metadata stay in local model requests.
+- Follow-up questions can recall earlier eligible messages. When a configured
+  model has a known context limit, RCommander fits relevant history around the
+  current turn and may quote excerpts of earlier exchanges. The transcript
+  stays intact. Private panel and original-file content stays local.
 - *New conversation* clears the transcript and starts from scratch.
 - `Enter` sends, `Shift+Enter` adds a line — so multi-line questions work.
 

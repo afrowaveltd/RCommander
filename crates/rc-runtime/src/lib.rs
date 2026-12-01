@@ -25,6 +25,7 @@
 pub mod ai_diagnostics;
 pub mod ai_setup;
 pub mod broker;
+pub mod chat_context;
 pub mod dispatch;
 pub mod model_verification;
 pub mod original_analysis;

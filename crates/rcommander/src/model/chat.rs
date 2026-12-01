@@ -15,6 +15,7 @@ use progressive::{ProgressivePass, ProgressiveSession, run_chat};
 use rc_core::admission::Refusal;
 use rc_core::original_text::MAX_TEXT_BYTES;
 use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
+pub use rc_runtime::chat_context::estimate_prompt_tokens;
 use rc_runtime::original_analysis::{AnalysisCheckpoint, AnalysisError, OUTPUT_RESERVE};
 use rc_runtime::{DispatchOutcome, DispatchRequest, Dispatcher, Receipt};
 use std::sync::Arc;
@@ -194,20 +195,6 @@ fn report_dispatch_outcome(
 // the ledger, so it has to be unique without a random source.
 thread_local! {
     static NEXT_REQUEST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// A token estimate for a prompt.
-///
-/// There is no tokenizer here and there will not be one per provider, so the estimate is the
-/// documented rule of four characters per token, rounded up and never zero. It is an estimate:
-/// the ledger reserves it plus the whole output reserve, and the provider's own count reconciles
-/// the reservation afterwards.
-pub fn estimate_prompt_tokens(messages: &[Message]) -> u64 {
-    let characters: u64 = messages
-        .iter()
-        .map(|message| message.content.chars().count() as u64)
-        .sum();
-    characters.div_ceil(4).max(1)
 }
 
 /// Numeric-only telemetry for one chat turn. Each provider invocation is counted once.
@@ -423,6 +410,13 @@ struct OutgoingHistory {
 }
 
 impl OutgoingHistory {
+    fn required_prompt_tokens(&self, context: Option<&Message>) -> u64 {
+        let last = self.messages.len() - 1;
+        let mut messages = vec![self.messages[0].clone(), self.messages[last].clone()];
+        messages.extend(context.cloned());
+        estimate_prompt_tokens(&messages)
+    }
+
     fn into_messages(
         mut self,
         context: Option<Message>,
@@ -1082,7 +1076,7 @@ impl Model {
     /// answered before anything is sent.
     fn spawn_routed_chat(
         &mut self,
-        mut history: OutgoingHistory,
+        history: OutgoingHistory,
         placement: Option<Side>,
         original: (
             Option<super::toolchat::ToolRound>,
@@ -1111,7 +1105,7 @@ impl Model {
         if read_original && progressive.is_none() {
             requires.insert(rc_core::model_catalog::Capability::ToolCalling);
         }
-        let prompt_tokens = estimate_prompt_tokens(&history.messages);
+        let prompt_tokens = history.required_prompt_tokens(None);
         let workload = rc_core::routing::Workload {
             task: "chat".into(),
             prompt_tokens,
@@ -1168,11 +1162,9 @@ impl Model {
             && local_binding.is_some()
             && let Some(snapshot) = self.panel_context(placement)
         {
-            let index = history.messages.len() - 1;
-            history.messages.insert(index, snapshot);
             let mut requirement = rc_core::admission::Requirement::text(
                 &chosen,
-                estimate_prompt_tokens(&history.messages),
+                history.required_prompt_tokens(Some(&snapshot)),
                 max_output,
             );
             requirement.task.clone_from(&workload.task);
@@ -1185,7 +1177,6 @@ impl Model {
                 )
                 .is_admitted()
             });
-            let snapshot = history.messages.remove(index);
             context = admitted.then_some(snapshot);
         }
         // The transcript says which model answered, before the request leaves.
@@ -1242,6 +1233,7 @@ impl Model {
         let worker_control = control.clone();
         let worker_sender = sender.clone();
         let local_required = self.t("workspace.read_local_only");
+        let context_too_small = self.t("ai.chat.context_too_small");
         let pass = progressive.map(|session| ProgressivePass {
             session,
             context_tokens: entry.context_tokens,
@@ -1286,6 +1278,7 @@ impl Model {
                 },
                 &worker_sender,
             );
+            let current = history.len() - 1;
             if read_original {
                 let _ = worker_sender.send(ChatEvent::OriginalContext);
             }
@@ -1315,8 +1308,16 @@ impl Model {
                     rounds += 1;
                     let mut one = dispatch_request.clone();
                     one.request_id = format!("{}-r{rounds}", dispatch_request.request_id);
-                    one.messages = messages.to_vec();
-                    one.prompt_tokens = estimate_prompt_tokens(messages);
+                    one.messages = match entry.context_tokens {
+                        Some(context) if !progressive => rc_runtime::chat_context::project(
+                            messages, current, context, max_output, tools,
+                        )
+                        .ok_or_else(|| {
+                            super::toolchat::RoundError::Message(context_too_small.clone())
+                        })?,
+                        _ => messages.to_vec(),
+                    };
+                    one.prompt_tokens = estimate_prompt_tokens(&one.messages);
                     one.tools = tools.to_vec();
                     let stream_sender = worker_sender.clone();
                     let (outcome, now, elapsed) = {
@@ -2709,6 +2710,47 @@ mod tests {
             model.chat_session.last_receipt.as_ref().unwrap().model_id,
             "tiny"
         );
+    }
+
+    #[test]
+    fn a_small_routed_context_recalls_relevant_history_without_rewriting_the_transcript() {
+        use super::*;
+        let (mut model, calls, _dir) = routed_model(false, 10_000);
+        model.settings.agent.allow_remote_models = true;
+        model.settings.agent.model_catalog.models[0].context_tokens = Some(512);
+        model.settings.agent.model_catalog.models[0].max_output_tokens = Some(128);
+        model.chat().system = "Respect the owner's deployment constraints.".into();
+        model.chat().push(
+            Speaker::User,
+            "What decision did we make about CacheKeyAlpha?",
+        );
+        model.chat().push(
+            Speaker::Model,
+            "Decision: CacheKeyAlpha stays read-only. Source: design note 7.",
+        );
+        model.chat().push(Speaker::User, "An unrelated past task");
+        model.chat().push(
+            Speaker::Model,
+            format!("{}End of unrelated task", "word ".repeat(600)),
+        );
+        let private = model
+            .chat()
+            .push(Speaker::Model, "CacheKeyAlpha PRIVATE-ORIGINAL-EVIDENCE");
+        model.chat().lines[private].local_context = true;
+        let before = model.chat().lines.clone();
+        model.chat().input = "Remind me about CacheKeyAlpha.".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(&model.chat().lines[..before.len()], &before);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("Respect the owner's deployment constraints."));
+        assert!(
+            calls[0].contains("Decision: CacheKeyAlpha stays read-only. Source: design note 7.")
+        );
+        assert!(!calls[0].contains("PRIVATE-ORIGINAL-EVIDENCE"));
+        assert!(!calls[0].contains("End of unrelated task"));
+        assert!(calls[0].ends_with("Remind me about CacheKeyAlpha."));
     }
 
     #[test]

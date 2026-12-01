@@ -1199,6 +1199,7 @@ authors = ["RCommander contributors"]
 
 "ai.chat.incomplete" = "Answer incomplete. Any received text has been preserved."
 "ai.chat.output_limit" = "The provider reached its output limit"
+"ai.chat.context_too_small" = "The model cannot fit this question and its current tool results. Try a shorter question or a model with a larger context."
 "ai.chat.worker_disconnected" = "The chat worker disconnected before reporting completion"
 "ai.wait.approval" = "Waiting for your tool approval"
 "agent.tool.scope" = "This approval is for the named tool, not a general file or execution permission."

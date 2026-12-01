@@ -8,8 +8,10 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 
 - Odpověď **proudí**: text se objevuje už během generování. Tlačítko *Zastavit*
   zachová, co už dorazilo, místo aby text zahodilo.
-- Transkript je zároveň historie dotazu, takže doplňující otázka („a ten druhý?“)
-  vidí všechno, co bylo řečeno před ní.
+- Doplňující otázky mohou využít dřívější zprávy. U modelu s nastaveným
+  limitem kontextu vybírá RCommander relevantní historii a může použít
+  citace z předchozích výměn. Transkript zůstává celý. Soukromý kontext
+  panelů a originálů zůstává místní.
 - *Nový rozhovor* transkript vymaže a začne od začátku.
 - `Enter` odešle, `Shift+Enter` přidá řádek — víceřádkové otázky tedy fungují.
 

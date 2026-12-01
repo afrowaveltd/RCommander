@@ -5062,3 +5062,26 @@ overlap can span excerpts. Windows native acceptance and real local-model
 quality are open. Independent review should inspect cancellation and policy
 changes at model admission, source identity limitations on Windows, and
 privacy marking before any additional use of saved reports.
+
+### Routed chat context lifecycle foundation
+
+`rc-runtime::chat_context` projects eligible transcript history into each
+routed request with a known window. Route selection starts with the system
+instructions and current request. The worker applies the existing disclosure
+filter before selecting history, then budgets for output, message framing,
+offered schemas and tool-result headroom. It keeps the entire active turn.
+Relevant older exchanges can be retrieved by current question terms. A
+relevant exchange that would exceed the available space can contribute
+labeled source excerpts. This is extractive compaction with no extra model
+call. The original transcript, including unselected exchanges, stays intact.
+Token sizing and the existing metered provider receipts remain separate.
+
+The regression reproduced a routed refusal at 944 estimated tokens on a
+512-token model (`target/progressive-evidence/context-red.log`), then passed
+with the relevant earlier decision and source reference present and private
+original evidence absent from the remote request. Focused commands
+`cargo test --locked -p rcommander --lib a_small_routed_context` (1) and
+`cargo test --locked -p rc-runtime --lib chat_context` (2) passed.
+This foundation covers session chat history. Durable task archives, typed
+retrieval of independently verified evidence across sessions, semantic
+selection and provider-specific tokenizers remain open.
