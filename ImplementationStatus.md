@@ -4889,3 +4889,23 @@ progressive reading (#30). Review the effects of revocation or provider
 changes during multi-round chat and do not claim a complete interaction audit
 or supported non-Ollama protocol. New branch requires exact-head CI and
 independent review before merge.
+
+
+### Follow-up native CI (2026-12-01)
+
+At 5ba61ac, Linux formatting, contracts, workspace tests, Clippy and release
+build passed (run 46616200537). Windows auth/proxy/provider tests passed;
+rc-research had 125 passes and one failure: GitHub symlink rejection received
+http.protocol (socket reset 10054) instead of github.unavailable. This test
+and its production adapter were unchanged by the chat patch.
+
+The GitHub API fixture accepted a socket from a nonblocking listener without
+explicitly setting blocking mode, and could route a partial request after a
+read error. Regression a143e29 specifies fragmented, incomplete and oversized
+headers; fix 2b5b309 makes the accepted socket blocking with bounded read/write
+timeouts, consumes a complete bounded GET header, counts accepted sockets
+independently of parsed requests, and shuts down the write side. No production
+HTTP or GitHub security assertions relaxed. This is a plausible fixture
+correction, not a proven cause of the Windows failure. Exact-head gates and
+independent re-review remain pending. The prior review correction
+(b5c794e) and warning marker (5ba61ac) are preserved.
