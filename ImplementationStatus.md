@@ -5085,3 +5085,45 @@ original evidence absent from the remote request. Focused commands
 This foundation covers session chat history. Durable task archives, typed
 retrieval of independently verified evidence across sessions, semantic
 selection and provider-specific tokenizers remain open.
+
+### NET-04 — live MCP policy refresh
+
+The application keeps one MCP egress broker for the life of the model.
+`Model::refresh_policy` publishes the owner's new policy to that broker.
+It cancels active exchanges on a policy change. Retained sessions recheck
+the current policy before the next exchange. Connector and plugin adapters
+no longer carry policy snapshots. Existing grants, consumption, revocation
+and shared audit receipts stay with the same broker. The broker-injection
+seam in `ClientConnector` is test-only.
+
+The loopback fixture first completed a real MCP tool call, then reproduced a
+second successful call after denial on archived `cc953b6`
+(`net04-red-verified.log`). With the change, five tests passed in
+`cargo test --locked -p rcommander --lib model::egress` using an isolated
+profile. The new regression exercises a retained live session, connector
+and plugin caller, asserts no new connection after denial, checks the shared
+audit record, and confirms that removing the deny rule cannot reopen a
+revoked grant. A preliminary check used the client's cached tool catalogue.
+The checked regression now calls the tool through the real transport.
+
+Remaining raw HTTP migration depends on the request contracts. Provider
+inference and readiness still use `rc_llm::OllamaProvider` at a configured
+origin. The proxy wizard uses configured destinations in
+`rc_network::diagnostics`. MCP HTTP already uses brokered permits on both
+loopback and HTTPS. Headless research has the broker of its own process.
+The compatibility helpers in `rc_network::http` had no production call
+sites in the workspace search. FTP, SFTP and the inbound approval bridge
+are separate protocol paths.
+
+Start further NET-04 integration by threading an existing
+`WebOperation::Probe` permit through the user-triggered HTTP diagnostic
+path and checking cancellation, destination and audit receipts. Provider
+migration then needs a typed streaming request on the egress broker with
+operation, destination and disclosure scope. Feed that permit into
+`rc-runtime::Dispatcher` and into legacy chat and model verification before
+replacing the low-level provider transport path. Keep token quota receipts
+with dispatch and byte accounting with egress. Prove metadata probes and
+generation boundaries, remote denial, local inference, interrupted streams,
+and grant revocation before changing defaults. Review endpoint configuration
+invalidation separately from owner policy updates. No provider or proxy
+transport migration is claimed in this shift.

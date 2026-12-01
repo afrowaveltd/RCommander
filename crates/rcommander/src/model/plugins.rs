@@ -92,15 +92,12 @@ pub trait McpCaller: Send + Sync {
 /// handshake per refresh, which the status line reports as a wait.
 pub struct ServerCaller {
     config: rc_agent::McpClientConfig,
-    /// The application egress authority and the policy it must apply.
+    /// The application egress authority for this caller.
     ///
     /// An HTTP endpoint is authorized like every other outbound exchange, so a
     /// plugin source cannot reach a server the owner's policy refuses. Without this
     /// the call fails; the transport no longer authorizes itself.
-    egress: Option<(
-        std::sync::Arc<crate::model::egress::AppEgress>,
-        rc_core::policy::Policy,
-    )>,
+    egress: Option<std::sync::Arc<crate::model::egress::AppEgress>>,
 }
 
 impl ServerCaller {
@@ -116,11 +113,10 @@ impl ServerCaller {
     pub fn with_egress(
         config: rc_agent::McpClientConfig,
         egress: std::sync::Arc<crate::model::egress::AppEgress>,
-        policy: rc_core::policy::Policy,
     ) -> ServerCaller {
         ServerCaller {
             config,
-            egress: Some((egress, policy)),
+            egress: Some(egress),
         }
     }
 
@@ -138,11 +134,10 @@ impl ServerCaller {
                     self.config.name
                 ))
             }),
-            Some((authority, policy)) => {
+            Some(authority) => {
                 let connector = crate::model::mcpservers::ClientConnector::for_authority(
                     &self.config,
                     std::sync::Arc::clone(authority),
-                    policy.clone(),
                 );
                 connector
                     .open_client(
@@ -243,10 +238,7 @@ impl ManifestSource {
     pub fn from_manifest_with_egress(
         manifest: PluginManifest,
         settings: &rc_core::config::Settings,
-        egress: Option<(
-            std::sync::Arc<crate::model::egress::AppEgress>,
-            rc_core::policy::Policy,
-        )>,
+        egress: Option<std::sync::Arc<crate::model::egress::AppEgress>>,
     ) -> Result<ManifestSource, rc_core::plugin::ManifestError> {
         match manifest.source.backend {
             rc_core::plugin::Backend::Command => {
@@ -277,9 +269,7 @@ impl ManifestSource {
                 Ok(ManifestSource::with_tools(
                     manifest,
                     Box::new(match egress {
-                        Some((authority, policy)) => {
-                            ServerCaller::with_egress(config, authority, policy)
-                        }
+                        Some(authority) => ServerCaller::with_egress(config, authority),
                         None => ServerCaller::new(config),
                     }),
                 ))
@@ -589,7 +579,7 @@ impl Model {
                 match ManifestSource::from_manifest_with_egress(
                     manifest,
                     &settings,
-                    Some((std::sync::Arc::clone(&self.egress), self.policy().clone())),
+                    Some(std::sync::Arc::clone(&self.egress)),
                 ) {
                     Ok(source) => {
                         let summary = PluginSummary {
