@@ -238,6 +238,56 @@ fn connect(config: &McpClientConfig) -> Result<McpClient, McpError> {
 // -------------------------------------------------------------------- tests
 
 #[test]
+fn the_fixture_waits_for_a_delayed_next_handshake_request() {
+    let fixture = Fixture::start(handshake_script());
+    let address = fixture
+        .url
+        .trim_start_matches("http://")
+        .trim_end_matches("/mcp");
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    ];
+    for (index, request) in requests.iter().enumerate() {
+        if index == 1 {
+            // The old fixture discarded its remaining script after 500 ms idle.
+            std::thread::sleep(Duration::from_millis(750));
+        }
+        let mut stream = TcpStream::connect(address).expect("fixture still listening");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let body = request.to_string();
+        write!(
+            stream,
+            "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with(if index == 1 {
+                "HTTP/1.1 202"
+            } else {
+                "HTTP/1.1 200"
+            }),
+            "{response}"
+        );
+    }
+    assert_eq!(fixture.connections(), 3);
+    assert_eq!(
+        fixture.requests()[1].json()["method"],
+        "notifications/initialized"
+    );
+}
+
+
+#[test]
 fn an_event_stream_answer_is_parsed_and_stopped_at_our_message() {
     let noise = json!({
         "jsonrpc": "2.0",
