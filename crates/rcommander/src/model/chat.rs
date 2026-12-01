@@ -3223,8 +3223,7 @@ mod tests {
     #[test]
     fn interrupted_stream_keeps_partial_text_and_a_separate_failure_note() {
         use super::Speaker;
-        let (_profile, mut model, _) =
-            chat_model(vec!["Half a sentence"], Some("connection lost"));
+        let (_profile, mut model, _) = chat_model(vec!["Half a sentence"], Some("connection lost"));
         model.chat().input = "go".into();
         model.chat_send();
         settle(&mut model);
