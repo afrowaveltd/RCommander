@@ -204,12 +204,10 @@ impl Inventory {
     /// Python, then Node.js. A preference is not an authorization — the caller still
     /// needs the usual grant before it runs anything.
     pub fn preferred_script_runtime(&self) -> Option<&'static str> {
-        for id in ["dotnet", "python3", "node"] {
-            if self.status_of(id).is_present() {
-                return Some(id);
-            }
-        }
-        None
+        ["dotnet", "python3", "node"]
+            .iter()
+            .copied()
+            .find(|&id| self.status_of(id).is_present())
     }
 
     /// The disclosure shape for one audience. A remote audience never receives a

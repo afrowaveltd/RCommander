@@ -5206,3 +5206,150 @@ section adds the evidence and handoff only.
 
 Final Linux gates used Rust and Cargo 1.97.1 on x86_64. Each test
 invocation set a separate temporary `RCOMMANDER_CONFIG_DIR`.
+
+## 2026-12-01 — independent review, combined integration and system discovery
+
+Work started from clean `main` at
+`fb9230cdc2baec0f62c994766e2e6c21f1f93949`. The two drafts were reviewed
+independently and in isolated worktrees, then reconciled on
+`integration/progressive-clipboard-2026-12-01`.
+
+### Reviewed revisions
+
+| Item | Revision | Branch |
+|---|---|---|
+| PR #46 | `c85db2a` (implementation `ab102f8`) | `feature/progressive-original-analysis` |
+| PR #47 | `320b085` (implementation `ec78db6`) | `feature/chat-clipboard` |
+| PR #46 review | `d9b7668` | `review/pr46-adversarial` |
+| PR #47 review | `8e98b12` | `review/pr47-adversarial` |
+
+Both drafts were reproduced from their own worktrees with an isolated
+`RCOMMANDER_CONFIG_DIR`. `cargo test --locked --workspace` passed at
+`c85db2a` with 2,277 passed, 0 failed and 3 ignored, and at `320b085`
+with 2,273 passed, 0 failed and 3 ignored. Those counts match each
+handoff exactly. The three ignored tests are the existing opt-in live
+SFTP, live GitHub and snapshot jobs.
+
+### Independently reproduced and confirmed
+
+- Progressive analysis: coverage is contiguous, the overlap is always
+  the exact bytes before the new range, a read always advances, and
+  every prepared request fits the declared window. Checked across four
+  context sizes and three output reserves over a 12 KiB multi-byte
+  source (`rc-runtime` `every_prepared_request_fits_the_window_and_keeps_the_overlap_contiguous`).
+- Coverage discipline: gaps, repeats, wrong totals, false EOF claims,
+  empty reports and oversized reports are refused without moving the
+  saved position.
+- Source identity: an in-place same-size rewrite with a restored
+  modification time is refused. The added `ctime` comparison is
+  load-bearing — the test fails when that comparison alone is removed
+  (verified by removing it and re-running).
+- Clipboard copy: exactly one structural line break is excluded before a
+  closing fence; CR, CRLF, interior blank lines and trailing spaces are
+  preserved verbatim; an unterminated fence keeps the document's last
+  separator because there is no fence break to remove.
+- Clipboard import: the 16 KiB cap is exact and applies only to pasted
+  data; a paste that repeats the boundary marker stays private data.
+- Disclosure: reports, source bytes, analysis-mode questions and answers
+  derived from private evidence stay out of remote requests, while a
+  local follow-up can still recall them. This holds for both features
+  because the existing `LocalContext` reporting marks an answer that used
+  retained local context as local.
+
+### Defects found and corrected
+
+- **Combined regression (both drafts):** an unfinished progressive
+  analysis in the same conversation reported its completion through the
+  earlier `done && progressive.pending()` branch, so a successful
+  clipboard turn never released its private draft. The draft survived as
+  if the turn were still running. `release_sent_clipboard_draft` now runs
+  for either successful outcome (`progressive_analysis_resumes_unchanged_after_a_clipboard_turn`,
+  which failed before the change).
+- **Combined precedence:** a clipboard turn now suppresses both analysis
+  modes and, because the checkpoint is no longer overwritten by a turn
+  that is not a pass, an unfinished analysis survives it.
+- **Combined control flow:** Continue is refused while a clipboard draft
+  is pending, instead of silently sending the draft as the next analysis
+  question.
+- **Review finding, PR #46:** the reply-size contract (4,096 bytes) was
+  enforced but never stated to the model, so a verbose model halted the
+  analysis with a contract it had not been given. The prompt now states a
+  limit that is safe at the widest UTF-8 encoding, and a test ties the
+  stated limit to the enforced one.
+- **Review finding, PR #47:** `rc-help` copy text had no regression test
+  for CR-only separators, an empty body, a shorter inner fence run, a
+  longer closing fence, or an unterminated fence.
+
+### Residual limitations recorded, not fixed
+
+- A question the user types in an ordinary later turn is still eligible
+  for remote disclosure even in a conversation that carries private
+  evidence. Protecting it would make the conversation permanently
+  local-only, because the privacy marking would cascade. The evidence and
+  every answer derived from it are withheld; the user's own words are not.
+- The Unix change-time check cannot see a same-size in-place rewrite that
+  lands in the same timestamp tick on a file system with a coarse change
+  time (demonstrated on this host's `tmpfs`). The pinned handle would then
+  read the new bytes while reporting the pinned identity. Windows
+  additionally has no equivalent of `ctime`. A content-hash or
+  first-block compare at range time is the follow-up.
+- The transcript source-reference line is formatted with `Debug`, so a
+  Windows path appears with doubled separators. Cosmetic only, and it is
+  left as is because quoting is what keeps an adversarial file name from
+  injecting Markdown into the transcript.
+- Clipboard fallback on a pure Wayland session without XWayland is not
+  verified here; the X11 path and the widget-level flows are.
+- Native Windows, macOS and Wayland clipboard acceptance remains
+  unverified. Cross-compilation is not runtime verification.
+
+### Combined integration verification
+
+`integration/progressive-clipboard-2026-12-01` merges `review/pr47-adversarial`
+into `review/pr46-adversarial` with no history rewritten and no commit
+discarded. Conflicts were resolved in favour of keeping both features and
+both test sets; the locale packs and `ImplementationStatus.md` keep both
+sets of additions, and locale key parity is asserted by the existing
+`rc-i18n` tests.
+
+The combined behaviour is covered by:
+
+- `progressive_analysis_resumes_unchanged_after_a_clipboard_turn` — the
+  clipboard turn offers no reader, does not read the analysis source,
+  leaves the checkpoint intact, and the analysis then continues past it.
+- `analysis_controls_and_clipboard_controls_share_both_surfaces` — the
+  embedded and detached layouts show Return to chat and Paste clipboard
+  text together in analysis mode, and Copy code still emits the exact
+  block body under a denied execute rule.
+- The per-feature privacy, copy, import and window tests described above.
+
+### #33 — read-only host and toolchain inventory (new unit)
+
+`rc-core::system_info` is the shared deterministic discovery service
+(21.1, 36.1). It reports the platform, the effective process privilege,
+available shells, language runtimes, compilers and build tools from a
+declared catalogue, and distinguishes `Detected`, `Configured`,
+`Verified`, `Permitted` and `Unknown`.
+
+- Discovery runs nothing. `Detected` means an executable file was found;
+  `Configured` means a variable named a toolchain that is not on the
+  search path; a tool that was not found is `Unknown`, not missing; an
+  empty search path is reported rather than read as absence.
+- `Verified` and `Permitted` exist for a later brokered probe and are
+  never produced by discovery, so discovery cannot be mistaken for
+  authority to run a program.
+- `Summary` is the only disclosure shape and a `RemoteSummary` has no
+  place for a location, so a path cannot leak through a new call site.
+- The preferred standalone-script runtime follows the owner order — .NET,
+  then Python 3, then Node.js — for a runtime established to be present.
+- Live evidence on this Linux x86_64 host: 17 detected, 9 unknown, 0
+  verified, 0 permitted, privilege `standard`, preferred runtime
+  `dotnet`. The test asserts only invariants, so it passes on a machine
+  with no tools at all.
+
+Coverage is by fixture host and by this host only. No version string is
+reported for anything, because a version needs an authorized execution.
+The application and the agent tool catalogue do not consume the service
+yet: offering a builtin tool next to MCP tools needs a multiplexing
+transport in the broker path, which is deliberately the next unit rather
+than a second authorization engine. Nothing here installs, executes,
+elevates or discloses.
