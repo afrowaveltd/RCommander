@@ -45,11 +45,10 @@ fn the_fixture_requires_a_complete_bounded_request_header() {
         read_request_head(&mut partial).unwrap_err().kind(),
         std::io::ErrorKind::UnexpectedEof
     );
-    let oversized = vec![b'x'; 16 * 1024 + 1];
+    let oversized = [b'x'; 16 * 1024 + 1];
+    let mut request = &oversized[..];
     assert_eq!(
-        read_request_head(&mut oversized.as_slice())
-            .unwrap_err()
-            .kind(),
+        read_request_head(&mut request).unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
 }
