@@ -16,20 +16,45 @@ struct OriginalReadTransport {
 
 impl ToolTransport for OriginalReadTransport {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
+        let args = arguments
+            .as_object()
+            .ok_or("Expected an object for selected original reading.")?;
         if server != SERVER
             || tool != TOOL
-            || arguments != &json!({"path": self.target.path().to_str()})
+            || args.get("path").and_then(Value::as_str) != self.target.path().to_str()
+            || args
+                .keys()
+                .any(|key| !matches!(key.as_str(), "path" | "offset" | "maximum_bytes"))
         {
-            return Err("Only the exact selected original may be read.".into());
+            return Err("Only the exact selected original and supported range arguments may be used.".into());
         }
-        let result = self
-            .target
-            .read(&self.policy, chrono::Utc::now().timestamp())?;
+        let offset = match args.get("offset") {
+            Some(value) => value.as_u64().ok_or("Invalid byte offset.")?,
+            None => 0,
+        };
+        let maximum_bytes = match args.get("maximum_bytes") {
+            Some(value) => value
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| (4..=MAX_TEXT_BYTES).contains(value))
+                .ok_or("Invalid maximum byte count.")?,
+            None => MAX_TEXT_BYTES,
+        };
+        let result = self.target.read_range(
+            &self.policy,
+            chrono::Utc::now().timestamp(),
+            offset,
+            maximum_bytes,
+        )?;
         Ok(json!({
             "path": self.target.path().to_str(),
             "text": result.text,
             "truncated": result.truncated,
-            "maximum_bytes": MAX_TEXT_BYTES,
+            "start_offset": result.start_offset,
+            "next_offset": result.next_offset,
+            "total_bytes": result.total_bytes,
+            "eof": result.eof,
+            "maximum_bytes": maximum_bytes,
         }))
     }
 }
@@ -40,15 +65,28 @@ impl ToolRound {
         let definition = ToolDefinition {
             input_schema: json!({
                 "type": "object",
-                "properties": {"path": {
-                    "type": "string",
-                    "enum": [target.path().to_str()]
-                }},
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "enum": [target.path().to_str()]
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Byte offset; omit for zero. Continue at the returned next_offset."
+                    },
+                    "maximum_bytes": {
+                        "type": "integer",
+                        "minimum": 4,
+                        "maximum": MAX_TEXT_BYTES,
+                        "description": "Maximum UTF-8 bytes returned; omit for 8192."
+                    }
+                },
                 "required": ["path"],
                 "additionalProperties": false
             })
             .to_string(),
-            fingerprint: "builtin-original-text-v1".into(),
+            fingerprint: "builtin-original-text-v2".into(),
         };
         self.tools = vec![OfferedTool {
             offered_name: format!("{SERVER}__{TOOL}"),
