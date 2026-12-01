@@ -462,11 +462,7 @@ mod tests {
                 .is_err()
         );
         std::fs::write(&path, "changed length").unwrap();
-        assert!(
-            target
-                .read_range(&policy, 0, first.next_offset, 4)
-                .is_err()
-        );
+        assert!(target.read_range(&policy, 0, first.next_offset, 4).is_err());
     }
 
     #[test]
