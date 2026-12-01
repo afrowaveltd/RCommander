@@ -69,3 +69,59 @@ impl ToolRound {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_selected_range_reports_real_coverage_and_rejects_bad_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.log");
+        std::fs::write(&path, "abcdž🙂END").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let transport = OriginalReadTransport { target, policy };
+        let first = transport
+            .call(
+                SERVER,
+                TOOL,
+                &json!({"path": path.to_str(), "maximum_bytes": 4}),
+            )
+            .unwrap();
+        assert_eq!(first["text"], "abcd");
+        assert_eq!(first["start_offset"], 0);
+        assert_eq!(first["next_offset"], 4);
+        assert_eq!(first["total_bytes"], 13);
+        assert_eq!(first["eof"], false);
+        let second = transport
+            .call(
+                SERVER,
+                TOOL,
+                &json!({"path": path.to_str(), "offset": first["next_offset"]}),
+            )
+            .unwrap();
+        assert_eq!(second["text"], "ž🙂END");
+        assert_eq!(second["start_offset"], 4);
+        assert_eq!(second["next_offset"], 13);
+        assert_eq!(second["eof"], true);
+        let legacy = transport
+            .call(SERVER, TOOL, &json!({"path": path.to_str()}))
+            .unwrap();
+        assert_eq!(legacy["text"], "abcdž🙂END");
+        for arguments in [
+            json!({"path": dir.path().join("other.log").to_str(), "offset": 4}),
+            json!({"path": path.to_str(), "offset": -1}),
+            json!({"path": path.to_str(), "offset": 5}),
+            json!({"path": path.to_str(), "offset": 14}),
+            json!({"path": path.to_str(), "offset": "4"}),
+            json!({"path": path.to_str(), "maximum_bytes": 0}),
+            json!({"path": path.to_str(), "maximum_bytes": MAX_TEXT_BYTES + 1}),
+            json!({"path": path.to_str(), "maximum_bytes": null}),
+            json!({"path": path.to_str(), "unexpected": true}),
+        ] {
+            assert!(transport.call(SERVER, TOOL, &arguments).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abcdž🙂END");
+    }
+}
