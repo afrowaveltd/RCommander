@@ -4906,3 +4906,110 @@ tool-loop cap just to make a whole-file claim.
 - PR #43 at a20f3993: required gates passed (run 46628317233); Linux workspace 2262 passed, 0 failed, 3 ignored; Windows focused suites 301 passed, 0 failed. Both the GitHub symlink rejection and fragmented-header regression passed on native Windows. Independent re-review remains outstanding.
 - PR #44 at 8fa5332: required gates passed (run 46616206314); Linux workspace 2258 passed, 0 failed, 3 ignored; Windows focused suites 306 passed, 0 failed. Independent review remains outstanding.
 - PR #45 originally targeted the #44 feature branch, outside the automatic quality-gate trigger (main only), so no tests had run for its range-tool slice. Retargeted to main to test the combined #44/#45 tree; retain separate review history. This documentation commit supplies a synchronize event without altering implementation or weakening gates. Exact-head and combined integration verification remain required. SFTP and UI snapshot opt-in jobs were not dispatched for either verified PR.
+
+
+## Chat interaction and stream termination review (2026-12-01)
+
+PR #42 at 51c215a passed the exact-head hosted quality gates (46580483958):
+Linux fmt, focused contracts, workspace tests, Clippy and release, plus native
+Windows auth/proxy/MCP/research (126 research tests, zero failures). Optional
+SFTP/snapshots skipped. Merged as 0ca60a9, identical tree; independent reviewer
+not available. Windows portable dispatch not exposed by the connected API.
+
+Owner observed a response ending mid-sentence and repeated file-read
+confirmation in the older running build. Reviewed shared attached/detached UI,
+legacy and routed provider loops, Ollama NDJSON terminal state, tool admission,
+approval UI, policy and audit. Current production provider kind is Ollama
+(including compatible configured endpoints); other provider protocols need
+separate verified adapters. PR #42 already removes redundant consent for the
+exact authorized selected local original; confirm in a real current Windows
+build, not the old portable ZIP.
+
+Findings and follow-up implementation (fix/chat-interaction-reliability):
+- Ollama must report done:true; a reason on a nonterminal frame is not proof
+  of completion. EOF/error preserves partial text and shows an explicit
+  incomplete-answer system line with technical reason. Worker disconnect
+  without terminal event and output length limits are distinct; truncated
+  tool requests cannot execute. No automatic replay of side-effecting tools.
+- Provider activity, output chunks and tool waits update inactivity timing.
+  Pending tool approval suppresses the competing model-wait question and
+  has its own status. Enter cannot send a new turn while busy.
+- Tool dialog labels distinguish declared read-only, network and execute
+  rather than describing every tool as arbitrary execution. Consent remains
+  per named tool, not a generic OS permission; external declarations do not
+  guarantee harmless behavior. No fictitious backup promise. Czech approval
+  wording and EN/CS/AR status keys synchronized in both locale trees.
+- Regressions for missing terminal marker, partial output followed by error,
+  worker disconnect, output limit, truncated tool calls (zero calls),
+  approval wait and effect labels. Added tests before the first source
+  changes; no local Rust toolchain, no executed red/green claim here.
+
+Remaining: real Windows GUI acceptance on exact new build; structured
+permission strip (four modes) and actual typed/scoped effects (#33), explicit
+read Ask/Deny versus local Allow, persistent capability context/selection
+indicator, scoped disclosure, per-tool session grants, retry/continue from
+partial response with a fresh metered attempt and no replay of admitted
+effects, provider protocol and rate-limit fixtures, partial-history provenance,
+progressive reading (#30). Review the effects of revocation or provider
+changes during multi-round chat and do not claim a complete interaction audit
+or supported non-Ollama protocol. New branch requires exact-head CI and
+independent review before merge.
+
+
+### Follow-up native CI (2026-12-01)
+
+At 5ba61ac, Linux formatting, contracts, workspace tests, Clippy and release
+build passed (run 46616200537). Windows auth/proxy/provider tests passed;
+rc-research had 125 passes and one failure: GitHub symlink rejection received
+http.protocol (socket reset 10054) instead of github.unavailable. This test
+and its production adapter were unchanged by the chat patch.
+
+The GitHub API fixture accepted a socket from a nonblocking listener without
+explicitly setting blocking mode, and could route a partial request after a
+read error. Regression a143e29 specifies fragmented, incomplete and oversized
+headers; fix 2b5b309 makes the accepted socket blocking with bounded read/write
+timeouts, consumes a complete bounded GET header, counts accepted sockets
+independently of parsed requests, and shuts down the write side. No production
+HTTP or GitHub security assertions relaxed. This is a plausible fixture
+correction, not a proven cause of the Windows failure. Exact-head gates and
+independent re-review remain pending. The prior review correction
+(b5c794e) and warning marker (5ba61ac) are preserved.
+
+
+### Integration handoff (2026-12-01)
+
+PR #44 (8fa5332) and #45 (ff745b0) passed required Linux and native
+Windows gates (46616206314 and 46648960552) and were merged in dependency
+order into main (1582133 and e61ee46). PR #43 (a20f3993) passed its own
+required gates (46628317233). The merge conflict with the new main is
+reconciled on fix/chat-interaction-reliability: both status histories,
+the selected-original range description and broker regression, and all
+chat reliability fixes are retained. The combined revision requires its
+own fresh CI. Independent review/re-review is still outstanding; the
+owner authorized integration of green revisions for further development,
+not final feature acceptance. The next agent should read current main and
+this open PR before starting; do not reimplement these changes.
+
+
+### Combined CI: MCP handshake fixture follow-up (2026-12-01)
+
+Main e61ee46 passed required gates (46651072697). Combined PR #43 at
+3aafab2 passed Linux formatting, tests, Clippy and release, but native
+Windows run 46651265462 failed rc-agent's HTTP transport suite (11 passed,
+1 failed): a_session_id_is_echoed_and_the_protocol_version_is_reported
+reported a request-write transport error during the MCP handshake.
+
+The unchanged loopback fixture had a 500 ms inter-request idle cutoff,
+which could close the listener during a delayed legitimate handshake;
+accepted sockets also did not explicitly switch to blocking mode. Test
+commit 7ef874f exercises a 750 ms delay between initialize and initialized
+notification and requires all three responses. Fix d3bce97 removes the idle
+cutoff in favor of a drop-owned stop flag and the existing overall deadline,
+sets blocking mode and bounded write timeout, shuts down the response write
+side, and counts all accepted connections independently of successful parses.
+The original session test now explicitly requires three received requests.
+No production transport, permissions, protocol assertions or gate settings
+were weakened. This addresses concrete fixture defects; the exact cause of
+the observed Windows write failure is not proven. Local Rust toolchain is
+unavailable, so no local red/green execution is claimed. New exact-head CI
+and independent review remain required before merging PR #43.

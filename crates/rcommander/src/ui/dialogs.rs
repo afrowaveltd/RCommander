@@ -4484,7 +4484,26 @@ fn agent_approval(
     // What saying yes actually permits, in plain words.
     ui.separator();
     ui.label(model.t("agent.approval.consequences"));
-    for key in pending.consequence_keys() {
+    let consequences = if state.chat_tool.is_some() {
+        // Tool trust applies to one reviewed tool, not every operation of
+        // this kind. External tools do not guarantee a backup or read-only
+        // behavior merely by declaring a danger class.
+        let mut keys = vec!["agent.tool.scope"];
+        if pending.operation == rc_core::policy::Operation::Read {
+            keys.push("agent.tool.declared_read");
+        } else if pending.operation == rc_core::policy::Operation::Network {
+            keys.push("agent.tool.network");
+        } else {
+            keys.push("agent.tool.effects");
+        }
+        if pending.irreversible {
+            keys.push("agent.risk.irreversible");
+        }
+        keys
+    } else {
+        pending.consequence_keys()
+    };
+    for key in consequences {
         let colour = if key == "agent.risk.irreversible" {
             palette.warning
         } else {
@@ -4555,7 +4574,12 @@ fn always_confirmation(
             .strong()
             .color(palette.warning),
     );
-    for key in [pending.always_scope_key(), "agent.always.persistence"] {
+    let scope_key = if state.chat_tool.is_some() {
+        "agent.tool.always_scope"
+    } else {
+        pending.always_scope_key()
+    };
+    for key in [scope_key, "agent.always.persistence"] {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("•").color(palette.hidden));
             ui.label(model.t(key));

@@ -75,12 +75,59 @@ impl Seen {
     }
 }
 
+#[test]
+fn the_mock_requires_a_complete_bounded_request_before_routing() {
+    let request = b"GET /repos/test HTTP/1.1\r\nHost: local\r\n\r\n";
+    // A one-byte buffer forces the request to arrive in many fragments.
+    let mut reader = BufReader::with_capacity(1, &request[..]);
+    let seen = read_request(&mut reader).unwrap();
+    assert_eq!(seen.target, "/repos/test");
+    assert_eq!(seen.header("host"), Some("local"));
+    for partial in [
+        &b""[..],
+        &b"GET /repos/test HTTP/1.1\r\nHost: local\r\n"[..],
+    ] {
+        assert!(read_request(&mut BufReader::new(partial)).is_err());
+    }
+    let oversized = format!("GET / HTTP/1.1\r\nX-Large: {}\r\n\r\n", "x".repeat(16384));
+    assert!(read_request(&mut BufReader::new(oversized.as_bytes())).is_err());
+}
+
+// Consume a complete bounded GET header. Incomplete requests must not be
+// routed; closing a socket with unread request bytes can reset it on Windows.
+fn read_request(reader: &mut impl BufRead) -> std::io::Result<Seen> {
+    use std::io::{Error, ErrorKind, Read};
+
+    let mut reader = reader.take(16 * 1024);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let target = request_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing request target"))?
+        .to_string();
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "incomplete header"));
+        }
+        if line == "\r\n" || line == "\n" {
+            return Ok(Seen { target, headers });
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
+        }
+    }
+}
+
 type Router = dyn Fn(&Seen) -> Option<Reply> + Send + Sync;
 
 /// A loopback GitHub API fixture with scripted routes and a request journal.
 struct Api {
     port: u16,
     seen: Arc<Mutex<Vec<Seen>>>,
+    connections: Arc<std::sync::atomic::AtomicUsize>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
     listener: Arc<TcpListener>,
@@ -99,45 +146,26 @@ impl Api {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let thread_listener = Arc::clone(&listener);
         let journal = Arc::clone(&seen);
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accepted = Arc::clone(&connections);
         let flag = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             while !flag.load(Ordering::Acquire) {
                 match thread_listener.accept() {
                     Ok((mut socket, _)) => {
+                        accepted.fetch_add(1, Ordering::AcqRel);
+                        socket.set_nonblocking(false).unwrap();
                         socket
                             .set_read_timeout(Some(Duration::from_secs(5)))
                             .unwrap();
+                        socket
+                            .set_write_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
                         let mut reader = BufReader::new(socket.try_clone().unwrap());
-                        let mut request_line = String::new();
-                        if reader.read_line(&mut request_line).is_err() {
+                        let Ok(seen) = read_request(&mut reader) else {
                             continue;
-                        }
-                        let mut headers = Vec::new();
-                        loop {
-                            let mut line = String::new();
-                            match reader.read_line(&mut line) {
-                                Ok(0) => break,
-                                Ok(_) if line == "\r\n" || line == "\n" => break,
-                                Ok(_) => {
-                                    if let Some((name, value)) = line.split_once(':') {
-                                        headers.push((
-                                            name.trim().to_string(),
-                                            value.trim().to_string(),
-                                        ));
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        let target = request_line
-                            .split_whitespace()
-                            .nth(1)
-                            .unwrap_or_default()
-                            .to_string();
-                        let seen = Seen {
-                            target: target.clone(),
-                            headers,
                         };
+                        drop(reader);
                         let reply = router(&seen)
                             .unwrap_or_else(|| Reply::status(404, r#"{"message":"Not Found"}"#));
                         journal.lock().unwrap().push(seen);
@@ -152,6 +180,7 @@ impl Api {
                         head.push_str("\r\n");
                         let _ = socket.write_all(head.as_bytes());
                         let _ = socket.write_all(reply.body.as_bytes());
+                        let _ = socket.shutdown(std::net::Shutdown::Write);
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(3)),
                 }
@@ -160,6 +189,7 @@ impl Api {
         Api {
             port,
             seen,
+            connections,
             stop,
             handle: Some(handle),
             listener,
@@ -182,6 +212,7 @@ impl Api {
     }
 
     fn assert_no_connection(&self) {
+        assert_eq!(self.connections.load(Ordering::Acquire), 0);
         assert!(
             self.targets().is_empty(),
             "an unauthorized request reached the fixture: {:?}",
