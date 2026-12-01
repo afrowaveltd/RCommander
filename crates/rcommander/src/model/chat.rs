@@ -868,7 +868,7 @@ impl Model {
                         .model_details(&request_model)
                         .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
                 {
-                    round.tools.clear();
+                    round.withdraw_external_tools();
                 }
                 if let Some(mut automatic) = automatic_round
                     && loopback
@@ -891,7 +891,7 @@ impl Model {
                         // until there is an explicit disclosure contract.
                         clipboard_turn
                             || ((panel_aware || read_original)
-                                && (read_original || round.tools.is_empty())
+                                && (read_original || !round.offers_external_tools())
                                 && loopback
                                 && provider.model_details(&request_model).is_ok_and(|details| {
                                     details.is_some_and(|details| details.local_weights)
@@ -1383,7 +1383,7 @@ impl Model {
                     .as_ref()
                     .is_some_and(|resolved| backend.has_local_weights(resolved))
             {
-                round.tools.clear();
+                round.withdraw_external_tools();
             }
             if let Some(mut automatic) = automatic_round
                 && local_binding
@@ -1400,7 +1400,7 @@ impl Model {
                     // Same disclosure boundary as the legacy chat path.
                     clipboard_turn
                         || ((panel_aware || read_original)
-                            && (read_original || round.tools.is_empty())
+                            && (read_original || !round.offers_external_tools())
                             && local_binding
                                 .as_ref()
                                 .is_some_and(|resolved| backend.has_local_weights(resolved)))

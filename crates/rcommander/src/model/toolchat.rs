@@ -198,6 +198,34 @@ pub struct ToolRound {
 }
 
 impl ToolRound {
+    /// True when the offered catalogue contains a tool that is not the application's own.
+    ///
+    /// This is the question the disclosure rule actually asks. A configured MCP tool receives
+    /// model-generated arguments and may send them to a server, so private panel metadata and such
+    /// a tool cannot coexist. A built-in tool's arguments are a closed set and its result never
+    /// carries the context, so it does not stand in the way of the context being offered.
+    pub(super) fn offers_external_tools(&self) -> bool {
+        self.tools
+            .iter()
+            .any(|tool| tool.server != rc_runtime::native::BUILTIN_SERVER)
+    }
+
+    /// Withdraw every tool that could carry private context off the machine, keeping the
+    /// application's own read-only tools.
+    ///
+    /// The rule this implements is older than the built-in tools: private panel metadata and
+    /// *arbitrary* tool arguments must not coexist, because an external tool receives
+    /// model-generated arguments and may send them to a server. A built-in tool is a different
+    /// disclosure relationship — its arguments are a closed, typed set that cannot name a path or
+    /// a server, and its result never carries the private context — so keeping it offered cannot
+    /// turn the panel metadata into an outbound argument. Withdrawing it as well would make the
+    /// inventory unreachable in the default configuration, which is exactly the case a user asks
+    /// "what am I running?" in.
+    pub(super) fn withdraw_external_tools(&mut self) {
+        self.tools
+            .retain(|tool| tool.server == rc_runtime::native::BUILTIN_SERVER);
+    }
+
     pub(super) fn admit(&self, control: &StreamControl) -> Result<(), Denial> {
         // A read-modify-write orders admission against revocation of this snapshot. Once admitted,
         // the call can finish even if the owner revokes authorization while the transport runs.
