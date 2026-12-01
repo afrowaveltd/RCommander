@@ -223,6 +223,7 @@ fn body(
             ui.spinner();
             ui.label(format!("{label} · {elapsed}"));
             if !wait.responding
+                && !wait.awaiting_approval
                 && wait.loaded != Some(true)
                 && let Some(seconds) = wait.estimate
             {
@@ -273,7 +274,10 @@ fn body(
                         .desired_width(width)
                         .hint_text(&label_placeholder),
                 );
-                if input.has_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) {
+                if !running
+                    && input.has_focus()
+                    && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))
+                {
                     let shift = ui.ctx().input(|i| i.modifiers.shift);
                     if !shift {
                         send = true;
