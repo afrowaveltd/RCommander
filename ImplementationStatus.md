@@ -5052,3 +5052,35 @@ of draft PR #46.
   image fixture and unavailable without a display. Local logs and scripts
   are in `target/clipboard-evidence/`. The agent chat Help describes Bash
   and PowerShell handoffs.
+
+### Clipboard verification and DeepSeek handoff
+
+The verified implementation head is
+`ec78db6130dd80a7bf2971263d670472df858257`. The branch head containing this
+section adds the evidence only. Verification ran on Linux x86_64 with Rust
+and Cargo 1.97.1. Each workspace test run used a separate temporary
+`RCOMMANDER_CONFIG_DIR`.
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | exit 0, 2,273 passed, 0 failed, 3 ignored |
+| `cargo test --locked --workspace --all-targets` | exit 0, 2,250 passed, 0 failed, 3 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, compile check only, with warnings in unchanged proxy and MCP fixture code |
+
+The three opt-in tests cover live SFTP, live public GitHub reads and
+snapshot rendering. Final output and exit codes are in
+`target/clipboard-evidence/`. Linux native verification covered the X11
+text adapter and the external terminal handoff. The widget-level advisor
+test used a fake model and clipboard reader. Native Windows, macOS and
+Wayland clipboard acceptance remains pending.
+
+Review the draft provenance and local-model checks on both dispatch paths,
+the private transcript boundary, and preservation of the fenced body.
+The cap applies to the data inserted into the editor after the OS returns
+the snapshot. Existing keyboard paste retains its regular editor behavior.
+Next, review this slice independently and exercise the real desktop flow
+on the supported platforms. Broader #31 terminal integration remains
+outside this assignment. Draft PR #46 stays separate.
