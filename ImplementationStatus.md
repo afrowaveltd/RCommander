@@ -4794,6 +4794,37 @@ The two opt-in jobs were deliberately not run: they need a live SFTP fixture and
 window, and neither is required by this assignment. They remain unverified here
 and are not claimed as passes.
 
+## Progressive original-file reader — bounded core ranges (2026-12-01)
+
+First independent implementation slice of issue #30. The existing guarded
+`TextTarget` now supports `read_range(policy, now, offset, maximum_bytes)`,
+with a 4–8192 byte limit, explicit inclusive start and exclusive next offset,
+captured size, EOF and truncation. Existing `read` delegates to the first
+range and remains compatible. Each call checks policy and the pinned
+original, retains UTF-8 boundaries and validates the expected number of
+bytes and path metadata after reading. No write/copy, new permission or
+arbitrary path resolution. EOF proves only that the requested range reached
+the recorded end, not that previous ranges were inspected.
+
+Test-first commit 8c762b1: reconstruct a synthetic multi-block log with
+distinct start/middle/end and a split UTF-8 character, assert exact contiguous
+coverage and unchanged original, empty file/EOF, invalid offsets and limits,
+and recheck denial and changed identity between reads. Implementation
+aceb440; native Windows original-text suite added to the existing quality
+gate (f4e459d). No local Rust toolchain available; exact-head hosted tests and
+independent review pending. No claim of executed red/green.
+
+Remaining: tool schema and exact-selected-path integration, adaptive byte
+budget, deterministic progress/cursor and rolling summaries, source evidence,
+durable resume identity, line-aware blocks, cancellation and provider/tool
+round accounting, UI and real end-to-end acceptance. Metadata/handle checks
+retain the existing identity model, not an immutable snapshot or a
+cryptographic guarantee against same-metadata content changes. A range can
+only validate the bytes it reads, not certify the rest of the file as text.
+Keep the existing privacy and broker checks; do not simply lift the
+four-tool-round limit. No conflict with the separate chat reliability work
+in PR #43 is intended.
+
 ## Local chat file reading and visible panel context regression (2026-11-30)
 
 Owner observed that ordinary extensionless and configuration files were refused,
