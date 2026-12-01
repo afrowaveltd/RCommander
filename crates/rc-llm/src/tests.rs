@@ -315,6 +315,26 @@ fn a_streamed_answer_arrives_in_pieces() {
 }
 
 #[test]
+fn an_ollama_stream_without_a_terminal_done_marker_is_incomplete() {
+    for line in [
+        r#"{"message":{"content":"partial"},"done":false}"#,
+        r#"{"message":{"content":"partial"},"done":false,"done_reason":"stop"}"#,
+    ] {
+        let server = streaming_server(vec![line.to_string()]);
+        let provider = OllamaProvider::new(&server.base_url);
+        let mut visible = String::new();
+        let error = provider
+            .chat_stream(
+                &ChatRequest::new("m", vec![Message::user("hi")]),
+                &mut |chunk| visible.push_str(chunk),
+            )
+            .unwrap_err();
+        assert_eq!(visible, "partial");
+        assert!(error.to_string().contains("before completion"));
+    }
+}
+
+#[test]
 fn a_streamed_error_line_is_reported() {
     let server = streaming_server(vec![r#"{"error":"model not loaded"}"#.to_string()]);
     let provider = OllamaProvider::new(&server.base_url);
