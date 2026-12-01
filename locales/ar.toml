@@ -820,7 +820,7 @@ authors = ["RCommander contributors"]
 "ai.chat.clear" = "محادثة جديدة"
 "ai.chat.stop" = "إيقاف"
 "ai.wait.title" = "في انتظار النموذج"
-"ai.wait.question" = "لم يرسل النموذج إجابة بعد. قد تستغرق العملية بعض الوقت. هل تواصل الانتظار؟"
+"ai.wait.question" = "لم يرسل المزوّد بيانات إضافية منذ بعض الوقت. هل تريد متابعة الانتظار؟"
 "ai.wait.continue" = "متابعة الانتظار"
 "ai.wait.cancel" = "إلغاء"
 "ai.wait.loading" = "يستجيب Ollama؛ لم يظهر النموذج بعد ضمن النماذج المحمّلة"
@@ -1131,7 +1131,7 @@ authors = ["RCommander contributors"]
 "session.auth_guard_busy" = "تجري محاولة اتصال أخرى لهذا الحساب."
 "session.auth_guard_storage" = "مخزن حماية المصادقة غير متاح. رُفض الاتصال."
 
-"ai.chat.incomplete" = "الإجابة غير مكتملة: {reason}. تم الاحتفاظ بالنص المستلم."
+"ai.chat.incomplete" = "الإجابة غير مكتملة. تم الاحتفاظ بالنص المستلم."
 "ai.chat.output_limit" = "بلغ المزوّد حدّ طول الإجابة"
 "ai.chat.worker_disconnected" = "انقطع اتصال مهمة المحادثة قبل تأكيد الاكتمال"
 "ai.wait.approval" = "بانتظار موافقتك على الأداة"
