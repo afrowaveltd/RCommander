@@ -618,7 +618,7 @@ authors = ["RCommander contributors"]
 "agent.risk.network" = "A connection is opened to another computer."
 "agent.risk.privileged" = "The action runs with elevated rights."
 "agent.risk.irreversible" = "It cannot be undone by restoring a backup."
-"agent.risk.reversible" = "A verified backup is taken first, so it can be undone."
+"agent.risk.reversible" = "Reversibility depends on the operation and available backups."
 "agent.always.title" = "Allow this permanently?"
 "agent.always.scope.read" = "The agent may read anything this profile reaches, without asking, in every session."
 "agent.always.scope.write" = "The agent may change files this profile reaches, without asking, in every session."
@@ -1197,3 +1197,5 @@ authors = ["RCommander contributors"]
 "agent.tool.network" = "The tool can contact an external service. Review the destination and arguments."
 "agent.tool.effects" = "The tool can have side effects. Review the request and its scope."
 "agent.tool.always_scope" = "Remember approval for this specific tool and its reviewed definition; the policy and configuration checks still apply."
+
+"ai.chat.tool_definition_changed" = "The tool definition changed; review it before starting a new request"
