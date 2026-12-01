@@ -22,11 +22,14 @@ impl ToolTransport for OriginalReadTransport {
         if server != SERVER
             || tool != TOOL
             || args.get("path").and_then(Value::as_str) != self.target.path().to_str()
-            || args
-                .keys()
-                .any(|key| !matches!(key.as_str(), "path" | "offset" | "maximum_bytes"))
         {
-            return Err("Only the exact selected original and supported range arguments may be used.".into());
+            return Err("Only the exact selected original may be read.".into());
+        }
+        if args
+            .keys()
+            .any(|key| !matches!(key.as_str(), "path" | "offset" | "maximum_bytes"))
+        {
+            return Err("Unsupported selected-original range argument.".into());
         }
         let offset = match args.get("offset") {
             Some(value) => value.as_u64().ok_or("Invalid byte offset.")?,
