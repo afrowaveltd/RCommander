@@ -75,6 +75,24 @@ impl Seen {
     }
 }
 
+#[test]
+fn the_mock_requires_a_complete_bounded_request_before_routing() {
+    let request = b"GET /repos/test HTTP/1.1\r\nHost: local\r\n\r\n";
+    // A one-byte buffer forces the request to arrive in many fragments.
+    let mut reader = BufReader::with_capacity(1, &request[..]);
+    let seen = read_request(&mut reader).unwrap();
+    assert_eq!(seen.target, "/repos/test");
+    assert_eq!(seen.header("host"), Some("local"));
+    for partial in [
+        &b""[..],
+        &b"GET /repos/test HTTP/1.1\r\nHost: local\r\n"[..],
+    ] {
+        assert!(read_request(&mut BufReader::new(partial)).is_err());
+    }
+    let oversized = format!("GET / HTTP/1.1\r\nX-Large: {}\r\n\r\n", "x".repeat(16384));
+    assert!(read_request(&mut BufReader::new(oversized.as_bytes())).is_err());
+}
+
 type Router = dyn Fn(&Seen) -> Option<Reply> + Send + Sync;
 
 /// A loopback GitHub API fixture with scripted routes and a request journal.
