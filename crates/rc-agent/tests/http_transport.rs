@@ -8,8 +8,8 @@
 //! external service.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,6 +41,7 @@ struct Fixture {
     url: String,
     received: Arc<Mutex<Vec<Received>>>,
     connections: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -54,32 +55,36 @@ impl Fixture {
         let connections = Arc::new(AtomicUsize::new(0));
         let log = Arc::clone(&received);
         let counter = Arc::clone(&connections);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            // Stop shortly after the last connection instead of waiting for the
-            // whole script: a test that never opens the last connection must not
-            // slow the suite down.
-            let mut idle = std::time::Instant::now();
+            // Keep the remaining script available until the test finishes, even
+            // when a busy CI runner delays the next MCP exchange. Drop signals
+            // shutdown; the deadline and socket timeouts bound a broken test.
             let mut served = 0;
-            while served < script.len() && std::time::Instant::now() < deadline {
+            while served < script.len()
+                && !stopped.load(Ordering::Acquire)
+                && std::time::Instant::now() < deadline
+            {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((mut stream, _)) => {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        stream.set_nonblocking(false).expect("blocking connection");
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(5)))
+                            .expect("write timeout");
                         if let Some(request) = read_request(&stream) {
                             log.lock().unwrap().push(request);
-                            counter.fetch_add(1, Ordering::SeqCst);
-                            let mut writer = stream.try_clone().expect("clone");
-                            let _ = writer.write_all(script[served].as_bytes());
-                            let _ = writer.flush();
+                            let _ = stream.write_all(script[served].as_bytes());
+                            let _ = stream.shutdown(Shutdown::Write);
                             served += 1;
-                            idle = std::time::Instant::now();
                         }
                     }
-                    Err(_) => {
-                        if served > 0 && idle.elapsed() > Duration::from_millis(500) {
-                            return;
-                        }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5));
                     }
+                    Err(error) => panic!("fixture accept failed: {error}"),
                 }
             }
         });
@@ -87,6 +92,7 @@ impl Fixture {
             url,
             received,
             connections,
+            stop,
             handle: Some(handle),
         }
     }
@@ -102,6 +108,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -328,6 +335,8 @@ fn a_session_id_is_echoed_and_the_protocol_version_is_reported() {
     assert_eq!(client.protocol_version(), Some("2025-06-18"));
 
     let requests = fixture.requests();
+    assert_eq!(fixture.connections(), 3);
+    assert_eq!(requests.len(), 3);
     // The handshake request itself must not claim a session it does not have.
     assert!(requests[0].header("mcp-session-id").is_none());
     // Every request after it carries the session and the negotiated revision.
