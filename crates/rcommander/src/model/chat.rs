@@ -545,6 +545,21 @@ fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
     }
 }
 
+/// How a source path appears in the transcript.
+///
+/// A Windows path rendered with `Debug` shows doubled separators, which is unreadable and invites a
+/// failed copy-and-paste. The path is shown inside code spans and any backtick in it is replaced,
+/// so an adversarial file name cannot close the span and inject Markdown into the transcript.
+pub(crate) fn source_reference(path: &std::path::Path) -> String {
+    let text = path.display().to_string();
+    let safe = if text.contains('`') {
+        text.replace('`', "'")
+    } else {
+        text
+    };
+    format!("`{safe}`")
+}
+
 /// The message a refused private turn reports.
 ///
 /// A private conversation says so plainly, because the reason is the conversation and not the
@@ -1917,7 +1932,7 @@ impl Model {
                     if let Some(progress) = &mut self.chat_session.progressive {
                         let end = checkpoint.next_offset();
                         progress.checkpoint = checkpoint;
-                        let source = format!("{:?}", progress.target.path());
+                        let source = source_reference(progress.target.path());
                         let label = self.tf(
                             "workspace.read_range",
                             &[("start", &start.to_string()), ("end", &end.to_string())],
@@ -1944,7 +1959,7 @@ impl Model {
                     // Record what was proved, so the transcript never implies more than was
                     // checked. A windowed check of a very large prefix says so.
                     if let Some(progress) = &self.chat_session.progressive {
-                        let source = format!("{:?}", progress.target.path());
+                        let source = source_reference(progress.target.path());
                         let label = self.tf(
                             "workspace.read_verified",
                             &[
@@ -2401,6 +2416,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    use super::source_reference;
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
@@ -4378,6 +4394,24 @@ mod tests {
             // The original is still only ever read, never rewritten by the application.
             assert_eq!(std::fs::metadata(&path).unwrap().len(), data.len() as u64);
         }
+    }
+
+    /// A source reference is readable on every platform and cannot inject Markdown.
+    #[test]
+    fn a_source_reference_is_readable_and_cannot_inject_markdown() {
+        let plain = source_reference(std::path::Path::new("/var/log/application.log"));
+        assert_eq!(plain, "`/var/log/application.log`");
+        // A backslash-separated path stays readable instead of doubling every separator.
+        let windows = source_reference(std::path::Path::new(r"C:\logs\report.txt"));
+        assert!(!windows.contains(r"\\"), "{windows}");
+        assert!(
+            windows.starts_with('`') && windows.ends_with('`'),
+            "{windows}"
+        );
+        // A file name that tries to close the span cannot: the span stays balanced.
+        let hostile = source_reference(std::path::Path::new("/tmp/`bold`_x_.log"));
+        assert_eq!(hostile.matches('`').count(), 2, "{hostile}");
+        assert!(!hostile.contains("`bold`"), "{hostile}");
     }
 
     #[test]
