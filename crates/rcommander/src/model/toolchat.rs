@@ -803,8 +803,11 @@ where
             )
         {
             return Err(RoundError::Message(
-                "Model output limit reached before the tool request completed; no tool executed."
-                    .into(),
+                concat!(
+                    "Model output limit reached. No tool from this round was executed; ",
+                    "effects from earlier rounds may remain. Review them before retrying."
+                )
+                .into(),
             ));
         }
         let (model, connection) = match &receipt {
