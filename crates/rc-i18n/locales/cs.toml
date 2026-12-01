@@ -1183,3 +1183,13 @@ authors = ["RCommander contributors"]
 "session.auth_guard_blocked" = "Přihlášení k tomuto účtu je dočasně zablokováno. Zkuste to znovu za {seconds} sekund."
 "session.auth_guard_busy" = "Pro tento účet již probíhá jiný pokus o přihlášení."
 "session.auth_guard_storage" = "Úložiště ochrany přihlášení není dostupné. Připojení bylo odmítnuto."
+
+"ai.chat.incomplete" = "Odpověď není dokončená: {reason}. Dosud přijatý text zůstal zachován."
+"ai.chat.output_limit" = "Poskytovatel dosáhl limitu délky odpovědi"
+"ai.chat.worker_disconnected" = "Pracovní vlákno chatu se odpojilo bez potvrzení dokončení"
+"ai.wait.approval" = "Čekám na vaše povolení nástroje"
+"agent.tool.scope" = "Povolujete uvedený nástroj, nikoli obecný přístup k souborům nebo spouštění programů."
+"agent.tool.declared_read" = "Nástroj deklaruje pouze čtení. U externího nástroje to není záruka jeho skutečného chování."
+"agent.tool.network" = "Nástroj může kontaktovat externí službu. Zkontrolujte cíl a argumenty."
+"agent.tool.effects" = "Nástroj může mít vedlejší účinky. Zkontrolujte požadavek a jeho rozsah."
+"agent.tool.always_scope" = "Zapamatovat povolení tohoto konkrétního nástroje a jeho ověřené definice; kontroly politiky a konfigurace nadále platí."
