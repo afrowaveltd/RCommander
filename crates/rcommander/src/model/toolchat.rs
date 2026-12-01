@@ -1187,6 +1187,71 @@ mod tests {
     }
 
     #[test]
+    fn original_ranges_reach_the_model_through_the_broker_without_extra_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.log");
+        std::fs::write(&path, "HEADTAIL").unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let target = rc_core::original_text::TextTarget::capture(
+            &path,
+            &model.policy,
+            chrono::Utc::now().timestamp(),
+        )
+        .unwrap();
+        let round = model.tool_round().with_original_reader(target);
+        let mut messages = vec![Message::user("read both blocks")];
+        let mut requests = 0;
+        let mut approvals = 0;
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |event: ChatEvent| {
+                if let ChatEvent::ToolQuestion { reply, .. } = event {
+                    approvals += 1;
+                    assert!(reply.send(ApprovalDecision::Once, ""));
+                }
+            },
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                requests += 1;
+                assert_eq!(specs.len(), 1);
+                match requests {
+                    1 | 2 => {
+                        if requests == 2 {
+                            assert!(history.iter().any(|message| {
+                                message.role == rc_llm::Role::Tool
+                                    && message.content.contains("HEAD")
+                                    && message.content.contains("next_offset")
+                            }));
+                        }
+                        let mut reply = ask("rcommander_builtin__read_selected_text");
+                        reply.tool_calls[0].arguments = json!({
+                            "path": path.to_str(),
+                            "offset": (requests - 1) * 4,
+                            "maximum_bytes": 4
+                        });
+                        Ok(reply)
+                    }
+                    3 => {
+                        assert!(history.iter().any(|message| {
+                            message.role == rc_llm::Role::Tool
+                                && message.content.contains("TAIL")
+                                && message.content.contains("eof")
+                        }));
+                        Ok(answer())
+                    }
+                    _ => panic!("unexpected extra round"),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(result.content, "done");
+        assert_eq!(requests, 3);
+        assert_eq!(approvals, 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "HEADTAIL");
+    }
+
+    #[test]
     fn original_reader_refuses_other_paths_even_after_approval() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.txt");
