@@ -5353,3 +5353,31 @@ yet: offering a builtin tool next to MCP tools needs a multiplexing
 transport in the broker path, which is deliberately the next unit rather
 than a second authorization engine. Nothing here installs, executes,
 elevates or discloses.
+
+### Hosted gate evidence for the combined revision
+
+Draft PR #48 (`integration/progressive-clipboard-2026-12-01`) is the first revision
+in this shift to run the authoritative hosted gate, because
+`.github/workflows/quality-gates.yml` triggers on a pull request to `main` only.
+Every required job passed:
+
+| Job | Result | Steps |
+|---|---|---|
+| Linux workspace | pass (11m17s) | formatting, authentication guard, model and tool contracts, workspace tests, Clippy, release build |
+| Windows authentication guard | pass (3m26s) | Windows account lock/cleanup, **guarded original text ranges**, isolated proxy contracts and provider transport, MCP HTTP and guarded artifact placement |
+| Wallet tests (ubuntu-latest) | pass (44s) | quota wallet |
+| Wallet tests (windows-latest) | pass (1m50s) | quota wallet |
+| Headless UI snapshots (opt-in) | skipped | opt-in, not requested |
+| Real SFTP (opt-in) | skipped | opt-in, not requested |
+
+The Windows job runs `cargo test --locked -p rc-core --lib original_text::tests`
+natively, so the progressive-analysis range and UTF-8 boundary code in #46 now has
+Windows-native execution evidence, which both handoffs listed as outstanding. The
+Unix-only change-time test added by this review is compiled out there by
+`#[cfg(unix)]`. Windows native *clipboard* and *analysis UI* acceptance remains
+unverified: no hosted job drives the chat surfaces.
+
+The two review branches (`review/pr46-adversarial`, `review/pr47-adversarial`)
+target the draft feature branches, so they do not trigger the hosted gate; their
+verification is the local gates recorded above. Retargeting them to `main` after
+the drafts land would give them hosted evidence too.
