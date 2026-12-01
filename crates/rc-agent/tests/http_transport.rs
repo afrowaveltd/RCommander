@@ -293,7 +293,6 @@ fn the_fixture_waits_for_a_delayed_next_handshake_request() {
     );
 }
 
-
 #[test]
 fn an_event_stream_answer_is_parsed_and_stopped_at_our_message() {
     let noise = json!({
