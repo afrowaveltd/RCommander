@@ -4872,3 +4872,30 @@ all original security assertions are unchanged. This corrects an identified
 fixture defect; whether it resolves the observed Windows error remains to
 be verified by native CI. No local Rust toolchain available in this review
 environment. Exact-head hosted gates, independent review and merge pending.
+
+
+## Selected original range tool — next slice of #30 (2026-12-01)
+
+Base PR #44 (8fa5332) passed all required hosted quality gates, including the
+native Windows guarded text tests, Linux workspace/Clippy/release build
+(run 46616206314). Independent review is not yet recorded. This stacked
+branch leaves that verified revision unchanged.
+
+The existing local-only read_selected_text tool accepts optional byte
+offset and maximum_bytes (4–8192), with unchanged path-only defaults.
+Returns actual start_offset, next_offset, total_bytes, eof, truncation,
+requested maximum and text. Strict object/path/key/integer validation
+retains exact selected-file scope; underlying reader rechecks policy and
+identity. Tool definition fingerprint bumped; no added remote tools,
+permission, execution or copy. Existing four-round/call limits retained.
+Regression commit 7be3616 precedes the transport change b31b7d5; additional
+broker integration test 4f40cf9 exercises two reads without an extra
+approval, and invalid range/path/argument cases are covered directly.
+No local Rust toolchain, no executed red/green claim for this slice.
+Requires exact-head hosted CI and independent review, after the base PR.
+
+This is model-directed range inspection, not deterministic whole-file
+analysis. EOF is not proof of contiguous coverage. Still needed: bounded
+cursor and summary workflow, coverage/provenance, progress, context budget,
+safe resume and cancel, real GUI/model acceptance. Do not lift the generic
+tool-loop cap just to make a whole-file claim.
