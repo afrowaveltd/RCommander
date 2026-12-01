@@ -861,7 +861,6 @@ impl OllamaProvider {
                         }
                         if let Some(reason) = chunk.done_reason {
                             reply.done_reason = Some(reason);
-                            complete = true;
                         }
                         if chunk.prompt_tokens.is_some() {
                             reply.prompt_tokens = chunk.prompt_tokens;
