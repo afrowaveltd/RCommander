@@ -77,7 +77,7 @@ impl PendingApproval {
         };
         if self.irreversible {
             keys.push("agent.risk.irreversible");
-        } else {
+        } else if self.operation != Operation::Read {
             keys.push("agent.risk.reversible");
         }
         keys
