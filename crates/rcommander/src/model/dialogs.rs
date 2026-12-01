@@ -1751,6 +1751,8 @@ pub enum ConfirmAction {
     CloseWithTransfers,
     SaveSettings,
     DiscardEditorChanges,
+    /// Leave a private conversation behind and start a clean public one.
+    MakeChatPublic,
 }
 
 /// Progress of a long running operation shown in a modal dialog.

@@ -5048,6 +5048,9 @@ fn confirm(
                 ConfirmAction::CloseWithTransfers => DialogAction::Command("rc_Quit".to_string()),
                 ConfirmAction::SaveSettings => DialogAction::Command("cm_SaveSettings".to_string()),
                 ConfirmAction::DiscardEditorChanges => DialogAction::Run,
+                ConfirmAction::MakeChatPublic => {
+                    DialogAction::Command("cm_ChatPublicContext".to_string())
+                }
             };
         }
         if ui.button(model.t("dialog.no")).clicked() {

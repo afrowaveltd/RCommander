@@ -68,12 +68,21 @@ impl ChatUi {
         let snapshot = clipboard::read_text();
         self.clipboard_feedback = match snapshot {
             ClipboardSnapshot::Text(text) if !text.trim().is_empty() => {
+                // The boundary carries this import's own identifier. The label templates are read
+                // before the session is borrowed, and the identifier is filled in here because the
+                // session owns it: a pasted snapshot cannot contain a marker for an import that
+                // had not happened when it was copied.
                 let begin = model.t("ai.chat.clipboard.begin");
                 let end = model.t("ai.chat.clipboard.end");
-                model
-                    .chat()
-                    .append_clipboard(&text, &begin, &end)
-                    .then_some("ai.chat.clipboard.truncated")
+                match model.chat().append_clipboard(&text, |labels| {
+                    (fill(&begin, labels.id), fill(&end, labels.id))
+                }) {
+                    crate::model::chat::ClipboardPaste::Empty => Some("ai.chat.clipboard.empty"),
+                    crate::model::chat::ClipboardPaste::Imported { truncated: true } => {
+                        Some("ai.chat.clipboard.truncated")
+                    }
+                    crate::model::chat::ClipboardPaste::Imported { truncated: false } => None,
+                }
             }
             ClipboardSnapshot::Empty | ClipboardSnapshot::Text(_) => {
                 Some("ai.chat.clipboard.empty")
@@ -81,6 +90,11 @@ impl ChatUi {
             ClipboardSnapshot::Unavailable => Some("ai.chat.clipboard.unavailable"),
         };
     }
+}
+
+/// Fill the identifier into a clipboard boundary template.
+fn fill(template: &str, id: u64) -> String {
+    template.replace("{id}", &id.to_string())
 }
 
 /// What a chat surface offers the caller after a frame.
@@ -250,6 +264,36 @@ fn body(
             egui::Checkbox::new(&mut model.chat_session.context_free, label),
         )
         .on_hover_text(hint);
+    }
+
+    if model.chat_is_private() {
+        let evidence: Vec<String> = model
+            .chat_privacy()
+            .evidence()
+            .map(|evidence| model.t(evidence.key()))
+            .collect();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(model.t("ai.privacy.indicator"))
+                    .strong()
+                    .color(palette.warning),
+            );
+            ui.label(
+                RichText::new(evidence.join(", "))
+                    .small()
+                    .color(palette.warning),
+            );
+        });
+        ui.label(RichText::new(model.t("ai.privacy.indicator_hint")).small());
+        if !running
+            && ui
+                .button(model.t("ai.privacy.start_public"))
+                .on_hover_text(model.t("ai.privacy.start_public_hint"))
+                .clicked()
+        {
+            model.chat_request_public_context();
+        }
+        ui.separator();
     }
 
     if model.chat_session.read_original {

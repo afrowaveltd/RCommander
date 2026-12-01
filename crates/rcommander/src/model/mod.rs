@@ -28,6 +28,7 @@ pub mod mcpservers;
 pub mod mcptools;
 pub mod plugins;
 pub mod policy;
+pub mod privacy;
 pub mod prompts;
 pub mod remote;
 pub mod reset;

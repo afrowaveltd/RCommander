@@ -507,6 +507,13 @@ impl RCommanderApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        if command == "cm_ChatPublicContext" {
+            // The owner confirmed the reviewed transition: the private conversation is left
+            // behind and a clean public one starts.
+            self.model.chat_make_public();
+            self.chat_ui.invalidate();
+            return;
+        }
         if command == "cm_SaveSettings" || command.eq_ignore_ascii_case("cm_configsavesettings") {
             let outcome = self
                 .settings_writer
