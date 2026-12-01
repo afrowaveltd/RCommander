@@ -868,7 +868,7 @@ authors = ["RCommander contributors"]
 "ai.chat.clear" = "Nový rozhovor"
 "ai.chat.stop" = "Zastavit"
 "ai.wait.title" = "Čekání na model"
-"ai.wait.question" = "Model zatím neposílá odpověď. Tato operace může chvíli trvat. Chcete dále čekat?"
+"ai.wait.question" = "Poskytovatel již delší dobu neposlal další data. Čekat dál?"
 "ai.wait.continue" = "Čekat dál"
 "ai.wait.cancel" = "Zrušit"
 "ai.wait.loading" = "Ollama odpovídá, model ještě není mezi načtenými"
@@ -1184,7 +1184,7 @@ authors = ["RCommander contributors"]
 "session.auth_guard_busy" = "Pro tento účet již probíhá jiný pokus o přihlášení."
 "session.auth_guard_storage" = "Úložiště ochrany přihlášení není dostupné. Připojení bylo odmítnuto."
 
-"ai.chat.incomplete" = "Odpověď není dokončená: {reason}. Dosud přijatý text zůstal zachován."
+"ai.chat.incomplete" = "Odpověď není dokončená. Dosud přijatý text zůstal zachován."
 "ai.chat.output_limit" = "Poskytovatel dosáhl limitu délky odpovědi"
 "ai.chat.worker_disconnected" = "Pracovní vlákno chatu se odpojilo bez potvrzení dokončení"
 "ai.wait.approval" = "Čekám na vaše povolení nástroje"
