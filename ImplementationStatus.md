@@ -5013,3 +5013,52 @@ were weakened. This addresses concrete fixture defects; the exact cause of
 the observed Windows write failure is not proven. Local Rust toolchain is
 unavailable, so no local red/green execution is claimed. New exact-head CI
 and independent review remain required before merging PR #43.
+## 2026-12-01 — progressive analysis and integration shift
+
+The shift started from clean `main` at
+`fb9230cdc2baec0f62c994766e2e6c21f1f93949` (merged #40–45, including #41
+through #40). Work is on `feature/progressive-original-analysis`.
+
+### #30 — Progressive original-file analysis
+
+- **Analyze with agent** on a local UTF-8 original over 8 KiB runs an
+  application-controlled pass of up to eight brokered reads and local model
+  requests. **Continue analysis** resumes the same pinned source and question.
+  The original remains read-only. The ordinary original-read tool and its
+  four-round ceiling still apply to normal chat tool calls.
+- The runtime checkpoint holds the next confirmed byte, a UTF-8 overlap of
+  up to 256 bytes, and a bounded rolling model summary. Each model report
+  stays in local chat history with the byte span of its source excerpt. The
+  application advances only after a usable reply and a fresh identity and
+  policy check. Cancellation preserves the last checkpoint received by
+  chat. A range that was in flight at Stop can be retried on Continue.
+- Routed requests use the configured context and output limits, reserve and
+  settle each inference through the existing dispatcher, and report actual
+  provider usage when supplied. Legacy routing uses a 4,096-unit byte-based
+  sizing estimate and a bounded requested output. Small context windows
+  shrink the carried summary and overlap. Context size is an estimate,
+  independent of provider usage. Private transcript lines stay out of chat
+  exports and remote or external-tool context.
+- Baseline on Linux x86_64, Rust and Cargo 1.97.1, with a temporary
+  `RCOMMANDER_CONFIG_DIR`: `cargo fmt --all --check` and
+  `cargo test --locked --workspace` passed (2,268 passed, 0 failed, 3 ignored).
+  Local logs are under `target/progressive-evidence/`. The initial contract
+  test failed to compile because there was no continuation entry point
+  (`red-contract.log`). The routed 1,536-unit test then reproduced a stall
+  after one range until carried context was made adaptive (`focused.log`).
+- Focused passes: `cargo test --locked -p rcommander --lib progressive_original_analysis`
+  (4), `cargo test --locked -p rc-runtime --lib original_analysis` (1), and
+  `cargo test --locked -p rc-core --lib original_text` (8). Fixtures check
+  beginning, middle, end and a marker split inside a UTF-8 character,
+  cancellation and pinned continuation across panel navigation, changed,
+  replaced and deleted sources, duplicate or invalid results, bounded input,
+  no workspace copy, and actual versus estimated usage. Providers were
+  simulated. Exact-head workspace gates are recorded at the end of the shift.
+
+The checkpoint is session-local. Coverage records show what was read and
+submitted successfully. Model-generated interpretations and recurring-event
+counts still require verification against the source. Records larger than the
+overlap can span excerpts. Windows native acceptance and real local-model
+quality are open. Independent review should inspect cancellation and policy
+changes at model admission, source identity limitations on Windows, and
+privacy marking before any additional use of saved reports.

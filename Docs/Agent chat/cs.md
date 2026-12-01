@@ -47,7 +47,29 @@ vynechá snímek i dřívější odpovědi, které by mohly obsahovat jeho metad
 Před sdílením exportu chatu zkontrolujte citlivé názvy v odpovědích.
 
 
-Metadata panelů neobsahují obsah souborů. Chat může volat pouze objevené a povolené nástroje MCP nabídnuté modelu s podporou nástrojů. Pokud model vypíše volání ve formě XML jako text, RCommander ho nevykoná. Jsou-li nástroje dostupné, jednou požádá o strukturované volání; jinak oznámí omezení. Před požadavkem na obsah souboru nastavte a objevte vhodný souborový nástroj.
+Metadata panelů zahrnují názvy a vlastnosti. Ověřený místní model s podporou
+nástrojů může požádat o chráněné čtení jednoho vybraného originálu. Pokud model
+vypíše volání jako text, RCommander použije stávající opakování se strukturovaným
+voláním.
+
+## Analýza velkého originálu
+
+Vyberte jeden místní soubor v UTF-8 a použijte **Analyzovat agentem**.
+Odešlete otázku, například „Které chyby se v protokolu opakují?“ U souborů
+větších než 8 KiB RCommander v jedné dávce přečte a předá ověřenému místnímu
+modelu až osm navazujících úryvků. Funguje i s modely bez podpory nástrojů.
+
+Chat zobrazuje připnutý zdroj, počet zpracovaných bajtů a rozsah každého
+úryvku. Malý překryv pomáhá spojit rozdělené záznamy. Každý požadavek
+obsahuje krátké shrnutí dosavadní práce a uvedené rozsahy lze ověřit v
+originálu. Úplné pokrytí znamená, že každý bajt byl předán úspěšně
+dokončenému požadavku. Přesnost závěrů závisí na analýze modelu.
+
+Po dávce nebo po zastavení použijte **Pokračovat v analýze**. Při navigaci
+zůstává zdroj připnutý a rozepsaný text se při pokračování zachová. Změna,
+nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
+analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
+je dostupné v aktuálním chatu. Originál se pouze čte a analýza zůstává místní.
 
 ## Modely
 

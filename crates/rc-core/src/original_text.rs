@@ -15,6 +15,7 @@ pub struct TextTarget {
     file: Mutex<File>,
 }
 
+#[derive(serde::Deserialize)]
 pub struct TextRead {
     pub text: String,
     /// More bytes remain in this pinned original.
@@ -116,7 +117,11 @@ fn same_metadata(before: &Metadata, after: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        same_time && before.dev() == after.dev() && before.ino() == after.ino()
+        same_time
+            && before.dev() == after.dev()
+            && before.ino() == after.ino()
+            && before.ctime() == after.ctime()
+            && before.ctime_nsec() == after.ctime_nsec()
     }
     #[cfg(windows)]
     {
@@ -172,6 +177,30 @@ impl TextTarget {
         &self.path
     }
 
+    pub fn total_bytes(&self) -> u64 {
+        self.metadata.len()
+    }
+
+    fn validate_path(&self) -> Result<(), String> {
+        let changed = "The selected original changed or is unavailable; send a new request.";
+        let current = std::fs::canonicalize(&self.path).map_err(|_| changed)?;
+        if current != self.canonical
+            || !same_metadata(
+                &self.metadata,
+                &regular_metadata(&self.path).map_err(|_| changed)?,
+            )
+        {
+            return Err(changed.into());
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self, policy: &Policy, now: i64) -> Result<(), String> {
+        permitted(policy, &self.path, now)?;
+        permitted(policy, &self.canonical, now)?;
+        self.validate_path()
+    }
+
     pub fn read(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
         self.read_range(policy, now, 0, MAX_TEXT_BYTES)
     }
@@ -188,14 +217,7 @@ impl TextTarget {
         offset: u64,
         maximum_bytes: usize,
     ) -> Result<TextRead, String> {
-        permitted(policy, &self.path, now)?;
-        permitted(policy, &self.canonical, now)?;
-        let current = std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?;
-        if current != self.canonical
-            || !same_metadata(&self.metadata, &regular_metadata(&self.path)?)
-        {
-            return Err("The selected original changed; send a new request.".into());
-        }
+        self.validate(policy, now)?;
         let mut file = self
             .file
             .lock()
@@ -224,13 +246,10 @@ impl TextTarget {
         ) {
             return Err("The original changed during reading; send a new request.".into());
         }
-        if bytes.len() as u64 != expected
-            || std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?
-                != self.canonical
-            || !same_metadata(&self.metadata, &regular_metadata(&self.path)?)
-        {
+        if bytes.len() as u64 != expected {
             return Err("The original changed during reading; send a new request.".into());
         }
+        self.validate_path()?;
         let truncated = bytes.len() > maximum_bytes;
         bytes.truncate(maximum_bytes);
         if bytes

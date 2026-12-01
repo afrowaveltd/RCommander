@@ -173,6 +173,7 @@ fn body(
     let mut send = false;
     let mut stop = false;
     let mut clear = false;
+    let mut resume_analysis = false;
 
     // Header: which model answers, and the two transcript-wide actions.
     ui.horizontal(|ui| {
@@ -211,6 +212,27 @@ fn body(
             .unwrap_or_else(|| model.t("workspace.read_select"));
         ui.label(target);
         ui.label(model.t("workspace.read_limit"));
+        if let Some((source, processed, total)) = model.chat_original_progress() {
+            ui.label(model.tf(
+                "workspace.read_source",
+                &[("path", &source.display().to_string())],
+            ));
+            let key = if processed == total {
+                "workspace.read_complete"
+            } else {
+                "workspace.read_progress"
+            };
+            ui.label(model.tf(
+                key,
+                &[
+                    ("processed", &processed.to_string()),
+                    ("total", &total.to_string()),
+                ],
+            ));
+            if !running && processed < total {
+                resume_analysis = ui.button(model.t("workspace.read_continue")).clicked();
+            }
+        }
         ui.separator();
     }
 
@@ -334,6 +356,10 @@ fn body(
     }
     if send {
         model.chat_send_from(placement);
+        ui_state.follow = true;
+    }
+    if resume_analysis {
+        model.chat_continue_original();
         ui_state.follow = true;
     }
     actions

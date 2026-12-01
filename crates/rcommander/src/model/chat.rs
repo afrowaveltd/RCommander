@@ -8,10 +8,16 @@
 //! Nothing here can touch files: the chat is a conversation, and every side effect still has to go
 //! through the policy layer (16.0) by way of an MCP tool.
 
+mod progressive;
+
 use super::{CommandOutcome, Model, Side};
+use progressive::{ProgressivePass, ProgressiveSession, run_chat};
 use rc_core::admission::Refusal;
+use rc_core::original_text::MAX_TEXT_BYTES;
 use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
+use rc_runtime::original_analysis::{AnalysisCheckpoint, AnalysisError, OUTPUT_RESERVE};
 use rc_runtime::{DispatchOutcome, DispatchRequest, Dispatcher, Receipt};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One line of the transcript.
@@ -71,6 +77,7 @@ pub struct ChatSession {
     pub input: String,
     /// Explicit local-only analysis of the currently selected original.
     pub read_original: bool,
+    progressive: Option<ProgressiveSession>,
     /// Explicit opt-out of local panel context for ordinary external-tool chat.
     pub context_free: bool,
     /// The system prompt sent before the conversation.
@@ -231,9 +238,9 @@ impl ChatUsage {
         self.active = Some((input, 0, at));
     }
 
-    fn chunk(&mut self, text: &str) {
+    fn chunk(&mut self, count: usize) {
         if let Some((_, characters, _)) = &mut self.active {
-            *characters = characters.saturating_add(text.chars().count() as u64);
+            *characters = characters.saturating_add(count as u64);
         }
     }
 
@@ -366,6 +373,14 @@ pub(crate) enum ChatEvent {
     Activity,
     LoadDuration(Duration),
     Chunk(String),
+    AnalysisOutput(usize),
+    AnalysisRange {
+        checkpoint: AnalysisCheckpoint,
+        start: u64,
+        report: String,
+    },
+    AnalysisError(AnalysisError),
+    AnalysisOutputLimit,
     RoundStarted(u64, Instant),
     RoundUsage(Option<u64>, Option<u64>, Duration),
     /// A tool round produced something worth telling the transcript about.
@@ -391,6 +406,15 @@ pub(crate) enum ChatEvent {
     RoutingFailed(Box<ChatRoutingFailure>),
     Done(Box<ChatReply>),
     Failed(String),
+}
+
+fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
+    match event {
+        StreamEvent::Activity => ChatEvent::Activity,
+        StreamEvent::Text(text) if progressive => ChatEvent::AnalysisOutput(text.chars().count()),
+        StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
+        StreamEvent::LoadDuration(duration) => ChatEvent::LoadDuration(duration),
+    }
 }
 
 struct OutgoingHistory {
@@ -493,12 +517,55 @@ impl Model {
         if input.is_empty() {
             return CommandOutcome::None;
         }
+        self.chat_send_request(placement, input, None)
+    }
+
+    pub fn chat_continue_original(&mut self) -> CommandOutcome {
+        let Some(progressive) = self
+            .chat_session
+            .progressive
+            .clone()
+            .filter(ProgressiveSession::pending)
+            .filter(|_| self.chat_session.read_original)
+        else {
+            return CommandOutcome::None;
+        };
+        self.chat_send_request(None, progressive.objective.clone(), Some(progressive))
+    }
+
+    pub fn chat_original_progress(&self) -> Option<(&std::path::Path, u64, u64)> {
+        let progress = self.chat_session.progressive.as_ref()?;
+        Some((
+            progress.target.path(),
+            progress.checkpoint.next_offset(),
+            progress.target.total_bytes(),
+        ))
+    }
+
+    pub(super) fn exit_original_analysis(&mut self) {
+        self.chat_session.read_original = false;
+        self.chat_session.progressive = None;
+    }
+
+    fn chat_send_request(
+        &mut self,
+        placement: Option<Side>,
+        input: String,
+        continuation: Option<ProgressiveSession>,
+    ) -> CommandOutcome {
         if self.chat_is_running() || self.verification_gate.is_busy() {
             let message = self.t("ai.chat.busy");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        let original_round = if self.chat_session.read_original {
+        let continuing = continuation.is_some();
+        let mut progressive = continuation;
+        let original_round = if let Some(progress) = &progressive {
+            Some(
+                self.tool_round()
+                    .with_original_reader(progress.target.clone()),
+            )
+        } else if self.chat_session.read_original {
             let target = self
                 .selected_original_path(placement)
                 .ok_or_else(|| self.t("workspace.read_select"))
@@ -510,7 +577,17 @@ impl Model {
                     )
                 });
             match target {
-                Ok(target) => Some(self.tool_round().with_original_reader(target)),
+                Ok(target) => {
+                    let target = Arc::new(target);
+                    if target.total_bytes() > MAX_TEXT_BYTES as u64 {
+                        progressive = Some(ProgressiveSession {
+                            target: target.clone(),
+                            objective: input.clone(),
+                            checkpoint: AnalysisCheckpoint::default(),
+                        });
+                    }
+                    Some(self.tool_round().with_original_reader(target))
+                }
                 Err(message) => {
                     self.report_error(&message);
                     return CommandOutcome::Failed(message);
@@ -581,7 +658,12 @@ impl Model {
             self.chat_session.system.clone()
         };
         messages.push(Message::system(system));
-        for line in &self.chat_session.lines {
+        for line in self
+            .chat_session
+            .lines
+            .iter()
+            .filter(|_| progressive.is_none())
+        {
             match line.speaker {
                 Speaker::User => {
                     if line.local_context {
@@ -598,10 +680,12 @@ impl Model {
                 _ => {}
             }
         }
-        self.chat_session.push(Speaker::User, input.clone());
+        if !continuing {
+            self.chat_session.push(Speaker::User, input.clone());
+            self.chat_session.input.clear();
+        }
         messages.push(Message::user(input.clone()));
         self.chat_session.push_streaming(false);
-        self.chat_session.input.clear();
         self.chat_session.model = model.clone();
         self.chat_session.last_usage = None;
 
@@ -621,7 +705,7 @@ impl Model {
             match self.spawn_routed_chat(
                 history,
                 placement,
-                original_round,
+                (original_round, progressive.clone()),
                 automatic_round,
                 &control,
                 &sender,
@@ -646,7 +730,7 @@ impl Model {
             let loopback =
                 rc_core::providers::ProviderConnection::new("legacy", provider.base_url())
                     .looks_local();
-            let context = (loopback && panel_aware)
+            let context = (loopback && panel_aware && progressive.is_none())
                 .then(|| self.panel_context(placement))
                 .flatten();
             let request_model = model.clone();
@@ -654,6 +738,12 @@ impl Model {
             let mut round = original_round.unwrap_or_else(|| self.tool_round());
             round.model.clone_from(&model);
             let local_required = self.t("workspace.read_local_only");
+            let pass = progressive.clone().map(|session| ProgressivePass {
+                session,
+                context_tokens: None,
+                output_tokens: OUTPUT_RESERVE,
+                connection: None,
+            });
             std::thread::spawn(move || {
                 let initial =
                     rc_runtime::model_verification::readiness(provider.as_ref(), &request_model);
@@ -733,11 +823,13 @@ impl Model {
                 if read_original {
                     let _ = sender.send(ChatEvent::OriginalContext);
                 }
+                let progressive = pass.is_some();
                 let mut emit = |event: ChatEvent| {
                     let _ = sender.send(event);
                 };
                 let stream_sender = sender.clone();
-                let result = super::toolchat::run_tool_loop(
+                let result = run_chat(
+                    pass,
                     &round,
                     &mut history,
                     &worker_control,
@@ -748,7 +840,11 @@ impl Model {
                                 || !provider.model_details(&request_model).is_ok_and(|details| {
                                     details.is_some_and(|details| {
                                         details.local_weights
-                                            && details.capabilities.iter().any(|cap| cap == "tools")
+                                            && (progressive
+                                                || details
+                                                    .capabilities
+                                                    .iter()
+                                                    .any(|cap| cap == "tools"))
                                     })
                                 }))
                         {
@@ -756,8 +852,16 @@ impl Model {
                                 local_required.clone(),
                             ));
                         }
+                        if progressive {
+                            round.admit(&worker_control).map_err(|denial| {
+                                super::toolchat::RoundError::Message(denial.message)
+                            })?;
+                        }
                         let mut request =
                             ChatRequest::new(request_model.clone(), messages.to_vec());
+                        if progressive {
+                            request = request.max_output_tokens(OUTPUT_RESERVE);
+                        }
                         if !tools.is_empty() {
                             request = request.tools(tools.to_vec());
                         }
@@ -769,14 +873,7 @@ impl Model {
                         ));
                         provider
                             .chat_stream_controlled(&request, &worker_control, &mut |event| {
-                                let event = match event {
-                                    StreamEvent::Activity => ChatEvent::Activity,
-                                    StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
-                                    StreamEvent::LoadDuration(duration) => {
-                                        ChatEvent::LoadDuration(duration)
-                                    }
-                                };
-                                let _ = stream_sender.send(event);
+                                let _ = stream_sender.send(provider_event(event, progressive));
                             })
                             .inspect(|reply| {
                                 let _ = stream_sender.send(ChatEvent::RoundUsage(
@@ -800,6 +897,7 @@ impl Model {
                 worker_control.cancel();
             });
         }
+        self.chat_session.progressive = progressive;
         let estimate = self
             .settings
             .agent
@@ -986,11 +1084,15 @@ impl Model {
         &mut self,
         mut history: OutgoingHistory,
         placement: Option<Side>,
-        original_round: Option<super::toolchat::ToolRound>,
+        original: (
+            Option<super::toolchat::ToolRound>,
+            Option<ProgressiveSession>,
+        ),
         automatic_round: Option<super::toolchat::ToolRound>,
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<String, String> {
+        let (original_round, progressive) = original;
         let agent = &self.settings.agent;
         let catalogue =
             rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
@@ -1006,14 +1108,18 @@ impl Model {
         let allow_remote = self.settings.agent.allow_remote_models && !read_original;
         let mut requires =
             std::collections::BTreeSet::from([rc_core::model_catalog::Capability::Text]);
-        if read_original {
+        if read_original && progressive.is_none() {
             requires.insert(rc_core::model_catalog::Capability::ToolCalling);
         }
         let prompt_tokens = estimate_prompt_tokens(&history.messages);
         let workload = rc_core::routing::Workload {
             task: "chat".into(),
             prompt_tokens,
-            max_output_tokens: rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS,
+            max_output_tokens: if progressive.is_some() {
+                OUTPUT_RESERVE
+            } else {
+                rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS
+            },
             requires: requires.clone(),
             allow_remote,
         };
@@ -1057,7 +1163,8 @@ impl Model {
             .unwrap_or(workload.max_output_tokens)
             .min(workload.max_output_tokens);
         let mut context = None;
-        if panel_aware
+        if progressive.is_none()
+            && panel_aware
             && local_binding.is_some()
             && let Some(snapshot) = self.panel_context(placement)
         {
@@ -1135,6 +1242,12 @@ impl Model {
         let worker_control = control.clone();
         let worker_sender = sender.clone();
         let local_required = self.t("workspace.read_local_only");
+        let pass = progressive.map(|session| ProgressivePass {
+            session,
+            context_tokens: entry.context_tokens,
+            output_tokens: max_output,
+            connection: Some(entry.connection_id.clone()),
+        });
         let automatic_round = automatic_round.filter(|_| {
             local_binding.is_some()
                 && context.is_some()
@@ -1176,13 +1289,15 @@ impl Model {
             if read_original {
                 let _ = worker_sender.send(ChatEvent::OriginalContext);
             }
+            let progressive = pass.is_some();
             let dispatcher = Dispatcher::new(backend.clone());
             let mut rounds = 0u64;
             let emit_sender = worker_sender.clone();
             let mut emit = move |event: ChatEvent| {
                 let _ = emit_sender.send(event);
             };
-            let outcome = super::toolchat::run_tool_loop(
+            let outcome = run_chat(
+                pass,
                 &round,
                 &mut history,
                 &worker_control,
@@ -1213,6 +1328,11 @@ impl Model {
                                 "request cancelled".into(),
                             ));
                         }
+                        if progressive {
+                            round.admit(&worker_control).map_err(|denial| {
+                                super::toolchat::RoundError::Message(denial.message)
+                            })?;
+                        }
                         let now = chrono::Local::now().timestamp();
                         let started = Instant::now();
                         let _ =
@@ -1223,14 +1343,7 @@ impl Model {
                             &one,
                             &worker_control,
                             &mut |event| {
-                                let event = match event {
-                                    StreamEvent::Activity => ChatEvent::Activity,
-                                    StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
-                                    StreamEvent::LoadDuration(duration) => {
-                                        ChatEvent::LoadDuration(duration)
-                                    }
-                                };
-                                let _ = stream_sender.send(event);
+                                let _ = stream_sender.send(provider_event(event, progressive));
                             },
                             now,
                         );
@@ -1466,13 +1579,56 @@ impl Model {
                 Ok(ChatEvent::Chunk(text)) => {
                     job.last_activity = Instant::now();
                     job.responding = true;
-                    job.usage.chunk(&text);
+                    job.usage.chunk(text.chars().count());
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
                     {
                         line.text.push_str(&text);
                         changed = true;
                     }
+                }
+                Ok(ChatEvent::AnalysisOutput(characters)) => {
+                    job.last_activity = Instant::now();
+                    job.responding = true;
+                    job.usage.chunk(characters);
+                    changed = true;
+                }
+                Ok(ChatEvent::AnalysisRange {
+                    checkpoint,
+                    start,
+                    report,
+                }) => {
+                    if let Some(progress) = &mut self.chat_session.progressive {
+                        let end = checkpoint.next_offset();
+                        progress.checkpoint = checkpoint;
+                        let label = self.tf(
+                            "workspace.read_range",
+                            &[("start", &start.to_string()), ("end", &end.to_string())],
+                        );
+                        if let Some(line) = self
+                            .chat_session
+                            .lines
+                            .last_mut()
+                            .filter(|line| line.streaming)
+                        {
+                            line.text
+                                .push_str(&format!("\n\n**{label}**\n\n{}", report.trim()));
+                        }
+                        changed = true;
+                    }
+                }
+                Ok(ChatEvent::AnalysisError(error)) => {
+                    let key = match error {
+                        AnalysisError::ContextTooSmall => "workspace.read_context",
+                        AnalysisError::InvalidRange => "workspace.read_invalid_range",
+                        AnalysisError::InvalidReport => "workspace.read_invalid_report",
+                    };
+                    failure = Some(self.t(key));
+                    finished = true;
+                }
+                Ok(ChatEvent::AnalysisOutputLimit) => {
+                    failure = Some(self.t("ai.chat.output_limit"));
+                    finished = true;
                 }
                 Ok(ChatEvent::Done(reply)) => {
                     if job.cold
@@ -1577,6 +1733,14 @@ impl Model {
                 changed = true;
                 // A failed answer is an error the user was waiting for, so it is an alert.
                 self.report_error(message);
+            } else if done
+                && self
+                    .chat_session
+                    .progressive
+                    .as_ref()
+                    .is_some_and(ProgressiveSession::pending)
+            {
+                self.report(self.t("workspace.read_more"));
             } else if done {
                 let model = self.chat_session.model.clone();
                 let text = match self.chat_session.last_receipt.clone() {
@@ -1630,7 +1794,7 @@ impl Model {
         self.cancel_chat_job();
         self.chat_session.lines.clear();
         self.chat_session.last_usage = None;
-        self.chat_session.read_original = false;
+        self.exit_original_analysis();
         CommandOutcome::Ok
     }
 
@@ -1766,7 +1930,7 @@ impl Model {
         }
         self.cancel_chat_job();
         self.chat_session.lines = lines;
-        self.chat_session.read_original = false;
+        self.exit_original_analysis();
         let count = self.chat_session.lines.len().to_string();
         let message = self.tf("prompt.import.done", &[("count", &count)]);
         self.report_done(message, None);
@@ -1955,6 +2119,10 @@ mod tests {
     struct RoutedBackend {
         content: String,
         calls: Arc<Mutex<Vec<String>>>,
+        second_call: Option<(
+            std::sync::mpsc::Sender<()>,
+            Mutex<std::sync::mpsc::Receiver<()>>,
+        )>,
     }
 
     impl rc_runtime::Backend for RoutedBackend {
@@ -1967,14 +2135,28 @@ mod tests {
             _resolved: &rc_core::providers::ResolvedModel,
             request: &ChatRequest,
         ) -> Result<ChatReply, LlmError> {
-            self.calls.lock().unwrap().push(
-                request
-                    .messages
-                    .iter()
-                    .map(|message| message.content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+            let call_number = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(
+                    request
+                        .messages
+                        .iter()
+                        .map(|message| message.content.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+                calls.len()
+            };
+            if call_number == 2
+                && let Some((entered, resume)) = &self.second_call
+            {
+                entered.send(()).unwrap();
+                resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            }
             Ok(ChatReply {
                 content: self.content.clone(),
                 model: request.model.clone(),
@@ -2041,6 +2223,7 @@ mod tests {
         model.ai_backend = Some(Arc::new(RoutedBackend {
             content: "routed answer".into(),
             calls: calls.clone(),
+            second_call: None,
         }));
         (model, calls, dir)
     }
@@ -2463,6 +2646,7 @@ mod tests {
         model.ai_backend = Some(Arc::new(RoutedBackend {
             content: "unrelated routed answer".into(),
             calls: Arc::new(Mutex::new(Vec::new())),
+            second_call: None,
         }));
         model.chat().input = "continued conversation".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
@@ -2945,6 +3129,255 @@ mod tests {
     }
 
     #[test]
+    fn progressive_original_analysis_covers_a_large_file_in_bounded_private_requests() {
+        use crate::model::{CommandOutcome, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["range reviewed"], None);
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("application.log");
+        let objective = "Find errors in this log";
+        let system = "Analyze application logs.";
+        let total = 36_000;
+        let first = rc_runtime::original_analysis::AnalysisCheckpoint::default()
+            .prepare(
+                system,
+                objective,
+                total,
+                None,
+                rc_runtime::original_analysis::OUTPUT_RESERVE,
+            )
+            .unwrap()
+            .maximum_bytes;
+        // The first limit falls inside the emoji, between the two halves of a marker.
+        let start = "FIRST ERROR\n";
+        let cross = "BOUNDARY-ž🙂ERROR\n";
+        let marker_before_split = "BOUNDARY-ž";
+        let head_padding = first - start.len() - marker_before_split.len() - 2;
+        let middle = "\nMIDDLE ERROR\n";
+        let last = "\nLAST ERROR\n";
+        let content = format!(
+            "{start}{}{cross}{}{middle}{}{last}",
+            "a".repeat(head_padding),
+            "b".repeat(total as usize / 2 - start.len() - head_padding - cross.len()),
+            "c".repeat(total as usize / 2 - middle.len() - last.len()),
+        );
+        assert_eq!(content.len(), total as usize);
+        std::fs::write(&path, &content).unwrap();
+        model.left = crate::model::Panel::new(Location::local(source.path()), &model.settings);
+        model.left.selection.toggle("application.log");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().system = system.into();
+        model.chat().input = objective.into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+
+        let first = seen.lock().unwrap().len();
+        assert!((2..=8).contains(&first));
+        assert!(!model.chat_is_running());
+        let (_, processed, recorded_total) = model.chat_original_progress().unwrap();
+        assert!(processed < recorded_total);
+        model.chat().input = "Keep this unrelated draft".into();
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(model.chat().input, "Keep this unrelated draft");
+        assert_eq!(model.chat_continue_original(), CommandOutcome::None);
+
+        let requests = seen.lock().unwrap();
+        let raw = |index: usize| requests[index].messages.last().unwrap().content.as_str();
+        assert!(raw(0).contains("FIRST ERROR"));
+        assert!(raw(0).ends_with(marker_before_split));
+        assert!(raw(1).contains(cross));
+        assert!(requests.iter().any(|request| {
+            request
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .contains("MIDDLE ERROR")
+        }));
+        assert!(raw(requests.len() - 1).contains("LAST ERROR"));
+        let mut offset = 0;
+        for request in requests.iter() {
+            assert!(request.tools.is_empty());
+            assert!(request.max_output_tokens.is_some());
+            let raw = &request.messages.last().unwrap().content;
+            assert!(raw.len() < 4096);
+            assert!(
+                request
+                    .messages
+                    .iter()
+                    .map(|message| message.content.len())
+                    .sum::<usize>()
+                    < 4096
+            );
+            let start = request
+                .messages
+                .iter()
+                .find_map(|message| {
+                    message
+                        .content
+                        .lines()
+                        .find_map(|line| line.strip_prefix("New bytes start at "))
+                })
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            assert_eq!(start, offset);
+            let overlap = request
+                .messages
+                .iter()
+                .find_map(|message| {
+                    message
+                        .content
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Overlap bytes: "))
+                })
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            assert!(overlap <= 256 && overlap <= offset);
+            assert!(content[offset - overlap..].starts_with(raw));
+            offset += raw.len() - overlap;
+        }
+        assert_eq!(offset, content.len());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+        assert_eq!(std::fs::read_dir(source.path()).unwrap().count(), 1);
+        assert!(!model.has_workspace());
+        assert!(!model.config_dir().join("agent-workspaces").exists());
+        assert!(!model.chat_markdown().contains("range reviewed"));
+        assert!(!model.chat_markdown().contains(objective));
+    }
+
+    #[test]
+    fn progressive_original_analysis_will_not_resume_changed_or_missing_sources() {
+        use crate::model::{CommandOutcome, Side};
+        for action in ["change", "replace", "delete"] {
+            let (_profile, mut model, seen) = chat_model(vec!["range reviewed"], None);
+            let source = tempfile::tempdir().unwrap();
+            let path = source.path().join("application.log");
+            let data = "record\n".repeat(10_000);
+            std::fs::write(&path, &data).unwrap();
+            model.left = crate::model::Panel::new(Location::local(source.path()), &model.settings);
+            model.left.selection.toggle("application.log");
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+            model.chat().input = "Find the repeated record".into();
+            assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+            settle(&mut model);
+            let calls = seen.lock().unwrap().len();
+            assert_eq!(calls, 8);
+            let (_, processed, _) = model.chat_original_progress().unwrap();
+            match action {
+                "change" => std::fs::write(&path, "changed size").unwrap(),
+                "replace" => {
+                    std::fs::rename(&path, source.path().join("previous.log")).unwrap();
+                    std::fs::write(&path, data).unwrap();
+                }
+                "delete" => std::fs::remove_file(&path).unwrap(),
+                _ => unreachable!(),
+            }
+            assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+            settle(&mut model);
+            assert_eq!(seen.lock().unwrap().len(), calls, "{action}");
+            assert_eq!(
+                model.chat_original_progress().unwrap().1,
+                processed,
+                "{action}"
+            );
+            assert!(
+                model
+                    .chat()
+                    .lines
+                    .last()
+                    .unwrap()
+                    .text
+                    .contains("changed or is unavailable"),
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn progressive_original_analysis_uses_routed_context_limits_and_receipts() {
+        use crate::model::{CommandOutcome, Side};
+        let (mut model, calls, dir) = routed_model(true, 12_000);
+        let path = dir.path().join("service.conf");
+        std::fs::write(&path, "setting=value\n".repeat(900)).unwrap();
+        model.left = crate::model::Panel::new(Location::local(dir.path()), &model.settings);
+        model.left.selection.toggle("service.conf");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        model.settings.agent.model_catalog.models[0].context_tokens = Some(1536);
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Summarize the configuration".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 8);
+        assert!(
+            calls
+                .iter()
+                .all(|prompt| prompt.len() < 1536 && prompt.contains("setting=value"))
+        );
+        assert!(calls[1].contains("Previous model-generated summary:\nrouted answer"));
+        assert_eq!(model.chat_usage().unwrap().input, 8 * 300);
+        assert!(!model.chat_usage().unwrap().input_estimated);
+        assert_eq!(booked(&model), 12_000 - 8 * (300 + 120));
+    }
+
+    #[test]
+    fn progressive_original_analysis_stops_at_confirmed_bytes_and_resumes_the_pinned_source() {
+        use crate::model::{CommandOutcome, Side};
+        use std::{sync::mpsc::channel, time::Duration};
+        let (mut model, calls, dir) = routed_model(true, 60_000);
+        let first = dir.path().join("first.log");
+        std::fs::write(&first, "original-rows\n".repeat(9000)).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(
+            other.path().join("other.log"),
+            "unrelated rows".repeat(2000),
+        )
+        .unwrap();
+        model.left = crate::model::Panel::new(Location::local(dir.path()), &model.settings);
+        model.left.selection.toggle("first.log");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        let (entered, wait) = channel();
+        let (release, resume) = channel();
+        model.ai_backend = Some(Arc::new(RoutedBackend {
+            content: "range findings".into(),
+            calls: calls.clone(),
+            second_call: Some((entered, Mutex::new(resume))),
+        }));
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Find repeated rows".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        model.poll_chat();
+        let (_, confirmed, total) = model.chat_original_progress().unwrap();
+        assert!(confirmed > 0 && confirmed < total);
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        release.send(()).unwrap();
+        // The second provider call holds the quota ledger while it settles.
+        drop(model.quota_ledger().unwrap().unwrap().lock().unwrap());
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(model.chat_original_progress().unwrap().1, confirmed);
+        model
+            .open_in(Side::Left, Location::local(other.path()))
+            .unwrap();
+        model.left.selection.toggle("other.log");
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 10);
+        assert_eq!(calls[1], calls[2], "only the unfinished range is retried");
+        assert!(!calls[2].contains("unrelated rows"));
+        assert_eq!(model.chat_original_progress().unwrap().0, first);
+    }
+
+    #[test]
     fn pane_send_uses_actual_placement_even_with_the_window_open() {
         use crate::model::{Panel, Side};
         let (_profile, mut model, seen) = chat_model(vec!["answer"], None);
@@ -3015,13 +3448,13 @@ mod tests {
         let mut usage = ChatUsage::default();
         let now = Instant::now();
         usage.start(100, now);
-        usage.chunk("abcdefgh");
+        usage.chunk(8);
         let live = usage.snapshot(now + Duration::from_secs(2)).unwrap();
         assert_eq!((live.input, live.output), (100, Some(2)));
         assert!(live.input_estimated && live.output_estimated);
         usage.finish(Some(120), Some(10), Duration::from_secs(2));
         usage.start(200, now + Duration::from_secs(50));
-        usage.chunk("abcd");
+        usage.chunk(4);
         usage.finish(Some(240), Some(20), Duration::from_secs(3));
         let done = usage.snapshot(now + Duration::from_secs(60)).unwrap();
         assert_eq!((done.input, done.output), (360, Some(30)));

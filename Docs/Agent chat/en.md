@@ -49,7 +49,31 @@ RCommander withholds the snapshot and earlier answers that might contain its
 metadata. If you share a chat export, review its replies for sensitive names.
 
 
-Panel metadata does not include file contents. Chat can call only the discovered and permitted MCP tools offered to a tool-capable model. If a model prints XML-like tool calls as text, RCommander does not execute them. With tools available it requests one structured retry; otherwise it reports the limitation. Configure and discover an appropriate filesystem tool before requesting file contents.
+Panel metadata covers names and attributes. A verified local, tool-capable
+model can also request a guarded read of one selected original. If the model
+prints a call as text, RCommander uses the existing structured-call retry.
+
+## Analyze a large original
+
+Select one local UTF-8 file and choose **Analyze with agent**. Send a question
+such as “Which errors recur in this log?” or “Where are the service settings
+defined?” For files over 8 KiB, RCommander reads and analyzes up to eight
+consecutive excerpts per batch with a verified local model. This workflow also
+supports text-only models.
+
+The chat shows the pinned source, how many bytes have been reviewed, and the
+source span supplied for each report. A small overlap helps with records split
+across excerpts. Each request carries a short summary of earlier work. The
+reports are model interpretations, and the displayed byte spans let you check
+the original. Full coverage means every byte was supplied to a completed
+request. Accuracy and exact counts still depend on the analysis.
+
+Use **Continue analysis** after a batch or after **Stop** to return to the last
+confirmed byte. You can navigate elsewhere while it runs. The source stays
+pinned and continuation keeps the current chat draft. A changed, replaced,
+deleted, or newly denied source stops progression. To analyze the new version,
+select it and send a new question. Continuation lasts for the current chat
+session. The original stays read-only and the analysis stays local.
 
 ## Models
 

@@ -129,7 +129,7 @@ impl Model {
             &[("files", &summary), ("directory", &directory_text)],
         );
         self.chat_session.lines.clear();
-        self.chat_session.read_original = false;
+        self.exit_original_analysis();
         self.chat_note(note);
         for skip in &skipped {
             let line = self.tf(

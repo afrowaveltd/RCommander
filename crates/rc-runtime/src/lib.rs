@@ -27,6 +27,7 @@ pub mod ai_setup;
 pub mod broker;
 pub mod dispatch;
 pub mod model_verification;
+pub mod original_analysis;
 pub mod proxy_setup;
 pub mod research;
 
