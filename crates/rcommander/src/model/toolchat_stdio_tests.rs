@@ -253,7 +253,13 @@ fn a_permanent_answer_requires_the_same_live_definition() {
         );
         if changed {
             assert_denied(&events);
-            assert!(model.chat_tools().is_empty());
+            assert!(
+                model
+                    .chat_tools()
+                    .iter()
+                    .all(|tool| tool.server == rc_runtime::native::BUILTIN_SERVER),
+                "the configured server offers nothing after the owner refused it"
+            );
         }
     }
 }

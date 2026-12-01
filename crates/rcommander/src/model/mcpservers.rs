@@ -854,11 +854,20 @@ mod tests {
         model
             .remember_discovery("photo-craft", &mut session)
             .unwrap();
-        assert_eq!(model.chat_tools().len(), 2, "both are offered and both ask");
+        // The built-in tools always lead the catalogue; these assertions are about the
+        // configured server, so they count only its tools.
+        let configured = |model: &crate::model::Model| {
+            model
+                .chat_tools()
+                .into_iter()
+                .filter(|tool| tool.server != rc_runtime::native::BUILTIN_SERVER)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(configured(&model).len(), 2, "both are offered and both ask");
         model
             .set_mcp_server_trust("photo-craft", TrustLevel::ReadOnly, "")
             .unwrap();
-        let offered = model.chat_tools();
+        let offered = configured(&model);
         assert_eq!(
             offered.len(),
             1,

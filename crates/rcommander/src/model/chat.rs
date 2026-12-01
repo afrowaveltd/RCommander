@@ -3299,7 +3299,21 @@ mod tests {
         settle(&mut model);
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].tools.is_empty());
+        // The reader is not offered to a model whose weights are not local. A built-in
+        // read-only inventory may still be offered: its result is disclosure-safe by
+        // construction (no path, no user, no host name).
+        assert!(
+            !requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == "rcommander_builtin__read_selected_text"),
+            "{:?}",
+            requests[0]
+                .tools
+                .iter()
+                .map(|tool| &tool.name)
+                .collect::<Vec<_>>()
+        );
         assert!(
             !requests[0]
                 .messages

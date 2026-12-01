@@ -76,6 +76,8 @@ pub struct OfferedTool {
     pub danger: Option<Danger>,
     /// HTTP and unknown or ambiguous configured transports require network permission.
     pub reaches_network: bool,
+    /// What the model is told this tool does, before it ever calls it.
+    description: String,
     definition: ToolDefinition,
     configuration: Option<String>,
 }
@@ -86,14 +88,7 @@ impl OfferedTool {
     pub fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             self.offered_name.clone(),
-            if self.server == original::SERVER && self.tool == original::TOOL {
-                "Read a bounded UTF-8 range (4–8192 bytes maximum) of the exact selected original. Omit offset and maximum_bytes for the first 8192 bytes. Continue at next_offset until eof; offsets are bytes, not lines. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed.".into()
-            } else {
-                format!(
-                    "The tool “{}” of the MCP server “{}”",
-                    self.tool, self.server
-                )
-            },
+            self.description.clone(),
             serde_json::from_str(&self.definition.input_schema).unwrap_or(Value::Bool(false)),
         )
     }
@@ -395,7 +390,9 @@ impl Model {
     /// A tool the owner refused is not offered at all (there is nothing to gain from tempting a
     /// model with what it may not use); a tool nobody answered for is offered and will ask.
     pub fn chat_tools(&self) -> Vec<OfferedTool> {
-        let mut offered: Vec<OfferedTool> = Vec::new();
+        // The application's own read-only tools are offered before any configured server, so a
+        // host question never depends on an MCP server being installed or reachable.
+        let mut offered: Vec<OfferedTool> = self.native_offered_tools();
         let connector = ClientConnector::from_settings(&self.settings);
         let mut servers: Vec<_> = self.settings.agent.mcp_servers.iter().collect();
         servers.sort_by(|left, right| left.server.cmp(&right.server));
@@ -426,6 +423,10 @@ impl Model {
                     trust: tool.trust,
                     danger: Some(tool.danger),
                     reaches_network,
+                    description: format!(
+                        "The tool “{}” of the MCP server “{}”",
+                        tool.name, record.server
+                    ),
                     definition: definition.clone(),
                     configuration: record.configuration.clone(),
                 });
@@ -443,15 +444,59 @@ impl Model {
         resolve_offered_tool(tools, name)
     }
 
-    /// The transport tool calls use: the injected one in tests, the MCP client otherwise.
+    /// The application's own tools, as the model sees them.
+    ///
+    /// A built-in tool is read-only and local, so it is offered with the owner's standing
+    /// allowance instead of a question per call — exactly like the explicit original reader. It is
+    /// still a policy request and still audited, because it still goes through the broker.
+    pub fn native_offered_tools(&self) -> Vec<OfferedTool> {
+        let registry = self.native_tool_registry();
+        registry
+            .tools()
+            .iter()
+            .map(|native| OfferedTool {
+                offered_name: format!(
+                    "{}{SERVER_TOOL_SEPARATOR}{}",
+                    rc_runtime::native::BUILTIN_SERVER,
+                    native.name()
+                ),
+                server: rc_runtime::native::BUILTIN_SERVER.to_string(),
+                tool: native.name().to_string(),
+                trust: ToolTrust::Allow,
+                danger: Some(Danger::ReadOnly),
+                // A built-in answer is produced on this machine and reaches no network.
+                reaches_network: false,
+                description: native.description().to_string(),
+                definition: native.definition(),
+                configuration: None,
+            })
+            .collect()
+    }
+
+    /// The in-process registry of built-in tools, or the injected one in a test.
+    pub(crate) fn native_tool_registry(&self) -> rc_runtime::native::NativeTools {
+        self.native_tools
+            .clone()
+            .unwrap_or_else(rc_runtime::native::NativeTools::builtin)
+    }
+
+    /// The transport tool calls use: the injected one in tests, otherwise built-in tools and the
+    /// MCP client behind one multiplexer.
+    ///
+    /// One broker call reaches either backend, so a built-in tool is authorized, cancelled and
+    /// audited by exactly the same path as an MCP tool.
     pub fn chat_tool_transport(&self) -> std::sync::Arc<dyn ToolTransport> {
         if let Some(transport) = &self.chat_tool_transport {
             return transport.clone();
         }
-        std::sync::Arc::new(McpToolTransport {
+        let mcp: std::sync::Arc<dyn ToolTransport> = std::sync::Arc::new(McpToolTransport {
             connector: ClientConnector::for_model(self),
             catalogue: self.settings.agent.mcp_servers.clone(),
-        })
+        });
+        std::sync::Arc::new(rc_runtime::native::Multiplexed::new(mcp).route(
+            rc_runtime::native::BUILTIN_SERVER,
+            std::sync::Arc::new(self.native_tool_registry()),
+        ))
     }
 
     /// Build the round context handed to the worker thread.
@@ -1091,6 +1136,28 @@ mod tests {
     }
 
     /// A model with one remembered MCP server whose tool has `trust`.
+    /// The tools a test's own MCP server offers.
+    ///
+    /// The built-in tools always lead the catalogue, so a test that is about a configured server
+    /// selects by server rather than by position. Filtering here keeps every assertion about the
+    /// MCP catalogue as strict as it was.
+    fn mcp_tools(model: &Model) -> Vec<OfferedTool> {
+        model
+            .chat_tools()
+            .into_iter()
+            .filter(|tool| tool.server != rc_runtime::native::BUILTIN_SERVER)
+            .collect()
+    }
+
+    /// The built-in tools the catalogue offers.
+    fn built_in_tools(model: &Model) -> Vec<OfferedTool> {
+        model
+            .chat_tools()
+            .into_iter()
+            .filter(|tool| tool.server == rc_runtime::native::BUILTIN_SERVER)
+            .collect()
+    }
+
     fn model_with_tool(dir: &std::path::Path, trust: ToolTrust) -> Model {
         let mut model = Model::for_test(
             Settings::default(),
@@ -1130,6 +1197,16 @@ mod tests {
         let (sender, _receiver) = std::sync::mpsc::channel();
         round.audit = AuditForward::new(sender);
         round
+    }
+
+    /// The MCP specs in one offered list.
+    fn mcp_tool_specs(tools: &[rc_llm::ToolSpec]) -> Vec<rc_llm::ToolSpec> {
+        let builtin = format!("{}__", rc_runtime::native::BUILTIN_SERVER);
+        tools
+            .iter()
+            .filter(|tool| !tool.name.starts_with(&builtin))
+            .cloned()
+            .collect()
     }
 
     fn ask(name: &str) -> ChatReply {
@@ -1212,7 +1289,7 @@ mod tests {
         use rc_core::policy::Operation;
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
-        let offered = model.chat_tools().remove(0);
+        let offered = mcp_tools(&model).remove(0);
         for (danger, network, operation) in [
             (Some(Danger::ReadOnly), false, Operation::Read),
             (Some(Danger::ReadOnly), true, Operation::Network),
@@ -1268,7 +1345,8 @@ mod tests {
             &mut emit,
             &mut |history: &[Message], specs: &[ToolSpec]| {
                 requests += 1;
-                assert_eq!(specs.len(), 1);
+                assert_eq!(specs.len(), 1, "reader mode offers exactly the reader");
+                assert_eq!(specs[0].name, "rcommander_builtin__read_selected_text");
                 if requests == 1 {
                     let mut reply = ask("rcommander_builtin__read_selected_text");
                     reply.tool_calls[0].arguments = json!({"path": path.to_str()});
@@ -1326,7 +1404,7 @@ mod tests {
             },
             &mut |history: &[Message], specs: &[ToolSpec]| {
                 requests += 1;
-                assert_eq!(specs.len(), 1);
+                assert_eq!(specs.len(), 1, "reader mode offers exactly the reader");
                 match requests {
                     1 | 2 => {
                         if requests == 2 {
@@ -1394,27 +1472,27 @@ mod tests {
     fn a_denied_chat_tool_decision_never_grants_trust() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
-        let offered = model.chat_tools().remove(0);
+        let offered = mcp_tools(&model).remove(0);
         model.remember_chat_tool(&offered, ApprovalDecision::Denied, "");
-        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+        assert_eq!(mcp_tools(&model)[0].trust, ToolTrust::Ask);
     }
 
     #[test]
     fn a_session_chat_tool_decision_never_persists_trust() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
-        let offered = model.chat_tools().remove(0);
+        let offered = mcp_tools(&model).remove(0);
         model.remember_chat_tool(&offered, ApprovalDecision::Session, "");
-        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+        assert_eq!(mcp_tools(&model)[0].trust, ToolTrust::Ask);
     }
 
     #[test]
     fn permanent_chat_tool_trust_requires_the_actual_confirmation_word() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
-        let offered = model.chat_tools().remove(0);
+        let offered = mcp_tools(&model).remove(0);
         assert!(!model.remember_chat_tool(&offered, ApprovalDecision::Always, ""));
-        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+        assert_eq!(mcp_tools(&model)[0].trust, ToolTrust::Ask);
     }
 
     #[test]
@@ -1438,7 +1516,7 @@ mod tests {
     fn an_expired_chat_dialog_cannot_remember_an_always_grant() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
-        let offered = model.chat_tools().remove(0);
+        let offered = mcp_tools(&model).remove(0);
         let (sender, receiver) = std::sync::mpsc::channel();
         assert!(model.ask_tool_question(
             offered,
@@ -1452,7 +1530,7 @@ mod tests {
         ));
         drop(receiver);
         model.approve_pending_with(ApprovalDecision::Always, crate::model::policy::CONFIRM_WORD);
-        assert_eq!(model.chat_tools()[0].trust, ToolTrust::Ask);
+        assert_eq!(mcp_tools(&model)[0].trust, ToolTrust::Ask);
     }
 
     #[test]
@@ -1490,8 +1568,8 @@ mod tests {
             &mut emit,
             &mut |_messages: &[Message], tools: &[rc_llm::ToolSpec]| {
                 rounds += 1;
-                assert_eq!(tools.len(), 1, "the tool is offered");
-                assert_eq!(tools[0].name, "notes__create_note");
+                assert_eq!(mcp_tool_specs(tools).len(), 1, "the tool is offered");
+                assert_eq!(mcp_tool_specs(tools)[0].name, "notes__create_note");
                 Ok(if rounds == 1 {
                     ask("notes__create_note")
                 } else {
@@ -1643,12 +1721,45 @@ mod tests {
         }
     }
 
+    /// The built-in read-only tools are offered in ordinary chat, and their result is
+    /// disclosure-safe, so they do not depend on which model is selected. The explicit original
+    /// reader is not one of them: it reads a named local file and stays in analysis mode.
+    #[test]
+    fn the_built_in_inventory_is_offered_in_ordinary_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let built_in = built_in_tools(&model);
+        assert_eq!(built_in.len(), 1, "{built_in:?}");
+        assert_eq!(built_in[0].tool, "get_system_info");
+        assert_eq!(built_in[0].server, rc_runtime::native::BUILTIN_SERVER);
+        assert_eq!(built_in[0].trust, ToolTrust::Allow);
+        assert!(!built_in[0].reaches_network);
+        assert_eq!(
+            built_in[0].danger,
+            Some(rc_core::mcptools::Danger::ReadOnly)
+        );
+        // It leads the catalogue so the offer limit can never drop it.
+        assert_eq!(
+            model.chat_tools()[0].server,
+            rc_runtime::native::BUILTIN_SERVER
+        );
+        // The file reader is a different tool and is not part of ordinary chat.
+        assert!(
+            built_in
+                .iter()
+                .all(|tool| tool.tool != "read_selected_text")
+        );
+        let spec = built_in[0].spec();
+        assert_eq!(spec.name, "rcommander_builtin__get_system_info");
+        assert_eq!(spec.parameters["type"], "object");
+    }
+
     #[test]
     fn a_tool_the_owner_refused_is_not_even_offered() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Deny);
         assert!(
-            model.chat_tools().is_empty(),
+            mcp_tools(&model).is_empty(),
             "a refused tool is not offered"
         );
         let transport = RecordingTransport::answering(json!({}));
@@ -1662,7 +1773,7 @@ mod tests {
             &mut |_: ChatEvent| {},
             &mut |_: &[Message], tools: &[rc_llm::ToolSpec]| {
                 rounds += 1;
-                assert!(tools.is_empty());
+                assert!(mcp_tool_specs(tools).is_empty());
                 Ok(if rounds == 1 {
                     ask("notes__create_note")
                 } else {
@@ -1755,7 +1866,7 @@ mod tests {
         assert_eq!(reply.content, "done");
         assert_eq!(transport.call_count(), 1);
         assert_eq!(
-            model.chat_tools()[0].trust,
+            mcp_tools(&model)[0].trust,
             ToolTrust::Ask,
             "a once-answer does not become a standing permission"
         );
@@ -1900,7 +2011,7 @@ mod tests {
         assert!(asked);
         assert_eq!(transport.call_count(), 0);
         assert!(outcome.is_err());
-        assert!(model.chat_tools().is_empty());
+        assert!(mcp_tools(&model).is_empty());
     }
 
     #[test]
@@ -1921,7 +2032,13 @@ mod tests {
         );
         assert!(outcome.is_err());
         let new_round = round(&model, transport.clone());
-        assert!(new_round.tools.is_empty());
+        assert!(
+            new_round
+                .tools
+                .iter()
+                .all(|tool| tool.server == rc_runtime::native::BUILTIN_SERVER),
+            "no configured tool is offered after the owner removed it"
+        );
         let outcome = run_tool_loop(
             &new_round,
             &mut vec![Message::user("hello")],
@@ -1973,7 +2090,7 @@ mod tests {
             &StreamControl::default(),
             &mut |_: ChatEvent| {},
             &mut |_: &[Message], specs: &[ToolSpec]| {
-                assert!(specs.is_empty());
+                assert!(mcp_tool_specs(specs).is_empty());
                 let mut reply = answer();
                 reply.content =
                     "Looking. <tool_call><function=readFile></function></tool_call>".into();
@@ -1999,7 +2116,7 @@ mod tests {
             &mut |_: ChatEvent| {},
             &mut |history: &[Message], specs: &[ToolSpec]| {
                 rounds += 1;
-                assert_eq!(specs.len(), 1);
+                assert_eq!(mcp_tool_specs(specs).len(), 1);
                 Ok(match rounds {
                     1 => {
                         let mut reply = answer();
@@ -2130,7 +2247,7 @@ mod tests {
     fn an_offered_name_that_is_also_another_bare_name_is_ambiguous() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Allow);
-        let mut tools = model.chat_tools();
+        let mut tools = mcp_tools(&model);
         let mut second = tools[0].clone();
         second.server = "other".into();
         second.tool = tools[0].offered_name.clone();
@@ -2148,7 +2265,7 @@ mod tests {
     fn the_offered_name_carries_the_server_and_the_bare_name_is_accepted() {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Allow);
-        let tools = model.chat_tools();
+        let tools = mcp_tools(&model);
         assert_eq!(tools[0].offered_name, "notes__create_note");
         assert_eq!(tools[0].label(), "notes/create_note");
         assert!(model.offered_tool(&tools, "notes__create_note").is_some());
@@ -2183,3 +2300,7 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "toolchat_stdio_tests.rs"]
 pub(super) mod stdio_tests;
+
+#[cfg(test)]
+#[path = "toolchat_native_tests.rs"]
+mod native_tool_tests;

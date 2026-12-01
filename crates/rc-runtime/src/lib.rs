@@ -28,6 +28,7 @@ pub mod broker;
 pub mod chat_context;
 pub mod dispatch;
 pub mod model_verification;
+pub mod native;
 pub mod original_analysis;
 pub mod proxy_setup;
 pub mod research;
