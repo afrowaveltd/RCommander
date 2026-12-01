@@ -4841,3 +4841,51 @@ all original security assertions are unchanged. This corrects an identified
 fixture defect; whether it resolves the observed Windows error remains to
 be verified by native CI. No local Rust toolchain available in this review
 environment. Exact-head hosted gates, independent review and merge pending.
+
+
+## Chat interaction and stream termination review (2026-12-01)
+
+PR #42 at 51c215a passed the exact-head hosted quality gates (46580483958):
+Linux fmt, focused contracts, workspace tests, Clippy and release, plus native
+Windows auth/proxy/MCP/research (126 research tests, zero failures). Optional
+SFTP/snapshots skipped. Merged as 0ca60a9, identical tree; independent reviewer
+not available. Windows portable dispatch not exposed by the connected API.
+
+Owner observed a response ending mid-sentence and repeated file-read
+confirmation in the older running build. Reviewed shared attached/detached UI,
+legacy and routed provider loops, Ollama NDJSON terminal state, tool admission,
+approval UI, policy and audit. Current production provider kind is Ollama
+(including compatible configured endpoints); other provider protocols need
+separate verified adapters. PR #42 already removes redundant consent for the
+exact authorized selected local original; confirm in a real current Windows
+build, not the old portable ZIP.
+
+Findings and follow-up implementation (fix/chat-interaction-reliability):
+- Ollama must report done:true; a reason on a nonterminal frame is not proof
+  of completion. EOF/error preserves partial text and shows an explicit
+  incomplete-answer system line with technical reason. Worker disconnect
+  without terminal event and output length limits are distinct; truncated
+  tool requests cannot execute. No automatic replay of side-effecting tools.
+- Provider activity, output chunks and tool waits update inactivity timing.
+  Pending tool approval suppresses the competing model-wait question and
+  has its own status. Enter cannot send a new turn while busy.
+- Tool dialog labels distinguish declared read-only, network and execute
+  rather than describing every tool as arbitrary execution. Consent remains
+  per named tool, not a generic OS permission; external declarations do not
+  guarantee harmless behavior. No fictitious backup promise. Czech approval
+  wording and EN/CS/AR status keys synchronized in both locale trees.
+- Regressions for missing terminal marker, partial output followed by error,
+  worker disconnect, output limit, truncated tool calls (zero calls),
+  approval wait and effect labels. Added tests before the first source
+  changes; no local Rust toolchain, no executed red/green claim here.
+
+Remaining: real Windows GUI acceptance on exact new build; structured
+permission strip (four modes) and actual typed/scoped effects (#33), explicit
+read Ask/Deny versus local Allow, persistent capability context/selection
+indicator, scoped disclosure, per-tool session grants, retry/continue from
+partial response with a fresh metered attempt and no replay of admitted
+effects, provider protocol and rate-limit fixtures, partial-history provenance,
+progressive reading (#30). Review the effects of revocation or provider
+changes during multi-round chat and do not claim a complete interaction audit
+or supported non-Ollama protocol. New branch requires exact-head CI and
+independent review before merge.
