@@ -1174,6 +1174,37 @@ mod tests {
     }
 
     #[test]
+    fn truncated_later_round_reports_earlier_effects_may_remain() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({"ok": true}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::user("make two notes")];
+        let mut rounds = 0;
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[ToolSpec]| {
+                rounds += 1;
+                let mut reply = ask("notes__create_note");
+                if rounds == 2 {
+                    reply.done_reason = Some("length".into());
+                }
+                Ok(reply)
+            },
+        );
+        let Err(RoundError::Message(message)) = result else {
+            panic!("expected a truncated-round error");
+        };
+        assert!(message.contains("from this round"));
+        assert!(message.contains("earlier"));
+        assert_eq!(rounds, 2);
+        assert_eq!(transport.call_count(), 1);
+    }
+
+    #[test]
     fn tool_question_distinguishes_declared_read_and_network_from_execution() {
         use rc_core::policy::Operation;
         let dir = tempfile::tempdir().unwrap();
