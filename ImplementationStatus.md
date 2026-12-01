@@ -4989,3 +4989,27 @@ own fresh CI. Independent review/re-review is still outstanding; the
 owner authorized integration of green revisions for further development,
 not final feature acceptance. The next agent should read current main and
 this open PR before starting; do not reimplement these changes.
+
+
+### Combined CI: MCP handshake fixture follow-up (2026-12-01)
+
+Main e61ee46 passed required gates (46651072697). Combined PR #43 at
+3aafab2 passed Linux formatting, tests, Clippy and release, but native
+Windows run 46651265462 failed rc-agent's HTTP transport suite (11 passed,
+1 failed): a_session_id_is_echoed_and_the_protocol_version_is_reported
+reported a request-write transport error during the MCP handshake.
+
+The unchanged loopback fixture had a 500 ms inter-request idle cutoff,
+which could close the listener during a delayed legitimate handshake;
+accepted sockets also did not explicitly switch to blocking mode. Test
+commit 7ef874f exercises a 750 ms delay between initialize and initialized
+notification and requires all three responses. Fix d3bce97 removes the idle
+cutoff in favor of a drop-owned stop flag and the existing overall deadline,
+sets blocking mode and bounded write timeout, shuts down the response write
+side, and counts all accepted connections independently of successful parses.
+The original session test now explicitly requires three received requests.
+No production transport, permissions, protocol assertions or gate settings
+were weakened. This addresses concrete fixture defects; the exact cause of
+the observed Windows write failure is not proven. Local Rust toolchain is
+unavailable, so no local red/green execution is claimed. New exact-head CI
+and independent review remain required before merging PR #43.
