@@ -5125,8 +5125,8 @@ replacing the low-level provider transport path. Keep token quota receipts
 with dispatch and byte accounting with egress. Prove metadata probes and
 generation boundaries, remote denial, local inference, interrupted streams,
 and grant revocation before changing defaults. Review endpoint configuration
-invalidation separately from owner policy updates. No provider or proxy
-transport migration is claimed in this shift.
+invalidation separately from owner policy updates. Provider and proxy
+transport migration remains pending.
 
 ### Follow-up questions in the same conversation
 
@@ -5140,3 +5140,63 @@ external-tool disclosure filters apply. The expanded fixture in
 passed all four tests. Its follow-up assertion checks that exactly one new
 model request was made, prior reports and source references were present,
 and raw source text was absent.
+
+### Verification and handoff to DeepSeek
+
+The starting revision was `fb9230cdc2baec0f62c994766e2e6c21f1f93949`.
+The verified implementation head is
+`ab102f875b5090339a34ce7561d52ca60c1290ca` on
+`feature/progressive-original-analysis`. The branch head containing this
+section adds the evidence and handoff only.
+
+| Commit | Implementation |
+|---|---|
+| `1df4ca2` | `rc-core::original_text`, `rc-runtime::original_analysis`, and the local chat worker implement guarded checkpoints and progressive analysis. |
+| `cc953b6` | `rc-runtime::chat_context` and routed chat fit eligible history around the active turn. |
+| `58fe010` | `rc-network::egress` and the app's MCP and plugin connectors share live policy and retain grant state. |
+| `ab102f8` | The chat UI retains private reports with source references for follow-up. English, Czech and Arabic UI strings and English and Czech Help were updated. |
+
+Final Linux gates used Rust and Cargo 1.97.1 on x86_64. Each test
+invocation set a separate temporary `RCOMMANDER_CONFIG_DIR`.
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | exit 0, 2,277 passed, 0 failed, 3 ignored |
+| `cargo test --locked --workspace --all-targets` | exit 0, 2,254 passed, 0 failed, 3 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `CARGO_TARGET_DIR=target/msrv-1.88 cargo +1.88.0 check --locked -p rc-core -p rc-network -p rc-runtime` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, warnings in unchanged platform-specific proxy and MCP fixture code. Compile check only. |
+
+The three existing opt-in tests were ignored in both workspace runs.
+They cover live SFTP, live public GitHub reads, and snapshot rendering.
+Local evidence is under `target/progressive-evidence/`. The
+`verified-revision` file identifies the source used by the final gates.
+
+The live Linux acceptance at `ab102f8` drove the application chat model
+with Ollama on loopback and installed `gemma:latest`. A temporary profile
+and 820-line synthetic log kept the test isolated. The first batch reviewed
+16,252 of 24,620 bytes. The second reached 24,620, and the reports contained
+all three planted incident IDs (ORCHID-195, QUARTZ-473 and CEDAR-862).
+The harness compared the source byte for byte and verified that no
+workspace was opened. It exited 0. The local harness and sanitized log
+are `target/progressive-evidence/live_original.rs` and
+`target/progressive-evidence/live-original-final.log`. The test compiled the
+harness against the release workspace libraries and ran it with
+`timeout 220 target/progressive-evidence/live_original <temporary-source-dir>`
+and an isolated `RCOMMANDER_CONFIG_DIR`.
+
+Independent review and hosted CI are pending at handoff. Review the
+pinning and policy checks before local disclosure, checkpoint and
+cancellation ordering, private report recall, and the retained MCP
+session's use of the live broker. Windows native acceptance is still
+needed. Windows source verification currently relies on guarded opens
+and creation and modification metadata. Test same-size replacements
+with preserved timestamps and use handle-based file identity if required.
+Session restart recovery, durable evidence retrieval and a whole-file
+claim for analyses abandoned before EOF remain out of the verified scope.
+Broader NET-04 work has the migration sequence above. Recommended next
+unit after review is the brokered diagnostic probe, followed by native
+system discovery (#33). This shift deferred #33 to reserve capacity for
+testing and integration.
