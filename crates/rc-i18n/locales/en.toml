@@ -1187,3 +1187,13 @@ authors = ["RCommander contributors"]
 "session.auth_guard_blocked" = "Authentication temporarily blocked for this account. Try again in {seconds} seconds."
 "session.auth_guard_busy" = "Another connection attempt for this account is running."
 "session.auth_guard_storage" = "Authentication protection storage is unavailable. Connection refused."
+
+"ai.chat.incomplete" = "Answer incomplete: {reason}. Any received text has been preserved."
+"ai.chat.output_limit" = "The provider reached its output limit"
+"ai.chat.worker_disconnected" = "The chat worker disconnected before reporting completion"
+"ai.wait.approval" = "Waiting for your tool approval"
+"agent.tool.scope" = "This approval is for the named tool, not a general file or execution permission."
+"agent.tool.declared_read" = "The tool declares a read-only effect. This is not a guarantee of how an external tool behaves."
+"agent.tool.network" = "The tool can contact an external service. Review the destination and arguments."
+"agent.tool.effects" = "The tool can have side effects. Review the request and its scope."
+"agent.tool.always_scope" = "Remember approval for this specific tool and its reviewed definition; the policy and configuration checks still apply."
