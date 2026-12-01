@@ -4818,3 +4818,26 @@ sensitive targets, no redundant confirmation, named-file and panel context with
 configured MCP, explicit context-free external-tool behavior. EN/CS/AR locale
 copies updated. These are implementation and proposed regression evidence only:
 local compilation, test execution, hosted CI and independent review pending.
+
+
+### Follow-up CI corrections (2026-12-01)
+
+PR #42 at 844f16c failed Linux formatting and two Windows download tests
+(run 46518938398). The exact rustfmt diagnostics were applied. At 24ebbc7,
+formatting and the authentication/proxy checks passed, but Linux model/tool
+contract compilation failed (E0433, missing CommandOutcome import in the new
+test) and Windows rc-research reported 124 passes and one failure
+(a_collision_can_be_renamed_instead_of_replaced, socket error 10053;
+run 46529067206). Remaining Linux workspace/Clippy/release gates were not run.
+
+Corrected the missing test import (ecbf52b). The loopback download fixture
+previously did a single TCP read, ignored its result and immediately sent
+the response. It now makes accepted sockets blocking with bounded read
+timeouts, consumes a complete bounded GET header before responding, and
+shuts down its response write side. The same setup applies to the staged
+collision/revocation fixture. Added complete, incomplete and oversized
+header checks (5c75cf8, 6fcd0c9). Production download/authorization code and
+all original security assertions are unchanged. This corrects an identified
+fixture defect; whether it resolves the observed Windows error remains to
+be verified by native CI. No local Rust toolchain available in this review
+environment. Exact-head hosted gates, independent review and merge pending.
