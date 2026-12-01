@@ -17,7 +17,16 @@ pub struct TextTarget {
 
 pub struct TextRead {
     pub text: String,
+    /// More bytes remain in this pinned original.
     pub truncated: bool,
+    /// Inclusive byte offset of the returned text.
+    pub start_offset: u64,
+    /// Exclusive byte offset; use this for the next contiguous read.
+    pub next_offset: u64,
+    /// Size recorded when this original was captured.
+    pub total_bytes: u64,
+    /// The returned range reaches the recorded end of this original.
+    pub eof: bool,
 }
 
 fn permitted(policy: &Policy, path: &Path, now: i64) -> Result<(), String> {
@@ -164,6 +173,21 @@ impl TextTarget {
     }
 
     pub fn read(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
+        self.read_range(policy, now, 0, MAX_TEXT_BYTES)
+    }
+
+    /// Read a bounded UTF-8 range from the same authorized, pinned file.
+    /// Offsets are bytes, not characters or line numbers. A limit of at
+    /// least four bytes allows every UTF-8 character to make progress.
+    /// The caller must track contiguous coverage; EOF alone does not prove
+    /// that all preceding ranges were inspected.
+    pub fn read_range(
+        &self,
+        policy: &Policy,
+        now: i64,
+        offset: u64,
+        maximum_bytes: usize,
+    ) -> Result<TextRead, String> {
         permitted(policy, &self.path, now)?;
         permitted(policy, &self.canonical, now)?;
         let current = std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?;
@@ -182,11 +206,16 @@ impl TextTarget {
         ) {
             return Err("The selected original changed; send a new request.".into());
         }
-        file.seek(SeekFrom::Start(0))
+        let total_bytes = self.metadata.len();
+        if !(4..=MAX_TEXT_BYTES).contains(&maximum_bytes) || offset > total_bytes {
+            return Err("Invalid original text range or byte limit.".into());
+        }
+        let expected = (total_bytes - offset).min(maximum_bytes as u64 + 1);
+        file.seek(SeekFrom::Start(offset))
             .map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
         (&mut *file)
-            .take(MAX_TEXT_BYTES as u64 + 1)
+            .take(maximum_bytes as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
         if !same_metadata(
@@ -195,8 +224,15 @@ impl TextTarget {
         ) {
             return Err("The original changed during reading; send a new request.".into());
         }
-        let truncated = bytes.len() > MAX_TEXT_BYTES;
-        bytes.truncate(MAX_TEXT_BYTES);
+        if bytes.len() as u64 != expected
+            || std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?
+                != self.canonical
+            || !same_metadata(&self.metadata, &regular_metadata(&self.path)?)
+        {
+            return Err("The original changed during reading; send a new request.".into());
+        }
+        let truncated = bytes.len() > maximum_bytes;
+        bytes.truncate(maximum_bytes);
         if bytes
             .iter()
             .any(|byte| *byte < 32 && !matches!(*byte, b'\n' | b'\r' | b'\t'))
@@ -212,7 +248,16 @@ impl TextTarget {
             }
             Err(_) => return Err("Only UTF-8 text is supported in this reader.".into()),
         };
-        Ok(TextRead { text, truncated })
+        let next_offset = offset + text.len() as u64;
+        let eof = next_offset == total_bytes;
+        Ok(TextRead {
+            text,
+            truncated: !eof,
+            start_offset: offset,
+            next_offset,
+            total_bytes,
+            eof,
+        })
     }
 }
 
