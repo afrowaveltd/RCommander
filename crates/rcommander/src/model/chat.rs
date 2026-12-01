@@ -500,6 +500,12 @@ pub(crate) enum ChatEvent {
         report: String,
     },
     AnalysisError(AnalysisError),
+    /// The checkpoint's content fingerprint was checked against the file.
+    AnalysisVerified {
+        delivered: u64,
+        compared: u64,
+        complete: bool,
+    },
     AnalysisOutputLimit,
     RoundStarted(u64, Instant),
     RoundUsage(Option<u64>, Option<u64>, Duration),
@@ -1930,12 +1936,49 @@ impl Model {
                         changed = true;
                     }
                 }
+                Ok(ChatEvent::AnalysisVerified {
+                    delivered,
+                    compared,
+                    complete,
+                }) => {
+                    // Record what was proved, so the transcript never implies more than was
+                    // checked. A windowed check of a very large prefix says so.
+                    if let Some(progress) = &self.chat_session.progressive {
+                        let source = format!("{:?}", progress.target.path());
+                        let label = self.tf(
+                            "workspace.read_verified",
+                            &[
+                                ("delivered", &delivered.to_string()),
+                                ("compared", &compared.to_string()),
+                            ],
+                        );
+                        let note = if complete {
+                            label
+                        } else {
+                            format!("{label} {}", self.t("workspace.read_verified_partial"))
+                        };
+                        if let Some(line) = self
+                            .chat_session
+                            .lines
+                            .last_mut()
+                            .filter(|line| line.streaming)
+                        {
+                            line.text.push_str(&format!("\n\n_{note}_\n\n{source}"));
+                        }
+                        changed = true;
+                    }
+                }
                 Ok(ChatEvent::AnalysisError(error)) => {
                     let key = match error {
                         AnalysisError::ContextTooSmall => "workspace.read_context",
                         AnalysisError::InvalidRange => "workspace.read_invalid_range",
                         AnalysisError::InvalidReport => "workspace.read_invalid_report",
+                        AnalysisError::SourceChanged => "workspace.read_changed",
                     };
+                    if error == AnalysisError::SourceChanged {
+                        // The checkpoint and its carried summary describe text that is gone.
+                        self.exit_original_analysis();
+                    }
                     failure = Some(self.t(key));
                     finished = true;
                 }
@@ -3724,11 +3767,13 @@ mod tests {
             assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
             settle(&mut model);
             assert_eq!(seen.lock().unwrap().len(), calls, "{action}");
-            assert_eq!(
-                model.chat_original_progress().unwrap().1,
-                processed,
-                "{action}"
+            // A checkpoint that cannot be trusted is discarded rather than kept for a retry: its
+            // carried summary describes text the file no longer holds.
+            assert!(
+                model.chat_original_progress().is_none(),
+                "{action}: the stale checkpoint survives"
             );
+            assert!(!model.chat_session.read_original, "{action}");
             assert!(
                 model
                     .chat()
@@ -3736,9 +3781,12 @@ mod tests {
                     .last()
                     .unwrap()
                     .text
-                    .contains("changed or is unavailable"),
-                "{action}"
+                    .to_lowercase()
+                    .contains("chang"),
+                "{action}: {:?}",
+                model.chat().lines.last().unwrap().text
             );
+            let _ = processed;
         }
     }
 
@@ -4255,6 +4303,81 @@ mod tests {
                 .iter()
                 .all(|tool| tool.server == rc_runtime::native::BUILTIN_SERVER)
         );
+    }
+
+    /// A same-size rewrite of already-analysed bytes is refused before the analysis continues,
+    /// wherever it happens and even with the modification time restored.
+    #[test]
+    fn a_rewritten_prefix_anywhere_is_detected_before_continuation() {
+        use crate::model::{CommandOutcome, Side};
+        for position in ["beginning", "middle", "end"] {
+            let (_profile, mut model, seen) = chat_model(vec!["range report"], None);
+            let source = tempfile::tempdir().unwrap();
+            let path = source.path().join("log.txt");
+            let data = "row-value\n".repeat(6_000);
+            std::fs::write(&path, &data).unwrap();
+            model.left = crate::model::Panel::new(Location::local(source.path()), &model.settings);
+            model.left.selection.toggle("log.txt");
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            let captured = std::fs::metadata(&path).unwrap().modified().unwrap();
+            assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+            model.chat().input = "Find the rows".into();
+            assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+            settle(&mut model);
+            let calls = seen.lock().unwrap().len();
+            let (_, processed, _) = model.chat_original_progress().unwrap();
+            assert!(processed > 0);
+            // Rewrite one byte inside the already-analysed prefix, keeping the size.
+            let offset = match position {
+                "beginning" => 0usize,
+                "middle" => (processed / 2) as usize,
+                _ => (processed - 1) as usize,
+            };
+            let mut bytes = data.clone().into_bytes();
+            bytes[offset] = b'!';
+            {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(&bytes)
+                    .unwrap();
+            }
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(captured)
+                .unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), data.len() as u64);
+            assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+            settle(&mut model);
+            assert_eq!(
+                seen.lock().unwrap().len(),
+                calls,
+                "{position}: no new range may be analysed from a changed file"
+            );
+            assert!(
+                model.chat_original_progress().is_none(),
+                "{position}: the checkpoint must be discarded"
+            );
+            assert!(
+                model
+                    .chat()
+                    .lines
+                    .last()
+                    .unwrap()
+                    .text
+                    .to_lowercase()
+                    .contains("chang"),
+                "{position}: {:?}",
+                model.chat().lines.last().unwrap().text
+            );
+            // The original is still only ever read, never rewritten by the application.
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), data.len() as u64);
+        }
     }
 
     #[test]
