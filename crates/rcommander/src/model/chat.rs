@@ -3404,9 +3404,26 @@ mod tests {
         }
         // The follow-up stays on the verified local model and can recall the reports.
         assert_eq!(model.chat_return_from_original(), CommandOutcome::Ok);
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["DERIVED-FROM-REPORT".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: true,
+            tool_support: true,
+        })));
         model.chat().input = "What did application.log show?".into();
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         settle(&mut model);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| message.content.contains("MARKER-REPORT")),
+            "the local recall must reach the local model"
+        );
         let local_follow_up = seen.lock().unwrap().len();
         assert!(local_follow_up > 1);
         assert!(
@@ -3433,13 +3450,14 @@ mod tests {
         let requests = seen.lock().unwrap();
         let remote = requests.last().unwrap();
         // The private evidence itself must never leave the machine: no report
-        // text, no source bytes and no analysis-mode question. No panel listing
-        // is attached either. Ordinary turns of the same conversation may still
-        // be sent; see the follow-up finding recorded in ImplementationStatus.md
-        // about an answer that quotes private evidence.
+        // text, no source bytes, no analysis-mode question, and no answer that
+        // was derived from the reports. A question the user types in an
+        // ordinary later turn is not private evidence; that residual boundary
+        // is recorded in ImplementationStatus.md.
         for leaked in [
             "MARKER-REPORT",
             "PRIVATE-SOURCE-LINE",
+            "DERIVED-FROM-REPORT",
             "Find the private lines",
         ] {
             assert!(
