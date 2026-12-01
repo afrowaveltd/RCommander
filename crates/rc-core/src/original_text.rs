@@ -324,6 +324,107 @@ mod tests {
     }
 
     #[test]
+    fn bounded_ranges_reconstruct_large_utf8_original_without_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let content = format!(
+            "START\n{}ž🙂\nMIDDLE\n{}\nEND",
+            "a".repeat(MAX_TEXT_BYTES - 7),
+            "b".repeat(MAX_TEXT_BYTES * 6)
+        );
+        std::fs::write(&path, &content).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let mut offset = 0;
+        let mut reconstructed = String::new();
+        let mut blocks = 0;
+        loop {
+            let block = target
+                .read_range(&policy, 0, offset, MAX_TEXT_BYTES)
+                .unwrap();
+            assert_eq!(block.start_offset, offset);
+            assert_eq!(block.total_bytes, content.len() as u64);
+            assert_eq!(block.next_offset - offset, block.text.len() as u64);
+            assert!(block.text.len() <= MAX_TEXT_BYTES);
+            if blocks == 0 {
+                assert_eq!(block.next_offset, (MAX_TEXT_BYTES - 1) as u64);
+            }
+            reconstructed.push_str(&block.text);
+            blocks += 1;
+            assert_eq!(block.eof, !block.truncated);
+            if block.eof {
+                assert_eq!(block.next_offset, content.len() as u64);
+                break;
+            }
+            assert!(block.next_offset > offset);
+            offset = block.next_offset;
+            assert!(blocks < 20);
+        }
+        assert!(blocks > 4);
+        assert_eq!(reconstructed, content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ranges_handle_empty_eof_invalid_offsets_and_utf8_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report");
+        let policy = Policy::for_user_profile(None);
+        std::fs::write(&path, "").unwrap();
+        let empty = TextTarget::capture(&path, &policy, 0).unwrap();
+        let result = empty.read_range(&policy, 0, 0, 4).unwrap();
+        assert!(result.eof);
+        assert!(result.text.is_empty());
+        assert_eq!(result.next_offset, 0);
+        assert!(empty.read_range(&policy, 0, 1, 4).is_err());
+        drop(empty);
+
+        std::fs::write(&path, "a🙂b").unwrap();
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let first = target.read_range(&policy, 0, 0, 4).unwrap();
+        assert_eq!(first.text, "a");
+        assert_eq!(first.next_offset, 1);
+        let second = target.read_range(&policy, 0, 1, 4).unwrap();
+        assert_eq!(second.text, "🙂");
+        assert_eq!(second.next_offset, 5);
+        let last = target.read_range(&policy, 0, 5, 4).unwrap();
+        assert_eq!(last.text, "b");
+        assert!(last.eof);
+        let end = target.read_range(&policy, 0, 6, 4).unwrap();
+        assert!(end.eof);
+        assert!(end.text.is_empty());
+        for offset in [2, 3, 4, 7, u64::MAX] {
+            assert!(target.read_range(&policy, 0, offset, 4).is_err());
+        }
+        for limit in [0, 3, MAX_TEXT_BYTES + 1] {
+            assert!(target.read_range(&policy, 0, 0, limit).is_err());
+        }
+    }
+
+    #[test]
+    fn subsequent_ranges_recheck_policy_and_original_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report");
+        let policy = Policy::for_user_profile(None);
+        std::fs::write(&path, "abcdefgh").unwrap();
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let first = target.read_range(&policy, 0, 0, 4).unwrap();
+        assert_eq!(first.text, "abcd");
+        assert!(
+            target
+                .read_range(&Policy::restrictive(), 0, first.next_offset, 4)
+                .is_err()
+        );
+        std::fs::write(&path, "changed length").unwrap();
+        assert!(
+            target
+                .read_range(&policy, 0, first.next_offset, 4)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn changed_files_and_revoked_access_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.txt");
