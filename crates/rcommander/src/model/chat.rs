@@ -970,7 +970,7 @@ impl Model {
                 self.chat_session.lines.pop();
             }
         }
-        let note = format!("{}\n\n{message}", self.t("ai.chat.incomplete"));
+        let note = format!("⚠ {}\n\n{message}", self.t("ai.chat.incomplete"));
         let index = self.chat_session.push(Speaker::System, note);
         self.chat_session.lines[index].local_context |= local_context;
     }
