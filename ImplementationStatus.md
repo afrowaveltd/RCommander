@@ -5554,3 +5554,27 @@ configured on this machine, and none should be used for private evidence).
    records `Verified` — keeping discovery and permission separate.
 4. Offer the inventory's local view (with locations) in the application's own
    diagnostics surface, where disclosure is to the owner rather than to a model.
+
+### Hosted gate for this branch
+
+The workflow triggers on a pull request to `main` only, and this branch targets
+draft PR #48, so the gate was dispatched explicitly
+(`gh workflow run quality-gates.yml --ref followup/system-info-and-privacy`)
+against the exact head `98f2cbf`. Run `46754331032`:
+
+| Job | Result |
+|---|---|
+| Linux workspace | pass — formatting, authentication guard, model and tool contracts, workspace tests, Clippy, release build |
+| Windows authentication guard | pass — Windows account lock/cleanup, guarded original text ranges, isolated proxy contracts and provider transport, MCP HTTP and guarded artifact placement |
+| Headless UI snapshots (opt-in) | skipped |
+| Real SFTP (opt-in) | skipped |
+
+The Windows job runs `cargo test -p rc-core --lib original_text::tests` natively,
+so the content-identity additions compile and the text reader's Windows tests
+pass there. The new `content_identity` tests use `tempfile` and the ordinary
+file API, so they are platform-neutral; no Windows-native run of the chat
+surface exists yet.
+
+The live model acceptance was repeated at this exact head after every change and
+still answered all three questions from the tool, with six approved audit
+decisions (`target/live-evidence/live-sysinfo-final.log`).
