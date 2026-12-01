@@ -14,8 +14,13 @@ use std::collections::HashMap;
 use crate::model::Model;
 use crate::model::chat::Speaker;
 use crate::theme::Palette;
-use crate::ui::markdown_view::render_blocks;
+use crate::ui::markdown_view::{CodeCopyLabels, render_blocks_with_copy};
 use egui::{Context, RichText};
+
+mod clipboard;
+#[cfg(test)]
+mod clipboard_tests;
+use clipboard::ClipboardSnapshot;
 
 /// State the view keeps between frames (scroll position, focus, parsed answers).
 #[derive(Default)]
@@ -26,6 +31,9 @@ pub struct ChatUi {
     parsed: HashMap<u64, (usize, Vec<rc_help::Block>)>,
     /// Where the window sits: collapsed, maximized, pinned.
     pub chrome: crate::ui::workspace_window::Chrome,
+    clipboard_feedback: Option<&'static str>,
+    #[cfg(test)]
+    clipboard_reader: Option<Box<dyn FnMut() -> ClipboardSnapshot>>,
 }
 
 impl ChatUi {
@@ -48,6 +56,30 @@ impl ChatUi {
     /// Forget the cache; the transcript was cleared.
     pub fn invalidate(&mut self) {
         self.parsed.clear();
+    }
+
+    fn paste_clipboard(&mut self, model: &mut Model) {
+        #[cfg(test)]
+        let snapshot = self
+            .clipboard_reader
+            .as_mut()
+            .map_or_else(clipboard::read_text, |read| read());
+        #[cfg(not(test))]
+        let snapshot = clipboard::read_text();
+        self.clipboard_feedback = match snapshot {
+            ClipboardSnapshot::Text(text) if !text.trim().is_empty() => {
+                let begin = model.t("ai.chat.clipboard.begin");
+                let end = model.t("ai.chat.clipboard.end");
+                model
+                    .chat()
+                    .append_clipboard(&text, &begin, &end)
+                    .then_some("ai.chat.clipboard.truncated")
+            }
+            ClipboardSnapshot::Empty | ClipboardSnapshot::Text(_) => {
+                Some("ai.chat.clipboard.empty")
+            }
+            ClipboardSnapshot::Unavailable => Some("ai.chat.clipboard.unavailable"),
+        };
     }
 }
 
@@ -142,6 +174,11 @@ fn body(
     let compact = placement.is_some();
     let actions = ChatActions::default();
     let running = model.chat_is_running();
+    if ui_state.clipboard_feedback == Some("ai.chat.clipboard.truncated")
+        && !model.chat().has_clipboard_draft()
+    {
+        ui_state.clipboard_feedback = None;
+    }
     let model_name = if model.routing_enabled() {
         if model.chat_session.model.is_empty() {
             model.t("ai.chat.routed")
@@ -173,6 +210,16 @@ fn body(
     let mut send = false;
     let mut stop = false;
     let mut clear = false;
+    let mut paste_clipboard = false;
+    let copy_reply = model.t("ai.chat.clipboard.copy_reply");
+    let copy_code = model.t("ai.chat.clipboard.copy_code");
+    let multiline = model.t("ai.chat.clipboard.multiline");
+    let controls = model.t("ai.chat.clipboard.controls");
+    let code_labels = CodeCopyLabels {
+        copy: &copy_code,
+        multiline: &multiline,
+        controls: &controls,
+    };
 
     // Header: which model answers, and the two transcript-wide actions.
     ui.horizontal(|ui| {
@@ -268,12 +315,23 @@ fn body(
             }
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 110.0).max(80.0);
-                let input = ui.add(
-                    egui::TextEdit::multiline(&mut model.chat().input)
-                        .desired_rows(rows as usize)
-                        .desired_width(width)
-                        .hint_text(&label_placeholder),
-                );
+                let height = ui.text_style_height(&egui::TextStyle::Body) * rows + 8.0;
+                let input = egui::ScrollArea::vertical()
+                    .id_salt("chat_draft")
+                    .max_width(width)
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut model.chat().input)
+                                .desired_rows(rows as usize)
+                                .desired_width(width)
+                                .hint_text(&label_placeholder),
+                        )
+                    })
+                    .inner;
+                if input.changed() && model.chat().reset_empty_draft_privacy() {
+                    ui_state.clipboard_feedback = None;
+                }
                 if !running
                     && input.has_focus()
                     && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))
@@ -302,6 +360,15 @@ fn body(
                     ui.label(RichText::new(send_hint).small().color(palette.hidden));
                 });
             });
+            ui.horizontal_wrapped(|ui| {
+                paste_clipboard = ui.button(model.t("ai.chat.clipboard.paste")).clicked();
+                if model.chat().has_clipboard_draft() {
+                    ui.label(RichText::new(model.t("ai.chat.clipboard.private_draft")).small());
+                }
+                if let Some(key) = ui_state.clipboard_feedback {
+                    ui.label(RichText::new(model.t(key)).small().color(palette.warning));
+                }
+            });
         });
 
     // The transcript takes whatever the bottom panel left, and scrolls on its own.
@@ -321,7 +388,15 @@ fn body(
                     Speaker::Model => &assistant,
                     Speaker::System => &system,
                 };
-                transcript_line(ui, line, speaker, palette, ui_state);
+                transcript_line(
+                    ui,
+                    line,
+                    speaker,
+                    palette,
+                    ui_state,
+                    &copy_reply,
+                    &code_labels,
+                );
             }
         });
 
@@ -332,7 +407,10 @@ fn body(
     if stop {
         model.chat_stop();
     }
-    if send {
+    if paste_clipboard {
+        ui_state.paste_clipboard(model);
+        ui.ctx().request_repaint();
+    } else if send {
         model.chat_send_from(placement);
         ui_state.follow = true;
     }
@@ -488,6 +566,8 @@ fn transcript_line(
     speaker: &str,
     palette: &Palette,
     ui_state: &mut ChatUi,
+    copy_reply: &str,
+    code_labels: &CodeCopyLabels<'_>,
 ) {
     ui.horizontal_wrapped(|ui| {
         let colour = match line.speaker {
@@ -498,6 +578,11 @@ fn transcript_line(
         ui.label(RichText::new(speaker).strong().color(colour));
         if line.streaming {
             ui.label(RichText::new("…").color(palette.hidden));
+        } else if line.speaker == Speaker::Model
+            && !line.text.is_empty()
+            && ui.small_button(copy_reply).clicked()
+        {
+            ui.ctx().copy_text(line.text.clone());
         }
     });
     ui.horizontal(|ui| {
@@ -509,7 +594,13 @@ fn transcript_line(
             Speaker::Model => {
                 let mut link_target = None;
                 let blocks = ui_state.blocks(line.seq, &line.text);
-                render_blocks(ui, blocks, palette, &mut link_target);
+                render_blocks_with_copy(
+                    ui,
+                    blocks,
+                    palette,
+                    &mut link_target,
+                    (!line.streaming).then_some(code_labels),
+                );
             }
             // A question and a system note are plain text, indented so they line up.
             _ => {

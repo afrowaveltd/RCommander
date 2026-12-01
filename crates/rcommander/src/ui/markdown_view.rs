@@ -17,6 +17,22 @@ pub fn render_blocks(
     palette: &Palette,
     link_target: &mut Option<String>,
 ) {
+    render_blocks_with_copy(ui, blocks, palette, link_target, None);
+}
+
+pub(super) struct CodeCopyLabels<'a> {
+    pub copy: &'a str,
+    pub multiline: &'a str,
+    pub controls: &'a str,
+}
+
+pub(super) fn render_blocks_with_copy(
+    ui: &mut egui::Ui,
+    blocks: &[Block],
+    palette: &Palette,
+    link_target: &mut Option<String>,
+    copy: Option<&CodeCopyLabels<'_>>,
+) {
     for block in blocks {
         match block {
             Block::Heading { level, spans } => {
@@ -81,7 +97,11 @@ pub fn render_blocks(
                     });
                 ui.add_space(4.0);
             }
-            Block::CodeBlock { language, lines } => {
+            Block::CodeBlock {
+                language,
+                lines,
+                source,
+            } => {
                 // Syntax highlighting. The colouring never changes the text, so a half-received
                 // answer still reads exactly as it arrived.
                 let mut job = code_layout(language, lines, palette);
@@ -90,6 +110,31 @@ pub fn render_blocks(
                     .fill(palette.header_background)
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
+                        if let Some(labels) = copy.filter(|_| !source.is_empty()) {
+                            if source.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(labels.multiline)
+                                            .small()
+                                            .color(palette.warning),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            if has_hidden_controls(source) {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(labels.controls)
+                                            .small()
+                                            .color(palette.warning),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            if ui.small_button(labels.copy).clicked() {
+                                ui.ctx().copy_text(source.clone());
+                            }
+                        }
                         ui.add(egui::Label::new(job).selectable(true));
                     });
                 ui.add_space(4.0);
@@ -99,6 +144,26 @@ pub fn render_blocks(
             }
         }
     }
+}
+
+fn has_hidden_controls(code: &str) -> bool {
+    let mut chars = code.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\t' | '\n' => {}
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\u{00ad}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => return true,
+            other if other.is_control() => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 pub fn render_spans(

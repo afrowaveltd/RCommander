@@ -13,6 +13,35 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 - *Nový rozhovor* transkript vymaže a začne od začátku.
 - `Enter` odešle, `Shift+Enter` přidá řádek — víceřádkové otázky tedy fungují.
 
+## Kopírování kódu a návrat výstupu z terminálu
+
+Po dokončení odpovědi použijte u bloku **Kopírovat kód**. Zkopíruje se
+obsah bloku včetně původních mezer a konců řádků. **Kopírovat odpověď**
+zkopíruje celou odpověď v Markdownu. Před vložením do terminálu příkaz
+zkontrolujte, zejména pokud chat upozorní na více řádků nebo skryté řídicí
+znaky. Kopírování funguje i při zakázaném spouštění příkazů agentem.
+
+Příkaz spusťte sami a zkopírujte jeho výstup. Volba **Vložit text ze schránky**
+přidá ke konceptu až 16 KiB textu označeného jako nedůvěryhodná data. Text
+zkontrolujte, případně upravte a volbou **Odeslat** jej nabídněte k analýze
+ověřenému místnímu modelu.
+
+Máte-li už [ToClipboardTool](https://github.com/afrowaveltd/ToClipboardTool),
+můžete výstup zároveň zobrazit a zkopírovat příkazem v Bash:
+
+```bash
+printf '%s\n' 'service=demo status=ok' | to-clipboard
+```
+
+V PowerShellu použijte:
+
+```powershell
+Write-Output 'service=demo status=ok' | Out-String | to-clipboard
+```
+
+Nástroj přepíše obsah schránky. Zachycený výstup si zkontrolujte po návratu
+do chatu pomocí volby **Vložit text ze schránky**.
+
 ## V panelu, vedle souborů
 
 Chat může být **v panelu** místo ve vlastním okně — to se hodí, když se rozhovor

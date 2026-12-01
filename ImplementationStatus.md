@@ -5013,3 +5013,42 @@ were weakened. This addresses concrete fixture defects; the exact cause of
 the observed Windows write failure is not proven. Local Rust toolchain is
 unavailable, so no local red/green execution is claimed. New exact-head CI
 and independent review remain required before merging PR #43.
+
+## 2026-12-01 — Manual AI chat clipboard workflow (#31)
+
+Implemented on `feature/chat-clipboard` from clean `main` at
+`fb9230cdc2baec0f62c994766e2e6c21f1f93949`. This branch is independent
+of draft PR #46.
+
+- `rc-help::markdown` retains fenced source and original line separators.
+  Chat's **Copy code** sends the exact block body through egui's existing
+  clipboard output. The fence separator is excluded and intentional blank
+  lines are preserved. **Copy response** copies the entire Markdown answer.
+  The clipboard buttons work even with command execution denied. Multiline
+  and hidden-control warnings appear beside the code.
+- Both chat layouts share **Paste clipboard text** beside a scrollable draft.
+  The desktop adapter uses the existing locked arboard version for one
+  explicit text read. The draft keeps prior text, appends delimited editable
+  data and visibly flags imports clipped at a UTF-8 boundary within 16 KiB.
+  Empty and unavailable results preserve the draft.
+- Clipboard provenance is kept on the draft through edits. Send uses a
+  verified local model and an empty tool catalogue. Refusals preserve the
+  draft. The existing private-history and export filters protect the turn
+  and its answer. UI labels are available in English, Czech and Arabic.
+- The new parser contract test initially failed with the missing exact
+  source field (`target/clipboard-evidence/red.log`). The advisor harness
+  then reproduced the detached Send button failing after multiline import.
+  The bounded draft editor corrected it. Focused final runs passed
+  `cargo test --locked -p rc-help --lib markdown::tests` (30 tests) and
+  `cargo test --locked -p rcommander --lib clipboard` (5 tests) with an
+  isolated profile. The fake desktop and advisor exercise explicit copy,
+  manual output handoff, draft editing and Send in both chat surfaces under
+  a denied execute rule. Other cases cover Unicode, truncation, non-text and
+  unavailable reads, localization, and remote and loopback cloud refusal.
+- The separate Linux/X11 smoke test used an isolated Xvfb display and the
+  already installed `to-clipboard` utility. It piped synthetic Bash output
+  into the utility, compared the displayed output and read the exact text
+  through the production adapter. The same adapter reported no text for an
+  image fixture and unavailable without a display. Local logs and scripts
+  are in `target/clipboard-evidence/`. The agent chat Help describes Bash
+  and PowerShell handoffs.
