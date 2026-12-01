@@ -4872,3 +4872,37 @@ all original security assertions are unchanged. This corrects an identified
 fixture defect; whether it resolves the observed Windows error remains to
 be verified by native CI. No local Rust toolchain available in this review
 environment. Exact-head hosted gates, independent review and merge pending.
+
+
+## Selected original range tool — next slice of #30 (2026-12-01)
+
+Base PR #44 (8fa5332) passed all required hosted quality gates, including the
+native Windows guarded text tests, Linux workspace/Clippy/release build
+(run 46616206314). Independent review is not yet recorded. This stacked
+branch leaves that verified revision unchanged.
+
+The existing local-only read_selected_text tool accepts optional byte
+offset and maximum_bytes (4–8192), with unchanged path-only defaults.
+Returns actual start_offset, next_offset, total_bytes, eof, truncation,
+requested maximum and text. Strict object/path/key/integer validation
+retains exact selected-file scope; underlying reader rechecks policy and
+identity. Tool definition fingerprint bumped; no added remote tools,
+permission, execution or copy. Existing four-round/call limits retained.
+Regression commit 7be3616 precedes the transport change b31b7d5; additional
+broker integration test 4f40cf9 exercises two reads without an extra
+approval, and invalid range/path/argument cases are covered directly.
+No local Rust toolchain, no executed red/green claim for this slice.
+Requires exact-head hosted CI and independent review, after the base PR.
+
+This is model-directed range inspection, not deterministic whole-file
+analysis. EOF is not proof of contiguous coverage. Still needed: bounded
+cursor and summary workflow, coverage/provenance, progress, context budget,
+safe resume and cancel, real GUI/model acceptance. Do not lift the generic
+tool-loop cap just to make a whole-file claim.
+
+
+### Integration evidence and CI targeting (2026-12-01)
+
+- PR #43 at a20f3993: required gates passed (run 46628317233); Linux workspace 2262 passed, 0 failed, 3 ignored; Windows focused suites 301 passed, 0 failed. Both the GitHub symlink rejection and fragmented-header regression passed on native Windows. Independent re-review remains outstanding.
+- PR #44 at 8fa5332: required gates passed (run 46616206314); Linux workspace 2258 passed, 0 failed, 3 ignored; Windows focused suites 306 passed, 0 failed. Independent review remains outstanding.
+- PR #45 originally targeted the #44 feature branch, outside the automatic quality-gate trigger (main only), so no tests had run for its range-tool slice. Retargeted to main to test the combined #44/#45 tree; retain separate review history. This documentation commit supplies a synchronize event without altering implementation or weakening gates. Exact-head and combined integration verification remain required. SFTP and UI snapshot opt-in jobs were not dispatched for either verified PR.
