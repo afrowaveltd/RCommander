@@ -486,8 +486,17 @@ impl Model {
         }
         let id = NEXT_QUESTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.tool_questions.insert(id, reply);
+        // Presentation only: an MCP declaration is not a trusted local file
+        // capability. Actual authorization stays with the existing broker.
+        let operation = if offered.reaches_network {
+            rc_core::policy::Operation::Network
+        } else if offered.danger == Some(Danger::ReadOnly) {
+            rc_core::policy::Operation::Read
+        } else {
+            rc_core::policy::Operation::Execute
+        };
         let pending = crate::model::policy::PendingApproval {
-            operation: rc_core::policy::Operation::Execute,
+            operation,
             target: offered.label(),
             destination: String::new(),
             origin,
@@ -495,7 +504,7 @@ impl Model {
             irreversible: matches!(offered.danger, Some(Danger::Destructive | Danger::Unknown)),
         };
         let request = rc_core::policy::Request {
-            operation: rc_core::policy::Operation::Execute,
+            operation,
             resource: Some(std::path::PathBuf::from(pending.target.clone())),
             destination: None,
             origin: pending.origin.clone(),
@@ -782,6 +791,19 @@ where
             return Err(RoundError::Message("request cancelled".to_string()));
         }
         let RoundReply { reply, receipt } = call_once(messages, &specs)?.into();
+        // A truncated generation may contain only part of a proposed action.
+        // Never dispatch any of its tool calls as if the response were complete.
+        if reply.wants_tools()
+            && matches!(
+                reply.done_reason.as_deref(),
+                Some("length" | "max_tokens" | "max_output_tokens")
+            )
+        {
+            return Err(RoundError::Message(
+                "Model output limit reached before the tool request completed; no tool executed."
+                    .into(),
+            ));
+        }
         let (model, connection) = match &receipt {
             Some(receipt) => (
                 receipt.provider_model.as_str(),
