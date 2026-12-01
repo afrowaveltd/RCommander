@@ -1892,11 +1892,11 @@ mod tests {
             on_chunk: &mut dyn FnMut(&str),
         ) -> Result<ChatReply, LlmError> {
             self.seen.lock().unwrap().push(request.clone());
-            if let Some(error) = &self.fail {
-                return Err(LlmError::new(error.clone()));
-            }
             for piece in &self.pieces {
                 on_chunk(piece);
+            }
+            if let Some(error) = &self.fail {
+                return Err(LlmError::new(error.clone()));
             }
             Ok(ChatReply {
                 content: self.pieces.join(""),
@@ -3140,6 +3140,24 @@ mod tests {
         );
         assert!(failing.status.contains("not loaded"), "{}", failing.status);
         assert!(!failing.chat_is_running());
+    }
+
+    #[test]
+    fn interrupted_stream_keeps_partial_text_and_a_separate_failure_note() {
+        use super::Speaker;
+        let (_profile, mut model, _) =
+            chat_model(vec!["Half a sentence"], Some("connection lost"));
+        model.chat().input = "go".into();
+        model.chat_send();
+        settle(&mut model);
+        let lines = &model.chat_session.lines;
+        assert!(!model.chat_is_running());
+        assert_eq!(lines[1].speaker, Speaker::Model);
+        assert_eq!(lines[1].text, "Half a sentence");
+        assert!(!lines[1].streaming);
+        let note = lines.last().unwrap();
+        assert_eq!(note.speaker, Speaker::System);
+        assert!(note.text.contains("connection lost"));
     }
 
     #[test]
