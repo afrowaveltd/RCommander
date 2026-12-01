@@ -1533,6 +1533,7 @@ impl Model {
                 }
                 Ok(ChatEvent::ToolDefinitionStale(offered)) => {
                     self.invalidate_mcp_tool_definition(&offered);
+                    failure = Some(self.t("ai.chat.tool_definition_changed"));
                     finished = true;
                 }
                 Ok(ChatEvent::ToolApprovalVerified {
@@ -2201,6 +2202,9 @@ mod tests {
                     panic!("the routed tool should ask the owner");
                 };
                 assert_eq!(state.pending.origin, expected_origin);
+                let wait = model.chat_waiting().expect("tool question is still active");
+                assert!(wait.awaiting_approval);
+                assert!(!wait.ask, "no competing model timeout dialog");
                 if action == "stop" {
                     model.chat_stop();
                 } else {
