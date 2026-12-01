@@ -53,6 +53,7 @@ pub mod sessions;
 pub mod sorting;
 pub mod split;
 pub mod syntax;
+pub mod system_info;
 pub mod tabs;
 pub mod theme;
 pub mod transaction;

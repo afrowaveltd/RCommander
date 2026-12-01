@@ -368,9 +368,7 @@ mod tests {
     /// model silently halts the analysis with a contract it was never given.
     #[test]
     fn the_stated_reply_limit_is_safe_for_the_accepted_byte_limit() {
-        assert!(REPORT_CHARACTERS * 4 <= REPORT_BYTES);
-        let checkpoint = AnalysisCheckpoint::default();
-        let input = checkpoint
+        let input = AnalysisCheckpoint::default()
             .prepare("Cite evidence.", "Find errors", 8192, None, OUTPUT_RESERVE)
             .unwrap();
         let instructions = &input.messages[0].content;
@@ -378,10 +376,24 @@ mod tests {
             instructions.contains(&format!("under {REPORT_CHARACTERS} characters")),
             "{instructions}"
         );
-        assert!(
-            checkpoint
-                .prepare("Cite evidence.", "Find errors", 8192, None, OUTPUT_RESERVE)
-                .is_ok()
+        // The stated count, at the widest UTF-8 encoding, is still an accepted
+        // report: a model that honours the stated limit is never refused.
+        let widest = "🙂".repeat(REPORT_CHARACTERS);
+        assert_eq!(widest.len(), REPORT_CHARACTERS * 4);
+        let range = TextRead {
+            text: "a".repeat(128),
+            truncated: false,
+            start_offset: 0,
+            next_offset: 128,
+            total_bytes: 128,
+            eof: true,
+        };
+        AnalysisCheckpoint::default()
+            .accept(&range, 128, &widest)
+            .expect("a report at the stated limit is accepted");
+        assert_eq!(
+            AnalysisCheckpoint::default().accept(&range, 128, &"x".repeat(REPORT_BYTES + 1)),
+            Err(AnalysisError::InvalidReport)
         );
     }
 }
