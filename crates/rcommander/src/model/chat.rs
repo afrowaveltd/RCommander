@@ -3373,6 +3373,98 @@ mod tests {
         }
     }
 
+    /// The reports, their source spans and the original's own bytes are private
+    /// evidence. Returning to ordinary chat must keep them available to a local
+    /// model and must drop every one of them from a remote request.
+    #[test]
+    fn progressive_analysis_reports_stay_out_of_remote_requests() {
+        use crate::model::{CommandOutcome, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["MARKER-REPORT"], None);
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("application.log");
+        let data = "PRIVATE-SOURCE-LINE\n".repeat(5_000);
+        std::fs::write(&path, &data).unwrap();
+        model.left = crate::model::Panel::new(Location::local(source.path()), &model.settings);
+        model.left.selection.toggle("application.log");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Find the private lines".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        {
+            let requests = seen.lock().unwrap();
+            assert!(!requests.is_empty());
+            assert!(
+                requests[0]
+                    .messages
+                    .iter()
+                    .any(|message| { message.content.contains("PRIVATE-SOURCE-LINE") })
+            );
+        }
+        // The follow-up stays on the verified local model and can recall the reports.
+        assert_eq!(model.chat_return_from_original(), CommandOutcome::Ok);
+        model.chat().input = "What did application.log show?".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let local_follow_up = seen.lock().unwrap().len();
+        assert!(local_follow_up > 1);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| message.content.contains("MARKER-REPORT")
+                    && message.content.contains("application.log"))
+        );
+        // A remote provider is refused the whole private turn.
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["remote answer".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: false,
+            tool_support: true,
+        })));
+        model.chat().input = "Repeat the private findings".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        let remote = requests.last().unwrap();
+        // The private evidence itself must never leave the machine: no report
+        // text, no source bytes and no analysis-mode question. No panel listing
+        // is attached either. Ordinary turns of the same conversation may still
+        // be sent; see the follow-up finding recorded in ImplementationStatus.md
+        // about an answer that quotes private evidence.
+        for leaked in [
+            "MARKER-REPORT",
+            "PRIVATE-SOURCE-LINE",
+            "Find the private lines",
+        ] {
+            assert!(
+                !remote
+                    .messages
+                    .iter()
+                    .any(|message| message.content.contains(leaked)),
+                "a remote request carried {leaked}"
+            );
+        }
+        assert!(
+            !remote
+                .messages
+                .iter()
+                .any(|message| message.content.contains("bytes 0 up to")),
+            "a remote request carried a source span"
+        );
+        assert_eq!(
+            remote.messages.last().unwrap().content,
+            "Repeat the private findings"
+        );
+        assert!(!model.chat_markdown().contains("PRIVATE-SOURCE-LINE"));
+        assert!(!model.chat_markdown().contains("MARKER-REPORT"));
+    }
+
     #[test]
     fn progressive_original_analysis_uses_routed_context_limits_and_receipts() {
         use crate::model::{CommandOutcome, Side};
