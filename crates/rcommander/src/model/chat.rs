@@ -970,7 +970,7 @@ impl Model {
                 self.chat_session.lines.pop();
             }
         }
-        let note = self.tf("ai.chat.incomplete", &[("reason", message)]);
+        let note = format!("{}\n\n{message}", self.t("ai.chat.incomplete"));
         let index = self.chat_session.push(Speaker::System, note);
         self.chat_session.lines[index].local_context |= local_context;
     }
@@ -3064,6 +3064,59 @@ mod tests {
         }
         wait.awaiting_approval = true;
         assert_eq!(wait.status_key(), "ai.wait.approval");
+    }
+
+    #[test]
+    fn terminal_events_distinguish_output_limit_and_worker_disconnect() {
+        use super::*;
+        for limited in [true, false] {
+            let (_profile, mut model, _) = chat_model(vec![], None);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let now = Instant::now();
+            model.chat_session.push(Speaker::User, "go");
+            model.chat_session.push_streaming(false);
+            model.chat_session.job = Some(ChatJob {
+                receiver,
+                control: StreamControl::default(),
+                started: now,
+                last_activity: now,
+                interval: Duration::from_secs(120),
+                loaded: None,
+                cold: false,
+                initial_probe: false,
+                responding: false,
+                load_duration: None,
+                estimate_key: "test".into(),
+                estimate: None,
+                local_context: false,
+                usage: ChatUsage::default(),
+            });
+            sender.send(ChatEvent::Chunk("partial".into())).unwrap();
+            if limited {
+                sender
+                    .send(ChatEvent::Done(Box::new(ChatReply {
+                        content: "partial".into(),
+                        model: "fixture".into(),
+                        done_reason: Some("length".into()),
+                        prompt_tokens: None,
+                        answer_tokens: None,
+                        tool_calls: Vec::new(),
+                    })))
+                    .unwrap();
+            }
+            drop(sender);
+            assert!(model.poll_chat());
+            assert!(!model.chat_is_running());
+            assert_eq!(model.chat_session.lines[1].text, "partial");
+            assert!(!model.chat_session.lines[1].streaming);
+            let note = model.chat_session.lines.last().unwrap();
+            assert_eq!(note.speaker, Speaker::System);
+            assert!(note.text.contains(if limited {
+                "ai.chat.output_limit"
+            } else {
+                "ai.chat.worker_disconnected"
+            }));
+        }
     }
 
     #[test]
