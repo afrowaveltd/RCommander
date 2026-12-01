@@ -15,6 +15,36 @@ can ask about what you are looking at without switching windows. Open it from
 - *New conversation* clears the transcript and starts from scratch.
 - `Enter` sends, `Shift+Enter` adds a line — so multi-line questions work.
 
+## Copy code and bring terminal output back
+
+After an answer finishes, select **Copy code** on a fenced block to copy its
+contents with the original spacing and line breaks. **Copy response** copies
+the whole Markdown answer. Review commands before using your terminal, especially
+when the chat flags multiple lines or hidden control characters. Copying is a
+desktop action that works with agent execution denied.
+
+Run the reviewed command yourself if appropriate, then copy its output. Select
+**Paste clipboard text** beside the chat input to append up to 16 KiB of text to
+your draft. The inserted section is labeled as untrusted data. Review and edit
+it, then select **Send** to analyze it with a verified local model.
+
+If [ToClipboardTool](https://github.com/afrowaveltd/ToClipboardTool) is already
+installed, run an example from your own Bash terminal to print and copy output
+in the same step.
+
+```bash
+printf '%s\n' 'service=demo status=ok' | to-clipboard
+```
+
+In PowerShell, an equivalent pipeline is:
+
+```powershell
+Write-Output 'service=demo status=ok' | Out-String | to-clipboard
+```
+
+The helper replaces the desktop clipboard contents. Return to the chat and
+select **Paste clipboard text** to review the captured output.
+
 ## In a panel, beside the files
 
 The chat can live **in a panel** instead of in its own window, which is what you

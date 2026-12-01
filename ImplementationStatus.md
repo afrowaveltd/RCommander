@@ -5013,6 +5013,54 @@ were weakened. This addresses concrete fixture defects; the exact cause of
 the observed Windows write failure is not proven. Local Rust toolchain is
 unavailable, so no local red/green execution is claimed. New exact-head CI
 and independent review remain required before merging PR #43.
+
+## 2026-12-01 — Manual AI chat clipboard workflow (#31)
+
+Implemented on `feature/chat-clipboard` from clean `main` at
+`fb9230cdc2baec0f62c994766e2e6c21f1f93949`. This branch is independent
+of draft PR #46.
+
+- `rc-help::markdown` retains fenced source and original line separators.
+  Chat's **Copy code** sends the exact block body through egui's existing
+  clipboard output. The fence separator is excluded and intentional blank
+  lines are preserved. **Copy response** copies the entire Markdown answer.
+  The clipboard buttons work even with command execution denied. Multiline
+  and hidden-control warnings appear beside the code.
+- Both chat layouts share **Paste clipboard text** beside a scrollable draft.
+  The desktop adapter uses the existing locked arboard version for one
+  explicit text read. The draft keeps prior text, appends delimited editable
+  data and visibly flags imports clipped at a UTF-8 boundary within 16 KiB.
+  Empty and unavailable results preserve the draft.
+- Clipboard provenance is kept on the draft through edits. Send uses a
+  verified local model and an empty tool catalogue. Refusals preserve the
+  draft. The existing private-history and export filters protect the turn
+  and its answer. UI labels are available in English, Czech and Arabic.
+- The new parser contract test initially failed with the missing exact
+  source field (`target/clipboard-evidence/red.log`). The advisor harness
+  then reproduced the detached Send button failing after multiline import.
+  The bounded draft editor corrected it. Focused final runs passed
+  `cargo test --locked -p rc-help --lib markdown::tests` (30 tests) and
+  `cargo test --locked -p rcommander --lib clipboard` (5 tests) with an
+  isolated profile. The fake desktop and advisor exercise explicit copy,
+  manual output handoff, draft editing and Send in both chat surfaces under
+  a denied execute rule. Other cases cover Unicode, truncation, non-text and
+  unavailable reads, localization, and remote and loopback cloud refusal.
+- The separate Linux/X11 smoke test used an isolated Xvfb display and the
+  already installed `to-clipboard` utility. It piped synthetic Bash output
+  into the utility, compared the displayed output and read the exact text
+  through the production adapter. The same adapter reported no text for an
+  image fixture and unavailable without a display. Local logs and scripts
+  are in `target/clipboard-evidence/`. The agent chat Help describes Bash
+  and PowerShell handoffs.
+
+### Clipboard verification and DeepSeek handoff
+
+The verified implementation head is
+`ec78db6130dd80a7bf2971263d670472df858257`. The branch head containing this
+section adds the evidence only. Verification ran on Linux x86_64 with Rust
+and Cargo 1.97.1. Each workspace test run used a separate temporary
+`RCOMMANDER_CONFIG_DIR`.
+
 ## 2026-12-01 — progressive analysis and integration shift
 
 The shift started from clean `main` at
@@ -5158,45 +5206,3 @@ section adds the evidence and handoff only.
 
 Final Linux gates used Rust and Cargo 1.97.1 on x86_64. Each test
 invocation set a separate temporary `RCOMMANDER_CONFIG_DIR`.
-
-| Command | Result |
-|---|---|
-| `cargo fmt --all --check` | exit 0 |
-| `cargo test --locked --workspace` | exit 0, 2,277 passed, 0 failed, 3 ignored |
-| `cargo test --locked --workspace --all-targets` | exit 0, 2,254 passed, 0 failed, 3 ignored |
-| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
-| `cargo build --locked --workspace --release` | exit 0 |
-| `CARGO_TARGET_DIR=target/msrv-1.88 cargo +1.88.0 check --locked -p rc-core -p rc-network -p rc-runtime` | exit 0 |
-| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, warnings in unchanged platform-specific proxy and MCP fixture code. Compile check only. |
-
-The three existing opt-in tests were ignored in both workspace runs.
-They cover live SFTP, live public GitHub reads, and snapshot rendering.
-Local evidence is under `target/progressive-evidence/`. The
-`verified-revision` file identifies the source used by the final gates.
-
-The live Linux acceptance at `ab102f8` drove the application chat model
-with Ollama on loopback and installed `gemma:latest`. A temporary profile
-and 820-line synthetic log kept the test isolated. The first batch reviewed
-16,252 of 24,620 bytes. The second reached 24,620, and the reports contained
-all three planted incident IDs (ORCHID-195, QUARTZ-473 and CEDAR-862).
-The harness compared the source byte for byte and verified that no
-workspace was opened. It exited 0. The local harness and sanitized log
-are `target/progressive-evidence/live_original.rs` and
-`target/progressive-evidence/live-original-final.log`. The test compiled the
-harness against the release workspace libraries and ran it with
-`timeout 220 target/progressive-evidence/live_original <temporary-source-dir>`
-and an isolated `RCOMMANDER_CONFIG_DIR`.
-
-Independent review and hosted CI are pending at handoff. Review the
-pinning and policy checks before local disclosure, checkpoint and
-cancellation ordering, private report recall, and the retained MCP
-session's use of the live broker. Windows native acceptance is still
-needed. Windows source verification currently relies on guarded opens
-and creation and modification metadata. Test same-size replacements
-with preserved timestamps and use handle-based file identity if required.
-Session restart recovery, durable evidence retrieval and a whole-file
-claim for analyses abandoned before EOF remain out of the verified scope.
-Broader NET-04 work has the migration sequence above. Recommended next
-unit after review is the brokered diagnostic probe, followed by native
-system discovery (#33). This shift deferred #33 to reserve capacity for
-testing and integration.

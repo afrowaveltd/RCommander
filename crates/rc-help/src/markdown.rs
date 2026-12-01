@@ -103,8 +103,10 @@ pub enum Block {
     CodeBlock {
         /// Info-string language, empty when absent.
         language: String,
-        /// Code lines, verbatim and without the fence.
+        /// Code lines for rendering, without their line endings.
         lines: Vec<String>,
+        /// Exact code for copying, excluding one structural line ending at the fence.
+        source: String,
     },
     /// A block quote; lines are joined with [`Span::LineBreak`].
     Quote(Vec<Span>),
@@ -120,16 +122,15 @@ const MAX_INLINE_DEPTH: u32 = 8;
 /// An empty (or whitespace-only) document yields an empty vector; anything else
 /// yields at least one block.
 pub fn parse_markdown(text: &str) -> Vec<Block> {
-    let normalized = normalize(text);
-    if normalized.trim().is_empty() {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.trim().is_empty() {
         return Vec::new();
     }
-    let mut lines: Vec<&str> = normalized.split('\n').collect();
-    // A trailing newline is not content; without this an unterminated fence at
-    // the end of a file would gain a phantom empty code line.
-    if lines.last().map(|line| line.is_empty()).unwrap_or(false) {
-        lines.pop();
-    }
+    let source_lines = split_source_lines(text);
+    let lines: Vec<&str> = source_lines
+        .iter()
+        .map(|line| without_line_ending(line))
+        .collect();
     let mut blocks: Vec<Block> = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
@@ -141,7 +142,7 @@ pub fn parse_markdown(text: &str) -> Vec<Block> {
         }
 
         if let Some(fence) = Fence::open(trimmed) {
-            let (block, next) = parse_fence(&lines, i, fence);
+            let (block, next) = parse_fence(&lines, &source_lines, i, fence);
             blocks.push(block);
             i = next.max(i + 1);
             continue;
@@ -191,13 +192,29 @@ pub fn parse_markdown(text: &str) -> Vec<Block> {
     blocks
 }
 
-/// Strip a BOM and normalise all line endings to `\n`.
-pub(crate) fn normalize(text: &str) -> String {
-    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if !stripped.contains('\r') {
-        return stripped.to_string();
+/// Split Markdown lines while retaining the original LF, CRLF or CR separators.
+fn split_source_lines(mut text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    while let Some(end) = text.find(['\n', '\r']) {
+        let separator = if text[end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        let (line, rest) = text.split_at(end + separator);
+        lines.push(line);
+        text = rest;
     }
-    stripped.replace("\r\n", "\n").replace('\r', "\n")
+    if !text.is_empty() {
+        lines.push(text);
+    }
+    lines
+}
+
+fn without_line_ending(line: &str) -> &str {
+    line.strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix(['\n', '\r']))
+        .unwrap_or(line)
 }
 
 // ---------------------------------------------------------------- block level
@@ -234,29 +251,37 @@ impl Fence {
     }
 }
 
-fn parse_fence(lines: &[&str], start: usize, fence: Fence) -> (Block, usize) {
+fn parse_fence(
+    lines: &[&str],
+    source_lines: &[&str],
+    start: usize,
+    fence: Fence,
+) -> (Block, usize) {
     let opener = lines[start].trim();
     let info = &opener[fence.len..];
     let language = match info.split_whitespace().next() {
         Some(token) if !token.starts_with('{') => token.to_string(),
         _ => String::new(),
     };
-    let mut body: Vec<String> = Vec::new();
-    let mut i = start + 1;
-    while i < lines.len() {
-        if fence.closes(lines[i].trim()) {
-            i += 1;
-            break;
-        }
-        body.push(lines[i].to_string());
-        i += 1;
+    let body_start = start + 1;
+    let body_end = lines[body_start..]
+        .iter()
+        .position(|line| fence.closes(line.trim()))
+        .map_or(lines.len(), |index| body_start + index);
+    let mut source = source_lines[body_start..body_end].concat();
+    if body_end < lines.len() {
+        source.truncate(without_line_ending(&source).len());
     }
     (
         Block::CodeBlock {
             language,
-            lines: body,
+            lines: lines[body_start..body_end]
+                .iter()
+                .map(|line| line.to_string())
+                .collect(),
+            source,
         },
-        i,
+        (body_end + 1).min(lines.len()),
     )
 }
 
@@ -1219,6 +1244,7 @@ mod tests {
                     String::new(),
                     "  indented".to_string()
                 ],
+                source: "fn main() {}\n\n  indented".into(),
             }
         );
         assert_eq!(blocks[1], Block::Paragraph(vec![text("after")]));
@@ -1228,9 +1254,55 @@ mod tests {
             tilde[0],
             Block::CodeBlock {
                 language: String::new(),
-                lines: vec!["plain".to_string()]
+                lines: vec!["plain".to_string()],
+                source: "plain".into(),
             }
         );
+    }
+
+    #[test]
+    fn fenced_copy_text_preserves_original_separators_and_excludes_the_structural_break() {
+        let blocks =
+            parse_markdown("\u{feff}~~~bash\r\n  printf 'ž'\r\n\tprintf '🙂'\r\n\r\n~~~\n");
+        let Block::CodeBlock { source, .. } = &blocks[0] else {
+            panic!("expected a fenced block");
+        };
+        assert_eq!(source, "  printf 'ž'\r\n\tprintf '🙂'\r\n");
+        let blocks = parse_markdown("```powershell\nWrite-Output '✓'  \n```");
+        let Block::CodeBlock { source, .. } = &blocks[0] else {
+            panic!("expected a fenced block");
+        };
+        assert_eq!(source, "Write-Output '✓'  ");
+    }
+
+    /// Copy text has to be the code and nothing else. One structural break before
+    /// a closing fence is excluded, every other separator is preserved exactly,
+    /// and an empty body never gains a newline.
+    #[test]
+    fn copy_text_strips_exactly_one_structural_break_and_no_more() {
+        let source_of = |text: &str| match &parse_markdown(text)[0] {
+            Block::CodeBlock { source, .. } => source.clone(),
+            other => panic!("expected a fenced block, got {other:?}"),
+        };
+        assert_eq!(source_of("```\n```"), "");
+        assert_eq!(source_of("```\n\n```"), "");
+        // A run that does not start its own line is code, not a fence.
+        assert_eq!(source_of("```\ncode```"), "code```");
+        // One trailing blank line in the body is content, not the fence break.
+        assert_eq!(source_of("```\ncode\n\n```"), "code\n");
+        assert_eq!(source_of("```\ncode\n\n\n```"), "code\n\n");
+        // Interior separators survive verbatim; only the last one, the break
+        // before the closing fence, is removed.
+        assert_eq!(source_of("```\r\na\rb\nc\r\n```"), "a\rb\nc");
+        assert_eq!(source_of("```\na\rb\n```"), "a\rb");
+        // A longer closing fence and trailing spaces still close the block.
+        assert_eq!(source_of("```\ncode\n\t```  "), "code");
+        // A shorter run is part of the code, not a fence.
+        assert_eq!(source_of("````\n```\n````"), "```");
+        // An unterminated fence has no structural break to remove, so the last
+        // separator of the document stays part of the copied code.
+        assert_eq!(source_of("```bash\necho hi\n"), "echo hi\n");
+        assert_eq!(source_of("```bash\necho hi"), "echo hi");
     }
 
     #[test]
@@ -1248,6 +1320,7 @@ mod tests {
             vec![Block::CodeBlock {
                 language: "txt".to_string(),
                 lines: vec!["line one".to_string(), "# still code".to_string()],
+                source: "line one\n# still code\n".into(),
             }]
         );
     }

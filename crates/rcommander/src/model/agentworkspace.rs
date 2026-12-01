@@ -141,7 +141,8 @@ impl Model {
             );
             self.chat_note(line);
         }
-        self.chat_session.input = self.t("workspace.question").to_string();
+        self.chat_session
+            .replace_draft(self.t("workspace.question"));
         self.agent_workspace = Some(super::AgentWorkspaceState {
             workspace,
             skipped,
