@@ -318,6 +318,7 @@ pub struct ChatWaiting {
     pub elapsed: u64,
     pub loaded: Option<bool>,
     pub responding: bool,
+    pub awaiting_approval: bool,
     pub estimate: Option<u64>,
     pub ask: bool,
 }
@@ -325,7 +326,9 @@ pub struct ChatWaiting {
 impl ChatWaiting {
     /// One authoritative presentation state for every chat surface.
     pub fn status_key(&self) -> &'static str {
-        if self.responding {
+        if self.awaiting_approval {
+            "ai.wait.approval"
+        } else if self.responding {
             "ai.wait.responding"
         } else {
             match self.loaded {
@@ -443,12 +446,14 @@ impl Model {
     pub fn chat_waiting(&self) -> Option<ChatWaiting> {
         let job = self.chat_session.job.as_ref()?;
         let now = Instant::now();
+        let awaiting_approval = !self.tool_questions.is_empty();
         Some(ChatWaiting {
             elapsed: now.saturating_duration_since(job.started).as_secs(),
             loaded: job.loaded,
             responding: job.responding,
+            awaiting_approval,
             estimate: job.estimate,
-            ask: job.wait_due(now),
+            ask: !awaiting_approval && job.wait_due(now),
         })
     }
 
@@ -950,15 +955,24 @@ impl Model {
 
     /// Mark the pending answer line as stopped and report why nothing will arrive.
     fn abort_chat_request(&mut self, message: &str) {
+        self.record_chat_failure(message, self.chat_session.read_original);
+        self.report_error(message.to_string());
+    }
+
+    /// Keep a partial answer verbatim and put the termination reason in an
+    /// application-owned system line, not in the model's answer or prompt history.
+    fn record_chat_failure(&mut self, message: &str, local_context: bool) {
         if let Some(line) = self.chat_session.lines.last_mut()
             && line.streaming
         {
             line.streaming = false;
             if line.text.is_empty() {
-                line.text = format!("⚠ {message}");
+                self.chat_session.lines.pop();
             }
         }
-        self.report_error(message.to_string());
+        let note = self.tf("ai.chat.incomplete", &[("reason", message)]);
+        let index = self.chat_session.push(Speaker::System, note);
+        self.chat_session.lines[index].local_context |= local_context;
     }
 
     /// Start a routed answer: the owner's route picks the model, admission decides whether it may
@@ -1440,6 +1454,8 @@ impl Model {
                     job.load_duration = Some(duration);
                 }
                 Ok(ChatEvent::RoundStarted(input, at)) => {
+                    job.last_activity = Instant::now();
+                    job.responding = false;
                     job.usage.start(input, at);
                     changed = true;
                 }
@@ -1448,6 +1464,8 @@ impl Model {
                     changed = true;
                 }
                 Ok(ChatEvent::Chunk(text)) => {
+                    job.last_activity = Instant::now();
+                    job.responding = true;
                     job.usage.chunk(&text);
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
@@ -1476,9 +1494,17 @@ impl Model {
                         changed = true;
                     }
                     finished = true;
-                    done = true;
+                    if matches!(
+                        reply.done_reason.as_deref(),
+                        Some("length" | "max_tokens" | "max_output_tokens")
+                    ) {
+                        failure = Some(self.t("ai.chat.output_limit"));
+                    } else {
+                        done = true;
+                    }
                 }
                 Ok(ChatEvent::Tool(note)) => {
+                    job.last_activity = Instant::now();
                     // A tool round says what happened in the transcript, named by its server.
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
@@ -1502,6 +1528,7 @@ impl Model {
                     origin,
                     reply,
                 }) => {
+                    job.last_activity = Instant::now();
                     changed |= self.ask_tool_question(offered, arguments, question, origin, reply);
                 }
                 Ok(ChatEvent::ToolDefinitionStale(offered)) => {
@@ -1514,39 +1541,28 @@ impl Model {
                 }) => {
                     self.remember_verified_chat_tool(&offered, &confirmation);
                 }
-                Ok(ChatEvent::Tick) => {}
+                Ok(ChatEvent::Tick) => {
+                    job.last_activity = Instant::now();
+                }
                 Ok(ChatEvent::Receipt(receipt)) => {
                     self.chat_session.last_receipt = Some(*receipt);
                 }
                 Ok(ChatEvent::RoutingFailed(routing_failure)) => {
                     let message = self.routing_failure_message(&routing_failure);
-                    if let Some(line) = self.chat_session.lines.last_mut()
-                        && line.streaming
-                    {
-                        line.streaming = false;
-                        if line.text.is_empty() {
-                            line.text = format!("⚠ {message}");
-                        }
-                    }
                     failure = Some(message);
                     changed = true;
                     finished = true;
                 }
                 Ok(ChatEvent::Failed(message)) => {
-                    if let Some(line) = self.chat_session.lines.last_mut()
-                        && line.streaming
-                    {
-                        line.streaming = false;
-                        if line.text.is_empty() {
-                            line.text = format!("⚠ {message}");
-                        }
-                    }
                     failure = Some(message);
                     changed = true;
                     finished = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if !finished {
+                        failure = Some(self.t("ai.chat.worker_disconnected"));
+                    }
                     finished = true;
                     break;
                 }
@@ -1556,6 +1572,8 @@ impl Model {
             self.chat_session.last_usage = job.usage.snapshot(Instant::now());
             self.drop_tool_questions();
             if let Some(message) = failure {
+                self.record_chat_failure(&message, job.local_context);
+                changed = true;
                 // A failed answer is an error the user was waiting for, so it is an alert.
                 self.report_error(message);
             } else if done {
@@ -3029,6 +3047,7 @@ mod tests {
             elapsed: 68,
             loaded: None,
             responding: false,
+            awaiting_approval: false,
             estimate: Some(300),
             ask: false,
         };
@@ -3043,6 +3062,8 @@ mod tests {
             wait.loaded = loaded;
             assert_eq!(wait.status_key(), "ai.wait.responding");
         }
+        wait.awaiting_approval = true;
+        assert_eq!(wait.status_key(), "ai.wait.approval");
     }
 
     #[test]
