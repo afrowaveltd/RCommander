@@ -501,7 +501,10 @@ impl Model {
             destination: String::new(),
             origin,
             explanation: format!("{question}\n{}", arguments),
-            irreversible: matches!(offered.danger, Some(Danger::Destructive | Danger::Unknown)),
+            irreversible: matches!(
+                offered.danger,
+                Some(Danger::Destructive | Danger::Unknown) | None
+            ),
         };
         let request = rc_core::policy::Request {
             operation,
@@ -1145,6 +1148,59 @@ mod tests {
             prompt_tokens: Some(10),
             answer_tokens: Some(5),
             tool_calls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn truncated_model_output_never_dispatches_tool_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let transport = RecordingTransport::answering(json!({"ok": true}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::user("make a note")];
+        let result = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], _: &[rc_llm::ToolSpec]| {
+                let mut reply = ask("notes__create_note");
+                reply.done_reason = Some("length".into());
+                Ok(reply)
+            },
+        );
+        assert!(matches!(result, Err(RoundError::Message(_))));
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn tool_question_distinguishes_declared_read_and_network_from_execution() {
+        use rc_core::policy::Operation;
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_tool(dir.path(), ToolTrust::Ask);
+        let offered = model.chat_tools().remove(0);
+        for (danger, network, operation) in [
+            (Some(Danger::ReadOnly), false, Operation::Read),
+            (Some(Danger::ReadOnly), true, Operation::Network),
+            (Some(Danger::Mutating), false, Operation::Execute),
+            (None, false, Operation::Execute),
+        ] {
+            let mut offered = offered.clone();
+            offered.danger = danger;
+            offered.reaches_network = network;
+            let (sender, _receiver) = std::sync::mpsc::channel();
+            assert!(model.ask_tool_question(
+                offered,
+                json!({}),
+                "question".into(),
+                "agent:fixture".into(),
+                ToolApprovalReply {
+                    sender,
+                    deadline: Instant::now() + TOOL_APPROVAL_TIMEOUT,
+                },
+            ));
+            assert_eq!(model.pending_approval().unwrap().operation, operation);
+            model.refuse_pending();
         }
     }
 
