@@ -73,6 +73,12 @@ nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
 analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
 je dostupné v aktuálním chatu. Originál se pouze čte a analýza zůstává místní.
 
+Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
+otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy
+úryvků. Návrat ukončí možnost pokračovat v rozpracované analýze. Pro novou
+otázku vyžadující průchod souborem nebo pro jeho novější verzi spusťte novou
+analýzu.
+
 ## Modely
 
 Při nastaveném katalogu modelů chat používá trasu Chat (nebo Default) nezávisle

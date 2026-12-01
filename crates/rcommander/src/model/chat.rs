@@ -536,6 +536,15 @@ impl Model {
         ))
     }
 
+    /// Return to ordinary chat with the private analysis reports still in history.
+    pub fn chat_return_from_original(&mut self) -> CommandOutcome {
+        if self.chat_is_running() || !self.chat_session.read_original {
+            return CommandOutcome::None;
+        }
+        self.exit_original_analysis();
+        CommandOutcome::Ok
+    }
+
     pub(super) fn exit_original_analysis(&mut self) {
         self.chat_session.read_original = false;
         self.chat_session.progressive = None;
@@ -1602,6 +1611,7 @@ impl Model {
                     if let Some(progress) = &mut self.chat_session.progressive {
                         let end = checkpoint.next_offset();
                         progress.checkpoint = checkpoint;
+                        let source = format!("{:?}", progress.target.path());
                         let label = self.tf(
                             "workspace.read_range",
                             &[("start", &start.to_string()), ("end", &end.to_string())],
@@ -1612,8 +1622,10 @@ impl Model {
                             .last_mut()
                             .filter(|line| line.streaming)
                         {
-                            line.text
-                                .push_str(&format!("\n\n**{label}**\n\n{}", report.trim()));
+                            line.text.push_str(&format!(
+                                "\n\n**{label}**\n\n{source}\n\n{}",
+                                report.trim(),
+                            ));
                         }
                         changed = true;
                     }
@@ -3289,6 +3301,26 @@ mod tests {
         assert!(!model.config_dir().join("agent-workspaces").exists());
         assert!(!model.chat_markdown().contains("range reviewed"));
         assert!(!model.chat_markdown().contains(objective));
+        let prior_calls = requests.len();
+        drop(requests);
+
+        assert_eq!(model.chat_return_from_original(), CommandOutcome::Ok);
+        assert_eq!(model.chat().input, "Keep this unrelated draft");
+        model.chat().input = "What did the analysis of application.log find?".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), prior_calls + 1);
+        let history = &requests.last().unwrap().messages;
+        assert!(history.iter().any(|message| {
+            message.content.contains("application.log")
+                && message.content.contains("range reviewed")
+        }));
+        assert!(
+            !history
+                .iter()
+                .any(|message| message.content.contains("FIRST ERROR"))
+        );
     }
 
     #[test]

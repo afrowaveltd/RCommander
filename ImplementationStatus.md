@@ -5127,3 +5127,16 @@ generation boundaries, remote denial, local inference, interrupted streams,
 and grant revocation before changing defaults. Review endpoint configuration
 invalidation separately from owner policy updates. No provider or proxy
 transport migration is claimed in this shift.
+
+### Follow-up questions in the same conversation
+
+The localized **Return to chat** action closes the current reader
+checkpoint, preserves the draft and keeps the private reports in the
+transcript. Each report includes its source path and the excerpt's actual
+byte span. A follow-up through ordinary verified local chat can use those
+reports without rerunning the progressive scan. The existing remote and
+external-tool disclosure filters apply. The expanded fixture in
+`cargo test --locked -p rcommander --lib progressive_original_analysis`
+passed all four tests. Its follow-up assertion checks that exactly one new
+model request was made, prior reports and source references were present,
+and raw source text was absent.

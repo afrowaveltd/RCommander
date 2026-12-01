@@ -174,6 +174,7 @@ fn body(
     let mut stop = false;
     let mut clear = false;
     let mut resume_analysis = false;
+    let mut return_to_chat = false;
 
     // Header: which model answers, and the two transcript-wide actions.
     ui.horizontal(|ui| {
@@ -232,6 +233,9 @@ fn body(
             if !running && processed < total {
                 resume_analysis = ui.button(model.t("workspace.read_continue")).clicked();
             }
+        }
+        if !running {
+            return_to_chat = ui.button(model.t("workspace.read_back_to_chat")).clicked();
         }
         ui.separator();
     }
@@ -353,6 +357,9 @@ fn body(
     }
     if stop {
         model.chat_stop();
+    }
+    if return_to_chat {
+        model.chat_return_from_original();
     }
     if send {
         model.chat_send_from(placement);

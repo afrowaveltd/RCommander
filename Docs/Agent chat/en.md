@@ -77,6 +77,12 @@ deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
 session. The original stays read-only and the analysis stays local.
 
+Use **Return to chat** to ask follow-up questions about earlier reports in the
+same conversation with a verified local model. The history includes the source
+path and excerpt spans. Returning closes the continuation for that analysis.
+Start a new analysis when you need coverage for a new question or a newer
+version of the file.
+
 ## Models
 
 With a configured model catalogue, the chat uses the Chat route (or the
