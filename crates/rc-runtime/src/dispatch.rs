@@ -6,11 +6,13 @@
 //! trait so the whole path is testable with no socket, and `rc-llm` supplies the real one.
 
 use rc_core::admission::{self, Admission, Refusal, Requirement};
+use rc_core::generation::{GenerationCapabilities, GenerationError, ResolvedGeneration};
 use rc_core::model_catalog::{Capability, ModelCatalog};
 use rc_core::providers::{self, ProviderKind, ResolveError, ResolvedModel};
 use rc_core::quota::{LedgerError, QuotaLedger};
 use rc_llm::{ChatReply, ChatRequest, LlmError, Message, ProviderNotice};
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 
 /// Output reserve used when the catalogue does not state one for the model.
 ///
@@ -36,6 +38,7 @@ pub struct DispatchRequest {
     /// Optional native thinking preference, passed through without changing
     /// the routing decision or the reserved generation allowance.
     pub think: Option<bool>,
+    generation: Option<ResolvedGeneration>,
     /// Workload/role the owner's routing preferences are keyed by.
     pub task: String,
     /// Capabilities the workload requires.
@@ -64,6 +67,7 @@ impl DispatchRequest {
             max_output_tokens,
             temperature: None,
             think: None,
+            generation: None,
             task: "default".into(),
             requires: [Capability::Text].into_iter().collect(),
             allow_remote: false,
@@ -71,9 +75,23 @@ impl DispatchRequest {
         }
     }
 
+    pub fn with_generation(mut self, generation: ResolvedGeneration) -> Self {
+        self.generation = Some(generation);
+        self
+    }
+
+    fn output_limit(&self) -> u64 {
+        self.generation
+            .as_ref()
+            .and_then(|generation| generation.max_generated)
+            .map_or(self.max_output_tokens, |limit| {
+                self.max_output_tokens.min(limit.get())
+            })
+    }
+
     /// The tokens this request may consume: the estimate plus the whole output reserve.
     pub fn reservation_tokens(&self) -> u64 {
-        self.prompt_tokens.saturating_add(self.max_output_tokens)
+        self.prompt_tokens.saturating_add(self.output_limit())
     }
 }
 
@@ -128,6 +146,8 @@ pub enum DispatchOutcome {
     Refused { refusal: Refusal },
     /// The catalogue model could not be turned into a dialable connection.
     Unresolvable { error: ResolveError },
+    /// A resolved preference no longer fits the dispatch ceiling.
+    InvalidGeneration { error: GenerationError },
     /// A limit refused the reservation itself. Admission normally catches this first; the variant
     /// exists so a race can never be silently ignored.
     NotReserved { error: LedgerError },
@@ -188,6 +208,14 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Query capability evidence for a resolved binding on an already permitted transport.
+    fn generation_capabilities(
+        &self,
+        _resolved: &ResolvedModel,
+    ) -> Result<GenerationCapabilities, LlmError> {
+        Ok(GenerationCapabilities::default())
+    }
+
     /// Runtime context of an already loaded model, when known.
     fn model_context_tokens(&self, _resolved: &ResolvedModel) -> Option<u64> {
         None
@@ -224,6 +252,13 @@ impl Backend for std::sync::Arc<dyn Backend> {
 
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
         (**self).has_local_weights(resolved)
+    }
+
+    fn generation_capabilities(
+        &self,
+        resolved: &ResolvedModel,
+    ) -> Result<GenerationCapabilities, LlmError> {
+        (**self).generation_capabilities(resolved)
     }
 
     fn model_context_tokens(&self, resolved: &ResolvedModel) -> Option<u64> {
@@ -301,6 +336,18 @@ impl Backend for LlmBackend {
         .provider(resolved)
         .model_details(&resolved.provider_model)
         .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+    }
+
+    fn generation_capabilities(
+        &self,
+        resolved: &ResolvedModel,
+    ) -> Result<GenerationCapabilities, LlmError> {
+        Self {
+            timeout: Some(std::time::Duration::from_secs(3)),
+            proxy: self.proxy.clone(),
+        }
+        .provider(resolved)
+        .generation_capabilities(&resolved.provider_model)
     }
 
     fn model_context_tokens(&self, resolved: &ResolvedModel) -> Option<u64> {
@@ -392,11 +439,32 @@ impl<B: Backend> Dispatcher<B> {
             Ok(resolved) => resolved,
             Err(error) => return DispatchOutcome::Unresolvable { error },
         };
+        let output_limit = request.output_limit();
+        if let Some(generation) = &request.generation {
+            let Some(limit) = NonZeroU64::new(output_limit) else {
+                return DispatchOutcome::InvalidGeneration {
+                    error: GenerationError::InvalidOutputLimit,
+                };
+            };
+            if let Some(context) = generation.working_context
+                && request.reservation_tokens() > context.get()
+            {
+                return DispatchOutcome::Refused {
+                    refusal: Refusal::ContextTooSmall {
+                        needed: request.reservation_tokens(),
+                        available: context.get(),
+                    },
+                };
+            }
+            if let Err(error) = generation.validate_output_limit(Some(limit)) {
+                return DispatchOutcome::InvalidGeneration { error };
+            }
+        }
         let requirement = Requirement {
             model_id: request.model_id.clone(),
             task: request.task.clone(),
             prompt_tokens: request.prompt_tokens,
-            max_output_tokens: request.max_output_tokens,
+            max_output_tokens: output_limit,
             requires: request.requires.clone(),
             allow_remote: request.allow_remote,
         };
@@ -421,11 +489,15 @@ impl<B: Backend> Dispatcher<B> {
             return DispatchOutcome::NotPersisted { error };
         }
         let mut chat = ChatRequest::new(resolved.provider_model.clone(), request.messages.clone())
-            .max_output_tokens(request.max_output_tokens);
+            .max_output_tokens(output_limit);
         if let Some(temperature) = request.temperature {
             chat = chat.temperature(temperature);
         }
-        if let Some(think) = request.think {
+        if let Some(generation) = &request.generation {
+            chat = chat
+                .with_generation(generation)
+                .max_output_tokens(output_limit);
+        } else if let Some(think) = request.think {
             chat = chat.think(think);
         }
         if !request.tools.is_empty() {

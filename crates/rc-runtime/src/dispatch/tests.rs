@@ -21,6 +21,7 @@ struct FakeBackend {
     calls: Mutex<Vec<(String, String, String)>>,
     output_limits: Mutex<Vec<Option<u64>>>,
     thinking: Mutex<Vec<Option<bool>>>,
+    reasoning: Mutex<Vec<Option<rc_core::generation::ReasoningControl>>>,
     /// Pieces handed out by `chat_stream` before the answer itself arrives.
     chunks: Vec<String>,
 }
@@ -60,6 +61,7 @@ impl FakeBackend {
             calls: Mutex::new(Vec::new()),
             output_limits: Mutex::new(Vec::new()),
             thinking: Mutex::new(Vec::new()),
+            reasoning: Mutex::new(Vec::new()),
             chunks: Vec::new(),
         }
     }
@@ -84,6 +86,10 @@ impl Backend for FakeBackend {
             .unwrap()
             .push(request.max_output_tokens);
         self.thinking.lock().unwrap().push(request.think);
+        self.reasoning
+            .lock()
+            .unwrap()
+            .push(request.reasoning.clone());
         self.calls.lock().unwrap().push((
             resolved.connection_id.clone(),
             resolved.provider_model.clone(),
@@ -566,4 +572,142 @@ fn dispatch_passes_the_reserved_output_limit_to_the_backend() {
             vec![Some(false)]
         );
     }
+}
+
+fn resolved_generation(working_context: u64) -> rc_core::generation::ResolvedGeneration {
+    use rc_core::generation::*;
+    use std::num::NonZeroU64;
+
+    let capabilities = GenerationCapabilities {
+        reasoning: Support::Available(ReasoningOptions {
+            efforts: vec!["brief".into(), "extended".into()],
+            ..ReasoningOptions::default()
+        }),
+        ..GenerationCapabilities::default()
+    };
+    let choice = GenerationPreferences {
+        working_context: NonZeroU64::new(working_context),
+        max_generated: NonZeroU64::new(30),
+        reasoning: Some(ReasoningSetting::Effort("extended".into())),
+        ..GenerationPreferences::default()
+    };
+    resolve_generation(
+        &capabilities,
+        &GenerationLimits::default(),
+        Preferences {
+            request: Some(&choice),
+            ..Preferences::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn dispatch_uses_the_same_resolved_generation_in_the_ledger_and_backend() {
+    use rc_core::generation::ReasoningControl;
+
+    for streaming in [false, true] {
+        let catalog = catalog(true, 1_000);
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = ledger(&dir, &catalog);
+        let backend = FakeBackend::answering(100, 25);
+        let dispatcher = Dispatcher::new(backend);
+        let resolved = resolved_generation(8192);
+        let ordinary = request("tiny");
+        let request = ordinary.clone().with_generation(resolved.clone());
+        let outcome = if streaming {
+            dispatcher.dispatch_stream(
+                &catalog,
+                &mut ledger,
+                &request,
+                &rc_llm::StreamControl::default(),
+                &mut |_| {},
+                NOON,
+            )
+        } else {
+            dispatcher.dispatch(&catalog, &mut ledger, &request, NOON)
+        };
+        let DispatchOutcome::Answered { receipt, .. } = outcome else {
+            panic!("expected an admitted request, got {outcome:?}");
+        };
+        assert_eq!(receipt.reserved, 130);
+        assert_eq!(receipt.charged, Some(125));
+        let direct = ChatRequest::new("tiny:1b", ordinary.messages).with_generation(&resolved);
+        assert_eq!(
+            direct.reasoning,
+            Some(ReasoningControl::Effort("extended".into()))
+        );
+        assert_eq!(
+            *dispatcher.backend.reasoning.lock().unwrap(),
+            [direct.reasoning]
+        );
+        assert_eq!(
+            *dispatcher.backend.output_limits.lock().unwrap(),
+            [direct.max_output_tokens]
+        );
+    }
+}
+
+#[test]
+fn a_working_context_refusal_performs_no_reservation_or_provider_call() {
+    let catalog = catalog(true, 1000);
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = ledger(&dir, &catalog);
+    let dispatcher = Dispatcher::new(FakeBackend::answering(100, 25));
+    let request = request("tiny").with_generation(resolved_generation(125));
+    assert_eq!(
+        dispatcher.dispatch(&catalog, &mut ledger, &request, NOON),
+        DispatchOutcome::Refused {
+            refusal: Refusal::ContextTooSmall {
+                needed: 130,
+                available: 125
+            },
+        }
+    );
+    assert_eq!(dispatcher.backend.call_count(), 0);
+    assert_eq!(remaining(&ledger), 1000);
+    assert!(ledger.outstanding().is_empty());
+}
+
+#[test]
+fn a_tighter_dispatch_ceiling_cannot_consume_the_final_answer_reserve() {
+    use rc_core::generation::*;
+    use std::num::NonZeroU64;
+
+    let catalog = catalog(true, 1000);
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = ledger(&dir, &catalog);
+    let dispatcher = Dispatcher::new(FakeBackend::answering(100, 25));
+    let choice = GenerationPreferences {
+        reasoning: Some(ReasoningSetting::Budget(NonZeroU64::new(45).unwrap())),
+        max_generated: NonZeroU64::new(60),
+        answer_reserve: NonZeroU64::new(10),
+        ..GenerationPreferences::default()
+    };
+    let capabilities = GenerationCapabilities {
+        reasoning: Support::Available(ReasoningOptions {
+            budget: Some(NonZeroU64::MIN..=NonZeroU64::new(100).unwrap()),
+            ..ReasoningOptions::default()
+        }),
+        ..GenerationCapabilities::default()
+    };
+    let resolved = resolve_generation(
+        &capabilities,
+        &GenerationLimits::default(),
+        Preferences {
+            request: Some(&choice),
+            ..Preferences::default()
+        },
+    )
+    .unwrap();
+    let request = request("tiny").with_generation(resolved);
+    assert_eq!(
+        dispatcher.dispatch(&catalog, &mut ledger, &request, NOON),
+        DispatchOutcome::InvalidGeneration {
+            error: GenerationError::ReasoningBudgetDoesNotFit,
+        }
+    );
+    assert_eq!(dispatcher.backend.call_count(), 0);
+    assert_eq!(remaining(&ledger), 1000);
+    assert!(ledger.outstanding().is_empty());
 }

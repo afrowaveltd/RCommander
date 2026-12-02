@@ -356,6 +356,11 @@ fn report_dispatch_outcome(
                 ChatRoutingFailure::Unresolvable(error.clone()),
             )));
         }
+        DispatchOutcome::InvalidGeneration { error } => {
+            let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
+                ChatRoutingFailure::Failed(error.to_string()),
+            )));
+        }
         DispatchOutcome::NotReserved { error } => {
             let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
                 ChatRoutingFailure::NotReserved(error.clone()),
@@ -1651,19 +1656,17 @@ impl Model {
         {
             round.tools.clear();
         }
-        let dispatch_request = DispatchRequest {
+        let mut dispatch_request = DispatchRequest::new(
             request_id,
-            model_id: entry.id.clone(),
-            messages: Vec::new(),
+            entry.id.clone(),
+            Vec::new(),
             prompt_tokens,
-            max_output_tokens: max_output,
-            temperature: None,
-            think: progressive.as_ref().map(|_| false),
-            task: "chat".into(),
-            requires,
-            allow_remote,
-            tools: Vec::new(),
-        };
+            max_output,
+        );
+        dispatch_request.think = progressive.as_ref().map(|_| false);
+        dispatch_request.task = "chat".into();
+        dispatch_request.requires = requires;
+        dispatch_request.allow_remote = allow_remote;
         let worker_control = control.clone();
         let worker_sender = sender.clone();
         let local_required = self.t("workspace.read_local_only");

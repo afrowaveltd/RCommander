@@ -11,6 +11,13 @@
 pub use http::StreamControl;
 pub use rc_network::http;
 
+mod ollama_generation;
+
+use rc_core::generation::{
+    ContextCapacity, ContextSource, GenerationCapabilities, ReasoningControl, ResolvedGeneration,
+};
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -320,6 +327,9 @@ pub struct ChatRequest {
     /// Native provider thinking preference. None keeps the model's normal
     /// behavior; false requests no thinking (or the lowest supported level).
     pub think: Option<bool>,
+    /// Resolved provider-neutral setting, validated against capability evidence.
+    pub reasoning: Option<ReasoningControl>,
+    pub requested_runtime_context: Option<NonZeroU64>,
     /// Tools the model may ask for. Empty keeps the request exactly as it was before tools.
     pub tools: Vec<ToolSpec>,
 }
@@ -332,6 +342,8 @@ impl ChatRequest {
             temperature: None,
             max_output_tokens: None,
             think: None,
+            reasoning: None,
+            requested_runtime_context: None,
             tools: Vec::new(),
         }
     }
@@ -349,6 +361,20 @@ impl ChatRequest {
 
     pub fn think(mut self, value: bool) -> Self {
         self.think = Some(value);
+        self
+    }
+
+    pub fn with_generation(mut self, generation: &ResolvedGeneration) -> Self {
+        self.max_output_tokens = [
+            self.max_output_tokens,
+            generation.max_generated.map(NonZeroU64::get),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        self.reasoning.clone_from(&generation.reasoning);
+        self.requested_runtime_context = generation.requested_runtime_context;
+        self.think = None;
         self
     }
 
@@ -407,6 +433,10 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     /// Inspect a model without generating an answer.
     fn model_details(&self, _model: &str) -> Result<Option<ModelDetails>, LlmError> {
         Ok(None)
+    }
+    /// Model-specific generation controls and separately reported context sizes.
+    fn generation_capabilities(&self, _model: &str) -> Result<GenerationCapabilities, LlmError> {
+        Ok(GenerationCapabilities::default())
     }
     /// Effective context of an already loaded model, not the architecture maximum.
     fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
@@ -666,8 +696,19 @@ pub fn chat_body(request: &ChatRequest) -> String {
     if let Some(limit) = request.max_output_tokens {
         body["options"]["num_predict"] = serde_json::json!(limit);
     }
-    if let Some(think) = request.think {
-        body["think"] = serde_json::json!(think);
+    if let Some(context) = request.requested_runtime_context {
+        body["options"]["num_ctx"] = serde_json::json!(context);
+    }
+    match &request.reasoning {
+        Some(ReasoningControl::Off) => body["think"] = serde_json::json!(false),
+        Some(ReasoningControl::On) => body["think"] = serde_json::json!(true),
+        Some(ReasoningControl::Effort(level)) => body["think"] = serde_json::json!(level),
+        Some(ReasoningControl::Budget(_)) => {}
+        None => {
+            if let Some(think) = request.think {
+                body["think"] = serde_json::json!(think);
+            }
+        }
     }
     if !request.tools.is_empty() {
         let tools: Vec<serde_json::Value> = request
@@ -709,14 +750,66 @@ fn parse_tool_call(raw: RawToolCall) -> Option<ToolCall> {
 
 // Ollama's num_predict is a positive signed integer. In particular, do not let
 // zero or a wrapped negative value mean "generate without a limit".
-fn validate_output_limit(request: &ChatRequest) -> Result<(), LlmError> {
+fn validate_generation(request: &ChatRequest) -> Result<(), LlmError> {
     if request
         .max_output_tokens
         .is_some_and(|n| n == 0 || n > i32::MAX as u64)
     {
         return Err(LlmError::new("invalid output token limit"));
     }
+    if request
+        .requested_runtime_context
+        .is_some_and(|tokens| tokens.get() > i32::MAX as u64)
+    {
+        return Err(LlmError::new("invalid requested runtime context"));
+    }
+    if matches!(request.reasoning, Some(ReasoningControl::Budget(_))) {
+        return Err(LlmError::new(
+            "the provider does not support a separate reasoning budget",
+        ));
+    }
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct OllamaModelDetails {
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default)]
+    details: OllamaModelFormat,
+    #[serde(default)]
+    remote_host: String,
+    #[serde(default)]
+    remote_model: String,
+    #[serde(default)]
+    model_info: serde_json::Value,
+    #[serde(default)]
+    thinking: serde_json::Value,
+}
+
+#[derive(Default, Deserialize)]
+struct OllamaModelFormat {
+    #[serde(default)]
+    format: String,
+}
+
+impl OllamaModelDetails {
+    fn has_local_weights(&self) -> bool {
+        matches!(self.details.format.as_str(), "gguf" | "safetensors")
+            && self.remote_host.is_empty()
+            && self.remote_model.is_empty()
+    }
+}
+
+impl OllamaProvider {
+    fn show_model(&self, model: &str) -> Result<OllamaModelDetails, LlmError> {
+        let body = serde_json::json!({ "model": model }).to_string();
+        let response = self.post("/api/show", &body)?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, "/api/show"));
+        }
+        serde_json::from_str(&response.body).map_err(|error| LlmError::new(error.to_string()))
+    }
 }
 
 impl Provider for OllamaProvider {
@@ -740,40 +833,35 @@ impl Provider for OllamaProvider {
     }
 
     fn model_details(&self, model: &str) -> Result<Option<ModelDetails>, LlmError> {
-        let body = serde_json::json!({ "model": model }).to_string();
-        let response = self.post("/api/show", &body)?;
-        if !response.is_success() {
-            return Err(LlmError::from_response(response, "/api/show"));
-        }
-        #[derive(Deserialize)]
-        struct Details {
-            #[serde(default)]
-            capabilities: Vec<String>,
-            #[serde(default)]
-            details: Format,
-            #[serde(default)]
-            remote_host: String,
-            #[serde(default)]
-            remote_model: String,
-        }
-        #[derive(Default, Deserialize)]
-        struct Format {
-            #[serde(default)]
-            format: String,
-        }
-        let details: Details = serde_json::from_str(&response.body)
-            .map_err(|error| LlmError::new(error.to_string()))?;
-        let local_weights = matches!(details.details.format.as_str(), "gguf" | "safetensors")
-            && details.remote_host.is_empty()
-            && details.remote_model.is_empty();
+        let details = self.show_model(model)?;
+        let local_weights = details.has_local_weights();
         Ok(Some(ModelDetails {
             capabilities: details.capabilities,
             local_weights,
         }))
     }
 
+    fn generation_capabilities(&self, model: &str) -> Result<GenerationCapabilities, LlmError> {
+        let details = self.show_model(model)?;
+        let mut capabilities = ollama_generation::capabilities(
+            &details.model_info,
+            &details.thinking,
+            details.has_local_weights(),
+        );
+        capabilities.effective_context = self
+            .model_context_tokens(model)
+            .ok()
+            .flatten()
+            .and_then(NonZeroU64::new)
+            .map(|tokens| ContextCapacity {
+                tokens,
+                source: ContextSource::ProviderReported,
+            });
+        Ok(capabilities)
+    }
+
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
-        validate_output_limit(request)?;
+        validate_generation(request)?;
         let body = chat_body(request);
         let budget = http::Budget::new(self.generation_timeout.unwrap_or(self.timeout));
         let response = self
@@ -897,7 +985,7 @@ impl OllamaProvider {
         control: Option<&StreamControl>,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        validate_output_limit(request)?;
+        validate_generation(request)?;
         let body = chat_body_streaming(request);
         let client = self.client()?;
         let mut reply = ChatReply {

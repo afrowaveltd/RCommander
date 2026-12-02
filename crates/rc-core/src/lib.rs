@@ -29,6 +29,7 @@ pub mod entry;
 pub mod error;
 pub mod font;
 pub mod format;
+pub mod generation;
 pub mod history;
 pub mod hotlist;
 pub mod keymap;

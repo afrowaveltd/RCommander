@@ -285,6 +285,7 @@ pub(crate) fn test_routed(
         }
         DispatchOutcome::Refused { refusal } => Err(refusal_failure(&refusal)),
         DispatchOutcome::Unresolvable { error } => Err(resolve_failure(error)),
+        DispatchOutcome::InvalidGeneration { .. } => Err(VerificationError::GenerationFailed),
         DispatchOutcome::NotReserved { .. } => Err(VerificationError::Quota),
         DispatchOutcome::RateLimited { .. } => Err(VerificationError::RateLimited),
         DispatchOutcome::Failed {

@@ -5634,3 +5634,82 @@ advertised capacity from effective runtime context and keep exact native
 reasoning parameters in their adapters. Use the owner's #53 follow-up as
 acceptance criteria and preserve #61 behavior until replacement settings have
 equivalent direct/routed and private-analysis coverage.
+
+## 2026-12-02 — Generation capability groundwork (#53, in progress)
+
+First provider-neutral contract and adapter increment after #62 (`f50f1a6`).
+The owner decision is in the
+[#53 discussion](https://github.com/afrowaveltd/RCommander/issues/53#issuecomment-7345744501).
+The current application provider registry contains only Ollama. A compatible
+HTTP adapter and Strata support have not been implemented here.
+
+- `rc-core/src/generation.rs` resolves field-level per-request, per-model-task,
+  per-model and task defaults under hard caps. It distinguishes architecture
+  maximum, effective capacity and evidence source, workload context and explicit
+  runtime allocation. It models provider default, automatic direct/low mode,
+  true off/on controls, exact named levels and native token budgets. A budget
+  must leave room for the final-answer reserve. The typed preferences support
+  TOML round trips and default when fields are absent. They are building blocks
+  for settings persistence and have not yet been attached to the application.
+- `rc-llm/src/ollama_generation.rs` reads documented `/api/show` thinking
+  metadata and combines it with measured context from `/api/ps`. The chat
+  request type carries resolved settings, and both Ollama transports encode the
+  supported boolean or named `think` value and the explicitly requested
+  `options.num_ctx`. Separate reasoning budgets are rejected by this adapter.
+  Invalid or missing metadata is handled conservatively. The existing model
+  detail locality checks and #61 request path remain in use by the application.
+- `rc-runtime/src/dispatch.rs` accepts a resolved generation snapshot in
+  either streaming or plain dispatch. Its working window and generation
+  limit constrain admission and reservation. A tighter limit that would
+  consume a reasoning budget or final-answer reserve fails before provider
+  I/O or quota reservation. The adapter receives the same reasoning and
+  generation ceiling used by the direct request builder. The app still
+  constructs its existing request without attaching a snapshot.
+- Wire contracts were checked against
+  [Ollama thinking](https://docs.ollama.com/capabilities/thinking),
+  [runtime options](https://docs.ollama.com/api/chat),
+  [context length](https://docs.ollama.com/context-length) and
+  [the server's request-option handling](https://github.com/ollama/ollama/blob/main/server/routes.go).
+  OpenAI and Anthropic documentation confirm distinct controls. Their adapters
+  are outside this increment.
+
+Test-first logs live in `target/generation53-evidence/`. The initial core,
+adapter and dispatch regressions failed to compile because the contracts did
+not exist. A later boundary test reproduced a 16,384-token preferred window
+being selected without capacity evidence, including in the first workspace
+run. The test passes after restricting the preference to known or
+conservatively bounded context.
+
+Verification on Linux x86_64 with Rust/Cargo 1.97.1 and isolated profiles:
+
+| Check | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --test generation` | 9 passed, 0 failed, 0 ignored. |
+| `cargo +1.88.0 test --locked -p rc-core --test generation` | 9 passed, 0 failed, 0 ignored. |
+| `cargo test --locked -p rc-llm -p rc-runtime` | 109 passed, 0 failed, 0 ignored. Includes loopback Ollama wire fixtures and mock dispatch. |
+| `cargo test --locked --workspace` | 2,360 passed, 0 failed, 3 ignored, exit 0. |
+| `cargo test --locked --workspace --all-targets` | 2,337 passed, 0 failed, 3 ignored, exit 0. |
+| `cargo fmt --all --check` and `git diff --check` | Exit 0. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. |
+| `cargo build --locked --workspace --release` | Exit 0. |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --tests --target-dir target/windows-chat62` | Exit 0. The existing Windows proxy-helper warning remains. |
+
+Workspace skips are the existing opt-in SFTP, live GitHub and UI snapshots.
+Windows evidence is compile-only. New live-provider runs, hosted CI and
+independent review remain pending.
+
+Next work in #53:
+
+1. Attach the resolved snapshot to both workers in `model/chat.rs`. Use the
+   admitted binding to discover capability evidence. Project ordinary chat
+   history under the resolved working window and pass the same budget to
+   progressive range preparation and retries. Keep #61 behavior when older
+   provider versions do not expose enough metadata for equivalent behavior.
+2. Persist settings by exact provider/model binding and task, then expose the
+   per-turn override and resolved provenance in the shared chat UI. Discover
+   capability evidence with the existing permitted transport. Keep unknown
+   context conservative, apply settings to subsequent turns, and preserve a
+   chosen setting across range retries. Keep #61 behavior until equivalent
+   private-analysis regressions and authorized acceptance pass.
+3. Exercise older config, no private egress, Windows/Linux UI, EN/CS/AR and
+   actual local synthetic-file runs. #53 and #52 remain open.

@@ -604,3 +604,139 @@ fn a_streamed_tool_call_reaches_the_reply() {
             .is_none()
     );
 }
+
+#[test]
+fn ollama_generation_uses_discovered_controls_and_distinct_context_evidence() {
+    use rc_core::generation::*;
+    use std::num::NonZeroU64;
+
+    let tokens = |value| NonZeroU64::new(value).unwrap();
+    let server = FakeServer::start(vec![
+        (
+            "/api/show".into(),
+            200,
+            r#"{"details":{"format":"gguf"},"model_info":{"general.architecture":"fixture","fixture.context_length":32768},"thinking":{"values":["low","medium","high"],"default":"medium"}}"#.into(),
+        ),
+        (
+            "/api/ps".into(),
+            200,
+            r#"{"models":[{"name":"unrelated:latest","context_length":4096},{"name":"fixture:latest","context_length":8192}]}"#.into(),
+        ),
+        (
+            "/api/chat".into(),
+            200,
+            r#"{"model":"fixture","message":{"content":"visible","thinking":"private reasoning"},"done":true}"#.into(),
+        ),
+    ]);
+    let provider = OllamaProvider::new(server.base_url);
+    let capabilities = provider.generation_capabilities("fixture").unwrap();
+    assert_eq!(capabilities.architecture_context, Some(tokens(32_768)));
+    assert_eq!(
+        capabilities.effective_context,
+        Some(ContextCapacity {
+            tokens: tokens(8192),
+            source: ContextSource::ProviderReported
+        })
+    );
+    let Support::Available(options) = &capabilities.reasoning else {
+        panic!("expected model-specific effort options");
+    };
+    assert_eq!(options.efforts, ["low", "medium", "high"]);
+    assert_eq!(
+        options.default,
+        Some(ReasoningControl::Effort("medium".into()))
+    );
+    assert!(!options.off && !options.on && options.budget.is_none());
+
+    let user = GenerationPreferences {
+        reasoning: Some(ReasoningSetting::Effort("high".into())),
+        runtime_context: Some(tokens(12_288)),
+        max_generated: Some(tokens(1024)),
+        ..GenerationPreferences::default()
+    };
+    let resolved = resolve_generation(
+        &capabilities,
+        &GenerationLimits::default(),
+        Preferences {
+            request: Some(&user),
+            ..Preferences::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(resolved.working_context, Some(tokens(8192)));
+    let request = ChatRequest::new("fixture", vec![Message::user("fixture prompt")])
+        .with_generation(&resolved);
+    assert_eq!(provider.chat(&request).unwrap().content, "visible");
+    let mut parts = String::new();
+    provider
+        .chat_stream(&request, &mut |text| parts.push_str(text))
+        .unwrap();
+    assert_eq!(parts, "visible");
+
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests[0], r#"/api/show {"model":"fixture"}"#);
+    assert_eq!(requests[1], "/api/ps ");
+    for (index, request) in requests[2..].iter().enumerate() {
+        let (_, payload) = request.split_once(' ').unwrap();
+        let body: serde_json::Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(body["think"], "high");
+        assert_eq!(body["options"]["num_ctx"], 12_288);
+        assert_eq!(body["options"]["num_predict"], 1024);
+        assert_eq!(body["stream"], index == 1);
+    }
+}
+
+#[test]
+fn ollama_generation_distinguishes_boolean_values_unsupported_and_unknown() {
+    use rc_core::generation::*;
+
+    for (metadata, expected) in [
+        (
+            r#"{"thinking":{"values":[true,false],"default":true}}"#,
+            Some(true),
+        ),
+        (
+            r#"{"thinking":{"values":[false],"default":false}}"#,
+            Some(false),
+        ),
+        (r#"{"capabilities":["thinking"]}"#, None),
+        (r#"{"thinking":{"values":[1],"default":1}}"#, None),
+    ] {
+        let server = FakeServer::start(vec![
+            ("/api/show".into(), 200, metadata.into()),
+            (
+                "/api/chat".into(),
+                200,
+                r#"{"model":"fixture","message":{"content":"visible"},"done":true}"#.into(),
+            ),
+        ]);
+        let provider = OllamaProvider::new(server.base_url);
+        let capabilities = provider.generation_capabilities("fixture").unwrap();
+        assert!(capabilities.effective_context.is_none());
+        let limits = GenerationLimits {
+            direct_answers: true,
+            ..GenerationLimits::default()
+        };
+        match (&capabilities.reasoning, expected) {
+            (Support::Available(options), Some(true)) => {
+                assert!(options.on && options.off);
+                assert_eq!(options.default, Some(ReasoningControl::On));
+            }
+            (Support::Unavailable, Some(false)) | (Support::Unknown, None) => {}
+            _ => panic!("unexpected capability data for {metadata}"),
+        }
+        let resolved = resolve_generation(&capabilities, &limits, Preferences::default()).unwrap();
+        let request =
+            ChatRequest::new("fixture", vec![Message::user("test")]).with_generation(&resolved);
+        provider.chat(&request).unwrap();
+        let requests = server.requests.lock().unwrap();
+        let (_, payload) = requests.last().unwrap().split_once(' ').unwrap();
+        let body: serde_json::Value = serde_json::from_str(payload).unwrap();
+        if expected == Some(true) {
+            assert_eq!(body["think"], false);
+        } else {
+            assert!(body.get("think").is_none());
+        }
+        assert!(body.get("options").is_none());
+    }
+}
