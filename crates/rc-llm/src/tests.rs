@@ -458,20 +458,33 @@ fn analysis_thinking_preference_is_sent_to_ollama_in_both_modes() {
         .max_output_tokens(768)
         .think(false);
     assert_eq!(provider.chat(&request).unwrap().content, "answer");
+    let stream = streaming_server(vec![
+        r#"{"model":"fixture","message":{"thinking":"private reasoning"},"done":false}"#
+            .into(),
+        r#"{"model":"fixture","message":{"content":"answer"},"done":false}"#.into(),
+        r#"{"model":"fixture","done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":8}"#
+            .into(),
+    ]);
+    let provider = OllamaProvider::new(&stream.base_url);
     let mut visible = String::new();
     let reply = provider
         .chat_stream(&request, &mut |chunk| visible.push_str(chunk))
         .unwrap();
     assert_eq!(visible, "answer");
     assert_eq!(reply.content, "answer");
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    for (index, sent) in requests.iter().enumerate() {
-        let body: serde_json::Value =
-            serde_json::from_str(sent.strip_prefix("/api/chat ").unwrap()).unwrap();
+    assert_eq!(reply.answer_tokens, Some(8));
+    let plain = server.requests.lock().unwrap();
+    let streamed = stream.requests.lock().unwrap();
+    assert_eq!(plain.len(), 1);
+    assert_eq!(streamed.len(), 1);
+    for (body, streaming) in [
+        (plain[0].strip_prefix("/api/chat ").unwrap(), false),
+        (streamed[0].as_str(), true),
+    ] {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!(body["think"], false);
         assert_eq!(body["options"]["num_predict"], 768);
-        assert_eq!(body["stream"], index == 1);
+        assert_eq!(body["stream"], streaming);
     }
     let ordinary = ChatRequest::new("fixture", vec![]);
     let body: serde_json::Value = serde_json::from_str(&chat_body(&ordinary)).unwrap();

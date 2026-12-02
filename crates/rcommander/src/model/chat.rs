@@ -2695,6 +2695,7 @@ mod tests {
     #[test]
     fn progressive_analysis_recovers_once_from_a_thinking_only_length_limit() {
         use crate::model::{CommandOutcome, Side};
+        let retry_budget = MAX_RETRY_OUTPUT.min(4096 / 2);
         for succeeds in [true, false] {
             let (_profile, mut model, seen) = chat_model(vec![], None);
             model.set_ai_provider(Some(Arc::new(LengthLimitedProvider {
@@ -2726,7 +2727,7 @@ mod tests {
             {
                 let requests = seen.lock().unwrap();
                 assert_eq!(requests[0].max_output_tokens, Some(OUTPUT_RESERVE));
-                assert_eq!(requests[1].max_output_tokens, Some(MAX_RETRY_OUTPUT.min(4096 / 2)));
+                assert_eq!(requests[1].max_output_tokens, Some(retry_budget));
                 let first = &requests[0].messages.last().unwrap().content;
                 let retry = &requests[1].messages.last().unwrap().content;
                 assert!(first.starts_with(retry) && first.len() > retry.len());
@@ -2736,12 +2737,22 @@ mod tests {
                     assert!(
                         requests[1..]
                             .iter()
-                            .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT.min(4096 / 2)))
+                            .all(|request| request.max_output_tokens == Some(retry_budget))
                     );
                 } else {
                     assert_eq!(requests.len(), 2);
                     assert_eq!(processed, 0);
                 }
+                assert!(requests.iter().all(|request| request.think == Some(false)));
+            }
+            if !succeeds {
+                assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+                settle(&mut model);
+                let requests = seen.lock().unwrap();
+                // Do not pay for the already exhausted initial allowance again.
+                assert_eq!(requests.len(), 3);
+                assert_eq!(requests[2].max_output_tokens, Some(retry_budget));
+                assert_eq!(model.chat_original_progress().unwrap().1, 0);
             }
             if succeeds {
                 for _ in 0..100 {
@@ -2756,7 +2767,7 @@ mod tests {
                 assert!(
                     requests[1..]
                         .iter()
-                        .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT.min(4096 / 2)))
+                        .all(|request| request.max_output_tokens == Some(retry_budget))
                 );
                 assert!(
                     requests
