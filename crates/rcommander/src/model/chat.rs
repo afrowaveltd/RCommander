@@ -11,7 +11,7 @@
 mod progressive;
 
 use super::{CommandOutcome, Model, Side};
-use progressive::{ProgressivePass, ProgressiveSession, run_chat};
+use progressive::{MAX_RETRY_OUTPUT, ProgressivePass, ProgressiveSession, run_chat};
 use rc_core::admission::Refusal;
 use rc_core::original_text::MAX_TEXT_BYTES;
 use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
@@ -498,6 +498,7 @@ pub(crate) enum ChatEvent {
         checkpoint: AnalysisCheckpoint,
         start: u64,
         report: String,
+        output_tokens: u64,
     },
     AnalysisError(AnalysisError),
     /// The checkpoint's content fingerprint was checked against the file.
@@ -773,6 +774,7 @@ impl Model {
                             target: target.clone(),
                             objective: input.clone(),
                             checkpoint: AnalysisCheckpoint::default(),
+                            preferred_output_tokens: None,
                         });
                     }
                     Some(self.tool_round().with_original_reader(target))
@@ -970,6 +972,7 @@ impl Model {
                 session,
                 context_tokens: None,
                 output_tokens: OUTPUT_RESERVE,
+                retry_output_tokens: MAX_RETRY_OUTPUT,
                 connection: None,
             });
             let clipboard_local = self.t("ai.chat.clipboard.local_only");
@@ -1080,6 +1083,14 @@ impl Model {
                 if read_original {
                     let _ = sender.send(ChatEvent::OriginalContext);
                 }
+                let mut pass = pass;
+                if let Some(pass) = &mut pass {
+                    if worker_control.is_cancelled() {
+                        return;
+                    }
+                    let context = provider.model_context_tokens(&request_model).ok().flatten();
+                    pass.constrain_context(context);
+                }
                 let progressive = pass.is_some();
                 let mut emit = |event: ChatEvent| {
                     let _ = sender.send(event);
@@ -1091,7 +1102,7 @@ impl Model {
                     &mut history,
                     &worker_control,
                     &mut emit,
-                    &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
+                    &mut |messages: &[Message], tools: &[rc_llm::ToolSpec], output| {
                         if read_original
                             && (!loopback
                                 || !provider.model_details(&request_model).is_ok_and(|details| {
@@ -1116,8 +1127,8 @@ impl Model {
                         }
                         let mut request =
                             ChatRequest::new(request_model.clone(), messages.to_vec());
-                        if progressive {
-                            request = request.max_output_tokens(OUTPUT_RESERVE);
+                        if let Some(output) = output {
+                            request = request.max_output_tokens(output);
                         }
                         if !tools.is_empty() {
                             request = request.tools(tools.to_vec());
@@ -1542,6 +1553,10 @@ impl Model {
             session,
             context_tokens: entry.context_tokens,
             output_tokens: max_output,
+            retry_output_tokens: entry
+                .max_output_tokens
+                .unwrap_or(MAX_RETRY_OUTPUT)
+                .min(MAX_RETRY_OUTPUT),
             connection: Some(entry.connection_id.clone()),
         });
         let clipboard_local = self.t("ai.chat.clipboard.local_only");
@@ -1612,6 +1627,17 @@ impl Model {
             if read_original {
                 let _ = worker_sender.send(ChatEvent::OriginalContext);
             }
+            let mut pass = pass;
+            if let Some(pass) = &mut pass {
+                if worker_control.is_cancelled() {
+                    return;
+                }
+                pass.constrain_context(
+                    local_binding
+                        .as_ref()
+                        .and_then(|resolved| backend.model_context_tokens(resolved)),
+                );
+            }
             let progressive = pass.is_some();
             let dispatcher = Dispatcher::new(backend.clone());
             let mut rounds = 0u64;
@@ -1625,7 +1651,7 @@ impl Model {
                 &mut history,
                 &worker_control,
                 &mut emit,
-                &mut |messages: &[Message], tools: &[rc_llm::ToolSpec]| {
+                &mut |messages: &[Message], tools: &[rc_llm::ToolSpec], output| {
                     if read_original
                         && !local_binding
                             .as_ref()
@@ -1638,6 +1664,9 @@ impl Model {
                     rounds += 1;
                     let mut one = dispatch_request.clone();
                     one.request_id = format!("{}-r{rounds}", dispatch_request.request_id);
+                    if let Some(output) = output {
+                        one.max_output_tokens = output;
+                    }
                     one.messages = match entry.context_tokens {
                         Some(context) if !progressive => rc_runtime::chat_context::project(
                             messages, current, context, max_output, tools,
@@ -1928,10 +1957,12 @@ impl Model {
                     checkpoint,
                     start,
                     report,
+                    output_tokens,
                 }) => {
                     if let Some(progress) = &mut self.chat_session.progressive {
                         let end = checkpoint.next_offset();
                         progress.checkpoint = checkpoint;
+                        progress.preferred_output_tokens = Some(output_tokens);
                         let source = source_reference(progress.target.path());
                         let label = self.tf(
                             "workspace.read_range",
@@ -2416,7 +2447,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::source_reference;
+    use super::{MAX_RETRY_OUTPUT, source_reference};
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
@@ -2493,6 +2524,122 @@ mod tests {
                 answer_tokens: Some(2),
                 tool_calls: Vec::new(),
             })
+        }
+    }
+
+    #[derive(Debug)]
+    struct LengthLimitedProvider {
+        inner: StreamingProvider,
+        minimum_output: u64,
+    }
+
+    impl Provider for LengthLimitedProvider {
+        fn kind(&self) -> &'static str {
+            self.inner.kind()
+        }
+        fn base_url(&self) -> &str {
+            self.inner.base_url()
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            self.inner.list_models()
+        }
+        fn model_details(&self, model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+            self.inner.model_details(model)
+        }
+        fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
+            Ok(Some(4096))
+        }
+        fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            self.inner.seen.lock().unwrap().push(request.clone());
+            let mut reply = self.inner.chat(request)?;
+            let budget = request.max_output_tokens.unwrap_or(0);
+            if budget < self.minimum_output {
+                // A reasoning model can exhaust its budget before visible content.
+                reply.content.clear();
+                reply.done_reason = Some("length".into());
+                reply.answer_tokens = Some(budget);
+            }
+            Ok(reply)
+        }
+    }
+
+    #[test]
+    fn progressive_analysis_recovers_once_from_a_thinking_only_length_limit() {
+        use crate::model::{CommandOutcome, Side};
+        for succeeds in [true, false] {
+            let (_profile, mut model, seen) = chat_model(vec![], None);
+            model.set_ai_provider(Some(Arc::new(LengthLimitedProvider {
+                inner: StreamingProvider {
+                    pieces: vec!["range reviewed".into()],
+                    fail: None,
+                    seen: seen.clone(),
+                    local_weights: true,
+                    tool_support: false,
+                },
+                minimum_output: if succeeds { 1024 } else { u64::MAX },
+            })));
+            let source = tempfile::tempdir().unwrap();
+            let path = source.path().join("synthetic.log");
+            let data = format!("{}END!", "record\n".repeat(6743));
+            assert_eq!(data.len(), 47_205);
+            std::fs::write(&path, &data).unwrap();
+            model.left = crate::model::Panel::new(Location::local(source.path()), &model.settings);
+            model.left.selection.toggle("synthetic.log");
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+            model.chat().system = "Analyze logs.".into();
+            model.chat().input = "Find records".into();
+            assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+            settle(&mut model);
+            let processed = model.chat_original_progress().unwrap().1;
+            {
+                let requests = seen.lock().unwrap();
+                assert_eq!(requests[0].max_output_tokens, Some(384));
+                assert_eq!(requests[1].max_output_tokens, Some(MAX_RETRY_OUTPUT));
+                let first = &requests[0].messages.last().unwrap().content;
+                let retry = &requests[1].messages.last().unwrap().content;
+                assert!(first.starts_with(retry) && first.len() > retry.len());
+                assert!(requests.iter().all(|request| request.tools.is_empty()));
+                if succeeds {
+                    assert!(processed > 0);
+                    assert!(
+                        requests[1..]
+                            .iter()
+                            .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT))
+                    );
+                } else {
+                    assert_eq!(requests.len(), 2);
+                    assert_eq!(processed, 0);
+                }
+            }
+            if succeeds {
+                for _ in 0..100 {
+                    if model.chat_original_progress().unwrap().1 == data.len() as u64 {
+                        break;
+                    }
+                    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+                    settle(&mut model);
+                }
+                assert_eq!(model.chat_original_progress().unwrap().1, data.len() as u64);
+                let requests = seen.lock().unwrap();
+                assert!(
+                    requests[1..]
+                        .iter()
+                        .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT))
+                );
+                assert!(
+                    requests
+                        .last()
+                        .unwrap()
+                        .messages
+                        .last()
+                        .unwrap()
+                        .content
+                        .ends_with("END!")
+                );
+            }
+            assert_eq!(std::fs::read_to_string(path).unwrap(), data);
         }
     }
 

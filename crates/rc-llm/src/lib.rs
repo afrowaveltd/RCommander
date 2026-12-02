@@ -399,6 +399,10 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     fn model_details(&self, _model: &str) -> Result<Option<ModelDetails>, LlmError> {
         Ok(None)
     }
+    /// Effective context of an already loaded model, not the architecture maximum.
+    fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
+        Ok(None)
+    }
     /// Ask one question.
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError>;
 
@@ -770,6 +774,17 @@ impl Provider for OllamaProvider {
         parse_chat(&response.body)
     }
 
+    fn model_context_tokens(&self, model: &str) -> Result<Option<u64>, LlmError> {
+        let response = self.get("/api/ps")?;
+        if !response.is_success() {
+            return Err(LlmError::new(format!(
+                "model status returned {}",
+                response.status
+            )));
+        }
+        loaded_context_tokens(&response.body, model)
+    }
+
     fn model_loaded(&self, model: &str) -> Result<Option<bool>, LlmError> {
         let response = self.get("/api/ps")?;
         if !response.is_success() {
@@ -817,6 +832,49 @@ impl Provider for OllamaProvider {
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
         self.stream_chat(request, Some(control), on_event)
+    }
+}
+
+// A loaded context is different from the architecture maximum in /api/show.
+fn loaded_context_tokens(body: &str, model: &str) -> Result<Option<u64>, LlmError> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| LlmError::new(error.to_string()))?;
+    let models = value
+        .get("models")
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| LlmError::new("invalid model status response"))?;
+    Ok(models
+        .iter()
+        .filter(|entry| {
+            ["name", "model"].iter().any(|key| {
+                entry
+                    .get(*key)
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|name| {
+                        name == model
+                            || format!("{name}:latest") == model
+                            || format!("{model}:latest") == name
+                    })
+            })
+        })
+        .filter_map(|entry| entry.get("context_length").and_then(|value| value.as_u64()))
+        .filter(|context| *context > 0)
+        .min())
+}
+
+#[cfg(test)]
+mod loaded_context_tests {
+    use super::loaded_context_tokens;
+
+    #[test]
+    fn loaded_context_is_model_specific_and_unknown_is_not_a_maximum() {
+        let body = r#"{"models":[{"name":"small:latest","context_length":2048},{"model":"big:7b","context_length":32768},{"name":"old:latest"},{"name":"zero:latest","context_length":0}]}"#;
+        assert_eq!(loaded_context_tokens(body, "small").unwrap(), Some(2048));
+        assert_eq!(loaded_context_tokens(body, "big:7b").unwrap(), Some(32768));
+        assert_eq!(loaded_context_tokens(body, "old").unwrap(), None);
+        assert_eq!(loaded_context_tokens(body, "zero").unwrap(), None);
+        assert_eq!(loaded_context_tokens(body, "missing").unwrap(), None);
+        assert!(loaded_context_tokens("{}", "small").is_err());
     }
 }
 

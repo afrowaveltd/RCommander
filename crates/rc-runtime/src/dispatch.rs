@@ -184,6 +184,11 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Runtime context of an already loaded model, when known.
+    fn model_context_tokens(&self, _resolved: &ResolvedModel) -> Option<u64> {
+        None
+    }
+
     /// Ask for an answer and hand every piece of it to `on_event` as it arrives.
     ///
     /// The default falls back to [`Self::chat`] and reports the whole answer as one chunk, so a
@@ -215,6 +220,10 @@ impl Backend for std::sync::Arc<dyn Backend> {
 
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
         (**self).has_local_weights(resolved)
+    }
+
+    fn model_context_tokens(&self, resolved: &ResolvedModel) -> Option<u64> {
+        (**self).model_context_tokens(resolved)
     }
 
     fn chat_stream(
@@ -288,6 +297,17 @@ impl Backend for LlmBackend {
         .provider(resolved)
         .model_details(&resolved.provider_model)
         .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+    }
+
+    fn model_context_tokens(&self, resolved: &ResolvedModel) -> Option<u64> {
+        Self {
+            timeout: Some(std::time::Duration::from_secs(3)),
+            proxy: self.proxy.clone(),
+        }
+        .provider(resolved)
+        .model_context_tokens(&resolved.provider_model)
+        .ok()
+        .flatten()
     }
 
     fn chat_stream(

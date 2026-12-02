@@ -4,7 +4,9 @@ use super::ChatEvent;
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
-use rc_runtime::original_analysis::{AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS};
+use rc_runtime::original_analysis::{
+    AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS,
+};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -12,6 +14,7 @@ pub(super) struct ProgressiveSession {
     pub target: Arc<TextTarget>,
     pub objective: String,
     pub checkpoint: AnalysisCheckpoint,
+    pub preferred_output_tokens: Option<u64>,
 }
 
 impl ProgressiveSession {
@@ -24,10 +27,19 @@ pub(super) struct ProgressivePass {
     pub session: ProgressiveSession,
     pub context_tokens: Option<u64>,
     pub output_tokens: u64,
+    pub retry_output_tokens: u64,
     pub connection: Option<String>,
 }
 
+pub(super) const MAX_RETRY_OUTPUT: u64 = 2048;
+
 impl ProgressivePass {
+    pub fn constrain_context(&mut self, runtime_context: Option<u64>) {
+        if let Some(runtime) = runtime_context.filter(|value| *value > 0) {
+            self.context_tokens = Some(self.context_tokens.map_or(runtime, |cap| cap.min(runtime)));
+        }
+    }
+
     fn run<F, R>(
         mut self,
         round: &ToolRound,
@@ -37,7 +49,7 @@ impl ProgressivePass {
         mut call_once: F,
     ) -> Result<ChatReply, RoundError>
     where
-        F: FnMut(&[Message], &[ToolSpec]) -> Result<R, RoundError>,
+        F: FnMut(&[Message], &[ToolSpec], Option<u64>) -> Result<R, RoundError>,
         R: Into<RoundReply>,
     {
         let total = self.session.target.total_bytes();
@@ -47,7 +59,32 @@ impl ProgressivePass {
         // available at all.
         self.verify_checkpoint(round, control, emit)?;
         let mut last_reply = None;
-        for _ in 0..RANGES_PER_PASS {
+        let ceiling = self
+            .retry_output_tokens
+            .min(self.context_tokens.unwrap_or(FALLBACK_CONTEXT) / 2)
+            .max(self.output_tokens);
+        let mut output_tokens = self
+            .session
+            .preferred_output_tokens
+            .unwrap_or(self.output_tokens)
+            .clamp(self.output_tokens, ceiling);
+        if self
+            .session
+            .checkpoint
+            .prepare(
+                instructions,
+                &self.session.objective,
+                total,
+                self.context_tokens,
+                output_tokens,
+            )
+            .is_err()
+        {
+            output_tokens = self.output_tokens;
+        }
+        let mut completed = 0;
+        let mut retried = false;
+        while completed < RANGES_PER_PASS {
             let checkpoint = &mut self.session.checkpoint;
             let mut failed = |error| {
                 emit(ChatEvent::AnalysisError(error));
@@ -59,7 +96,7 @@ impl ProgressivePass {
                     &self.session.objective,
                     total,
                     self.context_tokens,
-                    self.output_tokens,
+                    output_tokens,
                 )
                 .map_err(&mut failed)?;
             let range = round
@@ -76,7 +113,7 @@ impl ProgressivePass {
             round
                 .admit(control)
                 .map_err(|denial| RoundError::Message(denial.message))?;
-            let mut reply = call_once(&messages, &[])?.into().reply;
+            let mut reply = call_once(&messages, &[], Some(output_tokens))?.into().reply;
             round
                 .admit(control)
                 .map_err(|denial| RoundError::Message(denial.message))?;
@@ -88,6 +125,27 @@ impl ProgressivePass {
                 reply.done_reason.as_deref(),
                 Some("length" | "max_tokens" | "max_output_tokens")
             ) {
+                // Retry only unconfirmed bytes, with a smaller input and larger
+                // output reserve. Never accept a truncated answer as coverage.
+                if !retried {
+                    let middle = output_tokens + (ceiling - output_tokens) / 2;
+                    if let Some(next) = [ceiling, middle].into_iter().find(|candidate| {
+                        *candidate > output_tokens
+                            && checkpoint
+                                .prepare(
+                                    instructions,
+                                    &self.session.objective,
+                                    total,
+                                    self.context_tokens,
+                                    *candidate,
+                                )
+                                .is_ok()
+                    }) {
+                        output_tokens = next;
+                        retried = true;
+                        continue;
+                    }
+                }
                 emit(ChatEvent::AnalysisOutputLimit);
                 return Err(RoundError::Reported);
             }
@@ -101,7 +159,9 @@ impl ProgressivePass {
                 checkpoint: checkpoint.clone(),
                 start,
                 report: std::mem::take(&mut reply.content),
+                output_tokens,
             });
+            completed += 1;
             last_reply = Some(reply);
             if range.eof {
                 break;
@@ -159,14 +219,16 @@ pub(super) fn run_chat<F, R>(
     history: &mut Vec<Message>,
     control: &StreamControl,
     emit: &mut dyn FnMut(ChatEvent),
-    call_once: F,
+    mut call_once: F,
 ) -> Result<ChatReply, RoundError>
 where
-    F: FnMut(&[Message], &[ToolSpec]) -> Result<R, RoundError>,
+    F: FnMut(&[Message], &[ToolSpec], Option<u64>) -> Result<R, RoundError>,
     R: Into<RoundReply>,
 {
     match progress {
         Some(pass) => pass.run(round, &history[0].content, control, emit, call_once),
-        None => run_tool_loop(round, history, control, emit, call_once),
+        None => run_tool_loop(round, history, control, emit, |messages, tools| {
+            call_once(messages, tools, None)
+        }),
     }
 }
