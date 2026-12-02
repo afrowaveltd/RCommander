@@ -5821,3 +5821,114 @@ The fix checks cancellation before processing each SSE line. Focused fixtures
 cover wrong service/model, context and reasoning, authentication, separate
 native metrics, incomplete replies, structured call IDs, and exact quota
 reservation and charge over the real HTTP client. Final verification is running.
+
+## 2026-12-02 — Independent review of Strata (#52): three defects, fixed
+
+Independent review of `615a44a` on Linux x86_64 with Rust/Cargo 1.97.1. The
+reviewer did not write the original implementation. The hosted gates for that
+commit also finished green while this review ran, so the claim below is the
+reviewer's own evidence, and the hosted runs are separate corroboration.
+
+Hosted CI for `615a44a` (`Quality gates` run 46965499384 and `Linux UI
+regressions` run 46965499099) completed with conclusion `success`. Every job
+succeeded: `Linux workspace`, `Windows authentication guard` and the standalone
+`Linux UI regressions` job. The two opt-in jobs (`Real SFTP`, `Headless UI
+snapshots`) were skipped by their condition, as designed. This is the first
+native Windows execution evidence for the Strata increment; the local evidence
+in `target/strata52-evidence/` was compile-only.
+
+### The owner's server was available
+
+A read-only probe found a Strata listener on loopback port 8080 and the CLI at
+`/home/sa-admin/.local/bin/strata` reporting `0.2.23 (build 0.1.70)`. The
+*running* engine answered `/props` with `build_info: "Strata 0.1.69"`, one
+loaded model and a template that validates `reasoning_effort` itself. That
+discrepancy is what exposed the first defect.
+
+### Confirmed defects, each reproduced before the fix
+
+The tests were written first and failed for the real reason:
+`target/strata52-review-evidence/` holds the red run, the live run and the
+final gates.
+
+1. **Reasoning controls were withheld from a working server.**
+   `reasoning_support` gated the dialect on `build_info >= 0.1.70`, from the
+   build number the *terminal* reports. The owner's running engine reports
+   `0.1.69`, so every reasoning control resolved to `Support::Unknown` and an
+   explicit preference was refused before provider I/O. The dialect is now read
+   from the served `chat_template`, which is the authority that renders
+   `reasoning_effort` and rejects a value it does not know, and `off` is offered
+   only when the template declares `enable_thinking`. The unnamed-family guard
+   is unchanged, so a dialect with another effort vocabulary still resolves to
+   `Unknown`. Live proof: the same engine now reports
+   `efforts: ["low", "medium", "high"]`, and a plain prompt spends 8 completion
+   tokens with thinking off against 49 at `medium`, with identical visible text.
+2. **Reasoning-only traffic could trip the inactivity checks.**
+   The Ollama adapter reports `StreamEvent::Activity` for every parsed line,
+   including keep-alives, which is what the two inactivity watches consume. The
+   Chat Completions adapter reported activity only when visible `content`
+   arrived, so a reasoning-only run — or the `: keep-alive` comments this server
+   sends while it works — looked dead. `rc-runtime::model_verification` cancels
+   the request on that silence and the chat worker re-asks "still waiting?".
+   Activity is now reported for every parsed record and every event-stream
+   comment, and `reasoning_content` still never becomes visible text. Live
+   proof: a stream of 48 activity events over 2.4 s delivered exactly the
+   visible answer.
+3. **A Strata failure told the owner to start Ollama.**
+   `verification_error_key` and `setup_error_key` are shared by every provider
+   and several of their messages named Ollama, including the literal
+   `ollama serve` command, and `ai.quick.provider` rendered "Ollama at
+   {address}" for whatever connection the wizard had selected. The messages now
+   carry a `{provider}` placeholder filled from the connection's provider kind
+   (or the provider that was actually dialed, for a model test), `ai.provider.
+   unknown` no longer claims only Ollama is built in, and EN/CS/AR are updated
+   together. `crates/rc-llm/tests/strata_live.rs` and
+   `crates/rcommander/tests/provider_messages.rs` guard the two new contracts.
+
+### Live integration, bounded and synthetic
+
+`crates/rc-llm/tests/strata_live.rs` adds seven opt-in live checks that use only
+the adapter's public surface against a server the owner already runs. They send
+synthetic prompts, cap every generation at 96 output tokens, talk to whichever
+model the server already reports as loaded, and never install, download, start,
+stop, unload or replace an engine or a model. All seven passed:
+
+| Live check | Observed |
+|---|---|
+| Identity, locality and capabilities | `qwen3.8-flash-next-iq3_s`, context 262,144, output limit 262,136, local weights verified; an unloaded name was refused. |
+| Ordinary conversation | `prompt_tokens=22`, `completion_tokens=8`, `finish_reason=stop`, answer `SYNTHETIC-OK`. |
+| Streaming | 48 activity events over 2.4 s, assembled text equal to the delivered text, no hidden reasoning or protocol markup. |
+| Cancellation | Stop after 11 characters returned an error and delivered nothing further. |
+| Reasoning preferences | Off: 8 completion tokens. `medium`: 49. The visible answer was identical. |
+| Structured tool call | `call_7eebf7ac490e403ebece4d6f` with fragmented arguments reassembled to `{"id":"fixture-1"}`. |
+| Local original-file analysis | Answered `4160` from a synthetic local file body, after the local-weights check. |
+
+Server-side effort vocabulary was also probed directly: `none`, `low`, `medium`,
+`high`, `xhigh` and `reasoning_budget_tokens` are accepted, and an unknown value
+is a `400`. `timings` really carries `prompt_ms` and `predicted_ms`, and the
+usage chunk really carries `completion_tokens_details.reasoning_tokens`, so the
+adapter's field choices are correct.
+
+One fixture had to change with the reasoning fix: the routed-Strata dispatch
+test's fake `/props` had no `chat_template`, so the explicit "off" preference
+was correctly refused before any request. The fixture now serves the template
+the real server serves. The refusal itself is intended #53 behaviour.
+
+### Verification of this increment
+
+| Check | Result |
+| --- | --- |
+| `cargo test --locked -p rc-llm` | 34 passed, 0 failed. |
+| `cargo test --locked -p rc-runtime` | 70 + 3 + 5 + 7 passed, 0 failed. |
+| `cargo test --locked -p rcommander --lib model::` | 492 passed, 0 failed. |
+| `cargo test --locked -p rcommander --lib ui::` | 80 passed, 0 failed. |
+| `cargo test --locked --workspace` | 2,383 passed, 0 failed, 10 ignored. |
+| `cargo test --locked --workspace --all-targets` | 2,360 passed, 0 failed, same 10 ignored. |
+| `cargo test --locked -p rc-llm --test strata_live -- --ignored` | 7 passed against the live server. |
+| `cargo fmt --all --check`, `git diff --check` | Exit 0. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. |
+
+The ten skips are the three existing opt-in checks plus the seven new opt-in
+live Strata checks. Still open: the Ollama regression path was not re-run
+against a live Ollama model on this revision, and authenticated non-loopback
+Strata connections remain outside this increment.

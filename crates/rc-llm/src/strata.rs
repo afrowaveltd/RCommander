@@ -198,7 +198,11 @@ impl StrataProvider {
             }),
             runtime_context: Support::Unavailable,
             max_generated,
-            reasoning: reasoning_support(health.get("family"), version, max_generated.or(context)),
+            reasoning: reasoning_support(
+                health.get("family"),
+                props["chat_template"].as_str().unwrap_or_default(),
+                max_generated.or(context),
+            ),
             ..GenerationCapabilities::default()
         };
         Ok(Some(Observation {
@@ -396,28 +400,23 @@ impl Provider for StrataProvider {
 
 fn reasoning_support(
     family: Option<&Value>,
-    version: Option<&str>,
+    template: &str,
     budget: Option<NonZeroU64>,
 ) -> Support<ReasoningOptions> {
-    // The verified 0.1.70 Qwen protocol exposes these levels. Other reported
-    // dialects can have different semantics for the same setting names.
+    // The served template decides what a request setting means: it renders the
+    // effort instructions and rejects a value it does not know. A build number is
+    // not evidence about a dialect — one engine build can serve the same protocol
+    // as another — so only the template is read here. Other reported families have
+    // their own dialect (separate effort vocabularies) and stay unverified.
     let standard =
         matches!(family, Some(Value::Null)) || family.and_then(Value::as_str) == Some("qwen36");
-    let verified_version = version
-        .and_then(|version| {
-            let mut parts = version.split('.');
-            Some((
-                parts.next()?.parse::<u64>().ok()?,
-                parts.next()?.parse::<u64>().ok()?,
-                parts.next()?.parse::<u64>().ok()?,
-            ))
-        })
-        .is_some_and(|version| version >= (0, 1, 70));
-    if !standard || !verified_version {
+    if !standard || !template.contains("reasoning_effort") {
         return Support::Unknown;
     }
+    // The verified dialect accepts these names. `high` is the route's word for the
+    // template's highest effort, so the levels it renders are offered by that name.
     Support::Available(ReasoningOptions {
-        off: true,
+        off: template.contains("enable_thinking"),
         efforts: ["low", "medium", "high"]
             .into_iter()
             .map(str::to_string)

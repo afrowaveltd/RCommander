@@ -747,7 +747,7 @@ fn routed_strata_reserves_the_same_budget_it_sends_over_http() {
             ),
             (
                 "/props",
-                r#"{"model_alias":"tiny:1b","is_sleeping":false,"model_path":"/synthetic/weights","build_info":"Strata 0.1.70"}"#,
+                r#"{"model_alias":"tiny:1b","is_sleeping":false,"model_path":"/synthetic/weights","build_info":"Strata 0.1.70","chat_template":"{%- if enable_thinking is undefined or enable_thinking is true %}{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}{%- endif %}"}"#,
             ),
             (
                 "/v1/chat/completions",

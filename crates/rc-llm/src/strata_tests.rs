@@ -5,16 +5,35 @@ use std::num::NonZeroU64;
 
 const HEALTH: &str = r#"{"status":"ok","service":"strata","model":"fixture","loaded":true,"max_context":8192,"family":null}"#;
 const MODELS: &str = r#"{"data":[{"id":"fixture","owned_by":"strata","status":{"value":"loaded"},"context_length":8192,"limit":{"output":4096}},{"id":"alias","owned_by":"strata"}]}"#;
-const PROPS: &str = r#"{"model_alias":"fixture","is_sleeping":false,"model_path":"/synthetic/weights","build_info":"Strata 0.1.70","chat_template_caps":{"supports_tools":true,"supports_tool_calls":true}}"#;
 const ANSWER: &str = r#"{"model":"fixture","choices":[{"index":0,"message":{"content":"Ž visible","reasoning_content":"hidden"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":12}}"#;
 
-fn fixture(answer: &str) -> FakeServer {
+/// The reasoning dialect the served template actually renders: it names its own
+/// effort levels and lets a caller switch thinking off. Two builds of the same
+/// protocol serve the same template, so the build number is not the evidence.
+const EFFORT_TEMPLATE: &str = "{%- if enable_thinking is undefined or enable_thinking is true %}{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}{%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}{{- raise_exception('Unexpected reasoning effort') }}{%- endif %}{%- endif %}";
+const PLAIN_TEMPLATE: &str = "{%- for message in messages %}{{- message.content }}{%- endfor %}";
+
+/// A server whose properties are built here, so one field can differ per case.
+fn server(build: &str, template: &str, answer: &str) -> FakeServer {
+    let props = serde_json::json!({
+        "model_alias": "fixture",
+        "is_sleeping": false,
+        "model_path": "/synthetic/weights",
+        "build_info": build,
+        "chat_template": template,
+        "default_generation_settings": {"n_ctx": 8192},
+        "chat_template_caps": {"supports_tools": true, "supports_tool_calls": true},
+    });
     FakeServer::start(vec![
         ("/health".into(), 200, HEALTH.into()),
         ("/v1/models".into(), 200, MODELS.into()),
-        ("/props".into(), 200, PROPS.into()),
+        ("/props".into(), 200, props.to_string()),
         ("/v1/chat/completions".into(), 200, answer.into()),
     ])
+}
+
+fn fixture(answer: &str) -> FakeServer {
+    server("Strata 0.1.70", EFFORT_TEMPLATE, answer)
 }
 
 #[test]
@@ -267,4 +286,65 @@ fn strata_cancellation_stops_delivery_after_the_current_chunk() {
             .is_err()
     );
     assert_eq!(visible, "first");
+}
+
+#[test]
+fn strata_reads_the_reasoning_dialect_from_the_served_template() {
+    // The owner's running engine reports build 0.1.69 and renders a template that
+    // validates `reasoning_effort` itself. Refusing the controls because a newer
+    // build number exists would take the working setting away from that server.
+    let older = server("Strata 0.1.69", EFFORT_TEMPLATE, ANSWER);
+    let Support::Available(options) = StrataProvider::new(&older.base_url)
+        .generation_capabilities("fixture")
+        .unwrap()
+        .reasoning
+    else {
+        panic!("a template that declares its effort levels must advertise them");
+    };
+    assert!(options.off);
+    assert_eq!(options.efforts, ["low", "medium", "high"]);
+    assert_eq!(options.lowest_effort.as_deref(), Some("low"));
+
+    // A template that does not mention the setting cannot be assumed to render it.
+    let plain = server("Strata 0.1.70", PLAIN_TEMPLATE, ANSWER);
+    assert_eq!(
+        StrataProvider::new(&plain.base_url)
+            .generation_capabilities("fixture")
+            .unwrap()
+            .reasoning,
+        Support::Unknown
+    );
+}
+
+#[test]
+fn strata_reports_activity_for_reasoning_only_traffic_without_showing_it() {
+    // Thinking arrives as `reasoning_content` and the server keeps the socket warm
+    // with comment lines. Both prove the request is alive, so the caller's
+    // inactivity timer must see them; neither may become answer text.
+    let events = concat!(
+        ": keep-alive\n\n",
+        "data: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hidden thinking\"}}]}\n\n",
+        "data: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"visible\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let host = fixture(events);
+    let request = ChatRequest::new("fixture", vec![Message::user("fixture")]);
+    let mut activity = 0;
+    let mut visible = String::new();
+    StrataProvider::new(&host.base_url)
+        .chat_stream_controlled(
+            &request,
+            &StreamControl::default(),
+            &mut |event| match event {
+                StreamEvent::Activity => activity += 1,
+                StreamEvent::Text(text) => visible.push_str(text),
+                _ => {}
+            },
+        )
+        .unwrap();
+    assert_eq!(visible, "visible", "hidden reasoning must not be shown");
+    assert!(
+        activity >= 3,
+        "keep-alive and reasoning-only lines must count as activity, saw {activity}"
+    );
 }

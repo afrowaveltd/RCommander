@@ -136,10 +136,14 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
         }
         SetupPage::Review(plan) => {
             ui.heading(model.t("ai.wizard.review"));
+            let provider = crate::model::ai::provider_name(state.connection.kind);
             ui.label(model.tf("ai.quick.verified", &[("model", &plan.selected_model)]));
-            ui.label(model.tf("ai.quick.provider", &[("address", &plan.provider_url)]));
+            ui.label(model.tf(
+                "ai.quick.provider",
+                &[("provider", &provider), ("address", &plan.provider_url)],
+            ));
             if plan.connection_enabled {
-                ui.label(model.t("ai.quick.review_connection"));
+                ui.label(model.tf("ai.quick.review_connection", &[("provider", &provider)]));
             }
             if plan.model_reclassified {
                 ui.label(model.t("ai.quick.review_local"));
@@ -162,7 +166,11 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
         }
     };
     if let Some(error) = state.error {
-        ui.colored_label(ui.visuals().error_fg_color, model.t(setup_error_key(error)));
+        let provider = crate::model::ai::provider_name(state.connection.kind);
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            model.tf(setup_error_key(error), &[("provider", &provider)]),
+        );
         if matches!(
             error,
             SetupError::Disabled

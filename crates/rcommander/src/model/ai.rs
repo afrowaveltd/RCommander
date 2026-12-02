@@ -7,6 +7,7 @@
 //! a worker thread and is collected by [`Model::poll_ai_test`].
 
 use super::{CommandOutcome, Model};
+use rc_core::providers::ProviderKind;
 use rc_llm::{Model as LlmModel, Provider};
 use rc_runtime::model_verification::{
     self, Progress, VerificationError, VerificationTask, VerifiedReply,
@@ -26,6 +27,8 @@ pub struct AiTestJob {
     model: String,
     baseline: rc_core::config::Agent,
     proxy: rc_core::network::ProxySettings,
+    /// The provider this test dialed, so a failure names the right server.
+    kind: ProviderKind,
 }
 
 pub fn verification_error_key(error: VerificationError) -> &'static str {
@@ -74,6 +77,23 @@ pub fn verification_progress_key(progress: Progress) -> &'static str {
 
 pub fn response_wait(seconds: u64) -> Duration {
     Duration::from_secs(seconds.clamp(1, 3600))
+}
+
+/// The provider name a repair message may use.
+///
+/// Setup and verification diagnostics are shared by every provider, so a message that
+/// tells the owner how to repair a connection has to name the provider that is actually
+/// configured. A Strata failure must never send someone to start Ollama.
+pub fn provider_name(kind: ProviderKind) -> String {
+    match kind {
+        ProviderKind::Ollama => "Ollama".to_string(),
+        ProviderKind::Strata => "Strata".to_string(),
+    }
+}
+
+/// The provider the settings currently dial.
+pub fn configured_provider(agent: &rc_core::config::Agent) -> ProviderKind {
+    ProviderKind::parse(&agent.provider_kind).unwrap_or_default()
 }
 
 /// Cache of the model list, so the dialog does not hit the server on every frame.
@@ -227,6 +247,9 @@ impl Model {
         let Some(provider) = provider else {
             return self.fail_ai_test("ai.provider.unknown");
         };
+        // Read before the worker takes ownership: a failure message has to name the
+        // provider that was actually dialed, not the one some later setting picks.
+        let kind = ProviderKind::parse(provider.kind()).unwrap_or_default();
         if model.is_empty()
             || (!self.ai_models.models.is_empty()
                 && !self.ai_models.models.iter().any(|entry| entry.id == model))
@@ -279,13 +302,21 @@ impl Model {
             model: model.clone(),
             baseline,
             proxy: self.settings.proxy.clone(),
+            kind,
         });
         self.report(self.tf("ai.testing", &[("model", &model)]));
         CommandOutcome::Ok
     }
 
     fn fail_ai_test(&mut self, key: &str) -> CommandOutcome {
-        let message = self.t(key);
+        let kind = configured_provider(&self.settings.agent);
+        self.fail_ai_test_for(key, kind)
+    }
+
+    /// Report a failure, naming the provider whose transport failed.
+    fn fail_ai_test_for(&mut self, key: &str, kind: ProviderKind) -> CommandOutcome {
+        let provider = provider_name(kind);
+        let message = self.tf(key, &[("provider", &provider)]);
         self.last_ai_reply = None;
         self.last_ai_test_error = Some(message.clone());
         self.report_error(&message);
@@ -306,6 +337,7 @@ impl Model {
             || agent.model_catalog != job.baseline.model_catalog
             || agent.allow_remote_models != job.baseline.allow_remote_models
             || self.settings.proxy != job.proxy;
+        let tested = job.kind;
         self.ai_test_job = None;
         match outcome {
             _ if stale => {
@@ -322,7 +354,7 @@ impl Model {
                 self.report(message);
             }
             Err(error) => {
-                self.fail_ai_test(verification_error_key(error));
+                self.fail_ai_test_for(verification_error_key(error), tested);
             }
         }
         true

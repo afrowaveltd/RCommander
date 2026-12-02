@@ -81,6 +81,11 @@ impl Completion {
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<bool, LlmError> {
         let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            // `: keep-alive` is the server proving the request is still alive while
+            // it works. It is liveness without output.
+            if line.trim().starts_with(':') && line.trim().len() > 1 {
+                on_event(StreamEvent::Activity);
+            }
             return Ok(false);
         };
         if data == "[DONE]" {
@@ -88,6 +93,10 @@ impl Completion {
             return Ok(true);
         }
         let value = parse(data)?;
+        // Every record is liveness, including one that carries only hidden reasoning,
+        // usage or an empty role delta: a thinking model can produce no visible content
+        // for minutes, and the caller's inactivity timer must not cancel it.
+        on_event(StreamEvent::Activity);
         self.record(&value, "delta", on_event)?;
         Ok(false)
     }
@@ -145,7 +154,6 @@ impl Completion {
         let message = &choice[message_key];
         if let Some(text) = message["content"].as_str().filter(|text| !text.is_empty()) {
             self.reply.content.push_str(text);
-            on_event(StreamEvent::Activity);
             on_event(StreamEvent::Text(text));
         }
         if let Some(calls) = message["tool_calls"].as_array() {
