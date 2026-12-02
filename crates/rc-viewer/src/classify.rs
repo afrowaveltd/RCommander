@@ -95,7 +95,7 @@ pub fn detect(name: &str, head: &[u8]) -> FileFormat {
             mime: mime.to_string(),
         };
     }
-    if looks_like_text(head) {
+    if encoding::looks_like_text(head) {
         let (hint, mime) = match structured_hint(name, head) {
             Some((hint, mime)) => (hint.to_string(), mime),
             // Plain text: name the detected encoding so the GUI can show it.
@@ -428,90 +428,6 @@ fn looks_like_pe(head: &[u8]) -> bool {
         // The probe is too short to reach the PE header; trust the DOS header.
         None => true,
     }
-}
-
-/// Decide whether `head` is decodable text rather than opaque bytes.
-fn looks_like_text(head: &[u8]) -> bool {
-    if head.is_empty() {
-        return false;
-    }
-    // A byte-order mark is decisive.
-    if head.starts_with(&encoding::BOM_UTF8)
-        || head.starts_with(&[0xFF, 0xFE])
-        || head.starts_with(&[0xFE, 0xFF])
-        || head.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
-    {
-        return true;
-    }
-    let has_nul = head.contains(&0);
-    if has_nul {
-        // BOM-less UTF-16 is the only realistic text with NUL bytes.
-        return encoding::looks_like_utf16(head);
-    }
-    if encoding::looks_like_utf8(head) {
-        return control_ratio_ok(head);
-    }
-    // Not UTF-8: legacy 8-bit text has a sprinkling of high bytes, while opaque
-    // data is full of them.
-    if !control_ratio_ok(head) {
-        return false;
-    }
-    if head.len() < 16 {
-        // Too few bytes for statistics: absence of NUL/control bytes is all the
-        // evidence there is, and short text is the far more likely reading.
-        return true;
-    }
-    if sparse_high_bytes(head) {
-        return true;
-    }
-    // Dense high bytes are typical for text in a legacy CJK encoding (or for
-    // opaque data); accept it only when the statistically detected encoding
-    // decodes the probe almost cleanly.
-    dense_high_bytes_decode_cleanly(head)
-}
-
-/// No more than ~1% stray control bytes (tabs, line breaks, ESC are fine).
-fn control_ratio_ok(head: &[u8]) -> bool {
-    let mut control = 0usize;
-    for &b in head {
-        let stray = match b {
-            0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x1B => false,
-            b if b < 0x20 => true,
-            0x7F => true,
-            _ => false,
-        };
-        if stray {
-            control += 1;
-        }
-    }
-    control.saturating_mul(100) <= head.len()
-}
-
-/// Mostly-ASCII content: the profile of Latin/Cyrillic/Greek legacy text.
-fn sparse_high_bytes(head: &[u8]) -> bool {
-    let high = head.iter().filter(|&&b| b >= 0x80).count();
-    high.saturating_mul(2) <= head.len()
-}
-
-/// Accept high-byte-dense text only when a CJK legacy encoding explains it.
-///
-/// Random binary data decodes to a stream full of replacement characters, real
-/// CJK text does not.
-fn dense_high_bytes_decode_cleanly(head: &[u8]) -> bool {
-    // Real multi-byte text still contains ASCII: line breaks, spaces, digits.
-    let has_ascii = head
-        .iter()
-        .any(|&b| b == b' ' || b == b'\n' || b == b'\t' || b.is_ascii_graphic());
-    if !has_ascii {
-        return false;
-    }
-    let Some(enc) = encoding::cjk_guess(head) else {
-        return false;
-    };
-    let (decoded, _had_errors) = enc.decode_without_bom_handling(head);
-    let chars = decoded.chars().count();
-    let broken = decoded.chars().filter(|c| *c == '\u{FFFD}').count();
-    chars > 0 && broken.saturating_mul(50) <= chars
 }
 
 /// A richer `(format_hint, mime)` for text, from the content and then the name.
