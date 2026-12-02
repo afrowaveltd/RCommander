@@ -4990,6 +4990,56 @@ logout notifications best effort, checkpoint continuously rather than
 trusting final signal. If interrupted by power loss, forced termination
 or timeout, follow recovery below, not false "hibernated successfully".
 
+#### Quota-aware end of shift (owner decision, 2026-12-02)
+
+Reuse the model catalogue, quota ledger and safe-unit drain contracts (16.2 /
+16.20 / 16.27 and 25.5–25.10). Prefer authoritative remaining allowance,
+reset and usage from the configured provider API when available and authorized.
+Distinguish token, credit, request and time-window limits; do not assume that
+a subscription's displayed percentage is a token count or that every provider
+exposes it. Reconcile local reservations, parallel workers and external usage
+without double-counting; label stale/estimated/unknown balances and use the
+most restrictive applicable pool/window. No scraping private endpoints or
+unapproved network access. Manual budgets and conservative local estimates
+remain available when provider metadata is absent.
+
+Owner default early-drain thresholds: 10% remaining for smaller allowances,
+5% for larger allowances. Make both thresholds and the small/large boundary
+configurable per quota/account; no universal numeric boundary is assumed.
+Reserve enough absolute allowance for a bounded safe unit and handoff, even
+if that requires an earlier warning; reserve atomically across competing
+agents using a shared pool. Never exceed a hard limit to finish a shift.
+On threshold crossing, notify the worker once with an explicit instruction:
+finish the current safe unit if affordable, stop taking new work, settle
+tools/children, run appropriate bounded checks, persist changes/checkpoints
+and prepare a concise handoff. Do not start a new feature or lengthy test
+just to produce a polished report. The runtime stops scheduling new units
+for the affected worker, retains reservations for admitted work, and
+reassigns only to qualified, authorized workers with adequate allowance.
+Other unaffected workers may continue. If the current unit cannot fit,
+checkpoint/cancel safely rather than promise completion.
+
+Handoff records the objective, task/step ID, exact workspace/ref, changed
+and staged files, last verified checkpoint, checks actually run and results,
+unresolved failures, pending approvals/effects, next safe action and relevant
+artifact references. Do not commit unrelated changes, publish, auto-approve
+or transfer private context without authority. Save this information
+continuously in the runtime journal independently of model cooperation.
+If the provider cuts off suddenly or reports 429 before handoff, recover from
+durable state; use deterministic status/receipts and an approved successor,
+not a fabricated agent completion report. Show reason, known reset, remaining
+allowance provenance, draining/paused/handed-off state and outstanding work.
+Respect owner's wait/next-approved-worker/ask/stop policy and manual pause.
+
+DoD: fake provider authoritative allowance and reset, missing/stale metadata,
+small and large threshold crossings, minimum absolute handoff reserve,
+multiple simultaneous quota windows, shared pools with concurrent workers,
+no duplicate reservation, cancellation and abrupt exhaustion during an
+effect, truthful durable handoff and successor recovery, no unauthorized
+fallback or duplicate external side effect. Test-first; keep thresholds
+editable and provider adapters independent. Native provider/harness acceptance
+where supported; do not claim all subscription APIs report quota.
+
 #### External effects: exact local state and verified external outcome
 
 Mail example: Pending -> Sending -> Sent (acceptance by transport/provider
