@@ -98,6 +98,9 @@ impl AnalysisCheckpoint {
         let summary = tail(&self.summary, supplemental - overlap.len());
         messages[2].content.push_str(summary);
         messages[3].content.push_str(&overlap.len().to_string());
+        if total == 0 {
+            messages[3].content.push_str("\nThe selected source is empty; no source bytes follow.");
+        }
         messages.push(Message::user(""));
         Ok(AnalysisInput {
             messages,
@@ -115,9 +118,15 @@ impl AnalysisCheckpoint {
         total: u64,
         report: &str,
     ) -> Result<(), AnalysisError> {
+        // A verified empty original is a real result, not a stalled nonempty
+        // read. Allow its single complete report without inventing coverage.
+        let empty_original = total == 0
+            && self.next == 0
+            && self.summary.is_empty()
+            && range.text.is_empty();
         if range.total_bytes != total
             || range.start_offset != self.next
-            || range.next_offset <= self.next
+            || (range.next_offset <= self.next && !empty_original)
             || range.next_offset > total
             || range.next_offset - self.next != range.text.len() as u64
             || range.eof != (range.next_offset == total)
@@ -181,6 +190,29 @@ pub enum AnalysisError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_verified_empty_original_accepts_a_zero_byte_report() {
+        let mut checkpoint = AnalysisCheckpoint::default();
+        let range = TextRead {
+            text: String::new(),
+            truncated: false,
+            start_offset: 0,
+            next_offset: 0,
+            total_bytes: 0,
+            eof: true,
+        };
+        assert_eq!(
+            checkpoint.accept(&range, 1, "empty"),
+            Err(AnalysisError::InvalidRange)
+        );
+        assert_eq!(checkpoint.accept(&range, 0, "empty"), Ok(()));
+        assert_eq!(
+            checkpoint.accept(&range, 0, "duplicate"),
+            Err(AnalysisError::InvalidRange)
+        );
+        assert_eq!(checkpoint.next_offset(), 0);
+    }
 
     #[test]
     fn a_checkpoint_keeps_utf8_boundaries_and_refuses_duplicate_or_unusable_results() {

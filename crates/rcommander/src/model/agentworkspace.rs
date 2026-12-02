@@ -49,11 +49,15 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        if self.selected_original_path(None).is_none() {
+        let Some(path) = self.selected_original_path(None) else {
             let message = self.t("workspace.read_select");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
-        }
+        };
+        // Choose the path now; capture the guarded handle at Send, as before.
+        // Another explicit Analyze action starts a new analysis of its target.
+        self.exit_original_analysis();
+        self.chat_session.original_path = Some(path);
         self.chat_session.read_original = true;
         if self.chat_session.input.trim().is_empty() {
             self.chat_session.input = self.t("workspace.read_question");
