@@ -15,6 +15,7 @@ pub(super) const TOOL: &str = "read_selected_text";
 struct OriginalReadTransport {
     target: Arc<TextTarget>,
     policy: Policy,
+    include_source_bytes: bool,
 }
 
 impl ToolTransport for OriginalReadTransport {
@@ -52,16 +53,21 @@ impl ToolTransport for OriginalReadTransport {
             offset,
             maximum_bytes,
         )?;
-        Ok(json!({
+        let mut response = json!({
             "path": self.target.path().to_str(),
             "text": result.text,
+            "encoding": result.encoding,
             "truncated": result.truncated,
             "start_offset": result.start_offset,
             "next_offset": result.next_offset,
             "total_bytes": result.total_bytes,
             "eof": result.eof,
             "maximum_bytes": maximum_bytes,
-        }))
+        });
+        if self.include_source_bytes {
+            response["source_bytes"] = json!(result.source_bytes);
+        }
+        Ok(response)
     }
 }
 
@@ -89,7 +95,7 @@ impl ToolRound {
                         "type": "integer",
                         "minimum": 4,
                         "maximum": MAX_TEXT_BYTES,
-                        "description": "Maximum UTF-8 bytes returned; omit for 8192."
+                        "description": "Maximum original and decoded UTF-8 bytes; omit for 8192."
                     }
                 },
                 "required": ["path"],
@@ -107,20 +113,21 @@ impl ToolRound {
             trust: ToolTrust::Allow,
             danger: Some(Danger::ReadOnly),
             reaches_network: false,
-            description: "Read a bounded UTF-8 range (4–8192 bytes maximum) of the exact selected original. Omit offset and maximum_bytes for the first 8192 bytes. Continue at next_offset until eof; offsets are bytes, not lines. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed.".into(),
+            description: "Read a bounded decoded text range (4–8192 bytes maximum) of the exact selected original. Omit offset and maximum_bytes for the first 8192 bytes. Continue at next_offset until eof; offsets are bytes, not lines. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed.".into(),
             definition,
             configuration: None,
         }];
         self.transport = Arc::new(OriginalReadTransport {
             target,
             policy: self.policy.clone(),
+            include_source_bytes: false,
         });
         self
     }
 
     pub(in crate::model) fn read_original_range(
         &self,
-        target: &TextTarget,
+        target: &Arc<TextTarget>,
         offset: u64,
         maximum_bytes: usize,
         connection: Option<&str>,
@@ -141,7 +148,14 @@ impl ToolRound {
         request.model.clone_from(&self.model);
         request.connection_id = connection.map(str::to_string);
         let mut audit = self.audit.clone();
-        match ToolBroker::new(self.transport.clone()).call_controlled(
+        // Raw bytes are only for the application checkpoint's fingerprint,
+        // never part of a model-facing tool result.
+        let transport = OriginalReadTransport {
+            target: target.clone(),
+            policy: self.policy.clone(),
+            include_source_bytes: true,
+        };
+        match ToolBroker::new(transport).call_controlled(
             &self.policy,
             &mut audit,
             &request,
@@ -173,6 +187,7 @@ mod tests {
         let transport = OriginalReadTransport {
             target: Arc::new(target),
             policy,
+            include_source_bytes: false,
         };
         let first = transport
             .call(

@@ -304,6 +304,62 @@ fn body(
             .unwrap_or_else(|| model.t("workspace.read_select"));
         ui.label(target);
         ui.label(model.t("workspace.read_limit"));
+        let auto = model.t("workspace.read_encoding_auto");
+        let previous_encoding = model.chat_original_encoding().to_string();
+        let mut encoding = previous_encoding.clone();
+        ui.add_enabled_ui(!running, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(model.t("workspace.read_encoding"));
+                egui::ComboBox::from_id_salt("original_encoding")
+                    .selected_text(if encoding.is_empty() {
+                        auto.as_str()
+                    } else {
+                        encoding.as_str()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut encoding, String::new(), &auto);
+                        for label in [
+                            "utf-8",
+                            "windows-1250",
+                            "cp852",
+                            "windows-1252",
+                            "iso-8859-2",
+                            "utf-16le",
+                            "utf-16be",
+                            "utf-32le",
+                            "utf-32be",
+                            "windows-1251",
+                            "windows-1253",
+                            "windows-1254",
+                            "windows-1255",
+                            "windows-1256",
+                            "windows-1257",
+                            "windows-1258",
+                            "ibm866",
+                            "koi8-r",
+                            "shift_jis",
+                            "euc-jp",
+                            "euc-kr",
+                            "gbk",
+                            "gb18030",
+                            "big5",
+                        ] {
+                            ui.selectable_value(&mut encoding, label.to_string(), label);
+                        }
+                    })
+                    .response
+                    .on_hover_text(model.t("workspace.read_encoding_hint"));
+            });
+        });
+        if encoding != previous_encoding {
+            model.chat_set_original_encoding(&encoding);
+        }
+        if let Some(detected) = model.chat_detected_original_encoding() {
+            ui.label(model.tf(
+                "workspace.read_encoding_detected",
+                &[("encoding", detected)],
+            ));
+        }
         if let Some((source, processed, total)) = model.chat_original_progress() {
             ui.label(model.tf(
                 "workspace.read_source",

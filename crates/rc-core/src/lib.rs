@@ -56,6 +56,7 @@ pub mod split;
 pub mod syntax;
 pub mod system_info;
 pub mod tabs;
+pub mod text_encoding;
 pub mod theme;
 pub mod transaction;
 pub mod validate;

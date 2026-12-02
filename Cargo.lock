@@ -3497,8 +3497,10 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "chardetng",
  "chrono",
  "crc32fast",
+ "encoding_rs",
  "libc",
  "md-5",
  "rand",
@@ -3598,8 +3600,6 @@ dependencies = [
 name = "rc-viewer"
 version = "0.1.0"
 dependencies = [
- "chardetng",
- "encoding_rs",
  "image",
  "rc-core",
  "tempfile",
