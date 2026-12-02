@@ -19,6 +19,7 @@ pub mod command;
 pub mod comment;
 pub mod compare;
 pub mod config;
+pub mod content_identity;
 pub mod desktop;
 pub mod diff;
 pub mod drive;

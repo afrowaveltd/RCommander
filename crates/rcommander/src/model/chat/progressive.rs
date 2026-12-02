@@ -41,6 +41,11 @@ impl ProgressivePass {
         R: Into<RoundReply>,
     {
         let total = self.session.target.total_bytes();
+        // Before a pass adds to the checkpoint, prove that the bytes it already covers are still
+        // the bytes in the file. This is the check metadata cannot make: it survives a same-size
+        // rewrite with a restored modification time, and on Windows it is the only content check
+        // available at all.
+        self.verify_checkpoint(round, control, emit)?;
         let mut last_reply = None;
         for _ in 0..RANGES_PER_PASS {
             let checkpoint = &mut self.session.checkpoint;
@@ -103,6 +108,48 @@ impl ProgressivePass {
             }
         }
         last_reply.ok_or_else(|| RoundError::Message("No original-file range was analyzed.".into()))
+    }
+}
+
+impl ProgressivePass {
+    /// Re-read what the checkpoint covers and refuse to continue if the file changed.
+    ///
+    /// A stale checkpoint is discarded entirely, because its carried summary and its reports
+    /// describe bytes that are no longer there. `Coverage` is reported so a caller can say how much
+    /// was actually compared: a very large prefix is checked by window, and claiming otherwise
+    /// would be false.
+    fn verify_checkpoint(
+        &self,
+        round: &ToolRound,
+        control: &StreamControl,
+        emit: &mut dyn FnMut(ChatEvent),
+    ) -> Result<(), RoundError> {
+        let checkpoint = &self.session.checkpoint;
+        if !checkpoint.has_coverage() {
+            return Ok(());
+        }
+        round
+            .admit(control)
+            .map_err(|denial| RoundError::Message(denial.message))?;
+        match self.session.target.verify_content(
+            checkpoint.fingerprint(),
+            &round.policy,
+            chrono::Utc::now().timestamp(),
+        ) {
+            Ok(coverage) => {
+                emit(ChatEvent::AnalysisVerified {
+                    delivered: coverage.delivered_bytes(),
+                    compared: coverage.verified_bytes(),
+                    complete: coverage.is_complete(),
+                });
+                Ok(())
+            }
+            Err(message) => {
+                emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
+                // The message from the reader names the changed original; report it as-is.
+                Err(RoundError::Message(message))
+            }
+        }
     }
 }
 

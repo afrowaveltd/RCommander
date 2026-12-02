@@ -28,6 +28,7 @@ pub mod mcpservers;
 pub mod mcptools;
 pub mod plugins;
 pub mod policy;
+pub mod privacy;
 pub mod prompts;
 pub mod remote;
 pub mod reset;
@@ -568,8 +569,11 @@ pub struct Model {
     pub quota_ledger_error: Option<String>,
     /// Connector override for MCP discovery (tests); the real one is the MCP client.
     pub mcp_connector_override: Option<std::sync::Arc<dyn crate::model::mcpservers::McpConnector>>,
-    /// Transport override for tool calls (tests); the real one is the MCP client.
+    /// Transport override for tool calls (tests); the real one multiplexes built-in tools and
+    /// the MCP client.
     pub chat_tool_transport: Option<std::sync::Arc<dyn rc_runtime::ToolTransport>>,
+    /// Built-in tool registry override (tests); the real one reads this host.
+    pub(crate) native_tools: Option<rc_runtime::native::NativeTools>,
     /// Invalidated whenever a restrictive authorization change makes a worker snapshot stale.
     pub(crate) chat_authorization_invalidated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Tool questions waiting for the owner's answer, by id.
@@ -798,6 +802,7 @@ impl Model {
             quota_ledger_error: None,
             mcp_connector_override: None,
             chat_tool_transport: None,
+            native_tools: None,
             chat_authorization_invalidated: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),

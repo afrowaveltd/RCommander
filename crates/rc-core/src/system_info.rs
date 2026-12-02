@@ -303,7 +303,7 @@ pub struct SummaryEntry {
 ///
 /// Taking this as a parameter is what makes the catalogue testable: a fixture can
 /// describe a machine with .NET and no Python without owning any files.
-pub trait Host {
+pub trait Host: Send + Sync {
     /// Directories to search for programs, in order.
     fn search_path(&self) -> Vec<PathBuf>;
     /// A configured value for a variable, when the environment defines one.

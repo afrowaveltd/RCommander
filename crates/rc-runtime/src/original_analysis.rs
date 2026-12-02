@@ -22,11 +22,32 @@ pub struct AnalysisCheckpoint {
     next: u64,
     overlap: String,
     summary: String,
+    /// Digest of exactly the bytes this checkpoint covers, so a stale checkpoint can be proved
+    /// stale rather than assumed stale. See `rc_core::content_identity`.
+    fingerprint: rc_core::content_identity::ContentFingerprint,
 }
 
 impl AnalysisCheckpoint {
     pub fn next_offset(&self) -> u64 {
         self.next
+    }
+
+    /// The content fingerprint of the bytes this checkpoint covers.
+    pub fn fingerprint(&self) -> &rc_core::content_identity::ContentFingerprint {
+        &self.fingerprint
+    }
+
+    /// True when this checkpoint has covered bytes whose content can be verified.
+    pub fn has_coverage(&self) -> bool {
+        !self.fingerprint.is_empty()
+    }
+
+    /// Discard the coverage and its carried context, keeping nothing that described the old bytes.
+    ///
+    /// A checkpoint that proved stale must not be reused: its summaries describe text that is no
+    /// longer in the file, so the safe action is to forget it and let the caller say so.
+    pub fn invalidate(&mut self) {
+        *self = AnalysisCheckpoint::default();
     }
 
     pub fn prepare(
@@ -116,6 +137,7 @@ impl AnalysisCheckpoint {
         // Ask the model to end with its rolling summary. Retain the tail and
         // keep the full bounded report in the transcript with its source span.
         self.summary = tail(report, SUMMARY_BYTES).to_string();
+        self.fingerprint.extend(range.text.as_bytes());
         self.next = range.next_offset;
         Ok(())
     }
@@ -152,6 +174,8 @@ pub enum AnalysisError {
     ContextTooSmall,
     InvalidRange,
     InvalidReport,
+    /// The file no longer holds the bytes the checkpoint covered.
+    SourceChanged,
 }
 
 #[cfg(test)]

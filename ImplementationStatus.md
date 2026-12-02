@@ -5381,3 +5381,200 @@ The two review branches (`review/pr46-adversarial`, `review/pr47-adversarial`)
 target the draft feature branches, so they do not trigger the hosted gate; their
 verification is the local gates recorded above. Retargeting them to `main` after
 the drafts land would give them hosted evidence too.
+
+## 2026-12-01 — get_system_info, private conversations and content identity
+
+This shift continues draft PR #48 (`integration/progressive-clipboard-2026-12-01`,
+`c63e1a4`) on `followup/system-info-and-privacy`. Nothing was rewritten,
+rebased or force-pushed, and the earlier drafts are untouched.
+
+### #33 — `get_system_info` is now reachable by the assistant
+
+The inventory added in the previous shift was a library with no consumer. It is
+now a built-in agent tool on the ordinary broker path.
+
+- `rc-runtime::native` adds a `NativeTool` contract, an in-process registry and
+  the `Multiplexed` transport. One `ToolBroker` call reaches either a built-in
+  tool or an MCP tool, with the same policy decision, approval question,
+  cancellation handle, receipt and audit line. There is no second
+  authorization path, and a model cannot reach a built-in by naming an MCP
+  server.
+- `rcommander_builtin/get_system_info` offers a typed schema. `sections` may be
+  requested independently (`platform`, `privilege`, `shells`, `runtimes`,
+  `compilers`, `build-tools`, `capabilities`); the default answer is the
+  platform, the privilege, the runtimes and every present capability, plus the
+  preferred script runtime and a status tally.
+- `Detected`, `Configured`, `Verified`, `Permitted` and `Unknown` stay
+  countable in the result, and discovery still never produces the two
+  privileged states.
+- No location, user name or host name is returned. There is deliberately no
+  argument that asks for a path, and the result states in words that discovery
+  grants no permission to run anything.
+- `OfferedTool` now carries its own description, so a built-in states its
+  contract once instead of being special-cased by name.
+
+**Live acceptance.** With `ornith-1.5:9b` on loopback and a temporary profile,
+the model answered all three acceptance questions from the tool:
+
+| Question | Answer from the tool |
+|---|---|
+| Which operating system and architecture? | Linux, x86_64, 64-bit |
+| Which languages and SDKs are available? | dotnet, python3, node, java, perl, php; cargo, make, cmake — with the "detected only, nothing executed" caveat repeated verbatim |
+| Which shell, and can we prepare a standalone C# script? | .NET as the preferred script runtime, pwsh/bash/sh as shells, execution still requiring authorization |
+
+Six audit decisions were recorded, all `Approved`. Evidence, including the
+sanitized log and the harness source, is under `target/live-evidence/`
+(`live_sysinfo_v2.log`, `live_system_info.rs`). The harness is not committed:
+it needs a live model.
+
+### Defect found by the live run and corrected
+
+The tool was offered but **unreachable in the default configuration**. With no
+workspace open, the panel snapshot counted as private context and
+`round.tools.clear()` withdrew the whole catalogue, so the model correctly
+answered that no system tool existed.
+
+The rule it tripped protects one thing: a configured MCP tool receives
+model-generated arguments and may send them to a server, so private panel
+metadata and such a tool must not coexist. A built-in tool has a closed typed
+argument set and a result that never carries the context, so it is not an
+outbound path for the snapshot.
+`ToolRound::offers_external_tools` is now the question the rule asks, and both
+sides of the mutual exclusion use it: `withdraw_external_tools` keeps the
+built-ins, and the context is offered when only built-ins remain. The clipboard
+turn keeps its reviewed contract of no tools at all. Regression test:
+`the_built_in_inventory_is_offered_in_ordinary_chat` and the round-trip test.
+
+### Private conversations
+
+The residual boundary recorded after the last shift is closed with an explicit
+application-owned state, not by sanitising prose.
+
+- `model::privacy::ConversationPrivacy` records which local evidence entered the
+  conversation (a selected original, clipboard text). It is application
+  metadata: no model output, delimiter or provider claim can change it.
+- A private conversation is answered by a verified local model or not at all.
+  The routed path tells the router before it selects a connection; the legacy
+  path checks the provider's own weights in the worker, because loopback is not
+  the same fact as local weights (a cloud alias is reached on loopback too).
+  A refusal undoes the turn it would have added and gives the question back,
+  because nothing left the machine.
+- A private turn withdraws configured MCP tools and keeps the read-only
+  built-ins.
+- The way out is explicit and reviewed: `chat_request_public_context` shows the
+  evidence kinds, the withheld and shareable counts and bounded local-only
+  samples, and the confirmed action starts a **clean** public conversation. The
+  transition refuses while an answer is running. Nothing is redacted
+  automatically, because that cannot be guaranteed.
+- The chat surface shows a localized indicator naming the evidence, with the
+  transition offered beside it, in English, Czech and Arabic.
+
+Clipboard provenance is now structured rather than textual. Each import records
+its own identifier, byte span, size and truncation; the boundary label carries
+that identifier, so a pasted snapshot cannot forge a matching marker; and the
+model is told the exact size instead of inferring a boundary from prose.
+
+### Content identity for originals
+
+`rc-core::content_identity` closes the identity weakness: a same-size in-place
+rewrite with a restored modification time was invisible to the metadata check,
+and Windows has no change time at all.
+
+- The fingerprint records exactly the bytes a reader delivered, in 64 KiB
+  blocks, and verification re-reads those bytes through the guarded handle. No
+  copy, no write, no seek outside the handle.
+- `Coverage` is typed so a windowed check cannot be mistaken for a complete
+  one: at or below 64 MiB every delivered byte is compared; above it a 4 MiB
+  head and 4 MiB tail window are compared and the result reports how many bytes
+  were left unexamined. The transcript says the same thing.
+- The progressive checkpoint carries the fingerprint, verifies it before a pass
+  adds anything, and **discards itself and its carried summary** when the file
+  no longer holds the analysed bytes, so stale reports are invalidated rather
+  than continued from.
+- Adversarial coverage: a one-byte rewrite at the beginning, the middle and the
+  end of the analysed prefix, size and modification time restored, is detected
+  with no further model call; a rewritten body and a replaced path are refused
+  in `rc-core`; a revoked read grant stops the re-read. The positional test
+  fails when the verification call is removed, so it is load-bearing.
+
+Remaining race, stated rather than implied: verification compares what was
+delivered with what the file holds *now*. A writer that changes the file after
+the comparison and before the next read is caught by the next checkpoint, not
+by this one. Above 64 MiB the middle of a very large prefix is not compared at
+all.
+
+### NET-04 — the diagnostic probe gap is latent, verified
+
+`Probe::run` (`rc-network::diagnostics`) still opens its own TCP connection and
+HTTP exchange with no egress session, and `EgressBroker::probe_request` exists
+but is called by nothing. A workspace-wide search confirms the probe path has
+**no production consumer**: `proxy_setup::probe_for` is referenced only by its
+own tests, and `Probe::run` only by `test_ports` (also unconsumed) and tests.
+
+Threading the permit before the wizard is wired would add unexercised code and
+a half-connected second path, which the roadmap forbids. The migration order is
+therefore: wire the proxy wizard's test action, then pass an authorized
+`EgressRequest::Probe` session into the exchange, keep the TCP step reporting
+separately, and test that a denied destination opens zero connections. Recorded
+as the next NET-04 unit rather than started.
+
+### Usability
+
+The analysis source reference is now rendered as a code span with the path
+verbatim instead of `Debug`, so Windows paths read correctly, and any backtick
+in a file name is replaced so an adversarial name cannot close the span and
+inject Markdown.
+
+### Verification
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | exit 0, 2,332 passed, 0 failed, 3 ignored |
+| `cargo test --locked --workspace --all-targets` | exit 0, 2,309 passed, 0 failed, 3 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Linux x86_64, Rust and Cargo 1.97.1, an isolated `RCOMMANDER_CONFIG_DIR` per
+run. The three ignored tests are the existing opt-in live SFTP, live GitHub and
+snapshot jobs. Live model acceptance is separate evidence and is described
+above; every other provider in the tests is simulated.
+
+Not verified here: Windows and macOS native runs of the new tool, privacy and
+identity paths; the hosted gate for this branch; a live remote provider (none is
+configured on this machine, and none should be used for private evidence).
+
+### Recommended next steps
+
+1. Independent review of this branch, then the hosted gate (it triggers on a
+   pull request to `main`; this branch targets PR #48).
+2. Wire the proxy wizard's test action and thread `WebOperation::Probe`, as
+   described above.
+3. Extend the inventory with version probes — an authorized execution that
+   records `Verified` — keeping discovery and permission separate.
+4. Offer the inventory's local view (with locations) in the application's own
+   diagnostics surface, where disclosure is to the owner rather than to a model.
+
+### Hosted gate for this branch
+
+The workflow triggers on a pull request to `main` only, and this branch targets
+draft PR #48, so the gate was dispatched explicitly
+(`gh workflow run quality-gates.yml --ref followup/system-info-and-privacy`)
+against the exact head `98f2cbf`. Run `46754331032`:
+
+| Job | Result |
+|---|---|
+| Linux workspace | pass — formatting, authentication guard, model and tool contracts, workspace tests, Clippy, release build |
+| Windows authentication guard | pass — Windows account lock/cleanup, guarded original text ranges, isolated proxy contracts and provider transport, MCP HTTP and guarded artifact placement |
+| Headless UI snapshots (opt-in) | skipped |
+| Real SFTP (opt-in) | skipped |
+
+The Windows job runs `cargo test -p rc-core --lib original_text::tests` natively,
+so the content-identity additions compile and the text reader's Windows tests
+pass there. The new `content_identity` tests use `tempfile` and the ordinary
+file API, so they are platform-neutral; no Windows-native run of the chat
+surface exists yet.
+
+The live model acceptance was repeated at this exact head after every change and
+still answered all three questions from the tool, with six approved audit
+decisions (`target/live-evidence/live-sysinfo-final.log`).

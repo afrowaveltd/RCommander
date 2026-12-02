@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-pub(super) const SERVER: &str = "rcommander_builtin";
+pub(super) const SERVER: &str = rc_runtime::native::BUILTIN_SERVER;
 pub(super) const TOOL: &str = "read_selected_text";
 
 struct OriginalReadTransport {
@@ -107,6 +107,7 @@ impl ToolRound {
             trust: ToolTrust::Allow,
             danger: Some(Danger::ReadOnly),
             reaches_network: false,
+            description: "Read a bounded UTF-8 range (4–8192 bytes maximum) of the exact selected original. Omit offset and maximum_bytes for the first 8192 bytes. Continue at next_offset until eof; offsets are bytes, not lines. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed.".into(),
             definition,
             configuration: None,
         }];

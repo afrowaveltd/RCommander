@@ -205,6 +205,61 @@ impl TextTarget {
         self.read_range(policy, now, 0, MAX_TEXT_BYTES)
     }
 
+    /// Re-read what a reader already delivered and compare it with a content fingerprint.
+    ///
+    /// The metadata and policy are checked first, so an obvious change or a revoked grant is
+    /// reported without re-reading anything, and then the delivered blocks are compared through the
+    /// pinned handle. See [`crate::content_identity`] for exactly what a [`Coverage`] proves.
+    pub fn verify_content(
+        &self,
+        fingerprint: &crate::content_identity::ContentFingerprint,
+        policy: &Policy,
+        now: i64,
+    ) -> Result<crate::content_identity::Coverage, String> {
+        use crate::content_identity::{
+            FULL_VERIFY_BYTES, VERIFY_CHUNK, VERIFY_HEAD_BYTES, VERIFY_TAIL_BYTES, changed,
+        };
+        if fingerprint.is_empty() {
+            return Ok(crate::content_identity::Coverage::Full { bytes: 0 });
+        }
+        self.validate(policy, now)?;
+        let delivered = fingerprint.bytes();
+        let full = delivered <= FULL_VERIFY_BYTES;
+        let (blocks, coverage) = fingerprint.blocks_for(full, VERIFY_HEAD_BYTES, VERIFY_TAIL_BYTES);
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+        let mut buffer = vec![0u8; VERIFY_CHUNK];
+        for block in blocks {
+            let mut hasher = Sha256::new();
+            file.seek(SeekFrom::Start(block.offset))
+                .map_err(|error| error.to_string())?;
+            let mut remaining = block.length;
+            while remaining > 0 {
+                let want = (remaining as usize).min(buffer.len());
+                let read = file
+                    .read(&mut buffer[..want])
+                    .map_err(|error| error.to_string())?;
+                if read == 0 {
+                    // Fewer bytes than were delivered: the file is not the one that was read.
+                    return Err(changed());
+                }
+                hasher.update(&buffer[..read]);
+                remaining -= read as u64;
+            }
+            let actual: [u8; 32] = hasher.finalize().into();
+            if actual != block.digest {
+                return Err(changed());
+            }
+        }
+        drop(file);
+        self.validate_path()?;
+        Ok(coverage)
+    }
+
     /// Read a bounded UTF-8 range from the same authorized, pinned file.
     /// Offsets are bytes, not characters or line numbers. A limit of at
     /// least four bytes allows every UTF-8 character to make progress.
