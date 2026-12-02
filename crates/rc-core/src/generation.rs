@@ -325,3 +325,106 @@ fn choose_reasoning(
     };
     Ok(Some(control))
 }
+
+/// Tasks with separate generation preferences in conversational use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationTask {
+    Chat,
+    Original,
+}
+
+/// Preference identity includes the transport target so a reused connection ID
+/// cannot apply a setting to a newly configured server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationBinding {
+    connection: Option<String>,
+    provider: String,
+    endpoint: String,
+    model: String,
+}
+
+impl GenerationBinding {
+    pub fn new(
+        connection: Option<&str>,
+        provider: &str,
+        endpoint: &str,
+        model: &str,
+    ) -> Result<Self, crate::providers::ConnectionError> {
+        Ok(Self {
+            connection: connection.map(str::to_string),
+            provider: provider.to_string(),
+            endpoint: crate::providers::normalize_base_url(endpoint)?,
+            model: model.to_string(),
+        })
+    }
+
+    pub fn routed(model: &crate::providers::ResolvedModel) -> Self {
+        Self {
+            connection: Some(model.connection_id.clone()),
+            provider: model.kind.label().into(),
+            endpoint: model.base_url.clone(),
+            model: model.provider_model.clone(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.model
+    }
+
+    pub fn connection(&self) -> Option<&str> {
+        self.connection.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct GenerationProfile {
+    binding: GenerationBinding,
+    task: Option<GenerationTask>,
+    preferences: GenerationPreferences,
+}
+
+/// Owner-selected preferences persist independently of transient metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GenerationProfiles(Vec<GenerationProfile>);
+
+impl GenerationProfiles {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(
+        &self,
+        binding: &GenerationBinding,
+        task: Option<GenerationTask>,
+    ) -> Option<&GenerationPreferences> {
+        self.0
+            .iter()
+            .find(|profile| &profile.binding == binding && profile.task == task)
+            .map(|profile| &profile.preferences)
+    }
+
+    pub fn set(
+        &mut self,
+        binding: GenerationBinding,
+        task: Option<GenerationTask>,
+        preferences: GenerationPreferences,
+    ) {
+        self.0
+            .retain(|profile| profile.binding != binding || profile.task != task);
+        if !preferences.is_empty() {
+            self.0.push(GenerationProfile {
+                binding,
+                task,
+                preferences,
+            });
+        }
+    }
+}
+
+impl GenerationPreferences {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}

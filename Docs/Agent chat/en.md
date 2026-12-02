@@ -150,6 +150,28 @@ model = "qwen3:8b"
 When no model is selected the chat says so instead of failing silently; open the
 picker, press *Look for models again* and pick one.
 
+## Generation settings
+
+Open **Generation settings** beside the chat input. Select a model binding and
+choose whether the form applies to the next request, to every request for this
+model, or to this model's current task (chat or original-file analysis). A
+next-request override is tied to its selected binding. If that model cannot
+serve the request, review or clear the override before choosing another one.
+
+**Check model capabilities** fetches metadata for the chosen connection without
+sending a chat question or file contents. The editor offers the reasoning and
+runtime controls the model advertises. **Inherit** uses the next preference
+layer, while **Provider default** delegates to the provider. File analysis
+prefers a direct or low-effort answer where supported. Ordinary chat uses its
+normal defaults until configured.
+
+The working context is RCommander's budget for fitting the input and reserving
+output. It starts at up to 16,384 tokens for file analysis when capacity is
+known, with a conservative budget for unknown capacity. A requested runtime
+context is a separate setting that can reload the model and consume more
+memory. The diagnostics show the reported capacity, the context and generation
+limits used by the last request, and the token reservation for routed calls.
+
 ## MCP tools in chat
 
 A model that supports tool calling can request tools from the MCP catalogue.

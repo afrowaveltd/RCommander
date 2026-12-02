@@ -21,6 +21,7 @@ mod analysis;
 mod clipboard;
 #[cfg(test)]
 mod clipboard_tests;
+mod generation;
 use clipboard::ClipboardSnapshot;
 
 /// State the view keeps between frames (scroll position, focus, parsed answers).
@@ -35,6 +36,7 @@ pub struct ChatUi {
     clipboard_feedback: Option<&'static str>,
     response_copied: bool,
     analysis_details_open: bool,
+    generation: generation::GenerationUi,
     dispatch_error: Option<String>,
     #[cfg(test)]
     clipboard_reader: Option<Box<dyn FnMut() -> ClipboardSnapshot>>,
@@ -362,6 +364,9 @@ fn body(
                 {
                     model.prompt_picker.open = !model.prompt_picker.open;
                 }
+                if ui.button(model.t("ai.generation.title")).clicked() {
+                    ui_state.generation.open = true;
+                }
                 ui.label(RichText::new(send_hint).small().color(palette.hidden));
             });
             row(ui, rtl, |ui| {
@@ -453,6 +458,7 @@ fn body(
     } else {
         CommandOutcome::None
     };
+    ui_state.generation.show(ui.ctx(), model);
     match outcome {
         CommandOutcome::Ok => {
             ui_state.analysis_details_open = false;

@@ -5713,3 +5713,62 @@ Next work in #53:
    private-analysis regressions and authorized acceptance pass.
 3. Exercise older config, no private egress, Windows/Linux UI, EN/CS/AR and
    actual local synthetic-file runs. #53 and #52 remain open.
+
+## 2026-12-02 — Generation settings in chat (#53)
+
+Built on clean `main` at `5e0419f`. Both chat workers resolve an immutable
+generation snapshot using the shared contracts. Active policy and catalogue
+bounds still limit admission. Routed selection sees the configured output
+budget, and each dispatched call reserves its actual prompt estimate plus the
+output ceiling. Direct chat uses the same projection and wire settings. A
+binding mismatch or unsupported choice keeps the question available for
+correction. Private turns still verify locality before model capability
+discovery and generation.
+
+- `rc-core::generation` and `config::Agent` persist preferences by provider,
+  normalized endpoint, connection ID, exact model name and optional task.
+  Older profiles load without generation settings. The chat stages a
+  next-request override for a chosen binding and task.
+- `model/chat/generation.rs` applies working context, output ceilings and
+  reasoning to ordinary chat and progressive range preparation. A routine
+  original uses direct or lowest verified effort, with up to 16,384 working
+  tokens where capacity permits. Only the Ollama adapter opts into the
+  existing legacy direct-answer hint for unknown metadata. Retry preserves
+  the chosen control and stays inside the same hard ceiling.
+- `ui/chat_window/generation.rs` is shared by embedded and floating chat. It
+  opens alongside the composer, offers an explicit asynchronous capability
+  check, and exposes only verified native controls. The diagnostics label
+  effective versus requested runtime context, working context, output ceiling,
+  reasoning source and routed reservation. Existing #62 controls remain in
+  place. EN, CS and AR locale packs and the chat Help were updated.
+
+Evidence is in `target/generation53-chat-evidence/`. The initial application
+test compile exposed missing application contracts and a fixture scope error.
+The UI test failed on the old surface because it lacked the settings control.
+The first settings dialog run also identified two unnamed accessibility
+controls. Both now have accessible names and the test checks the actual
+control selection and the provider request.
+
+Linux x86_64 verification used Rust/Cargo 1.97.1 and isolated profiles.
+
+| Command | Result |
+|---|---|
+| `cargo test --locked -p rc-core --test generation` | 10 passed, 0 failed or ignored. |
+| `cargo test --locked -p rcommander --lib model::chat` | 74 passed, 0 failed or ignored. |
+| `cargo test --locked -p rcommander --lib ui::chat_window` | 7 passed, 0 failed or ignored. |
+| `cargo test --locked --workspace` | 2,365 passed, 0 failed, 3 opt-in checks ignored. |
+| `cargo test --locked --workspace --all-targets` | 2,342 passed, 0 failed, same 3 opt-in checks ignored. |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. |
+| `cargo build --locked --workspace --release` | Exit 0. |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --tests --target-dir target/windows-chat62` | Exit 0 with the existing Windows-only unused proxy helper warning. |
+
+The app tests use synthetic providers and the existing adapter wire tests use
+loopback fixtures. Native Windows, new live-model acceptance and independent
+review are pending.
+
+Next is #52. Use the shared HTTP
+client and generation contracts for Strata. The provider registry still has
+no Chat Completions adapter. The Strata server's branded health response,
+model list and properties provide separate evidence for service identity,
+exact loaded model and local engine. A reply that echoes a client-supplied
+model alias cannot establish that identity.

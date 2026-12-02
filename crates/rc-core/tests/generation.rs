@@ -312,3 +312,50 @@ fn a_preferred_window_requires_capacity_evidence_or_a_conservative_budget() {
     assert_eq!(resolved.working_context, Some(tokens(8192)));
     assert_eq!(resolved.effective_context, configured.effective_context);
 }
+
+#[test]
+fn profiles_round_trip_in_regular_settings_and_keep_bindings_and_tasks_distinct() {
+    use rc_core::config::Settings;
+
+    let old: Settings = toml::from_str("[agent]\nmodel = 'fixture'").unwrap();
+    assert!(old.agent.generation_profiles.is_empty());
+    let mut settings = old;
+    let connection = GenerationBinding::new(
+        Some("primary"),
+        "engine",
+        "http://127.0.0.1:9000/",
+        "fixture",
+    )
+    .unwrap();
+    let other = GenerationBinding::new(
+        Some("primary"),
+        "engine",
+        "http://127.0.0.1:9001",
+        "fixture",
+    )
+    .unwrap();
+    let model = choose(ReasoningSetting::On);
+    let task = choose(ReasoningSetting::Off);
+    settings
+        .agent
+        .generation_profiles
+        .set(connection.clone(), None, model.clone());
+    settings.agent.generation_profiles.set(
+        connection.clone(),
+        Some(GenerationTask::Original),
+        task.clone(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path).unwrap();
+    let profiles = &loaded.agent.generation_profiles;
+    assert_eq!(profiles.get(&connection, None), Some(&model));
+    assert_eq!(
+        profiles.get(&connection, Some(GenerationTask::Original)),
+        Some(&task)
+    );
+    assert_eq!(profiles.get(&connection, Some(GenerationTask::Chat)), None);
+    assert_eq!(profiles.get(&other, None), None);
+    assert!(GenerationBinding::new(None, "engine", "http://secret@localhost", "fixture").is_err());
+}

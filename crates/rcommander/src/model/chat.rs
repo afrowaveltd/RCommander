@@ -8,7 +8,11 @@
 //! Nothing here can touch files: the chat is a conversation, and every side effect still has to go
 //! through the policy layer (16.0) by way of an MCP tool.
 
+pub(crate) mod generation;
 mod progressive;
+
+use generation::{GenerationDiagnostics, GenerationOverride, GenerationPlan};
+use rc_core::generation::GenerationBinding;
 
 use super::{CommandOutcome, Model, Side};
 use progressive::{MAX_RETRY_OUTPUT, ProgressivePass, ProgressiveSession, run_chat};
@@ -142,6 +146,8 @@ pub struct ChatSession {
     pub last_receipt: Option<Receipt>,
     last_usage: Option<ChatUsageSnapshot>,
     latest_response: Option<ChatResponse>,
+    generation_override: Option<GenerationOverride>,
+    generation_diagnostics: Option<GenerationDiagnostics>,
     /// Counter behind [`ChatLine::seq`].
     next_seq: u64,
 }
@@ -288,6 +294,8 @@ impl ChatSession {
         self.last_usage = None;
         self.last_receipt = None;
         self.latest_response = None;
+        self.generation_override = None;
+        self.generation_diagnostics = None;
         self.model.clear();
         self.privacy.make_public();
     }
@@ -577,6 +585,9 @@ pub(crate) enum ChatEvent {
     RoundUsage(Option<u64>, Option<u64>, Duration),
     /// A private turn was refused before anything left the machine, with the sentence to show.
     PrivateTurnRefused(String),
+    Generation(Box<GenerationDiagnostics>),
+    GenerationRefused(&'static str),
+    GenerationContext(rc_core::generation::ContextCapacity),
     /// A tool round produced something worth telling the transcript about.
     Tool(super::toolchat::ToolNote),
     /// The model asked for a tool the owner has to answer for. The worker waits for `reply`.
@@ -1035,6 +1046,8 @@ impl Model {
         self.chat_session.push_streaming(clipboard_turn);
         self.chat_session.model = model.clone();
         self.chat_session.last_usage = None;
+        self.chat_session.last_receipt = None;
+        self.chat_session.generation_diagnostics = None;
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let control = StreamControl::default();
@@ -1060,6 +1073,9 @@ impl Model {
             ) {
                 Ok(key) => estimate_key = key,
                 Err(message) => {
+                    if !continuing && self.chat_session.input.is_empty() {
+                        self.chat_session.input = input;
+                    }
                     self.abort_chat_request(&message);
                     return CommandOutcome::Failed(message);
                 }
@@ -1082,6 +1098,31 @@ impl Model {
                 .then(|| self.panel_context(placement))
                 .flatten();
             let request_model = model.clone();
+            let can_probe = loopback || self.settings.agent.allow_remote_models;
+            let generation_task = generation::task(progressive.is_some());
+            let binding = generation::direct_binding(provider.as_ref(), &request_model);
+            if let Some(next) = self
+                .chat_generation_override()
+                .filter(|next| next.task == generation_task)
+                && binding.as_ref() != Some(&next.binding)
+            {
+                let message = self.t("ai.generation.binding_changed");
+                if !continuing && self.chat_session.input.is_empty() {
+                    self.chat_session.input = input;
+                }
+                self.abort_chat_request(&message);
+                return CommandOutcome::Failed(message);
+            }
+            let generation_plan = binding.map(|binding| {
+                GenerationPlan::new(
+                    self,
+                    binding,
+                    generation_task,
+                    None,
+                    progressive.is_some().then_some(MAX_RETRY_OUTPUT),
+                )
+            });
+            let context_too_small = self.t("ai.chat.context_too_small");
             let explicit_reader = original_round.is_some();
             let mut round = original_round.unwrap_or_else(|| self.tool_round());
             round.model.clone_from(&model);
@@ -1091,6 +1132,8 @@ impl Model {
                 context_tokens: None,
                 output_tokens: OUTPUT_RESERVE,
                 retry_output_tokens: MAX_RETRY_OUTPUT,
+                minimum_output_tokens: 0,
+                effective_context: None,
                 connection: None,
             });
             let clipboard_local = self.t("ai.chat.clipboard.local_only");
@@ -1201,13 +1244,46 @@ impl Model {
                 if read_original {
                     let _ = sender.send(ChatEvent::OriginalContext);
                 }
-                let mut pass = pass;
-                if let Some(pass) = &mut pass {
-                    if worker_control.is_cancelled() {
+                let current = history.len() - 1;
+                if worker_control.is_cancelled() {
+                    return;
+                }
+                let generation = match generation_plan
+                    .map(|plan| {
+                        plan.resolve(
+                            || {
+                                if can_probe {
+                                    provider.generation_capabilities(&request_model)
+                                } else {
+                                    Ok(Default::default())
+                                }
+                            },
+                            || {
+                                if can_probe {
+                                    provider.model_context_tokens(&request_model).ok().flatten()
+                                } else {
+                                    None
+                                }
+                            },
+                            provider.legacy_analysis_hint(),
+                        )
+                    })
+                    .transpose()
+                {
+                    Ok(value) => value.flatten(),
+                    Err(error) => {
+                        let _ = sender.send(ChatEvent::GenerationRefused(generation::failure_key(
+                            &error,
+                        )));
                         return;
                     }
-                    let context = provider.model_context_tokens(&request_model).ok().flatten();
-                    pass.constrain_context(context);
+                };
+                if worker_control.is_cancelled() {
+                    return;
+                }
+                let mut pass = pass;
+                if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
+                    generation.constrain_pass(pass);
                 }
                 let progressive = pass.is_some();
                 let mut emit = |event: ChatEvent| {
@@ -1243,10 +1319,30 @@ impl Model {
                                 super::toolchat::RoundError::Message(denial.message)
                             })?;
                         }
-                        let mut request =
-                            ChatRequest::new(request_model.clone(), messages.to_vec());
+                        let projected = match &generation {
+                            Some(generation) if !progressive => {
+                                generation.project(messages, current, tools)
+                            }
+                            _ => Some(messages.to_vec()),
+                        };
+                        let Some(messages) = projected else {
+                            if messages.len() == current + 1 {
+                                let _ = stream_sender.send(ChatEvent::GenerationRefused(
+                                    "ai.chat.context_too_small",
+                                ));
+                                return Err(super::toolchat::RoundError::Reported);
+                            }
+                            return Err(super::toolchat::RoundError::Message(
+                                context_too_small.clone(),
+                            ));
+                        };
+                        let mut request = ChatRequest::new(request_model.clone(), messages);
                         if let Some(output) = output {
-                            request = request.max_output_tokens(output).think(false);
+                            request = request.max_output_tokens(output);
+                        }
+                        if let Some(generation) = &generation {
+                            request = generation.direct(request);
+                            generation.emit(&stream_sender, request.max_output_tokens);
                         }
                         if !tools.is_empty() {
                             request = request.tools(tools.to_vec());
@@ -1254,7 +1350,7 @@ impl Model {
                         let stream_sender = stream_sender.clone();
                         let started = Instant::now();
                         let _ = stream_sender.send(ChatEvent::RoundStarted(
-                            estimate_prompt_tokens(messages),
+                            estimate_prompt_tokens(&request.messages),
                             started,
                         ));
                         provider
@@ -1273,6 +1369,11 @@ impl Model {
                             })
                     },
                 );
+                if result.is_ok() && !worker_control.is_cancelled() && can_probe {
+                    generation::report_runtime_context(&generation, &sender, || {
+                        provider.model_context_tokens(&request_model).ok().flatten()
+                    });
+                }
                 let _ = match result {
                     Ok(reply) => sender.send(ChatEvent::Done(Box::new(reply))),
                     Err(super::toolchat::RoundError::Reported) => Ok(()),
@@ -1544,7 +1645,7 @@ impl Model {
             requires.insert(rc_core::model_catalog::Capability::ToolCalling);
         }
         let prompt_tokens = history.required_prompt_tokens(None);
-        let workload = rc_core::routing::Workload {
+        let mut workload = rc_core::routing::Workload {
             task: "chat".into(),
             prompt_tokens,
             max_output_tokens: if progressive.is_some() {
@@ -1555,6 +1656,47 @@ impl Model {
             requires: requires.clone(),
             allow_remote,
         };
+        let baseline_output = workload.max_output_tokens;
+        let generation_task = generation::task(read_original);
+        let mut routing_catalogue = catalogue.clone();
+        let scoped_override = self
+            .chat_generation_override()
+            .filter(|next| next.task == generation_task);
+        if scoped_override
+            .is_some_and(|next| !self.chat_generation_bindings().contains(&next.binding))
+        {
+            return Err(self.t("ai.generation.binding_changed"));
+        }
+        for candidate in &mut routing_catalogue.models {
+            let Ok(resolved) = rc_core::providers::resolve(&catalogue, &candidate.id) else {
+                continue;
+            };
+            let binding = GenerationBinding::routed(&resolved);
+            if scoped_override.is_some_and(|next| next.binding != binding) {
+                candidate.enabled = false;
+                continue;
+            }
+            let plan = GenerationPlan::new(
+                self,
+                binding,
+                generation_task,
+                candidate.context_tokens,
+                candidate.max_output_tokens,
+            );
+            let requested = plan.requested_output().unwrap_or(baseline_output);
+            let initial = if read_original {
+                requested.min(baseline_output)
+            } else {
+                requested
+            };
+            let output = initial.min(candidate.max_output_tokens.unwrap_or(u64::MAX));
+            candidate.max_output_tokens = Some(output);
+            workload.max_output_tokens = workload.max_output_tokens.max(output);
+            if let Some(window) = plan.requested_working_context() {
+                candidate.context_tokens =
+                    Some(window.min(candidate.context_tokens.unwrap_or(u64::MAX)));
+            }
+        }
         let decision = {
             let guard = match ledger.try_lock() {
                 Ok(guard) => guard,
@@ -1562,7 +1704,7 @@ impl Model {
                 Err(std::sync::TryLockError::WouldBlock) => return Err(self.t("ai.chat.busy")),
             };
             rc_core::routing::choose(
-                &catalogue,
+                &routing_catalogue,
                 &guard,
                 &workload,
                 chrono::Local::now().timestamp(),
@@ -1582,18 +1724,26 @@ impl Model {
             // than panic if a future refactor breaks that invariant.
             return Err(self.tf("ai.route.unknown_model", &[("model", &chosen)]));
         };
-        // Only an explicitly local model on a loopback connection receives implicit filenames.
-        let local_binding = rc_core::providers::resolve(&catalogue, &chosen)
-            .ok()
-            .filter(|resolved| {
-                resolved.local
-                    && rc_core::providers::ProviderConnection::new("context", &resolved.base_url)
-                        .looks_local()
-            });
-        let max_output = entry
-            .max_output_tokens
-            .unwrap_or(workload.max_output_tokens)
-            .min(workload.max_output_tokens);
+        let resolved =
+            rc_core::providers::resolve(&catalogue, &chosen).map_err(|error| error.to_string())?;
+        let local_binding =
+            (resolved.local && generation::is_loopback(&resolved)).then(|| resolved.clone());
+        let hard_output = if read_original {
+            Some(generation::analysis_ceiling(entry.max_output_tokens))
+        } else {
+            entry.max_output_tokens
+        };
+        let generation_plan = GenerationPlan::new(
+            self,
+            GenerationBinding::routed(&resolved),
+            generation_task,
+            entry.context_tokens,
+            hard_output,
+        );
+        let max_output = generation_plan
+            .requested_output()
+            .unwrap_or(baseline_output)
+            .min(hard_output.unwrap_or(u64::MAX));
         let mut context = None;
         if progressive.is_none()
             && panel_aware
@@ -1630,15 +1780,7 @@ impl Model {
                 )
             })
             .unwrap_or_default();
-        let backend: std::sync::Arc<dyn rc_runtime::Backend> =
-            self.ai_backend.clone().unwrap_or_else(|| {
-                std::sync::Arc::new(rc_runtime::LlmBackend {
-                    timeout: Some(Duration::from_secs(
-                        self.settings.agent.response_wait_seconds.clamp(3, 3600),
-                    )),
-                    proxy: self.settings.proxy.clone(),
-                })
-            });
+        let backend = self.chat_backend();
         let request_id = format!(
             "chat-{}-{}",
             std::process::id(),
@@ -1663,7 +1805,6 @@ impl Model {
             prompt_tokens,
             max_output,
         );
-        dispatch_request.think = progressive.as_ref().map(|_| false);
         dispatch_request.task = "chat".into();
         dispatch_request.requires = requires;
         dispatch_request.allow_remote = allow_remote;
@@ -1674,11 +1815,10 @@ impl Model {
         let pass = progressive.map(|session| ProgressivePass {
             session,
             context_tokens: entry.context_tokens,
-            output_tokens: max_output,
-            retry_output_tokens: entry
-                .max_output_tokens
-                .unwrap_or(MAX_RETRY_OUTPUT)
-                .min(MAX_RETRY_OUTPUT),
+            output_tokens: max_output.min(baseline_output),
+            retry_output_tokens: generation::analysis_ceiling(entry.max_output_tokens),
+            minimum_output_tokens: 0,
+            effective_context: None,
             connection: Some(entry.connection_id.clone()),
         });
         let clipboard_local = self.t("ai.chat.clipboard.local_only");
@@ -1749,16 +1889,41 @@ impl Model {
             if read_original {
                 let _ = worker_sender.send(ChatEvent::OriginalContext);
             }
-            let mut pass = pass;
-            if let Some(pass) = &mut pass {
-                if worker_control.is_cancelled() {
+            if worker_control.is_cancelled() {
+                return;
+            }
+            let can_probe = generation::is_loopback(&resolved) || allow_remote;
+            let generation = match generation_plan.resolve(
+                || {
+                    if can_probe {
+                        backend.generation_capabilities(&resolved)
+                    } else {
+                        Ok(Default::default())
+                    }
+                },
+                || {
+                    if can_probe {
+                        backend.model_context_tokens(&resolved)
+                    } else {
+                        None
+                    }
+                },
+                backend.legacy_analysis_hint(&resolved),
+            ) {
+                Ok(choice) => choice,
+                Err(error) => {
+                    let _ = worker_sender.send(ChatEvent::GenerationRefused(
+                        generation::failure_key(&error),
+                    ));
                     return;
                 }
-                pass.constrain_context(
-                    local_binding
-                        .as_ref()
-                        .and_then(|resolved| backend.model_context_tokens(resolved)),
-                );
+            };
+            if worker_control.is_cancelled() {
+                return;
+            }
+            let mut pass = pass;
+            if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
+                generation.constrain_pass(pass);
             }
             let progressive = pass.is_some();
             let dispatcher = Dispatcher::new(backend.clone());
@@ -1789,15 +1954,36 @@ impl Model {
                     if let Some(output) = output {
                         one.max_output_tokens = output;
                     }
-                    one.messages = match entry.context_tokens {
-                        Some(context) if !progressive => rc_runtime::chat_context::project(
+                    let projected = match (&generation, entry.context_tokens, progressive) {
+                        (Some(generation), _, false) => {
+                            generation.project(messages, current, tools)
+                        }
+                        (None, Some(context), false) => rc_runtime::chat_context::project(
                             messages, current, context, max_output, tools,
-                        )
-                        .ok_or_else(|| {
-                            super::toolchat::RoundError::Message(context_too_small.clone())
-                        })?,
-                        _ => messages.to_vec(),
+                        ),
+                        _ => Some(messages.to_vec()),
                     };
+                    let Some(projected) = projected else {
+                        if generation.is_some() && messages.len() == current + 1 {
+                            let _ = worker_sender
+                                .send(ChatEvent::GenerationRefused("ai.chat.context_too_small"));
+                            return Err(super::toolchat::RoundError::Reported);
+                        }
+                        return Err(super::toolchat::RoundError::Message(
+                            context_too_small.clone(),
+                        ));
+                    };
+                    one.messages = projected;
+                    if let Some(generation) = &generation {
+                        one.max_output_tokens = generation
+                            .resolved
+                            .max_generated
+                            .map_or(one.max_output_tokens, |cap| {
+                                cap.get().min(one.max_output_tokens)
+                            });
+                        generation.emit(&worker_sender, Some(one.max_output_tokens));
+                        one = generation.routed(one);
+                    }
                     one.prompt_tokens = estimate_prompt_tokens(&one.messages);
                     one.tools = tools.to_vec();
                     let stream_sender = worker_sender.clone();
@@ -1852,6 +2038,11 @@ impl Model {
                     }
                 },
             );
+            if outcome.is_ok() && !worker_control.is_cancelled() && can_probe {
+                generation::report_runtime_context(&generation, &worker_sender, || {
+                    backend.model_context_tokens(&resolved)
+                });
+            }
             match outcome {
                 Ok(reply) => {
                     let _ = worker_sender.send(ChatEvent::Done(Box::new(reply)));
@@ -2258,6 +2449,45 @@ impl Model {
                 Ok(ChatEvent::RoutingFailed(routing_failure)) => {
                     let message = self.routing_failure_message(&routing_failure);
                     failure = Some(message);
+                    changed = true;
+                    finished = true;
+                }
+                Ok(ChatEvent::Generation(diagnostics)) => {
+                    if self
+                        .chat_session
+                        .generation_override
+                        .as_ref()
+                        .is_some_and(|next| {
+                            next.binding == diagnostics.binding
+                                && next.task
+                                    == generation::task(
+                                        self.chat_session.read_original && !job.clipboard_turn,
+                                    )
+                        })
+                    {
+                        self.chat_session.generation_override = None;
+                    }
+                    self.chat_session.generation_diagnostics = Some(*diagnostics);
+                    changed = true;
+                }
+                Ok(ChatEvent::GenerationContext(context)) => {
+                    if let Some(diagnostics) = &mut self.chat_session.generation_diagnostics {
+                        diagnostics.capabilities.effective_context = Some(context);
+                        changed = true;
+                    }
+                }
+                Ok(ChatEvent::GenerationRefused(key)) => {
+                    let question = self.chat_session.lines[job.turn_lines..]
+                        .iter()
+                        .find(|line| line.speaker == Speaker::User)
+                        .map(|line| line.text.clone());
+                    self.chat_session.lines.truncate(job.turn_lines);
+                    if let Some(question) = question
+                        && self.chat_session.input.trim().is_empty()
+                    {
+                        self.chat_session.input = question;
+                    }
+                    failure = Some(self.t(key));
                     changed = true;
                     finished = true;
                 }
@@ -2692,6 +2922,9 @@ mod tests {
     }
 
     impl Provider for LengthLimitedProvider {
+        fn legacy_analysis_hint(&self) -> bool {
+            true
+        }
         fn kind(&self) -> &'static str {
             self.inner.kind()
         }
@@ -5502,6 +5735,249 @@ mod tests {
         // The derived answers stay out of the shareable transcript too.
         assert!(!model.chat_markdown().contains("CLIPBOARD-DERIVED-ANSWER"));
         assert!(!model.chat_markdown().contains("SECRET-PASTE-LINE"));
+    }
+    #[derive(Debug)]
+    struct GenerationProvider {
+        calls: Arc<Mutex<Vec<ChatRequest>>>,
+        capabilities: rc_core::generation::GenerationCapabilities,
+    }
+
+    impl Provider for GenerationProvider {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(Vec::new())
+        }
+        fn model_details(&self, _: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+            Ok(Some(rc_llm::ModelDetails {
+                capabilities: vec!["completion".into()],
+                local_weights: true,
+            }))
+        }
+        fn generation_capabilities(
+            &self,
+            _: &str,
+        ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+            Ok(self.capabilities.clone())
+        }
+        fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            self.calls.lock().unwrap().push(request.clone());
+            Ok(ChatReply {
+                content: "Visible test answer.".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(50),
+                answer_tokens: Some(12),
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+
+    impl rc_runtime::Backend for GenerationProvider {
+        fn has_local_weights(&self, _: &rc_core::providers::ResolvedModel) -> bool {
+            true
+        }
+        fn generation_capabilities(
+            &self,
+            _: &rc_core::providers::ResolvedModel,
+        ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+            Ok(self.capabilities.clone())
+        }
+        fn chat(
+            &self,
+            _: &rc_core::providers::ResolvedModel,
+            request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            Provider::chat(self, request)
+        }
+    }
+
+    fn generation_fixture(
+        routed: bool,
+        pool: u64,
+    ) -> (tempfile::TempDir, Model, Arc<GenerationProvider>) {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+        let (dir, mut model) = if routed {
+            let (model, _, dir) = routed_model(true, pool);
+            (dir, model)
+        } else {
+            let (dir, model, _) = chat_model(vec![], None);
+            (dir, model)
+        };
+        let provider = Arc::new(GenerationProvider {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            capabilities: GenerationCapabilities {
+                effective_context: Some(ContextCapacity {
+                    tokens: NonZeroU64::new(8192).unwrap(),
+                    source: ContextSource::ProviderReported,
+                }),
+                reasoning: Support::Available(ReasoningOptions {
+                    efforts: vec!["brief".into(), "extended".into()],
+                    lowest_effort: Some("brief".into()),
+                    ..ReasoningOptions::default()
+                }),
+                ..GenerationCapabilities::default()
+            },
+        });
+        if routed {
+            model.ai_backend = Some(provider.clone());
+        } else {
+            model.set_ai_provider(Some(provider.clone()));
+        }
+        (dir, model, provider)
+    }
+
+    #[test]
+    fn generation_preferences_reach_both_workers_and_reserve_the_real_output() {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+        for routed in [false, true] {
+            let (_dir, mut model, provider) = generation_fixture(routed, 170);
+            let binding = model.chat_generation_bindings().remove(0);
+            let saved = GenerationPreferences {
+                working_context: NonZeroU64::new(520),
+                max_generated: NonZeroU64::new(66),
+                reasoning: Some(ReasoningSetting::Effort("brief".into())),
+                ..GenerationPreferences::default()
+            };
+            model
+                .settings
+                .agent
+                .generation_profiles
+                .set(binding.clone(), None, saved);
+            model.chat_set_generation_override(
+                binding,
+                GenerationTask::Chat,
+                GenerationPreferences {
+                    max_generated: NonZeroU64::new(64),
+                    reasoning: Some(ReasoningSetting::Effort("extended".into())),
+                    ..GenerationPreferences::default()
+                },
+            );
+            model.chat_session.context_free = true;
+            model.chat().push(
+                super::Speaker::User,
+                format!("old history {}", "discard ".repeat(1200)),
+            );
+            model.chat().input = "Current question.".into();
+            assert_eq!(model.chat_send(), super::CommandOutcome::Ok);
+            settle(&mut model);
+            let calls = provider.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            let request = &calls[0];
+            assert_eq!(
+                request.reasoning,
+                Some(ReasoningControl::Effort("extended".into()))
+            );
+            assert_eq!(request.max_output_tokens, Some(64));
+            assert!(
+                request
+                    .messages
+                    .iter()
+                    .all(|message| !message.content.contains("old history"))
+            );
+            assert_eq!(
+                request.messages.last().unwrap().content,
+                "Current question."
+            );
+            let diagnostics = model.chat_generation_diagnostics().unwrap();
+            assert_eq!(
+                diagnostics.resolved.reasoning_source,
+                ReasoningSource::Request
+            );
+            assert_eq!(diagnostics.resolved.working_context, NonZeroU64::new(520));
+            assert_eq!(diagnostics.requested_output, Some(64));
+            assert!(model.chat_generation_override().is_none());
+            if routed {
+                let receipt = model.chat_session.last_receipt.as_ref().unwrap();
+                assert_eq!(
+                    receipt.reserved,
+                    super::estimate_prompt_tokens(&request.messages) + 64
+                );
+                assert_eq!(receipt.charged, Some(62));
+                assert_eq!(booked(&model), 108);
+            }
+        }
+    }
+
+    #[test]
+    fn generation_analysis_defaults_and_explicit_provider_default_are_distinct() {
+        use rc_core::generation::*;
+        for routed in [false, true] {
+            let (dir, mut model, provider) = generation_fixture(routed, 20_000);
+            let original = dir.path().join("source.txt");
+            std::fs::write(original, "One synthetic entry.").unwrap();
+            model.left = crate::model::Panel::new(Location::local(dir.path()), &model.settings);
+            model.left.selection.toggle("source.txt");
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            assert_eq!(model.analyze_original(), super::CommandOutcome::Ok);
+            model.chat().input = "Read the entry.".into();
+            assert_eq!(model.chat_send(), super::CommandOutcome::Ok);
+            settle(&mut model);
+            assert_eq!(
+                provider.calls.lock().unwrap()[0].reasoning,
+                Some(ReasoningControl::Effort("brief".into()))
+            );
+            assert_eq!(model.chat_original_progress().unwrap().1, 20);
+
+            let binding = model.chat_generation_bindings().remove(0);
+            model.settings.agent.generation_profiles.set(
+                binding,
+                Some(GenerationTask::Original),
+                GenerationPreferences {
+                    reasoning: Some(ReasoningSetting::ProviderDefault),
+                    ..GenerationPreferences::default()
+                },
+            );
+            model.chat().input = "Read again.".into();
+            assert_eq!(model.chat_send(), super::CommandOutcome::Ok);
+            settle(&mut model);
+            let requests = provider.calls.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].reasoning, None);
+            assert_eq!(requests[1].think, None);
+            assert_eq!(
+                model
+                    .chat_generation_diagnostics()
+                    .unwrap()
+                    .resolved
+                    .reasoning_source,
+                ReasoningSource::ModelTask
+            );
+        }
+    }
+
+    #[test]
+    fn generation_refusal_preserves_the_question_and_performs_no_inference() {
+        use rc_core::generation::*;
+        for routed in [false, true] {
+            let (_dir, mut model, provider) = generation_fixture(routed, 20_000);
+            let binding = model.chat_generation_bindings().remove(0);
+            model.chat_set_generation_override(
+                binding,
+                GenerationTask::Chat,
+                GenerationPreferences {
+                    reasoning: Some(ReasoningSetting::Off),
+                    ..GenerationPreferences::default()
+                },
+            );
+            model.chat().input = "Keep this question.".into();
+            assert_eq!(model.chat_send(), super::CommandOutcome::Ok);
+            settle(&mut model);
+            assert_eq!(model.chat_session.input, "Keep this question.");
+            assert!(model.chat_generation_override().is_some());
+            assert!(provider.calls.lock().unwrap().is_empty());
+            assert!(model.chat_session.last_receipt.is_none());
+            if routed {
+                assert_eq!(booked(&model), 20_000);
+            }
+        }
     }
 }
 

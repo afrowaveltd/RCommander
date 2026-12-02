@@ -146,6 +146,27 @@ model = "qwen3:8b"
 Když není vybraný žádný model, chat to řekne místo tichého selhání: otevřete
 nabídku modelů, stiskněte *Znovu vyhledat modely* a nějaký vyberte.
 
+## Nastavení generování
+
+Otevřete **Nastavení generování** vedle pole chatu. Vyberte model a připojení
+a určete, zda se mají předvolby použít jen pro příští požadavek, pro všechny
+požadavky tohoto modelu, nebo pro jeho aktuální úlohu (chat či analýzu
+originálu). Jednorázová předvolba patří vybranému modelu a připojení. Pokud
+model není dostupný, před použitím jiného modelu předvolbu upravte nebo zrušte.
+
+Volba **Ověřit možnosti modelu** načte údaje o modelu bez odeslání otázky nebo
+obsahu souboru. Nabídka ukáže podporované volby uvažování a přiděleného kontextu.
+**Zdědit** ponechá rozhodnutí další vrstvě předvoleb. **Výchozí volba
+poskytovatele** nechá rozhodnout server. Analýza souboru upřednostňuje přímou
+odpověď nebo nízkou úroveň uvažování tam, kde to model podporuje.
+
+Pracovní kontext je rozpočet, do kterého RCommander vkládá vstup a rezervu pro
+výstup. Pro analýzu souboru nabízí až 16 384 tokenů podle zjištěné kapacity.
+Při neznámé kapacitě používá konzervativní rozpočet. Požadavek na přidělený
+kontext může vyvolat nové načtení modelu a vyžádat více paměti. Diagnostika
+ukáže zjištěnou kapacitu, limity posledního požadavku a rezervaci tokenů pro
+směrované volání.
+
 ## Nástroje MCP v chatu
 
 Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.

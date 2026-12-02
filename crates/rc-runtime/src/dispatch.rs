@@ -216,6 +216,10 @@ pub trait Backend: Send + Sync {
         Ok(GenerationCapabilities::default())
     }
 
+    fn legacy_analysis_hint(&self, _resolved: &ResolvedModel) -> bool {
+        false
+    }
+
     /// Runtime context of an already loaded model, when known.
     fn model_context_tokens(&self, _resolved: &ResolvedModel) -> Option<u64> {
         None
@@ -259,6 +263,10 @@ impl Backend for std::sync::Arc<dyn Backend> {
         resolved: &ResolvedModel,
     ) -> Result<GenerationCapabilities, LlmError> {
         (**self).generation_capabilities(resolved)
+    }
+
+    fn legacy_analysis_hint(&self, resolved: &ResolvedModel) -> bool {
+        (**self).legacy_analysis_hint(resolved)
     }
 
     fn model_context_tokens(&self, resolved: &ResolvedModel) -> Option<u64> {
@@ -348,6 +356,10 @@ impl Backend for LlmBackend {
         }
         .provider(resolved)
         .generation_capabilities(&resolved.provider_model)
+    }
+
+    fn legacy_analysis_hint(&self, resolved: &ResolvedModel) -> bool {
+        self.provider(resolved).legacy_analysis_hint()
     }
 
     fn model_context_tokens(&self, resolved: &ResolvedModel) -> Option<u64> {
@@ -497,7 +509,8 @@ impl<B: Backend> Dispatcher<B> {
             chat = chat
                 .with_generation(generation)
                 .max_output_tokens(output_limit);
-        } else if let Some(think) = request.think {
+        }
+        if let Some(think) = request.think {
             chat = chat.think(think);
         }
         if !request.tools.is_empty() {

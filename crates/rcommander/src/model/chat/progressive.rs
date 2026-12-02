@@ -29,6 +29,8 @@ pub(super) struct ProgressivePass {
     pub context_tokens: Option<u64>,
     pub output_tokens: u64,
     pub retry_output_tokens: u64,
+    pub minimum_output_tokens: u64,
+    pub effective_context: Option<u64>,
     pub connection: Option<String>,
 }
 
@@ -63,7 +65,15 @@ impl ProgressivePass {
         let effective_context = self.context_tokens.unwrap_or(FALLBACK_CONTEXT);
         // Keep the larger default on ordinary contexts without forcing it on
         // small models or overriding a lower catalogue output allowance.
-        let initial_output = self.output_tokens.min((effective_context / 2).max(1));
+        let max_range_output = self.retry_output_tokens.min(effective_context / 2).max(1);
+        if self.minimum_output_tokens > max_range_output {
+            emit(ChatEvent::AnalysisError(AnalysisError::ContextTooSmall));
+            return Err(RoundError::Reported);
+        }
+        let initial_output = self
+            .output_tokens
+            .min(max_range_output)
+            .max(self.minimum_output_tokens);
         let initial_output = if self
             .session
             .checkpoint
@@ -78,7 +88,7 @@ impl ProgressivePass {
         {
             initial_output
         } else {
-            initial_output.min(384)
+            initial_output.min(384).max(self.minimum_output_tokens)
         };
         let ceiling = self
             .retry_output_tokens
@@ -174,7 +184,7 @@ impl ProgressivePass {
                         requested: output_tokens,
                         generated: reply.answer_tokens,
                         visible: reply.content.chars().count(),
-                        context: self.context_tokens,
+                        context: self.effective_context,
                     });
                     return Err(RoundError::Reported);
                 }

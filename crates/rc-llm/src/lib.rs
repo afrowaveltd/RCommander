@@ -438,6 +438,10 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     fn generation_capabilities(&self, _model: &str) -> Result<GenerationCapabilities, LlmError> {
         Ok(GenerationCapabilities::default())
     }
+    /// Compatibility hint for older servers whose model metadata predates reasoning controls.
+    fn legacy_analysis_hint(&self) -> bool {
+        false
+    }
     /// Effective context of an already loaded model, not the architecture maximum.
     fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
         Ok(None)
@@ -813,6 +817,10 @@ impl OllamaProvider {
 }
 
 impl Provider for OllamaProvider {
+    fn legacy_analysis_hint(&self) -> bool {
+        true
+    }
+
     fn kind(&self) -> &'static str {
         "ollama"
     }

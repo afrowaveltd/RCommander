@@ -80,6 +80,21 @@ impl Provider for Advisor {
             local_weights: true,
         }))
     }
+    fn generation_capabilities(
+        &self,
+        _: &str,
+    ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+        use rc_core::generation::*;
+        Ok(GenerationCapabilities {
+            reasoning: Support::Available(ReasoningOptions {
+                efforts: vec!["brief".into(), "extended".into()],
+                lowest_effort: Some("brief".into()),
+                ..ReasoningOptions::default()
+            }),
+            ..GenerationCapabilities::default()
+        })
+    }
+
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
         let mut calls = self.0.lock().unwrap();
         let answer = if calls.is_empty() {
@@ -623,5 +638,49 @@ fn narrow_chat_keeps_actions_in_bounds_in_all_three_languages() {
                 assert_eq!(paste.center().x > copy.center().x, language == "ar");
             }
         }
+    }
+}
+
+#[test]
+fn generation_editor_lists_verified_controls_and_applies_one_turn() {
+    use rc_core::generation::ReasoningControl;
+
+    for embedded in [false, true] {
+        let (mut harness, _) = fixture("en", embedded, vec![]);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let model = &mut harness.state_mut().0;
+        model.settings.agent.model = "advisor:1b".into();
+        model.set_ai_provider(Some(Arc::new(Advisor(calls.clone()))));
+        model.chat().input = "A synthetic question".into();
+        harness.run();
+        harness.get_by_label("Generation settings").click();
+        harness.run();
+        harness.get_by_label("Check model capabilities").click();
+        harness.run();
+        let limit = Instant::now() + Duration::from_secs(3);
+        while harness.query_by_label("Capabilities checked").is_none() {
+            assert!(Instant::now() < limit, "generation probe never settled");
+            std::thread::sleep(Duration::from_millis(5));
+            harness.step();
+        }
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reasoning")
+            .click();
+        harness.run();
+        assert!(harness.query_by_label("Disable reasoning").is_none());
+        assert!(harness.query_by_label("Enable reasoning").is_none());
+        harness.get_by_label("extended").click();
+        harness.run();
+        harness.get_by_label("Apply to next request").click();
+        harness.run();
+        click(&mut harness, "ai.chat.send");
+        settle(&mut harness);
+        let requests = calls.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].reasoning,
+            Some(ReasoningControl::Effort("extended".into()))
+        );
+        assert!(harness.state().0.chat_generation_override().is_none());
     }
 }

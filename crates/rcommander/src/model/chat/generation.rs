@@ -1,0 +1,402 @@
+//! Translate chat workloads and persisted preferences into request snapshots.
+
+use super::{ChatEvent, MAX_RETRY_OUTPUT};
+use crate::model::Model;
+use rc_core::generation::{
+    ContextCapacity, ContextSource, GenerationBinding, GenerationCapabilities, GenerationError,
+    GenerationLimits, GenerationPreferences, GenerationTask, PREFERRED_WORKING_CONTEXT,
+    Preferences, ReasoningControl, ReasoningSource, ResolvedGeneration, Support,
+    resolve_generation,
+};
+use rc_core::providers::{ProviderConnection, ResolvedModel};
+use rc_llm::{ChatRequest, LlmError, Provider};
+use rc_runtime::{Backend, DispatchRequest, LlmBackend};
+use std::num::NonZeroU64;
+use std::sync::{Arc, mpsc::Sender};
+use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GenerationOverride {
+    pub binding: GenerationBinding,
+    pub task: GenerationTask,
+    pub preferences: GenerationPreferences,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GenerationDiagnostics {
+    pub binding: GenerationBinding,
+    pub capabilities: GenerationCapabilities,
+    pub resolved: ResolvedGeneration,
+    pub requested_output: Option<u64>,
+    pub legacy_direct: bool,
+}
+
+pub(super) struct GenerationPlan {
+    binding: GenerationBinding,
+    task: GenerationTask,
+    model: Option<GenerationPreferences>,
+    model_task: Option<GenerationPreferences>,
+    next: Option<GenerationPreferences>,
+    configured_context: Option<NonZeroU64>,
+    hard_output: Option<NonZeroU64>,
+}
+
+impl GenerationPlan {
+    pub fn new(
+        app: &Model,
+        binding: GenerationBinding,
+        task: GenerationTask,
+        context: Option<u64>,
+        hard_output: Option<u64>,
+    ) -> Self {
+        let profiles = &app.settings.agent.generation_profiles;
+        let model = profiles.get(&binding, None).cloned();
+        let model_task = profiles.get(&binding, Some(task)).cloned();
+        let next = app
+            .chat_generation_override()
+            .filter(|next| next.task == task && next.binding == binding)
+            .map(|next| next.preferences.clone());
+        Self {
+            binding,
+            task,
+            model,
+            model_task,
+            next,
+            configured_context: context.and_then(NonZeroU64::new),
+            hard_output: hard_output.and_then(NonZeroU64::new),
+        }
+    }
+
+    pub fn requested_output(&self) -> Option<u64> {
+        self.preferred_number(|prefs| prefs.max_generated)
+    }
+
+    pub fn requested_working_context(&self) -> Option<u64> {
+        self.preferred_number(|prefs| prefs.working_context)
+    }
+
+    fn preferred_number(
+        &self,
+        field: fn(&GenerationPreferences) -> Option<NonZeroU64>,
+    ) -> Option<u64> {
+        [&self.next, &self.model_task, &self.model]
+            .into_iter()
+            .flatten()
+            .find_map(field)
+            .map(NonZeroU64::get)
+    }
+
+    pub fn resolve(
+        self,
+        discover: impl FnOnce() -> Result<GenerationCapabilities, LlmError>,
+        measured: impl FnOnce() -> Option<u64>,
+        legacy_hint: bool,
+    ) -> Result<Option<GenerationDiagnostics>, GenerationError> {
+        let original = self.task == GenerationTask::Original;
+        if !original && self.model.is_none() && self.model_task.is_none() && self.next.is_none() {
+            return Ok(None);
+        }
+        let mut capabilities = discover().unwrap_or_default();
+        if capabilities.effective_context.is_none() {
+            capabilities.effective_context = measured()
+                .and_then(NonZeroU64::new)
+                .map(|tokens| ContextCapacity {
+                    tokens,
+                    source: ContextSource::ProviderReported,
+                })
+                .or_else(|| {
+                    self.configured_context.map(|tokens| ContextCapacity {
+                        tokens,
+                        source: ContextSource::Configured,
+                    })
+                });
+        }
+        let limits = GenerationLimits {
+            max_working_context: self.configured_context,
+            max_generated: self.hard_output,
+            default_working_context: original
+                .then(|| NonZeroU64::new(PREFERRED_WORKING_CONTEXT).unwrap()),
+            unknown_context_budget: (original || self.requested_working_context().is_some())
+                .then(|| NonZeroU64::new(rc_runtime::original_analysis::FALLBACK_CONTEXT).unwrap()),
+            default_max_generated: (!original)
+                .then(|| NonZeroU64::new(rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS).unwrap()),
+            direct_answers: original,
+            ..GenerationLimits::default()
+        };
+        let resolved = resolve_generation(
+            &capabilities,
+            &limits,
+            Preferences {
+                request: self.next.as_ref(),
+                model_task: self.model_task.as_ref(),
+                model: self.model.as_ref(),
+            },
+        )?;
+        let legacy_direct = legacy_hint
+            && original
+            && matches!(capabilities.reasoning, Support::Unknown)
+            && resolved.reasoning_source == ReasoningSource::TaskDefault;
+        Ok(Some(GenerationDiagnostics {
+            binding: self.binding,
+            capabilities,
+            resolved,
+            requested_output: None,
+            legacy_direct,
+        }))
+    }
+}
+
+impl GenerationDiagnostics {
+    pub(super) fn project(
+        &self,
+        messages: &[rc_llm::Message],
+        current: usize,
+        tools: &[rc_llm::ToolSpec],
+    ) -> Option<Vec<rc_llm::Message>> {
+        match (self.resolved.working_context, self.resolved.max_generated) {
+            (Some(window), Some(output)) => rc_runtime::chat_context::project(
+                messages,
+                current,
+                window.get(),
+                output.get(),
+                tools,
+            ),
+            _ => Some(messages.to_vec()),
+        }
+    }
+
+    pub(super) fn direct(&self, mut request: ChatRequest) -> ChatRequest {
+        request = request.with_generation(&self.resolved);
+        if self.legacy_direct {
+            request = request.think(false);
+        }
+        request
+    }
+
+    pub(super) fn routed(&self, mut request: DispatchRequest) -> DispatchRequest {
+        request.think = self.legacy_direct.then_some(false);
+        request.with_generation(self.resolved.clone())
+    }
+
+    pub(super) fn emit(&self, sender: &Sender<ChatEvent>, output: Option<u64>) {
+        let mut event = self.clone();
+        event.requested_output = output;
+        let _ = sender.send(ChatEvent::Generation(Box::new(event)));
+    }
+
+    pub(super) fn constrain_pass(&self, pass: &mut super::ProgressivePass) {
+        pass.constrain_context(self.resolved.working_context.map(NonZeroU64::get));
+        pass.effective_context = self.resolved.effective_context.map(|cap| cap.tokens.get());
+        if let Some(output) = self.resolved.max_generated {
+            pass.output_tokens = pass.output_tokens.min(output.get());
+            pass.retry_output_tokens = pass.retry_output_tokens.min(output.get());
+        }
+        let budget = match self.resolved.reasoning {
+            Some(ReasoningControl::Budget(budget)) => budget.get(),
+            _ => 0,
+        };
+        pass.minimum_output_tokens = budget.saturating_add(
+            self.resolved
+                .answer_reserve
+                .map_or(u64::from(budget > 0), NonZeroU64::get),
+        );
+    }
+}
+
+pub(super) fn task(progressive: bool) -> GenerationTask {
+    if progressive {
+        GenerationTask::Original
+    } else {
+        GenerationTask::Chat
+    }
+}
+
+pub(super) fn analysis_ceiling(configured: Option<u64>) -> u64 {
+    configured.unwrap_or(MAX_RETRY_OUTPUT).min(MAX_RETRY_OUTPUT)
+}
+
+pub(super) fn direct_binding(provider: &dyn Provider, model: &str) -> Option<GenerationBinding> {
+    GenerationBinding::new(None, provider.kind(), provider.base_url(), model).ok()
+}
+
+pub(super) fn is_loopback(resolved: &ResolvedModel) -> bool {
+    ProviderConnection::new("context", &resolved.base_url).looks_local()
+}
+
+impl Model {
+    pub(crate) fn chat_generation_bindings(&self) -> Vec<GenerationBinding> {
+        if self.routing_enabled() {
+            let private = self.chat_is_private()
+                || self.chat_session.read_original
+                || self.chat_session.has_clipboard_draft();
+            self.chat_generation_models()
+                .into_iter()
+                .filter(|model| !private || (model.local && is_loopback(model)))
+                .map(|model| GenerationBinding::routed(&model))
+                .collect()
+        } else {
+            self.ai_provider()
+                .zip(self.ai_model())
+                .and_then(|(provider, model)| direct_binding(provider.as_ref(), model))
+                .into_iter()
+                .collect()
+        }
+    }
+
+    pub(super) fn chat_generation_models(&self) -> Vec<ResolvedModel> {
+        let agent = &self.settings.agent;
+        let catalogue =
+            rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+        let route = catalogue
+            .routes
+            .iter()
+            .find(|route| route.task == "chat")
+            .or_else(|| {
+                catalogue
+                    .routes
+                    .iter()
+                    .find(|route| route.task == "default")
+            });
+        route
+            .into_iter()
+            .flat_map(|route| &route.model_ids)
+            .filter_map(|id| rc_core::providers::resolve(&catalogue, id).ok())
+            .filter(|model| model.local || agent.allow_remote_models)
+            .collect()
+    }
+
+    pub(crate) fn chat_generation_diagnostics(&self) -> Option<&GenerationDiagnostics> {
+        self.chat_session.generation_diagnostics.as_ref()
+    }
+
+    pub(crate) fn chat_generation_override(&self) -> Option<&GenerationOverride> {
+        self.chat_session.generation_override.as_ref()
+    }
+
+    pub(crate) fn chat_set_generation_override(
+        &mut self,
+        binding: GenerationBinding,
+        task: GenerationTask,
+        preferences: GenerationPreferences,
+    ) {
+        self.chat_session.generation_override =
+            (!preferences.is_empty()).then_some(GenerationOverride {
+                binding,
+                task,
+                preferences,
+            });
+    }
+
+    pub(super) fn chat_backend(&self) -> Arc<dyn Backend> {
+        self.ai_backend.clone().unwrap_or_else(|| {
+            Arc::new(LlmBackend {
+                timeout: Some(Duration::from_secs(
+                    self.settings.agent.response_wait_seconds.clamp(3, 3600),
+                )),
+                proxy: self.settings.proxy.clone(),
+            })
+        })
+    }
+}
+
+pub(super) fn failure_key(error: &GenerationError) -> &'static str {
+    match error {
+        GenerationError::UnknownReasoning => "ai.generation.unknown_reasoning",
+        GenerationError::UnsupportedReasoning => "ai.generation.unsupported_reasoning",
+        GenerationError::UnknownRuntimeContext => "ai.generation.unknown_runtime",
+        GenerationError::UnsupportedRuntimeContext => "ai.generation.unsupported_runtime",
+        GenerationError::InvalidOutputLimit
+        | GenerationError::AnswerReserveDoesNotFit
+        | GenerationError::ReasoningBudgetDoesNotFit => "ai.generation.budget_error",
+    }
+}
+
+impl Model {
+    pub(crate) fn chat_generation_task(&self) -> GenerationTask {
+        task(self.chat_session.read_original && !self.chat_session.has_clipboard_draft())
+    }
+
+    pub(crate) fn chat_save_generation_preferences(
+        &mut self,
+        binding: GenerationBinding,
+        task: Option<GenerationTask>,
+        preferences: GenerationPreferences,
+    ) {
+        self.settings
+            .agent
+            .generation_profiles
+            .set(binding, task, preferences);
+        self.mark_settings_dirty();
+    }
+
+    pub(crate) fn chat_probe_generation(
+        &self,
+        binding: &GenerationBinding,
+    ) -> Option<std::sync::mpsc::Receiver<Option<GenerationCapabilities>>> {
+        if self.chat_is_running() {
+            return None;
+        }
+        let private = self.chat_is_private()
+            || self.chat_session.read_original
+            || self.chat_session.has_clipboard_draft();
+        let allow_remote = self.settings.agent.allow_remote_models && !private;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if self.routing_enabled() {
+            let model = self
+                .chat_generation_models()
+                .into_iter()
+                .find(|model| GenerationBinding::routed(model) == *binding)?;
+            let loopback = is_loopback(&model);
+            if (!loopback || !model.local) && !allow_remote {
+                return None;
+            }
+            let backend = self.chat_backend();
+            std::thread::spawn(move || {
+                let capabilities = (!private || backend.has_local_weights(&model))
+                    .then(|| backend.generation_capabilities(&model).ok())
+                    .flatten();
+                let _ = sender.send(capabilities);
+            });
+        } else {
+            let provider = self.ai_provider()?;
+            let model = self.ai_model()?.to_owned();
+            if direct_binding(provider.as_ref(), &model).as_ref() != Some(binding) {
+                return None;
+            }
+            let loopback =
+                ProviderConnection::new("capabilities", provider.base_url()).looks_local();
+            if !loopback && !allow_remote {
+                return None;
+            }
+            std::thread::spawn(move || {
+                let local = || {
+                    provider
+                        .model_details(&model)
+                        .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+                };
+                let capabilities = (!private || local())
+                    .then(|| provider.generation_capabilities(&model).ok())
+                    .flatten();
+                let _ = sender.send(capabilities);
+            });
+        }
+        Some(receiver)
+    }
+}
+
+pub(super) fn report_runtime_context(
+    generation: &Option<GenerationDiagnostics>,
+    sender: &Sender<ChatEvent>,
+    measure: impl FnOnce() -> Option<u64>,
+) {
+    if generation
+        .as_ref()
+        .is_some_and(|generation| generation.resolved.requested_runtime_context.is_some())
+        && let Some(tokens) = measure().and_then(NonZeroU64::new)
+    {
+        let _ = sender.send(ChatEvent::GenerationContext(ContextCapacity {
+            tokens,
+            source: ContextSource::ProviderReported,
+        }));
+    }
+}
