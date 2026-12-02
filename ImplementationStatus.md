@@ -6041,3 +6041,50 @@ Next for #57: wire `AnalysisSourceSet` into the chat worker (per-turn snapshot,
 draft, Continue that resumes its own snapshot), then multi-source context
 assembly with per-source spans and cross-file synthesis, then the EN/CS/AR
 surface and the left/right plus detached layouts. #58 and #59 follow.
+
+## 2026-12-02 — Shift handover
+
+Two verified units are committed on `main` on top of the interrupted `615a44a`.
+Nothing is left uncommitted, no test was removed or weakened, no warning was
+suppressed and no acceptance requirement was lowered.
+
+| Commit | Unit |
+|---|---|
+| `6e02858` | Strata (#52): reasoning discovery from the served template, stream liveness for reasoning-only traffic, provider-specific repair messages. |
+| `51c356a` | Multi-file analysis (#57), first headless slice: the conversation source set. |
+
+Full gates on `51c356a`, Linux x86_64 with Rust/Cargo 1.97.1 and isolated
+profiles: `cargo fmt --all --check` exit 0; `cargo test --locked --workspace`
+2,394 passed, 0 failed, 10 opt-in skips; `cargo test --locked --workspace
+--all-targets` 2,371 passed, 0 failed, same 10 skips; `cargo clippy --locked
+--workspace --all-targets -- -D warnings` exit 0; `cargo build --locked
+--workspace --release` exit 0; `cargo check --locked --target
+x86_64-pc-windows-gnu -p rcommander --tests` exit 0; `git diff --check` exit 0.
+The ten skips are the three long-standing opt-in checks (real SFTP, live GitHub,
+UI snapshots) plus the seven new opt-in live Strata checks.
+
+Open, in the order the next shift should take them:
+
+1. **#57 chat wiring.** `AnalysisSourceSet` is headless and untested against the
+   chat surface. Next: take the per-request snapshot at the explicit Analyze
+   action, ask the `Reconcile` question once before dispatch with localized
+   Add/Replace/Keep/Cancel that preserves the draft, keep the running turn bound
+   to its own snapshot, make Continue resume that snapshot rather than the live
+   selection, and list per-source status with explicit remove/clear. Then
+   multi-source context assembly with per-source identifiers and relative spans,
+   cross-file synthesis, EN/CS/AR labels, and both panel layouts plus detached
+   chat.
+2. **#57 acceptance** still owes live local-model runs on Windows and Linux with
+   synthetic fixtures, denied/changed/missing sources, cancellation, context
+   limits, and a zero-egress check for the private path.
+3. **Unexecuted on this revision:** a live Ollama generation run (the Ollama
+   adapter is unchanged but was not re-exercised against a real model here), the
+   native Windows UI, and the opt-in UI snapshot job.
+4. **#58** document creation from the source set, then **#59** text encoding
+   coverage, then **#30** safe editing with backups, per the roadmap.
+
+Known limitations recorded honestly: authenticated non-loopback Strata
+connections remain outside the #52 increment; the Strata reasoning dialect is
+recognised for the unnamed/Qwen template family only, and another family still
+reports unknown reasoning controls; `coverage().complete` in the new source set is
+deliberately conservative and reports false when the set is empty.
