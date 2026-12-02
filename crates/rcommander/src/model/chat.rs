@@ -508,7 +508,12 @@ pub(crate) enum ChatEvent {
         compared: u64,
         complete: bool,
     },
-    AnalysisOutputLimit,
+    AnalysisOutputLimit {
+        requested: u64,
+        generated: Option<u64>,
+        visible: usize,
+        context: Option<u64>,
+    },
     RoundStarted(u64, Instant),
     RoundUsage(Option<u64>, Option<u64>, Duration),
     /// A private turn was refused before anything left the machine, with the sentence to show.
@@ -1174,7 +1179,7 @@ impl Model {
                         let mut request =
                             ChatRequest::new(request_model.clone(), messages.to_vec());
                         if let Some(output) = output {
-                            request = request.max_output_tokens(output);
+                            request = request.max_output_tokens(output).think(false);
                         }
                         if !tools.is_empty() {
                             request = request.tools(tools.to_vec());
@@ -1587,6 +1592,7 @@ impl Model {
             prompt_tokens,
             max_output_tokens: max_output,
             temperature: None,
+            think: progressive.as_ref().map(|_| false),
             task: "chat".into(),
             requires,
             allow_remote,
@@ -2075,8 +2081,26 @@ impl Model {
                     failure = Some(self.t(key));
                     finished = true;
                 }
-                Ok(ChatEvent::AnalysisOutputLimit) => {
-                    failure = Some(self.t("ai.chat.output_limit"));
+                Ok(ChatEvent::AnalysisOutputLimit {
+                    requested,
+                    generated,
+                    visible,
+                    context,
+                }) => {
+                    if let Some(progress) = &mut self.chat_session.progressive {
+                        progress.preferred_output_tokens = Some(requested);
+                    }
+                    let generated = generated.map_or("?".into(), |n| n.to_string());
+                    let context = context.map_or("?".into(), |n| n.to_string());
+                    failure = Some(self.tf(
+                        "workspace.read_output_exhausted",
+                        &[
+                            ("requested", &requested.to_string()),
+                            ("generated", &generated),
+                            ("visible", &visible.to_string()),
+                            ("context", &context),
+                        ],
+                    ));
                     finished = true;
                 }
                 Ok(ChatEvent::Done(reply)) => {
@@ -2495,7 +2519,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_RETRY_OUTPUT, source_reference};
+    use super::{MAX_RETRY_OUTPUT, OUTPUT_RESERVE, source_reference};
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
@@ -2579,6 +2603,7 @@ mod tests {
     struct LengthLimitedProvider {
         inner: StreamingProvider,
         minimum_output: u64,
+        require_no_thinking: bool,
     }
 
     impl Provider for LengthLimitedProvider {
@@ -2601,7 +2626,9 @@ mod tests {
             self.inner.seen.lock().unwrap().push(request.clone());
             let mut reply = self.inner.chat(request)?;
             let budget = request.max_output_tokens.unwrap_or(0);
-            if budget < self.minimum_output {
+            if budget < self.minimum_output
+                || (self.require_no_thinking && request.think != Some(false))
+            {
                 // A reasoning model can exhaust its budget before visible content.
                 reply.content.clear();
                 reply.done_reason = Some("length".into());
@@ -2609,6 +2636,60 @@ mod tests {
             }
             Ok(reply)
         }
+    }
+
+    #[test]
+    fn short_legacy_script_disables_reasoning_on_the_first_request() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (_profile, mut model, seen) = chat_model(vec![], None);
+        model.set_ai_provider(Some(Arc::new(LengthLimitedProvider {
+            inner: StreamingProvider {
+                pieces: vec!["The script prints Czech text.".into()],
+                fail: None,
+                seen: seen.clone(),
+                local_weights: true,
+                tool_support: false,
+            },
+            minimum_output: 0,
+            require_no_thinking: true,
+        })));
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("legacy.cmd");
+        let mut bytes = b"@echo off\r\nREM \xe8esk\xfd text\r\n".to_vec();
+        bytes.resize(1766, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        model.left = Panel::new(Location::local(source.path()), &model.settings);
+        model.left.selection.toggle("legacy.cmd");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        assert_eq!(
+            model.chat_set_original_encoding("windows-1250"),
+            CommandOutcome::Ok
+        );
+        model.chat().system = "Answer concisely.".into();
+        model.chat().input = "Explain the original".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(
+            model.chat_original_progress(),
+            Some((path.as_path(), 1766, 1766))
+        );
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].think, Some(false));
+        assert_eq!(requests[0].max_output_tokens, Some(OUTPUT_RESERVE));
+        assert!(requests[0].tools.is_empty());
+        assert!(
+            requests[0]
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .contains("český text")
+        );
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert!(model.chat_is_private());
     }
 
     #[test]
@@ -2625,6 +2706,7 @@ mod tests {
                     tool_support: false,
                 },
                 minimum_output: if succeeds { 1024 } else { u64::MAX },
+                require_no_thinking: false,
             })));
             let source = tempfile::tempdir().unwrap();
             let path = source.path().join("synthetic.log");
@@ -2643,8 +2725,8 @@ mod tests {
             let processed = model.chat_original_progress().unwrap().1;
             {
                 let requests = seen.lock().unwrap();
-                assert_eq!(requests[0].max_output_tokens, Some(384));
-                assert_eq!(requests[1].max_output_tokens, Some(MAX_RETRY_OUTPUT));
+                assert_eq!(requests[0].max_output_tokens, Some(OUTPUT_RESERVE));
+                assert_eq!(requests[1].max_output_tokens, Some(MAX_RETRY_OUTPUT.min(4096 / 2)));
                 let first = &requests[0].messages.last().unwrap().content;
                 let retry = &requests[1].messages.last().unwrap().content;
                 assert!(first.starts_with(retry) && first.len() > retry.len());
@@ -2654,7 +2736,7 @@ mod tests {
                     assert!(
                         requests[1..]
                             .iter()
-                            .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT))
+                            .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT.min(4096 / 2)))
                     );
                 } else {
                     assert_eq!(requests.len(), 2);
@@ -2674,7 +2756,7 @@ mod tests {
                 assert!(
                     requests[1..]
                         .iter()
-                        .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT))
+                        .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT.min(4096 / 2)))
                 );
                 assert!(
                     requests

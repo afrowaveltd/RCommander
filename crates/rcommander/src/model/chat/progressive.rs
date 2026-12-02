@@ -31,7 +31,7 @@ pub(super) struct ProgressivePass {
     pub connection: Option<String>,
 }
 
-pub(super) const MAX_RETRY_OUTPUT: u64 = 2048;
+pub(super) const MAX_RETRY_OUTPUT: u64 = 4096;
 
 impl ProgressivePass {
     pub fn constrain_context(&mut self, runtime_context: Option<u64>) {
@@ -121,10 +121,12 @@ impl ProgressivePass {
                 .target
                 .validate(&round.policy, chrono::Utc::now().timestamp())
                 .map_err(RoundError::Message)?;
-            if matches!(
+            let length_limited = matches!(
                 reply.done_reason.as_deref(),
                 Some("length" | "max_tokens" | "max_output_tokens")
-            ) {
+            );
+            let no_answer = reply.content.trim().is_empty() && !reply.wants_tools();
+            if length_limited || no_answer {
                 // Retry only unconfirmed bytes, with a smaller input and larger
                 // output reserve. Never accept a truncated answer as coverage.
                 if !retried {
@@ -146,8 +148,16 @@ impl ProgressivePass {
                         continue;
                     }
                 }
-                emit(ChatEvent::AnalysisOutputLimit);
-                return Err(RoundError::Reported);
+                if length_limited || reply.answer_tokens.is_some_and(|n| n >= output_tokens) {
+                    emit(ChatEvent::AnalysisOutputLimit {
+                        requested: output_tokens,
+                        generated: reply.answer_tokens,
+                        visible: reply.content.chars().count(),
+                        context: self.context_tokens,
+                    });
+                    return Err(RoundError::Reported);
+                }
+                return Err(failed(AnalysisError::InvalidReport));
             }
             if reply.wants_tools() {
                 return Err(failed(AnalysisError::InvalidReport));
