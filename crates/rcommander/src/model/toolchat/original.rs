@@ -155,7 +155,7 @@ impl ToolRound {
             policy: self.policy.clone(),
             include_source_bytes: true,
         };
-        match ToolBroker::new(Arc::new(transport)).call_controlled(
+        match ToolBroker::new(transport).call_controlled(
             &self.policy,
             &mut audit,
             &request,
