@@ -77,6 +77,9 @@ impl AnalysisCheckpoint {
                 self.next,
             )),
         ];
+        if total == 0 {
+            messages[0].content.push_str("\nThe selected source is empty; no source bytes follow.");
+        }
         let overhead = messages
             .iter()
             .map(|message| message.content.len() as u64)
@@ -98,9 +101,6 @@ impl AnalysisCheckpoint {
         let summary = tail(&self.summary, supplemental - overlap.len());
         messages[2].content.push_str(summary);
         messages[3].content.push_str(&overlap.len().to_string());
-        if total == 0 {
-            messages[3].content.push_str("\nThe selected source is empty; no source bytes follow.");
-        }
         messages.push(Message::user(""));
         Ok(AnalysisInput {
             messages,
