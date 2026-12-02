@@ -128,7 +128,7 @@ impl AnalysisCheckpoint {
             || range.start_offset != self.next
             || (range.next_offset <= self.next && !empty_original)
             || range.next_offset > total
-            || range.next_offset - self.next != range.text.len() as u64
+            || range.next_offset - self.next != range.original_bytes().len() as u64
             || range.eof != (range.next_offset == total)
         {
             return Err(AnalysisError::InvalidRange);
@@ -137,16 +137,23 @@ impl AnalysisCheckpoint {
         if report.is_empty() || report.len() > REPORT_BYTES {
             return Err(AnalysisError::InvalidReport);
         }
-        if range.text.len() >= MAX_OVERLAP {
+        // A transcoded range's UTF-8 length is not its original byte span.
+        // Until overlap has an explicit raw-to-text map, omit it for these
+        // ranges rather than label it with an invented source offset.
+        if range.source_bytes.is_some() {
             self.overlap.clear();
+        } else {
+            if range.text.len() >= MAX_OVERLAP {
+                self.overlap.clear();
+            }
+            self.overlap.push_str(&range.text);
+            let trim = self.overlap.len().saturating_sub(MAX_OVERLAP);
+            self.overlap.drain(..tail_boundary(&self.overlap, trim));
         }
-        self.overlap.push_str(&range.text);
-        let trim = self.overlap.len().saturating_sub(MAX_OVERLAP);
-        self.overlap.drain(..tail_boundary(&self.overlap, trim));
         // Ask the model to end with its rolling summary. Retain the tail and
         // keep the full bounded report in the transcript with its source span.
         self.summary = tail(report, SUMMARY_BYTES).to_string();
-        self.fingerprint.extend(range.text.as_bytes());
+        self.fingerprint.extend(range.original_bytes());
         self.next = range.next_offset;
         Ok(())
     }
@@ -192,10 +199,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transcoded_ranges_count_and_fingerprint_original_bytes() {
+        let range = TextRead {
+            text: "č".into(),
+            encoding: "windows-1250".into(),
+            source_bytes: Some(vec![0xe8]),
+            truncated: false,
+            start_offset: 0,
+            next_offset: 1,
+            total_bytes: 1,
+            eof: true,
+        };
+        let mut checkpoint = AnalysisCheckpoint::default();
+        checkpoint.accept(&range, 1, "reviewed").unwrap();
+        assert_eq!(checkpoint.next_offset(), 1);
+        assert_eq!(checkpoint.fingerprint().bytes(), 1);
+        assert!(checkpoint.overlap.is_empty());
+    }
+
+    #[test]
     fn only_a_verified_empty_original_accepts_a_zero_byte_report() {
         let mut checkpoint = AnalysisCheckpoint::default();
         let range = TextRead {
             text: String::new(),
+            encoding: "utf-8".into(),
+            source_bytes: None,
             truncated: false,
             start_offset: 0,
             next_offset: 0,
@@ -219,6 +247,8 @@ mod tests {
         let mut checkpoint = AnalysisCheckpoint::default();
         let range = TextRead {
             text: "🙂ž".repeat(90),
+            encoding: "utf-8".into(),
+            source_bytes: None,
             truncated: true,
             start_offset: 0,
             next_offset: 540,
@@ -336,6 +366,8 @@ mod tests {
                     assert!(end > next, "a prepared request must advance coverage");
                     let range = TextRead {
                         text: source[next..end].to_string(),
+                        encoding: "utf-8".into(),
+                        source_bytes: None,
                         truncated: end < source.len(),
                         start_offset: next as u64,
                         next_offset: end as u64,
@@ -368,6 +400,8 @@ mod tests {
         let mut checkpoint = AnalysisCheckpoint::default();
         let range = |start: u64, text: &str, next: u64, eof: bool| TextRead {
             text: text.to_string(),
+            encoding: "utf-8".into(),
+            source_bytes: None,
             truncated: !eof,
             start_offset: start,
             next_offset: next,
@@ -438,6 +472,8 @@ mod tests {
         assert_eq!(widest.len(), REPORT_CHARACTERS * 4);
         let range = TextRead {
             text: "a".repeat(128),
+            encoding: "utf-8".into(),
+            source_bytes: None,
             truncated: false,
             start_offset: 0,
             next_offset: 128,

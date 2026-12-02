@@ -1,11 +1,13 @@
 //! Bounded original-file text reads for explicit agent analysis.
 use crate::policy::{Decision, Policy, Request};
+use crate::text_encoding::{Scent, decode_range, from_label, looks_like_text, resolve_label};
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const MAX_TEXT_BYTES: usize = 8192;
+const ENCODING_SAMPLE_BYTES: u64 = 64 * 1024;
 
 /// The exact original selected for one turn, never a model-supplied arbitrary path.
 pub struct TextTarget {
@@ -13,11 +15,19 @@ pub struct TextTarget {
     canonical: PathBuf,
     metadata: Metadata,
     file: Mutex<File>,
+    encoding_label: String,
+    encoding: Mutex<Option<Scent>>,
 }
 
 #[derive(serde::Deserialize)]
 pub struct TextRead {
     pub text: String,
+    /// The original encoding, which may differ from the UTF-8 prompt.
+    #[serde(default)]
+    pub encoding: String,
+    /// Only application-owned range reads need raw bytes for content identity.
+    #[serde(default)]
+    pub source_bytes: Option<Vec<u8>>,
     /// More bytes remain in this pinned original.
     pub truncated: bool,
     /// Inclusive byte offset of the returned text.
@@ -28,6 +38,12 @@ pub struct TextRead {
     pub total_bytes: u64,
     /// The returned range reaches the recorded end of this original.
     pub eof: bool,
+}
+
+impl TextRead {
+    pub fn original_bytes(&self) -> &[u8] {
+        self.source_bytes.as_deref().unwrap_or(self.text.as_bytes())
+    }
 }
 
 fn permitted(policy: &Policy, path: &Path, now: i64) -> Result<(), String> {
@@ -136,6 +152,18 @@ fn same_metadata(before: &Metadata, after: &Metadata) -> bool {
 
 impl TextTarget {
     pub fn capture(path: &Path, policy: &Policy, now: i64) -> Result<Self, String> {
+        Self::capture_with_encoding(path, policy, now, "")
+    }
+
+    pub fn capture_with_encoding(
+        path: &Path,
+        policy: &Policy,
+        now: i64,
+        label: &str,
+    ) -> Result<Self, String> {
+        if !label.is_empty() && from_label(label).is_none() {
+            return Err("Unknown original text encoding.".into());
+        }
         if !path.is_absolute() || path.to_str().is_none() {
             return Err("Select one ordinary local file with a valid absolute path.".into());
         }
@@ -170,6 +198,8 @@ impl TextTarget {
             canonical,
             metadata,
             file: Mutex::new(file),
+            encoding_label: label.to_string(),
+            encoding: Mutex::new(None),
         })
     }
 
@@ -179,6 +209,44 @@ impl TextTarget {
 
     pub fn total_bytes(&self) -> u64 {
         self.metadata.len()
+    }
+
+    pub fn detected_encoding(&self) -> Option<&'static str> {
+        self.encoding
+            .try_lock()
+            .ok()?
+            .as_ref()
+            .map(|scent| scent.name)
+    }
+
+    // Sniff once, through the pinned guarded handle and only inside a permitted
+    // read. All later ranges and retries use exactly the same encoding.
+    fn resolve_encoding(&self, file: &mut File) -> Result<Scent, String> {
+        let mut chosen = self
+            .encoding
+            .lock()
+            .map_err(|_| "The original encoding is unavailable.")?;
+        if let Some(scent) = *chosen {
+            return Ok(scent);
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        let mut sample = Vec::new();
+        file.take(ENCODING_SAMPLE_BYTES)
+            .read_to_end(&mut sample)
+            .map_err(|error| error.to_string())?;
+        if sample.len() as u64 != self.total_bytes().min(ENCODING_SAMPLE_BYTES) {
+            return Err("The original changed during encoding detection.".into());
+        }
+        let scent = resolve_label(&sample, &self.encoding_label);
+        if self.encoding_label.is_empty() && !sample.is_empty() && !looks_like_text(&sample) {
+            return Err(
+                "The selected original does not look like plain text. Choose a text encoding or use a format-aware reader."
+                    .into(),
+            );
+        }
+        *chosen = Some(scent);
+        Ok(scent)
     }
 
     fn validate_path(&self) -> Result<(), String> {
@@ -260,9 +328,8 @@ impl TextTarget {
         Ok(coverage)
     }
 
-    /// Read a bounded UTF-8 range from the same authorized, pinned file.
-    /// Offsets are bytes, not characters or line numbers. A limit of at
-    /// least four bytes allows every UTF-8 character to make progress.
+    /// Read a bounded decoded text range from the same authorized, pinned file.
+    /// Offsets are original bytes, not UTF-8 output bytes or line numbers.
     /// The caller must track contiguous coverage; EOF alone does not prove
     /// that all preceding ranges were inspected.
     pub fn read_range(
@@ -287,6 +354,7 @@ impl TextTarget {
         if !(4..=MAX_TEXT_BYTES).contains(&maximum_bytes) || offset > total_bytes {
             return Err("Invalid original text range or byte limit.".into());
         }
+        let scent = self.resolve_encoding(&mut file)?;
         let expected = (total_bytes - offset).min(maximum_bytes as u64 + 1);
         file.seek(SeekFrom::Start(offset))
             .map_err(|error| error.to_string())?;
@@ -305,27 +373,15 @@ impl TextTarget {
             return Err("The original changed during reading; send a new request.".into());
         }
         self.validate_path()?;
-        let truncated = bytes.len() > maximum_bytes;
-        bytes.truncate(maximum_bytes);
-        if bytes
-            .iter()
-            .any(|byte| *byte < 32 && !matches!(*byte, b'\n' | b'\r' | b'\t'))
-        {
-            return Err("The selected original is not supported plain text.".into());
-        }
-        let text = match std::str::from_utf8(&bytes) {
-            Ok(text) => text.to_string(),
-            Err(error) if truncated && error.error_len().is_none() => {
-                std::str::from_utf8(&bytes[..error.valid_up_to()])
-                    .map_err(|error| error.to_string())?
-                    .to_string()
-            }
-            Err(_) => return Err("Only UTF-8 text is supported in this reader.".into()),
-        };
-        let next_offset = offset + text.len() as u64;
+        let (text, consumed) = decode_range(&bytes, offset, total_bytes, maximum_bytes, &scent)?;
+        let source_bytes = (scent.name != "utf-8" || text.as_bytes() != &bytes[..consumed])
+            .then(|| bytes[..consumed].to_vec());
+        let next_offset = offset + consumed as u64;
         let eof = next_offset == total_bytes;
         Ok(TextRead {
             text,
+            encoding: scent.name.to_string(),
+            source_bytes,
             truncated: !eof,
             start_offset: offset,
             next_offset,
@@ -444,6 +500,76 @@ mod tests {
         assert!(result.truncated);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn legacy_and_wide_encodings_preserve_raw_coverage_and_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::for_user_profile(None);
+        let text = "Příliš žluťoučký kůň. Šířka: 42.\r\n".repeat(300);
+        let (windows, _, errors) = encoding_rs::WINDOWS_1250.encode(&text);
+        assert!(!errors);
+        let mut wide = vec![0xff, 0xfe];
+        for unit in text.encode_utf16() {
+            wide.extend_from_slice(&unit.to_le_bytes());
+        }
+        for (label, bytes) in [
+            ("windows-1250", windows.into_owned()),
+            ("", wide),
+            ("cp852", vec![0x9f, b'a', b'u']),
+        ] {
+            let path = dir.path().join("legacy.cmd");
+            std::fs::write(&path, &bytes).unwrap();
+            let target = TextTarget::capture_with_encoding(&path, &policy, 0, label).unwrap();
+            let mut offset = 0;
+            let mut decoded = String::new();
+            let mut raw = Vec::new();
+            let mut fingerprint = crate::content_identity::ContentFingerprint::new();
+            loop {
+                let range = target.read_range(&policy, 0, offset, 127).unwrap();
+                assert_eq!(range.start_offset, offset);
+                assert!(range.text.len() <= 127);
+                assert!(range.next_offset > offset);
+                assert_eq!(
+                    range.next_offset - offset,
+                    range.original_bytes().len() as u64
+                );
+                raw.extend_from_slice(range.original_bytes());
+                fingerprint.extend(range.original_bytes());
+                decoded.push_str(&range.text);
+                offset = range.next_offset;
+                if range.eof {
+                    break;
+                }
+            }
+            assert_eq!(raw, bytes);
+            assert_eq!(decoded, if label == "cp852" { "čau" } else { &text });
+            assert_eq!(
+                target
+                    .verify_content(&fingerprint, &policy, 0)
+                    .unwrap()
+                    .delivered_bytes(),
+                bytes.len() as u64
+            );
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn automatic_detection_accepts_legacy_windows_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.cmd");
+        let text = "@echo off\r\nREM Příliš žluťoučký kůň. Šířka: 42.\r\n".repeat(20);
+        let (bytes, _, errors) = encoding_rs::WINDOWS_1250.encode(&text);
+        assert!(!errors);
+        std::fs::write(&path, &bytes).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let range = target.read(&policy, 0).unwrap();
+        assert!(range.eof);
+        assert!(range.text.starts_with("@echo off\r\n"));
+        assert_ne!(range.encoding, "utf-8");
+        assert_eq!(range.original_bytes(), bytes.as_ref());
     }
 
     #[test]
