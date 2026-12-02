@@ -78,7 +78,9 @@ impl AnalysisCheckpoint {
             )),
         ];
         if total == 0 {
-            messages[0].content.push_str("\nThe selected source is empty; no source bytes follow.");
+            messages[0]
+                .content
+                .push_str("\nThe selected source is empty; no source bytes follow.");
         }
         let overhead = messages
             .iter()
@@ -120,10 +122,8 @@ impl AnalysisCheckpoint {
     ) -> Result<(), AnalysisError> {
         // A verified empty original is a real result, not a stalled nonempty
         // read. Allow its single complete report without inventing coverage.
-        let empty_original = total == 0
-            && self.next == 0
-            && self.summary.is_empty()
-            && range.text.is_empty();
+        let empty_original =
+            total == 0 && self.next == 0 && self.summary.is_empty() && range.text.is_empty();
         if range.total_bytes != total
             || range.start_offset != self.next
             || (range.next_offset <= self.next && !empty_original)

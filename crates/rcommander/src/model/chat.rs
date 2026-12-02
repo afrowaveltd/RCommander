@@ -3857,7 +3857,10 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert!(requests[0].ends_with("ECHO RC-SMALL-FIXTURE"));
         assert!(model.chat_is_private());
-        assert_eq!(model.chat_original_progress(), Some((path.as_path(), 21, 21)));
+        assert_eq!(
+            model.chat_original_progress(),
+            Some((path.as_path(), 21, 21))
+        );
     }
 
     #[test]
