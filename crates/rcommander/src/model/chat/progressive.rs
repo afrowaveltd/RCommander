@@ -4,7 +4,9 @@ use super::ChatEvent;
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
-use rc_runtime::original_analysis::{AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS};
+use rc_runtime::original_analysis::{
+    AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS,
+};
 use std::sync::Arc;
 
 #[derive(Clone)]
