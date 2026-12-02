@@ -5013,3 +5013,371 @@ were weakened. This addresses concrete fixture defects; the exact cause of
 the observed Windows write failure is not proven. Local Rust toolchain is
 unavailable, so no local red/green execution is claimed. New exact-head CI
 and independent review remain required before merging PR #43.
+
+## 2026-12-01 — Manual AI chat clipboard workflow (#31)
+
+Implemented on `feature/chat-clipboard` from clean `main` at
+`fb9230cdc2baec0f62c994766e2e6c21f1f93949`. This branch is independent
+of draft PR #46.
+
+- `rc-help::markdown` retains fenced source and original line separators.
+  Chat's **Copy code** sends the exact block body through egui's existing
+  clipboard output. The fence separator is excluded and intentional blank
+  lines are preserved. **Copy response** copies the entire Markdown answer.
+  The clipboard buttons work even with command execution denied. Multiline
+  and hidden-control warnings appear beside the code.
+- Both chat layouts share **Paste clipboard text** beside a scrollable draft.
+  The desktop adapter uses the existing locked arboard version for one
+  explicit text read. The draft keeps prior text, appends delimited editable
+  data and visibly flags imports clipped at a UTF-8 boundary within 16 KiB.
+  Empty and unavailable results preserve the draft.
+- Clipboard provenance is kept on the draft through edits. Send uses a
+  verified local model and an empty tool catalogue. Refusals preserve the
+  draft. The existing private-history and export filters protect the turn
+  and its answer. UI labels are available in English, Czech and Arabic.
+- The new parser contract test initially failed with the missing exact
+  source field (`target/clipboard-evidence/red.log`). The advisor harness
+  then reproduced the detached Send button failing after multiline import.
+  The bounded draft editor corrected it. Focused final runs passed
+  `cargo test --locked -p rc-help --lib markdown::tests` (30 tests) and
+  `cargo test --locked -p rcommander --lib clipboard` (5 tests) with an
+  isolated profile. The fake desktop and advisor exercise explicit copy,
+  manual output handoff, draft editing and Send in both chat surfaces under
+  a denied execute rule. Other cases cover Unicode, truncation, non-text and
+  unavailable reads, localization, and remote and loopback cloud refusal.
+- The separate Linux/X11 smoke test used an isolated Xvfb display and the
+  already installed `to-clipboard` utility. It piped synthetic Bash output
+  into the utility, compared the displayed output and read the exact text
+  through the production adapter. The same adapter reported no text for an
+  image fixture and unavailable without a display. Local logs and scripts
+  are in `target/clipboard-evidence/`. The agent chat Help describes Bash
+  and PowerShell handoffs.
+
+### Clipboard verification and DeepSeek handoff
+
+The verified implementation head is
+`ec78db6130dd80a7bf2971263d670472df858257`. The branch head containing this
+section adds the evidence only. Verification ran on Linux x86_64 with Rust
+and Cargo 1.97.1. Each workspace test run used a separate temporary
+`RCOMMANDER_CONFIG_DIR`.
+
+## 2026-12-01 — progressive analysis and integration shift
+
+The shift started from clean `main` at
+`fb9230cdc2baec0f62c994766e2e6c21f1f93949` (merged #40–45, including #41
+through #40). Work is on `feature/progressive-original-analysis`.
+
+### #30 — Progressive original-file analysis
+
+- **Analyze with agent** on a local UTF-8 original over 8 KiB runs an
+  application-controlled pass of up to eight brokered reads and local model
+  requests. **Continue analysis** resumes the same pinned source and question.
+  The original remains read-only. The ordinary original-read tool and its
+  four-round ceiling still apply to normal chat tool calls.
+- The runtime checkpoint holds the next confirmed byte, a UTF-8 overlap of
+  up to 256 bytes, and a bounded rolling model summary. Each model report
+  stays in local chat history with the byte span of its source excerpt. The
+  application advances only after a usable reply and a fresh identity and
+  policy check. Cancellation preserves the last checkpoint received by
+  chat. A range that was in flight at Stop can be retried on Continue.
+- Routed requests use the configured context and output limits, reserve and
+  settle each inference through the existing dispatcher, and report actual
+  provider usage when supplied. Legacy routing uses a 4,096-unit byte-based
+  sizing estimate and a bounded requested output. Small context windows
+  shrink the carried summary and overlap. Context size is an estimate,
+  independent of provider usage. Private transcript lines stay out of chat
+  exports and remote or external-tool context.
+- Baseline on Linux x86_64, Rust and Cargo 1.97.1, with a temporary
+  `RCOMMANDER_CONFIG_DIR`: `cargo fmt --all --check` and
+  `cargo test --locked --workspace` passed (2,268 passed, 0 failed, 3 ignored).
+  Local logs are under `target/progressive-evidence/`. The initial contract
+  test failed to compile because there was no continuation entry point
+  (`red-contract.log`). The routed 1,536-unit test then reproduced a stall
+  after one range until carried context was made adaptive (`focused.log`).
+- Focused passes: `cargo test --locked -p rcommander --lib progressive_original_analysis`
+  (4), `cargo test --locked -p rc-runtime --lib original_analysis` (1), and
+  `cargo test --locked -p rc-core --lib original_text` (8). Fixtures check
+  beginning, middle, end and a marker split inside a UTF-8 character,
+  cancellation and pinned continuation across panel navigation, changed,
+  replaced and deleted sources, duplicate or invalid results, bounded input,
+  no workspace copy, and actual versus estimated usage. Providers were
+  simulated. Exact-head workspace gates are recorded at the end of the shift.
+
+The checkpoint is session-local. Coverage records show what was read and
+submitted successfully. Model-generated interpretations and recurring-event
+counts still require verification against the source. Records larger than the
+overlap can span excerpts. Windows native acceptance and real local-model
+quality are open. Independent review should inspect cancellation and policy
+changes at model admission, source identity limitations on Windows, and
+privacy marking before any additional use of saved reports.
+
+### Routed chat context lifecycle foundation
+
+`rc-runtime::chat_context` projects eligible transcript history into each
+routed request with a known window. Route selection starts with the system
+instructions and current request. The worker applies the existing disclosure
+filter before selecting history, then budgets for output, message framing,
+offered schemas and tool-result headroom. It keeps the entire active turn.
+Relevant older exchanges can be retrieved by current question terms. A
+relevant exchange that would exceed the available space can contribute
+labeled source excerpts. This is extractive compaction with no extra model
+call. The original transcript, including unselected exchanges, stays intact.
+Token sizing and the existing metered provider receipts remain separate.
+
+The regression reproduced a routed refusal at 944 estimated tokens on a
+512-token model (`target/progressive-evidence/context-red.log`), then passed
+with the relevant earlier decision and source reference present and private
+original evidence absent from the remote request. Focused commands
+`cargo test --locked -p rcommander --lib a_small_routed_context` (1) and
+`cargo test --locked -p rc-runtime --lib chat_context` (2) passed.
+This foundation covers session chat history. Durable task archives, typed
+retrieval of independently verified evidence across sessions, semantic
+selection and provider-specific tokenizers remain open.
+
+### NET-04 — live MCP policy refresh
+
+The application keeps one MCP egress broker for the life of the model.
+`Model::refresh_policy` publishes the owner's new policy to that broker.
+It cancels active exchanges on a policy change. Retained sessions recheck
+the current policy before the next exchange. Connector and plugin adapters
+no longer carry policy snapshots. Existing grants, consumption, revocation
+and shared audit receipts stay with the same broker. The broker-injection
+seam in `ClientConnector` is test-only.
+
+The loopback fixture first completed a real MCP tool call, then reproduced a
+second successful call after denial on archived `cc953b6`
+(`net04-red-verified.log`). With the change, five tests passed in
+`cargo test --locked -p rcommander --lib model::egress` using an isolated
+profile. The new regression exercises a retained live session, connector
+and plugin caller, asserts no new connection after denial, checks the shared
+audit record, and confirms that removing the deny rule cannot reopen a
+revoked grant. A preliminary check used the client's cached tool catalogue.
+The checked regression now calls the tool through the real transport.
+
+Remaining raw HTTP migration depends on the request contracts. Provider
+inference and readiness still use `rc_llm::OllamaProvider` at a configured
+origin. The proxy wizard uses configured destinations in
+`rc_network::diagnostics`. MCP HTTP already uses brokered permits on both
+loopback and HTTPS. Headless research has the broker of its own process.
+The compatibility helpers in `rc_network::http` had no production call
+sites in the workspace search. FTP, SFTP and the inbound approval bridge
+are separate protocol paths.
+
+Start further NET-04 integration by threading an existing
+`WebOperation::Probe` permit through the user-triggered HTTP diagnostic
+path and checking cancellation, destination and audit receipts. Provider
+migration then needs a typed streaming request on the egress broker with
+operation, destination and disclosure scope. Feed that permit into
+`rc-runtime::Dispatcher` and into legacy chat and model verification before
+replacing the low-level provider transport path. Keep token quota receipts
+with dispatch and byte accounting with egress. Prove metadata probes and
+generation boundaries, remote denial, local inference, interrupted streams,
+and grant revocation before changing defaults. Review endpoint configuration
+invalidation separately from owner policy updates. Provider and proxy
+transport migration remains pending.
+
+### Follow-up questions in the same conversation
+
+The localized **Return to chat** action closes the current reader
+checkpoint, preserves the draft and keeps the private reports in the
+transcript. Each report includes its source path and the excerpt's actual
+byte span. A follow-up through ordinary verified local chat can use those
+reports without rerunning the progressive scan. The existing remote and
+external-tool disclosure filters apply. The expanded fixture in
+`cargo test --locked -p rcommander --lib progressive_original_analysis`
+passed all four tests. Its follow-up assertion checks that exactly one new
+model request was made, prior reports and source references were present,
+and raw source text was absent.
+
+### Verification and handoff to DeepSeek
+
+The starting revision was `fb9230cdc2baec0f62c994766e2e6c21f1f93949`.
+The verified implementation head is
+`ab102f875b5090339a34ce7561d52ca60c1290ca` on
+`feature/progressive-original-analysis`. The branch head containing this
+section adds the evidence and handoff only.
+
+| Commit | Implementation |
+|---|---|
+| `1df4ca2` | `rc-core::original_text`, `rc-runtime::original_analysis`, and the local chat worker implement guarded checkpoints and progressive analysis. |
+| `cc953b6` | `rc-runtime::chat_context` and routed chat fit eligible history around the active turn. |
+| `58fe010` | `rc-network::egress` and the app's MCP and plugin connectors share live policy and retain grant state. |
+| `ab102f8` | The chat UI retains private reports with source references for follow-up. English, Czech and Arabic UI strings and English and Czech Help were updated. |
+
+Final Linux gates used Rust and Cargo 1.97.1 on x86_64. Each test
+invocation set a separate temporary `RCOMMANDER_CONFIG_DIR`.
+
+## 2026-12-01 — independent review, combined integration and system discovery
+
+Work started from clean `main` at
+`fb9230cdc2baec0f62c994766e2e6c21f1f93949`. The two drafts were reviewed
+independently and in isolated worktrees, then reconciled on
+`integration/progressive-clipboard-2026-12-01`.
+
+### Reviewed revisions
+
+| Item | Revision | Branch |
+|---|---|---|
+| PR #46 | `c85db2a` (implementation `ab102f8`) | `feature/progressive-original-analysis` |
+| PR #47 | `320b085` (implementation `ec78db6`) | `feature/chat-clipboard` |
+| PR #46 review | `d9b7668` | `review/pr46-adversarial` |
+| PR #47 review | `8e98b12` | `review/pr47-adversarial` |
+
+Both drafts were reproduced from their own worktrees with an isolated
+`RCOMMANDER_CONFIG_DIR`. `cargo test --locked --workspace` passed at
+`c85db2a` with 2,277 passed, 0 failed and 3 ignored, and at `320b085`
+with 2,273 passed, 0 failed and 3 ignored. Those counts match each
+handoff exactly. The three ignored tests are the existing opt-in live
+SFTP, live GitHub and snapshot jobs.
+
+### Independently reproduced and confirmed
+
+- Progressive analysis: coverage is contiguous, the overlap is always
+  the exact bytes before the new range, a read always advances, and
+  every prepared request fits the declared window. Checked across four
+  context sizes and three output reserves over a 12 KiB multi-byte
+  source (`rc-runtime` `every_prepared_request_fits_the_window_and_keeps_the_overlap_contiguous`).
+- Coverage discipline: gaps, repeats, wrong totals, false EOF claims,
+  empty reports and oversized reports are refused without moving the
+  saved position.
+- Source identity: an in-place same-size rewrite with a restored
+  modification time is refused. The added `ctime` comparison is
+  load-bearing — the test fails when that comparison alone is removed
+  (verified by removing it and re-running).
+- Clipboard copy: exactly one structural line break is excluded before a
+  closing fence; CR, CRLF, interior blank lines and trailing spaces are
+  preserved verbatim; an unterminated fence keeps the document's last
+  separator because there is no fence break to remove.
+- Clipboard import: the 16 KiB cap is exact and applies only to pasted
+  data; a paste that repeats the boundary marker stays private data.
+- Disclosure: reports, source bytes, analysis-mode questions and answers
+  derived from private evidence stay out of remote requests, while a
+  local follow-up can still recall them. This holds for both features
+  because the existing `LocalContext` reporting marks an answer that used
+  retained local context as local.
+
+### Defects found and corrected
+
+- **Combined regression (both drafts):** an unfinished progressive
+  analysis in the same conversation reported its completion through the
+  earlier `done && progressive.pending()` branch, so a successful
+  clipboard turn never released its private draft. The draft survived as
+  if the turn were still running. `release_sent_clipboard_draft` now runs
+  for either successful outcome (`progressive_analysis_resumes_unchanged_after_a_clipboard_turn`,
+  which failed before the change).
+- **Combined precedence:** a clipboard turn now suppresses both analysis
+  modes and, because the checkpoint is no longer overwritten by a turn
+  that is not a pass, an unfinished analysis survives it.
+- **Combined control flow:** Continue is refused while a clipboard draft
+  is pending, instead of silently sending the draft as the next analysis
+  question.
+- **Review finding, PR #46:** the reply-size contract (4,096 bytes) was
+  enforced but never stated to the model, so a verbose model halted the
+  analysis with a contract it had not been given. The prompt now states a
+  limit that is safe at the widest UTF-8 encoding, and a test ties the
+  stated limit to the enforced one.
+- **Review finding, PR #47:** `rc-help` copy text had no regression test
+  for CR-only separators, an empty body, a shorter inner fence run, a
+  longer closing fence, or an unterminated fence.
+
+### Residual limitations recorded, not fixed
+
+- A question the user types in an ordinary later turn is still eligible
+  for remote disclosure even in a conversation that carries private
+  evidence. Protecting it would make the conversation permanently
+  local-only, because the privacy marking would cascade. The evidence and
+  every answer derived from it are withheld; the user's own words are not.
+- The Unix change-time check cannot see a same-size in-place rewrite that
+  lands in the same timestamp tick on a file system with a coarse change
+  time (demonstrated on this host's `tmpfs`). The pinned handle would then
+  read the new bytes while reporting the pinned identity. Windows
+  additionally has no equivalent of `ctime`. A content-hash or
+  first-block compare at range time is the follow-up.
+- The transcript source-reference line is formatted with `Debug`, so a
+  Windows path appears with doubled separators. Cosmetic only, and it is
+  left as is because quoting is what keeps an adversarial file name from
+  injecting Markdown into the transcript.
+- Clipboard fallback on a pure Wayland session without XWayland is not
+  verified here; the X11 path and the widget-level flows are.
+- Native Windows, macOS and Wayland clipboard acceptance remains
+  unverified. Cross-compilation is not runtime verification.
+
+### Combined integration verification
+
+`integration/progressive-clipboard-2026-12-01` merges `review/pr47-adversarial`
+into `review/pr46-adversarial` with no history rewritten and no commit
+discarded. Conflicts were resolved in favour of keeping both features and
+both test sets; the locale packs and `ImplementationStatus.md` keep both
+sets of additions, and locale key parity is asserted by the existing
+`rc-i18n` tests.
+
+The combined behaviour is covered by:
+
+- `progressive_analysis_resumes_unchanged_after_a_clipboard_turn` — the
+  clipboard turn offers no reader, does not read the analysis source,
+  leaves the checkpoint intact, and the analysis then continues past it.
+- `analysis_controls_and_clipboard_controls_share_both_surfaces` — the
+  embedded and detached layouts show Return to chat and Paste clipboard
+  text together in analysis mode, and Copy code still emits the exact
+  block body under a denied execute rule.
+- The per-feature privacy, copy, import and window tests described above.
+
+### #33 — read-only host and toolchain inventory (new unit)
+
+`rc-core::system_info` is the shared deterministic discovery service
+(21.1, 36.1). It reports the platform, the effective process privilege,
+available shells, language runtimes, compilers and build tools from a
+declared catalogue, and distinguishes `Detected`, `Configured`,
+`Verified`, `Permitted` and `Unknown`.
+
+- Discovery runs nothing. `Detected` means an executable file was found;
+  `Configured` means a variable named a toolchain that is not on the
+  search path; a tool that was not found is `Unknown`, not missing; an
+  empty search path is reported rather than read as absence.
+- `Verified` and `Permitted` exist for a later brokered probe and are
+  never produced by discovery, so discovery cannot be mistaken for
+  authority to run a program.
+- `Summary` is the only disclosure shape and a `RemoteSummary` has no
+  place for a location, so a path cannot leak through a new call site.
+- The preferred standalone-script runtime follows the owner order — .NET,
+  then Python 3, then Node.js — for a runtime established to be present.
+- Live evidence on this Linux x86_64 host: 17 detected, 9 unknown, 0
+  verified, 0 permitted, privilege `standard`, preferred runtime
+  `dotnet`. The test asserts only invariants, so it passes on a machine
+  with no tools at all.
+
+Coverage is by fixture host and by this host only. No version string is
+reported for anything, because a version needs an authorized execution.
+The application and the agent tool catalogue do not consume the service
+yet: offering a builtin tool next to MCP tools needs a multiplexing
+transport in the broker path, which is deliberately the next unit rather
+than a second authorization engine. Nothing here installs, executes,
+elevates or discloses.
+
+### Hosted gate evidence for the combined revision
+
+Draft PR #48 (`integration/progressive-clipboard-2026-12-01`) is the first revision
+in this shift to run the authoritative hosted gate, because
+`.github/workflows/quality-gates.yml` triggers on a pull request to `main` only.
+Every required job passed:
+
+| Job | Result | Steps |
+|---|---|---|
+| Linux workspace | pass (11m17s) | formatting, authentication guard, model and tool contracts, workspace tests, Clippy, release build |
+| Windows authentication guard | pass (3m26s) | Windows account lock/cleanup, **guarded original text ranges**, isolated proxy contracts and provider transport, MCP HTTP and guarded artifact placement |
+| Wallet tests (ubuntu-latest) | pass (44s) | quota wallet |
+| Wallet tests (windows-latest) | pass (1m50s) | quota wallet |
+| Headless UI snapshots (opt-in) | skipped | opt-in, not requested |
+| Real SFTP (opt-in) | skipped | opt-in, not requested |
+
+The Windows job runs `cargo test --locked -p rc-core --lib original_text::tests`
+natively, so the progressive-analysis range and UTF-8 boundary code in #46 now has
+Windows-native execution evidence, which both handoffs listed as outstanding. The
+Unix-only change-time test added by this review is compiled out there by
+`#[cfg(unix)]`. Windows native *clipboard* and *analysis UI* acceptance remains
+unverified: no hosted job drives the chat surfaces.
+
+The two review branches (`review/pr46-adversarial`, `review/pr47-adversarial`)
+target the draft feature branches, so they do not trigger the hosted gate; their
+verification is the local gates recorded above. Retargeting them to `main` after
+the drafts land would give them hosted evidence too.

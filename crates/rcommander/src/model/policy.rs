@@ -144,6 +144,7 @@ impl Model {
             .into_iter()
             .collect::<Vec<_>>();
         self.policy = Policy::from_settings(&self.settings.agent, &fallback);
+        self.egress.broker().update_policy(&self.policy);
     }
 
     /// The audit trail, shared with the egress broker.
@@ -158,18 +159,15 @@ impl Model {
 
     /// Replace the trail (boot, a profile change, or a test).
     ///
-    /// The egress authority is rebuilt over the new trail so there is never a
-    /// broker writing to the previous log.
+    /// Publish the new trail to the egress broker without resetting grants.
     pub fn set_audit(&mut self, log: AuditLog) {
         self.audit = rc_core::audit::shared(log);
-        self.egress = std::sync::Arc::new(crate::model::egress::AppEgress::new(
-            std::sync::Arc::clone(&self.audit),
-        ));
+        self.egress.broker().set_shared_audit(self.audit.clone());
     }
 
     /// The application's egress broker for the policy currently in force.
     pub fn egress_broker(&self) -> std::sync::Arc<rc_network::egress::EgressBroker> {
-        self.egress.broker(&self.policy)
+        self.egress.broker()
     }
 
     /// Check a request, log the decision, and either run it or ask the user.

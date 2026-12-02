@@ -1129,8 +1129,22 @@ impl EgressBroker {
     /// One shared trail keeps one hash chain: the local decision and the exchange it
     /// permitted land in the same verified log instead of two files.
     pub fn with_shared_audit(self, audit: rc_core::audit::SharedAudit) -> Self {
-        lock(&self.inner).audit = Some(audit);
+        self.set_shared_audit(audit);
         self
+    }
+
+    pub fn set_shared_audit(&self, audit: rc_core::audit::SharedAudit) {
+        lock(&self.inner).audit = Some(audit);
+    }
+
+    /// Apply the trusted owner's policy to current and future sessions.
+    /// Preserve grant revocations and usage counters across policy edits.
+    pub fn update_policy(&self, policy: &Policy) {
+        let mut inner = lock(&self.inner);
+        if inner.policy.as_ref() != policy {
+            inner.policy = Arc::new(policy.clone());
+            inner.cancel_active(|_| true);
+        }
     }
 
     /// Supply a fixed clock, which is how expiry is tested without waiting.

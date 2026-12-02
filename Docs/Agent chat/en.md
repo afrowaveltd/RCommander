@@ -8,10 +8,42 @@ can ask about what you are looking at without switching windows. Open it from
 
 - The answer is **streamed**: text appears while the model is still generating.
   *Stop* keeps what already arrived instead of throwing it away.
-- Follow-up questions use the conversation history. Answers that may contain
-  automatic panel metadata stay in local model requests.
+- Follow-up questions can recall earlier eligible messages. When a configured
+  model has a known context limit, RCommander fits relevant history around the
+  current turn and may quote excerpts of earlier exchanges. The transcript
+  stays intact. Private panel and original-file content stays local.
 - *New conversation* clears the transcript and starts from scratch.
 - `Enter` sends, `Shift+Enter` adds a line — so multi-line questions work.
+
+## Copy code and bring terminal output back
+
+After an answer finishes, select **Copy code** on a fenced block to copy its
+contents with the original spacing and line breaks. **Copy response** copies
+the whole Markdown answer. Review commands before using your terminal, especially
+when the chat flags multiple lines or hidden control characters. Copying is a
+desktop action that works with agent execution denied.
+
+Run the reviewed command yourself if appropriate, then copy its output. Select
+**Paste clipboard text** beside the chat input to append up to 16 KiB of text to
+your draft. The inserted section is labeled as untrusted data. Review and edit
+it, then select **Send** to analyze it with a verified local model.
+
+If [ToClipboardTool](https://github.com/afrowaveltd/ToClipboardTool) is already
+installed, run an example from your own Bash terminal to print and copy output
+in the same step.
+
+```bash
+printf '%s\n' 'service=demo status=ok' | to-clipboard
+```
+
+In PowerShell, an equivalent pipeline is:
+
+```powershell
+Write-Output 'service=demo status=ok' | Out-String | to-clipboard
+```
+
+The helper replaces the desktop clipboard contents. Return to the chat and
+select **Paste clipboard text** to review the captured output.
 
 ## In a panel, beside the files
 
@@ -49,7 +81,37 @@ RCommander withholds the snapshot and earlier answers that might contain its
 metadata. If you share a chat export, review its replies for sensitive names.
 
 
-Panel metadata does not include file contents. Chat can call only the discovered and permitted MCP tools offered to a tool-capable model. If a model prints XML-like tool calls as text, RCommander does not execute them. With tools available it requests one structured retry; otherwise it reports the limitation. Configure and discover an appropriate filesystem tool before requesting file contents.
+Panel metadata covers names and attributes. A verified local, tool-capable
+model can also request a guarded read of one selected original. If the model
+prints a call as text, RCommander uses the existing structured-call retry.
+
+## Analyze a large original
+
+Select one local UTF-8 file and choose **Analyze with agent**. Send a question
+such as “Which errors recur in this log?” or “Where are the service settings
+defined?” For files over 8 KiB, RCommander reads and analyzes up to eight
+consecutive excerpts per batch with a verified local model. This workflow also
+supports text-only models.
+
+The chat shows the pinned source, how many bytes have been reviewed, and the
+source span supplied for each report. A small overlap helps with records split
+across excerpts. Each request carries a short summary of earlier work. The
+reports are model interpretations, and the displayed byte spans let you check
+the original. Full coverage means every byte was supplied to a completed
+request. Accuracy and exact counts still depend on the analysis.
+
+Use **Continue analysis** after a batch or after **Stop** to return to the last
+confirmed byte. You can navigate elsewhere while it runs. The source stays
+pinned and continuation keeps the current chat draft. A changed, replaced,
+deleted, or newly denied source stops progression. To analyze the new version,
+select it and send a new question. Continuation lasts for the current chat
+session. The original stays read-only and the analysis stays local.
+
+Use **Return to chat** to ask follow-up questions about earlier reports in the
+same conversation with a verified local model. The history includes the source
+path and excerpt spans. Returning closes the continuation for that analysis.
+Start a new analysis when you need coverage for a new question or a newer
+version of the file.
 
 ## Models
 

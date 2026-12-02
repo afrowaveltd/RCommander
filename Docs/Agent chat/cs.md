@@ -8,10 +8,41 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 
 - Odpověď **proudí**: text se objevuje už během generování. Tlačítko *Zastavit*
   zachová, co už dorazilo, místo aby text zahodilo.
-- Transkript je zároveň historie dotazu, takže doplňující otázka („a ten druhý?“)
-  vidí všechno, co bylo řečeno před ní.
+- Doplňující otázky mohou využít dřívější zprávy. U modelu s nastaveným
+  limitem kontextu vybírá RCommander relevantní historii a může použít
+  citace z předchozích výměn. Transkript zůstává celý. Soukromý kontext
+  panelů a originálů zůstává místní.
 - *Nový rozhovor* transkript vymaže a začne od začátku.
 - `Enter` odešle, `Shift+Enter` přidá řádek — víceřádkové otázky tedy fungují.
+
+## Kopírování kódu a návrat výstupu z terminálu
+
+Po dokončení odpovědi použijte u bloku **Kopírovat kód**. Zkopíruje se
+obsah bloku včetně původních mezer a konců řádků. **Kopírovat odpověď**
+zkopíruje celou odpověď v Markdownu. Před vložením do terminálu příkaz
+zkontrolujte, zejména pokud chat upozorní na více řádků nebo skryté řídicí
+znaky. Kopírování funguje i při zakázaném spouštění příkazů agentem.
+
+Příkaz spusťte sami a zkopírujte jeho výstup. Volba **Vložit text ze schránky**
+přidá ke konceptu až 16 KiB textu označeného jako nedůvěryhodná data. Text
+zkontrolujte, případně upravte a volbou **Odeslat** jej nabídněte k analýze
+ověřenému místnímu modelu.
+
+Máte-li už [ToClipboardTool](https://github.com/afrowaveltd/ToClipboardTool),
+můžete výstup zároveň zobrazit a zkopírovat příkazem v Bash:
+
+```bash
+printf '%s\n' 'service=demo status=ok' | to-clipboard
+```
+
+V PowerShellu použijte:
+
+```powershell
+Write-Output 'service=demo status=ok' | Out-String | to-clipboard
+```
+
+Nástroj přepíše obsah schránky. Zachycený výstup si zkontrolujte po návratu
+do chatu pomocí volby **Vložit text ze schránky**.
 
 ## V panelu, vedle souborů
 
@@ -47,7 +78,35 @@ vynechá snímek i dřívější odpovědi, které by mohly obsahovat jeho metad
 Před sdílením exportu chatu zkontrolujte citlivé názvy v odpovědích.
 
 
-Metadata panelů neobsahují obsah souborů. Chat může volat pouze objevené a povolené nástroje MCP nabídnuté modelu s podporou nástrojů. Pokud model vypíše volání ve formě XML jako text, RCommander ho nevykoná. Jsou-li nástroje dostupné, jednou požádá o strukturované volání; jinak oznámí omezení. Před požadavkem na obsah souboru nastavte a objevte vhodný souborový nástroj.
+Metadata panelů zahrnují názvy a vlastnosti. Ověřený místní model s podporou
+nástrojů může požádat o chráněné čtení jednoho vybraného originálu. Pokud model
+vypíše volání jako text, RCommander použije stávající opakování se strukturovaným
+voláním.
+
+## Analýza velkého originálu
+
+Vyberte jeden místní soubor v UTF-8 a použijte **Analyzovat agentem**.
+Odešlete otázku, například „Které chyby se v protokolu opakují?“ U souborů
+větších než 8 KiB RCommander v jedné dávce přečte a předá ověřenému místnímu
+modelu až osm navazujících úryvků. Funguje i s modely bez podpory nástrojů.
+
+Chat zobrazuje připnutý zdroj, počet zpracovaných bajtů a rozsah každého
+úryvku. Malý překryv pomáhá spojit rozdělené záznamy. Každý požadavek
+obsahuje krátké shrnutí dosavadní práce a uvedené rozsahy lze ověřit v
+originálu. Úplné pokrytí znamená, že každý bajt byl předán úspěšně
+dokončenému požadavku. Přesnost závěrů závisí na analýze modelu.
+
+Po dávce nebo po zastavení použijte **Pokračovat v analýze**. Při navigaci
+zůstává zdroj připnutý a rozepsaný text se při pokračování zachová. Změna,
+nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
+analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
+je dostupné v aktuálním chatu. Originál se pouze čte a analýza zůstává místní.
+
+Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
+otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy
+úryvků. Návrat ukončí možnost pokračovat v rozpracované analýze. Pro novou
+otázku vyžadující průchod souborem nebo pro jeho novější verzi spusťte novou
+analýzu.
 
 ## Modely
 

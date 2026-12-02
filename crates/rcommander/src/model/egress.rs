@@ -1,130 +1,52 @@
-//! The application's one egress authority for outbound exchanges.
+//! Shared HTTP MCP authorization for the interactive application.
 //!
-//! Everything this application sends off the machine is authorized by an
-//! [`rc_network::egress::EgressBroker`]. The research service builds its own for
-//! the `rcommander mcp` process, but the interactive application has several
-//! outbound consumers that must share **one** broker, one policy source and one
-//! audit trail:
-//!
-//! * the agent panel's Connect button and tool discovery;
-//! * the chat tool loop, which connects per call;
-//! * a plugin manifest whose source is an MCP server;
-//! * the MCP page's Discover action and the AI diagnostics page.
-//!
-//! Before this module each of those either minted a private broker from a
-//! *default* policy or reached the endpoint without any broker at all. Both are
-//! bypasses of the owner's decision: a grant nobody can see cannot be revoked,
-//! and a policy nobody asked for is not the owner's policy.
-//!
-//! The two properties that matter are deliberately narrow:
-//!
-//! * **one authority** — the broker is created here, rebuilt only when the owner's
-//!   policy changes, and handed to every consumer;
-//! * **no implicit grant** — a grant for an MCP endpoint is registered for one
-//!   exact origin and is visible and revocable on the security page.
+//! The agent panel, chat, diagnostics and plugin sources use one broker.
+//! The headless research process has its own broker scoped to that process.
 
 use rc_core::audit::SharedAudit;
 use rc_core::policy::Policy;
 use rc_network::dns::SystemResolver;
-use rc_network::egress::{EgressBroker, EgressGrant, OriginScope, WebOperation, Zone};
-use std::sync::{Arc, Mutex, MutexGuard};
+use rc_network::egress::{EgressBroker, EgressGrant, GrantError, OriginScope, WebOperation, Zone};
+use std::sync::Arc;
 
-/// The application's single egress authority.
-///
-/// It owns one [`EgressBroker`] for the owner's current policy and hands it to
-/// every outbound consumer. The broker is rebuilt only when the policy value
-/// changes, so a session keeps one grant table, one budget and one audit trail,
-/// and a policy change cannot be bypassed by a consumer that kept an old handle:
-/// the panel and the chat already stop their sessions when the policy changes, and
-/// the next exchange asks this type for the broker again.
+/// One broker holds the current owner policy, revocations and usage counters.
+#[derive(Debug)]
 pub struct AppEgress {
-    audit: SharedAudit,
-    state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    policy: Option<Policy>,
-    broker: Option<Arc<EgressBroker>>,
-}
-
-impl std::fmt::Debug for AppEgress {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = self.lock();
-        f.debug_struct("AppEgress")
-            .field(
-                "grants",
-                &state.broker.as_ref().map(|broker| broker.grants().len()),
-            )
-            .finish_non_exhaustive()
-    }
+    broker: Arc<EgressBroker>,
 }
 
 impl AppEgress {
-    /// Build the authority over one audit trail.
-    pub fn new(audit: SharedAudit) -> AppEgress {
-        AppEgress {
-            audit,
-            state: Mutex::new(State::default()),
+    pub fn new(audit: SharedAudit) -> Self {
+        Self {
+            broker: Arc::new(
+                EgressBroker::new(Arc::new(Policy::restrictive()), Arc::new(SystemResolver))
+                    .with_shared_audit(audit),
+            ),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // A panicking exchange must not turn every later authorization into a
-        // denial of service, and the guarded value is a permission table.
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub fn broker(&self) -> Arc<EgressBroker> {
+        self.broker.clone()
     }
 
-    /// The broker for `policy`, rebuilding it exactly when the policy changed.
-    pub fn broker(&self, policy: &Policy) -> Arc<EgressBroker> {
-        let mut state = self.lock();
-        if state.policy.as_ref() == Some(policy)
-            && let Some(broker) = &state.broker
-        {
-            return Arc::clone(broker);
-        }
-        let broker = Arc::new(
-            EgressBroker::new(Arc::new(policy.clone()), Arc::new(SystemResolver))
-                .with_shared_audit(Arc::clone(&self.audit)),
-        );
-        state.policy = Some(policy.clone());
-        state.broker = Some(Arc::clone(&broker));
-        broker
-    }
-
-    /// The broker in force, for the security page and diagnostics.
-    pub fn current(&self) -> Option<Arc<EgressBroker>> {
-        self.lock().broker.clone()
-    }
-
-    /// Approve one exact endpoint origin for the MCP operation, once.
-    ///
-    /// The grant is registered on the application broker, so it appears on the
-    /// security page and can be revoked; it is never re-created behind the owner's
-    /// back on the next connection. The id is derived from the origin, so two
-    /// configured servers on one origin share one bounded approval.
+    /// Register the configured endpoint on the shared grant table. If the
+    /// endpoint is already registered, the broker retains its revocation state.
     pub fn authorize_origin(
         &self,
-        broker: &Arc<EgressBroker>,
         scope: OriginScope,
         zone: Zone,
-        purpose: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Arc<EgressBroker>, String> {
         let id = grant_id(&scope);
-        if broker.grants().iter().any(|grant| grant.id == id) {
-            return Ok(());
+        match self.broker.grant(
+            EgressGrant::new(id, "configured MCP endpoint", &[WebOperation::Mcp])
+                .origin(scope)
+                .zones(&[zone])
+                .requests(512)
+                .total_bytes(256 * 1024 * 1024),
+        ) {
+            Ok(()) | Err(GrantError::DuplicateId) => Ok(self.broker()),
+            Err(error) => Err(error.to_string()),
         }
-        broker
-            .grant(
-                EgressGrant::new(id, purpose, &[WebOperation::Mcp])
-                    .origin(scope)
-                    .zones(&[zone])
-                    .requests(512)
-                    .total_bytes(256 * 1024 * 1024),
-            )
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -232,6 +154,15 @@ mod tests {
                                         "inputSchema": {"type": "object", "properties": {}}
                                     }]
                                 }
+                            })
+                            .to_string(),
+                        ),
+                        "tools/call" => (
+                            "200 OK",
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": message["id"],
+                                "result": {"content": [{"type": "text", "text": "echo reply"}]}
                             })
                             .to_string(),
                         ),
@@ -369,6 +300,51 @@ mod tests {
             0,
             "a denied plugin call reached the endpoint"
         );
+    }
+
+    #[test]
+    fn a_retained_mcp_connector_and_session_use_the_current_owner_policy() {
+        use crate::model::mcpservers::{ClientConnector, McpConnector};
+        let fixture = McpFixture::start();
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = allowing_model(dir.path(), &fixture.url());
+        let retained = ClientConnector::for_model(&model);
+        let config = retained.configuration("fixture").unwrap();
+        let mut session = retained
+            .open_client(&config, "test:retained", &rc_llm::StreamControl::default())
+            .expect("initially permitted");
+        session.call_tool("echo", json!({})).unwrap();
+        let broker = model.egress_broker();
+        let before = fixture.connections();
+        let plugin = crate::model::plugins::ServerCaller::with_egress(config, model.egress.clone());
+
+        model.settings.agent.deny_paths.push("mcp.http".into());
+        model.refresh_policy();
+        assert!(
+            session.call_tool("echo", json!({})).is_err(),
+            "an existing session retained the old policy"
+        );
+        assert!(
+            retained.connect("fixture").is_err(),
+            "a connector restored the old policy"
+        );
+        assert!(crate::model::plugins::McpCaller::call(&plugin, "echo", json!({})).is_err());
+        assert!(Arc::ptr_eq(&broker, &model.egress_broker()));
+        assert_eq!(fixture.connections(), before);
+        assert!(
+            mcp_events(dir.path())
+                .iter()
+                .any(|event| event.verdict == rc_core::audit::Verdict::Denied)
+        );
+        let grant = &broker.grants()[0];
+        assert!(broker.revoke(&grant.id));
+        model.settings.agent.deny_paths.clear();
+        model.refresh_policy();
+        let Err(error) = retained.connect("fixture") else {
+            panic!("a policy change reopened a revoked grant");
+        };
+        assert!(error.contains("egress.deny.grant_revoked"), "{error}");
+        assert_eq!(fixture.connections(), before);
     }
 
     #[test]

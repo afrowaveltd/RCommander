@@ -203,7 +203,7 @@ pub struct ToolRound {
 }
 
 impl ToolRound {
-    fn admit(&self, control: &StreamControl) -> Result<(), Denial> {
+    pub(super) fn admit(&self, control: &StreamControl) -> Result<(), Denial> {
         // A read-modify-write orders admission against revocation of this snapshot. Once admitted,
         // the call can finish even if the owner revokes authorization while the transport runs.
         let message = if control.is_cancelled() {

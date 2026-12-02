@@ -18,8 +18,10 @@ use super::{CommandOutcome, Model};
 use rc_core::mcptools::{
     Danger, PromptRecord, PublishedTool, ResourceRecord, ServerRecord, TrustLevel,
 };
+#[cfg(test)]
+use rc_network::egress::EgressBroker;
 use rc_network::{
-    egress::{EgressBroker, LogicalDestination, Zone},
+    egress::{LogicalDestination, Zone},
     http::StreamControl,
 };
 use serde_json::Value;
@@ -116,11 +118,10 @@ pub struct ClientConnector {
     entries: Vec<rc_core::config::McpServerConfig>,
     proxy: rc_core::network::ProxySettings,
     /// A broker a test injected; it always wins over the application authority.
+    #[cfg(test)]
     egress: Option<Arc<EgressBroker>>,
     /// The application's one egress authority, which owns the broker in production.
     app: Option<Arc<crate::model::egress::AppEgress>>,
-    policy: Option<rc_core::policy::Policy>,
-    audit_dir: Option<std::path::PathBuf>,
 }
 
 impl ClientConnector {
@@ -129,10 +130,7 @@ impl ClientConnector {
         ClientConnector {
             entries: settings.agent.clients.clone(),
             proxy: settings.proxy.clone(),
-            egress: None,
-            app: None,
-            policy: Some(rc_core::policy::Policy::from_settings(&settings.agent, &[])),
-            audit_dir: None,
+            ..Self::default()
         }
     }
 
@@ -140,7 +138,6 @@ impl ClientConnector {
     pub(crate) fn for_authority(
         config: &rc_agent::McpClientConfig,
         authority: Arc<crate::model::egress::AppEgress>,
-        policy: rc_core::policy::Policy,
     ) -> Self {
         ClientConnector {
             entries: vec![rc_core::config::McpServerConfig {
@@ -148,24 +145,22 @@ impl ClientConnector {
                 ..Default::default()
             }],
             proxy: rc_core::network::ProxySettings::Direct,
-            egress: None,
             app: Some(authority),
-            policy: Some(policy),
-            audit_dir: None,
+            #[cfg(test)]
+            egress: None,
         }
     }
 
     pub(crate) fn for_model(model: &Model) -> Self {
         let mut connector = Self::from_settings(&model.settings);
-        connector.policy = Some(model.policy().clone());
         // Production authorizes through the application authority, which owns one
         // broker and one audit trail. No per-connection broker and no separate log.
         connector.app = Some(Arc::clone(&model.egress));
-        connector.audit_dir = None;
         connector
     }
 
     /// Use the owner's shared egress broker for these configured connections.
+    #[cfg(test)]
     pub fn with_egress(mut self, broker: Arc<EgressBroker>) -> Self {
         self.egress = Some(broker);
         self
@@ -177,6 +172,7 @@ impl ClientConnector {
         origin: &str,
         control: &StreamControl,
     ) -> Result<rc_agent::McpClient, rc_agent::McpError> {
+        #[cfg(test)]
         if let Some(broker) = &self.egress {
             return rc_agent::McpClient::connect_with_egress(
                 config,
@@ -190,13 +186,6 @@ impl ClientConnector {
         };
         let destination = LogicalDestination::parse(url)
             .map_err(|error| rc_agent::McpError::Transport(error.to_string()))?;
-        // The owner's policy decides every endpoint, a loopback one included.
-        // Substituting a permissive default here would ignore the deny list, the
-        // working profile and the pre-approval list for a configured local server.
-        let policy = self
-            .policy
-            .clone()
-            .unwrap_or_else(rc_core::policy::Policy::restrictive);
         let zone = if destination.host().is_localhost() {
             Zone::Loopback
         } else {
@@ -219,10 +208,10 @@ impl ClientConnector {
                     .into(),
             ));
         };
-        let broker = app.broker(&policy);
         let scope = rc_network::egress::OriginScope::from_url(&destination.normalized())
             .map_err(|error| rc_agent::McpError::Transport(error.to_string()))?;
-        app.authorize_origin(&broker, scope, zone, "configured MCP endpoint")
+        let broker = app
+            .authorize_origin(scope, zone)
             .map_err(rc_agent::McpError::Transport)?;
         rc_agent::McpClient::connect_with_egress(config, control.clone(), broker, origin)
     }

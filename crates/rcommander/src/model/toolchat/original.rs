@@ -1,16 +1,19 @@
 //! A single explicitly selected original, exposed only during local analysis.
 use super::{OfferedTool, ToolRound};
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
-use rc_core::original_text::{MAX_TEXT_BYTES, TextTarget};
+use rc_core::original_text::{MAX_TEXT_BYTES, TextRead, TextTarget};
 use rc_core::policy::Policy;
-use rc_runtime::ToolTransport;
+use rc_llm::StreamControl;
+use rc_runtime::{ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 pub(super) const SERVER: &str = "rcommander_builtin";
 pub(super) const TOOL: &str = "read_selected_text";
 
 struct OriginalReadTransport {
-    target: TextTarget,
+    target: Arc<TextTarget>,
     policy: Policy,
 }
 
@@ -64,7 +67,11 @@ impl ToolTransport for OriginalReadTransport {
 
 impl ToolRound {
     /// Replace all external tools with the local-only reader for this explicit mode.
-    pub(in crate::model) fn with_original_reader(mut self, target: TextTarget) -> Self {
+    pub(in crate::model) fn with_original_reader(
+        mut self,
+        target: impl Into<Arc<TextTarget>>,
+    ) -> Self {
+        let target = target.into();
         let definition = ToolDefinition {
             input_schema: json!({
                 "type": "object",
@@ -103,11 +110,51 @@ impl ToolRound {
             definition,
             configuration: None,
         }];
-        self.transport = std::sync::Arc::new(OriginalReadTransport {
+        self.transport = Arc::new(OriginalReadTransport {
             target,
             policy: self.policy.clone(),
         });
         self
+    }
+
+    pub(in crate::model) fn read_original_range(
+        &self,
+        target: &TextTarget,
+        offset: u64,
+        maximum_bytes: usize,
+        connection: Option<&str>,
+        control: &StreamControl,
+    ) -> Result<TextRead, String> {
+        let mut request = ToolCallRequest::new(
+            format!(
+                "analysis-{}-{}",
+                std::process::id(),
+                super::NEXT_TOOL_CALL.fetch_add(1, Ordering::Relaxed)
+            ),
+            SERVER,
+            TOOL,
+            json!({"path": target.path().to_str(), "offset": offset, "maximum_bytes": maximum_bytes}),
+        );
+        request.danger = Some(Danger::ReadOnly);
+        request.trust = ToolTrust::Allow;
+        request.model.clone_from(&self.model);
+        request.connection_id = connection.map(str::to_string);
+        let mut audit = self.audit.clone();
+        match ToolBroker::new(self.transport.clone()).call_controlled(
+            &self.policy,
+            &mut audit,
+            &request,
+            control,
+            || chrono::Utc::now().timestamp(),
+            || self.admit(control),
+        ) {
+            ToolOutcome::Ran { result, .. } => {
+                serde_json::from_value(result).map_err(|error| error.to_string())
+            }
+            ToolOutcome::Denied { denial, .. } => Err(denial.message),
+            ToolOutcome::NeedsApproval { question, .. } => Err(question),
+            ToolOutcome::Failed { error, .. } => Err(error),
+        }
     }
 }
 
@@ -122,7 +169,10 @@ mod tests {
         std::fs::write(&path, "abcdž🙂END").unwrap();
         let policy = Policy::for_user_profile(None);
         let target = TextTarget::capture(&path, &policy, 0).unwrap();
-        let transport = OriginalReadTransport { target, policy };
+        let transport = OriginalReadTransport {
+            target: Arc::new(target),
+            policy,
+        };
         let first = transport
             .call(
                 SERVER,

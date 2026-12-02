@@ -129,7 +129,7 @@ impl Model {
             &[("files", &summary), ("directory", &directory_text)],
         );
         self.chat_session.lines.clear();
-        self.chat_session.read_original = false;
+        self.exit_original_analysis();
         self.chat_note(note);
         for skip in &skipped {
             let line = self.tf(
@@ -141,7 +141,8 @@ impl Model {
             );
             self.chat_note(line);
         }
-        self.chat_session.input = self.t("workspace.question").to_string();
+        self.chat_session
+            .replace_draft(self.t("workspace.question"));
         self.agent_workspace = Some(super::AgentWorkspaceState {
             workspace,
             skipped,

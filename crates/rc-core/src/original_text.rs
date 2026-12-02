@@ -15,6 +15,7 @@ pub struct TextTarget {
     file: Mutex<File>,
 }
 
+#[derive(serde::Deserialize)]
 pub struct TextRead {
     pub text: String,
     /// More bytes remain in this pinned original.
@@ -116,7 +117,11 @@ fn same_metadata(before: &Metadata, after: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        same_time && before.dev() == after.dev() && before.ino() == after.ino()
+        same_time
+            && before.dev() == after.dev()
+            && before.ino() == after.ino()
+            && before.ctime() == after.ctime()
+            && before.ctime_nsec() == after.ctime_nsec()
     }
     #[cfg(windows)]
     {
@@ -172,6 +177,30 @@ impl TextTarget {
         &self.path
     }
 
+    pub fn total_bytes(&self) -> u64 {
+        self.metadata.len()
+    }
+
+    fn validate_path(&self) -> Result<(), String> {
+        let changed = "The selected original changed or is unavailable; send a new request.";
+        let current = std::fs::canonicalize(&self.path).map_err(|_| changed)?;
+        if current != self.canonical
+            || !same_metadata(
+                &self.metadata,
+                &regular_metadata(&self.path).map_err(|_| changed)?,
+            )
+        {
+            return Err(changed.into());
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self, policy: &Policy, now: i64) -> Result<(), String> {
+        permitted(policy, &self.path, now)?;
+        permitted(policy, &self.canonical, now)?;
+        self.validate_path()
+    }
+
     pub fn read(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
         self.read_range(policy, now, 0, MAX_TEXT_BYTES)
     }
@@ -188,14 +217,7 @@ impl TextTarget {
         offset: u64,
         maximum_bytes: usize,
     ) -> Result<TextRead, String> {
-        permitted(policy, &self.path, now)?;
-        permitted(policy, &self.canonical, now)?;
-        let current = std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?;
-        if current != self.canonical
-            || !same_metadata(&self.metadata, &regular_metadata(&self.path)?)
-        {
-            return Err("The selected original changed; send a new request.".into());
-        }
+        self.validate(policy, now)?;
         let mut file = self
             .file
             .lock()
@@ -224,13 +246,10 @@ impl TextTarget {
         ) {
             return Err("The original changed during reading; send a new request.".into());
         }
-        if bytes.len() as u64 != expected
-            || std::fs::canonicalize(&self.path).map_err(|error| error.to_string())?
-                != self.canonical
-            || !same_metadata(&self.metadata, &regular_metadata(&self.path)?)
-        {
+        if bytes.len() as u64 != expected {
             return Err("The original changed during reading; send a new request.".into());
         }
+        self.validate_path()?;
         let truncated = bytes.len() > maximum_bytes;
         bytes.truncate(maximum_bytes);
         if bytes
@@ -352,6 +371,10 @@ fn open_checked(_path: &Path) -> Result<File, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn selected_original_is_read_without_copy_and_with_a_strict_byte_limit() {
@@ -536,5 +559,61 @@ mod tests {
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert!(target.read(&policy, 0).is_err());
         assert!(TextTarget::capture(&path, &policy, 0).is_err());
+    }
+
+    /// A range checkpoint must not survive a rewrite that hides itself behind
+    /// the same size and the same restored modification time. Truncating in
+    /// place keeps the inode, so only a change time can reveal it on Unix.
+    #[cfg(unix)]
+    #[test]
+    fn an_in_place_rewrite_with_restored_size_and_time_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.txt");
+        std::fs::write(&path, "first record\n").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let captured = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        assert_eq!(target.read(&policy, 0).unwrap().text, "first record\n");
+        // Rewrite in place so the inode is unchanged, then restore the
+        // modification time. Some filesystems store a coarse change time, so
+        // wait for a boundary until the fixture has actually moved on; without
+        // that the fixture would be indistinguishable from an untouched file
+        // and the test would prove nothing.
+        let changed = |path: &Path| {
+            std::fs::metadata(path).unwrap().ctime().to_string()
+                + &std::fs::metadata(path).unwrap().ctime_nsec().to_string()
+        };
+        let captured_change = changed(&path);
+        for _ in 0..40 {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .write_all(b"OTHER record\n")
+                .unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(captured)
+                .unwrap();
+            if changed(&path) != captured_change {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_ne!(
+            changed(&path),
+            captured_change,
+            "the fixture needs a filesystem that records a change time"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            target.total_bytes(),
+            "the fixture must not change the size"
+        );
+        let refused = target.read_range(&policy, 0, 0, 64).err().unwrap();
+        assert!(refused.contains("changed"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "OTHER record\n");
     }
 }

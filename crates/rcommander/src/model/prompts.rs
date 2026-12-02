@@ -209,7 +209,7 @@ impl Model {
             return super::CommandOutcome::Failed(message);
         }
         let text = self.prompt_picker.preview.clone();
-        self.chat_session.input = text;
+        self.chat_session.replace_draft(text);
         self.prompt_picker.open = false;
         self.note_prompt_used(id);
         // A prompt with unfilled variables is still inserted: the markers are visible in the input,
