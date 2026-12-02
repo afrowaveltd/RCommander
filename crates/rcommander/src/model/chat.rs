@@ -1088,9 +1088,8 @@ impl Model {
                     if worker_control.is_cancelled() {
                         return;
                     }
-                    pass.constrain_context(
-                        provider.model_context_tokens(&request_model).ok().flatten(),
-                    );
+                    let context = provider.model_context_tokens(&request_model).ok().flatten();
+                    pass.constrain_context(context);
                 }
                 let progressive = pass.is_some();
                 let mut emit = |event: ChatEvent| {
@@ -1103,7 +1102,7 @@ impl Model {
                     &mut history,
                     &worker_control,
                     &mut emit,
-                    &mut |messages: &[Message], tools: &[rc_llm::ToolSpec], output: Option<u64>| {
+                    &mut |messages: &[Message], tools: &[rc_llm::ToolSpec], output| {
                         if read_original
                             && (!loopback
                                 || !provider.model_details(&request_model).is_ok_and(|details| {
@@ -1652,7 +1651,7 @@ impl Model {
                 &mut history,
                 &worker_control,
                 &mut emit,
-                &mut |messages: &[Message], tools: &[rc_llm::ToolSpec], output: Option<u64>| {
+                &mut |messages: &[Message], tools: &[rc_llm::ToolSpec], output| {
                     if read_original
                         && !local_binding
                             .as_ref()
@@ -2448,7 +2447,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::source_reference;
+    use super::{MAX_RETRY_OUTPUT, source_reference};
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
@@ -2604,9 +2603,11 @@ mod tests {
                 assert!(requests.iter().all(|request| request.tools.is_empty()));
                 if succeeds {
                     assert!(processed > 0);
-                    assert!(requests[1..].iter().all(|request| {
-                        request.max_output_tokens == Some(MAX_RETRY_OUTPUT)
-                    }));
+                    assert!(
+                        requests[1..]
+                            .iter()
+                            .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT))
+                    );
                 } else {
                     assert_eq!(requests.len(), 2);
                     assert_eq!(processed, 0);
@@ -2622,9 +2623,11 @@ mod tests {
                 }
                 assert_eq!(model.chat_original_progress().unwrap().1, data.len() as u64);
                 let requests = seen.lock().unwrap();
-                assert!(requests[1..].iter().all(|request| {
-                    request.max_output_tokens == Some(MAX_RETRY_OUTPUT)
-                }));
+                assert!(
+                    requests[1..]
+                        .iter()
+                        .all(|request| request.max_output_tokens == Some(MAX_RETRY_OUTPUT))
+                );
                 assert!(
                     requests
                         .last()
