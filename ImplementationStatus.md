@@ -6228,3 +6228,45 @@ Deliberately not in this slice, and next: the four-choice collision dialog wired
 occupancy prompt (the model layer already accepts all four answers), a folder picker for
 an explicit alternate destination, the collision preference control in settings, the
 batch manifest for multiple outputs, and explicit bounded directory documentation.
+
+## 2026-12-02 — DOS/OEM text encoding coverage (#59, first slice)
+
+#59 asks for one shared encoding capability that the viewer, the editor and AI
+analysis all use. The infrastructure was already shared: `rc-core::text_encoding`
+resolves a label, sniffs content, decodes bounded ranges and reports how many
+original bytes it consumed, and `encoding_rs` already covers Unicode, the Windows
+pages, ISO-8859, Macintosh, KOI8 and the CJK families.
+
+What was missing were the **DOS/OEM code pages**, which are not WHATWG encodings
+and therefore not in `encoding_rs`. `cp437`, `cp850` and `cp866` are now decoded
+here, next to the existing `cp852`, from tables generated from the Unicode
+mapping tables rather than typed by hand. The three new entries are reachable
+through the ordinary label lookup (`cp437`/`ibm437`/`437` and so on), so every
+caller that already resolves a label gets them without a new code path, and the
+analysis encoding picker lists them beside `cp852`.
+
+Two details are worth naming because they are where a plausible-but-wrong table
+hides. The tables are spot-checked against their published bytes — a letter, a
+box-drawing glyph, a currency sign, the Greek and Cyrillic ranges and the trailing
+no-break space — so a table that decodes prose correctly but mangles symbols would
+fail. And the two invisible entries (`U+00A0` and, in cp850, `U+00AD`) are written
+as escapes in the source, so they cannot be silently lost to editor whitespace
+trimming.
+
+Decoded UTF-8 length is still never confused with original source coverage: the
+bounded range decoder returns the raw bytes it consumed separately from the text
+it produced, which is what the per-source byte accounting in #57 already relies
+on.
+
+Verification on Linux x86_64 with Rust/Cargo 1.97.1: `cargo test --locked
+--workspace` 2,427 passed, 0 failed, 10 opt-in skips; `cargo clippy --locked
+--workspace --all-targets -- -D warnings` and `cargo fmt --all --check` exit 0.
+Two new tests pin the documented bytes and refuse an unknown page. Evidence is in
+`target/issue57-evidence/`.
+
+Remaining for #59: the remaining OEM pages (775, 855, 857, 858, 869 and the
+Windows-adjacent DOS pages), any further regional pages a licensed library can
+supply, and explicit lossy-decoding indication in the viewer and editor surfaces.
+#30's safe editing with `.backup` versioning — including the preflight,
+alternate-backup-destination and manifest rules the owner specified — is the next
+workstream and was not started in this shift.

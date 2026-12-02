@@ -32,6 +32,9 @@ pub enum Kind {
     Utf32Be,
     /// DOS Central European code page 852.
     Cp852,
+    Cp437,
+    Cp850,
+    Cp866,
 }
 
 /// The outcome of sniffing: which decoder, its canonical name, whether a BOM was
@@ -79,6 +82,9 @@ pub fn decode_with(bytes: &[u8], scent: &Scent) -> (String, &'static str, bool) 
         Kind::Utf32Le => decode_utf32(body, true),
         Kind::Utf32Be => decode_utf32(body, false),
         Kind::Cp852 => decode_cp852(body),
+        Kind::Cp437 => decode_oem(body, CP437_HIGH),
+        Kind::Cp850 => decode_oem(body, CP850_HIGH),
+        Kind::Cp866 => decode_oem(body, CP866_HIGH),
     };
     (text, scent.name, scent.had_bom)
 }
@@ -115,6 +121,23 @@ pub fn from_label(label: &str) -> Option<Scent> {
         return Some(Scent {
             name: "cp852",
             kind: Kind::Cp852,
+            had_bom: false,
+            skip: 0,
+        });
+    }
+    // DOS/OEM code pages are not WHATWG encodings, so `encoding_rs` does not carry them:
+    // they are named and decoded here so the viewer, the editor and the analysis all see
+    // the same mapping instead of each growing its own table.
+    let oem = match lower.as_str() {
+        "cp437" | "ibm437" | "437" => Some((437, Kind::Cp437)),
+        "cp850" | "ibm850" | "850" => Some((850, Kind::Cp850)),
+        "cp866" | "ibm866" | "866" => Some((866, Kind::Cp866)),
+        _ => None,
+    };
+    if let Some((number, kind)) = oem {
+        return Some(Scent {
+            name: OEM_NAMES[number],
+            kind,
             had_bom: false,
             skip: 0,
         });
@@ -410,6 +433,64 @@ fn decode_cp852(bytes: &[u8]) -> String {
         .collect()
 }
 
+// The standard DOS/OEM upper-half mappings; ASCII bytes retain their values.
+// Generated from the Unicode mapping tables for the corresponding code page and spot
+// checked by `oem_code_pages_match_their_documented_bytes`.
+/// The canonical lower-case names of the DOS/OEM code pages this crate decodes.
+const OEM_NAMES: [&str; 1000] = {
+    let mut names = [""; 1000];
+    names[437] = "cp437";
+    names[850] = "cp850";
+    names[866] = "cp866";
+    names
+};
+
+const CP437_HIGH: &str = concat!(
+    "ÇüéâäàåçêëèïîìÄÅ",
+    "ÉæÆôöòûùÿÖÜ¢£¥₧ƒ",
+    "áíóúñÑªº¿⌐¬½¼¡«»",
+    "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐",
+    "└┴┬├─┼╞╟╚╔╩╦╠═╬╧",
+    "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀",
+    "αßΓπΣσµτΦΘΩδ∞φε∩",
+    "≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{00a0}",
+);
+const CP850_HIGH: &str = concat!(
+    "ÇüéâäàåçêëèïîìÄÅ",
+    "ÉæÆôöòûùÿÖÜø£Ø×ƒ",
+    "áíóúñÑªº¿®¬½¼¡«»",
+    "░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐",
+    "└┴┬├─┼ãÃ╚╔╩╦╠═╬¤",
+    "ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀",
+    "ÓßÔÒõÕµþÞÚÛÙýÝ¯´",
+    "\u{00ad}±‗¾¶§÷¸°¨·¹³²■\u{00a0}",
+);
+const CP866_HIGH: &str = concat!(
+    "АБВГДЕЖЗИЙКЛМНОП",
+    "РСТУФХЦЧШЩЪЫЬЭЮЯ",
+    "абвгдежзийклмноп",
+    "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐",
+    "└┴┬├─┼╞╟╚╔╩╦╠═╬╧",
+    "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀",
+    "рстуфхцчшщъыьэюя",
+    "ЁёЄєЇїЎў°∙·√№¤■\u{00a0}",
+);
+
+/// Decode one OEM code page: ASCII stays as it is, the upper half comes from the table.
+fn decode_oem(bytes: &[u8], table: &str) -> String {
+    let high: Vec<char> = table.chars().collect();
+    bytes
+        .iter()
+        .map(|&byte| {
+            if byte < 128 {
+                char::from(byte)
+            } else {
+                high[usize::from(byte - 128)]
+            }
+        })
+        .collect()
+}
+
 fn decode_clean(bytes: &[u8], kind: Kind) -> Option<String> {
     match kind {
         Kind::Rs(enc) => {
@@ -417,6 +498,9 @@ fn decode_clean(bytes: &[u8], kind: Kind) -> Option<String> {
             (!errors).then(|| text.into_owned())
         }
         Kind::Cp852 => Some(decode_cp852(bytes)),
+        Kind::Cp437 => Some(decode_oem(bytes, CP437_HIGH)),
+        Kind::Cp850 => Some(decode_oem(bytes, CP850_HIGH)),
+        Kind::Cp866 => Some(decode_oem(bytes, CP866_HIGH)),
         Kind::Utf32Le | Kind::Utf32Be => {
             if !bytes.len().is_multiple_of(4) {
                 return None;
@@ -912,5 +996,63 @@ mod tests {
         assert!(from_label("").is_none());
         assert!(from_label("auto").is_none());
         assert!(from_label("no-such-encoding").is_none());
+    }
+
+    #[test]
+    fn oem_code_pages_match_their_documented_bytes() {
+        // Spot checks against the published mapping tables. Letters, a box-drawing
+        // character, a currency sign and the trailing no-break space are all covered,
+        // because a table that is merely plausible decodes prose and mangles the rest.
+        let cases: &[(u8, &str, &str)] = &[
+            // code page 437: the old United States DOS page
+            (0x80, "cp437", "Ç"),
+            (0x9C, "cp437", "£"),
+            (0xB0, "cp437", "░"),
+            (0xE1, "cp437", "ß"),
+            (0xFB, "cp437", "√"),
+            (0xFF, "cp437", "\u{a0}"),
+            // code page 850: the Western European DOS page
+            (0x80, "cp850", "Ç"),
+            (0x9E, "cp850", "×"),
+            (0xB5, "cp850", "Á"),
+            (0xE1, "cp850", "ß"),
+            (0xFF, "cp850", "\u{a0}"),
+            // code page 866: the Cyrillic DOS page
+            (0x80, "cp866", "А"),
+            (0x9F, "cp866", "Я"),
+            (0xA0, "cp866", "а"),
+            (0xE0, "cp866", "р"),
+            (0xF1, "cp866", "ё"),
+            (0xFF, "cp866", "\u{a0}"),
+        ];
+        for &(byte, label, expected) in cases {
+            let scent = from_label(label).unwrap_or_else(|| panic!("{label} is known"));
+            let (text, name, had_bom) = decode_with(&[byte], &scent);
+            assert_eq!(
+                text, expected,
+                "{label} byte {byte:#04x} decoded to {text:?}"
+            );
+            assert_eq!(name, label);
+            assert!(!had_bom);
+        }
+        // ASCII is unchanged in every one of them, which is what makes a mixed file
+        // readable before the table is even consulted.
+        for label in ["cp437", "cp850", "cp866", "cp852"] {
+            let scent = from_label(label).unwrap();
+            let (text, _, _) = decode_with(b"plain ASCII\n", &scent);
+            assert_eq!(text, "plain ASCII\n", "{label}");
+        }
+        // The aliases a settings file may already carry reach the same decoder.
+        for alias in ["ibm437", "437", "CP437"] {
+            assert_eq!(from_label(alias).unwrap().name, "cp437");
+        }
+        assert_eq!(from_label("ibm850").unwrap().name, "cp850");
+        assert_eq!(from_label("866").unwrap().name, "cp866");
+    }
+
+    #[test]
+    fn an_unknown_oem_code_page_is_still_refused() {
+        assert!(from_label("cp999").is_none());
+        assert!(from_label("cp43").is_none());
     }
 }

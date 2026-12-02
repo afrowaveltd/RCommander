@@ -452,6 +452,11 @@ fn encoding(ui: &mut egui::Ui, model: &mut Model, running: bool, rtl: bool) {
                         "utf-8",
                         "windows-1250",
                         "cp852",
+                        // DOS/OEM pages are shared with the viewer and editor, so a
+                        // file decoded here is decoded the same way there.
+                        "cp437",
+                        "cp850",
+                        "cp866",
                         "windows-1252",
                         "iso-8859-2",
                         "utf-16le",
