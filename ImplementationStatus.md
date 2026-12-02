@@ -6270,3 +6270,54 @@ supply, and explicit lossy-decoding indication in the viewer and editor surfaces
 #30's safe editing with `.backup` versioning — including the preflight,
 alternate-backup-destination and manifest rules the owner specified — is the next
 workstream and was not started in this shift.
+
+## 2026-12-02 — Shift handover (second shift)
+
+Four verified units are committed on `main` on top of the interrupted `615a44a`.
+Nothing is uncommitted, no test was removed or weakened, no warning suppressed and no
+acceptance requirement lowered.
+
+| Commit | Unit |
+|---|---|
+| `6e02858` | Strata (#52): reasoning discovery from the served template, stream liveness for reasoning-only traffic, provider-specific repair messages. |
+| `51c356a` | Multi-file analysis (#57), headless source set. |
+| `7f2dbe8` | Multi-file analysis (#57) in both chat surfaces, with explicit source consent. |
+| `8768939` | Source-grounded document creation (#58), first slice. |
+| `3b99171` | DOS/OEM code pages in the shared text decoder (#59), first slice. |
+
+Final gates on `3b99171`, Linux x86_64 with Rust/Cargo 1.97.1 and isolated profiles:
+`cargo fmt --all --check` exit 0; `cargo test --locked --workspace` 2,427 passed, 0
+failed, 10 opt-in skips; `cargo test --locked --workspace --all-targets` 2,404 passed, 0
+failed, same 10 skips; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+exit 0; `cargo build --locked --workspace --release` exit 0; `cargo check --locked
+--target x86_64-pc-windows-gnu -p rcommander --tests` exit 0; `git diff --check` exit 0.
+The ten skips are the three long-standing opt-in checks plus the seven opt-in live Strata
+checks.
+
+Open, in the order the next shift should take them:
+
+1. **#57 live acceptance.** The whole workflow is covered by model and interface tests
+   in EN/CS/AR on both surfaces, but no live local model has run it. Still owed: a live
+   Ollama run on Windows and Linux with synthetic fixtures, a zero-egress measurement for
+   the private path, and the opt-in snapshot job.
+2. **#58 completion.** The four-choice collision answers already reach the model layer,
+   but the interface currently offers Overwrite / Rename / Skip and refuses Overwrite with
+   an explicit message; the "enter a name" path exists only through the name field. Next:
+   a real collision dialog wired to all four answers, an explicit folder picker for an
+   alternate destination, the collision preference control in the settings surface, the
+   batch manifest for several outputs, and explicit bounded directory documentation.
+3. **#59 completion.** The remaining OEM pages (775, 855, 857, 858, 869), any further
+   regional pages a licensed library can supply, and explicit lossy-decoding indication in
+   the viewer and editor surfaces.
+4. **#30 safe editing.** Not started. The owner's clarifications are precise and should be
+   followed in order: explicit edit intent is not a collision, `.backup` / `.backup_1`
+   versioning beside the original, the cheap policy-aware preflight before inference,
+   a user-selected alternate backup destination when the adjacent one is impossible, the
+   profile `Backups` root with a reversible source mapping and manifest, and Restore.
+   Reuse the staged copy/diff/manifest machinery, not a parallel edit engine.
+
+Known limitations recorded honestly: authenticated non-loopback Strata connections remain
+outside #52; a Strata model family other than the unnamed/Qwen template still reports
+unknown reasoning controls; the multi-source analysis asks about a changed selection on
+the next question, which is a deliberate change from silently reusing the old target;
+and `analysis_sources::coverage().complete` is deliberately false for an empty set.
