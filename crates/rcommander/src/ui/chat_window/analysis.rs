@@ -270,6 +270,144 @@ pub(super) fn consent(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, r
     }
 }
 
+/// Compose, review and create one new document from the approved sources (#58).
+///
+/// The destination is the folder the owner is looking at, the name starts as a suggestion
+/// and stays editable, and nothing is written until the review shows the exact target.
+pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
+    use crate::model::chat::document::DocumentStage;
+    use rc_core::artifacts::CollisionChoice;
+
+    let open = model.chat_document().is_some();
+    if !open {
+        if !running
+            && model.chat_original_progress().is_some()
+            && ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(model.t("ai.document.title")).small(),
+                )
+                .clicked()
+        {
+            let name = model.chat_document_suggested_name();
+            if let Some(directory) = model.chat_document_default_directory() {
+                // The objective is the composer's text: the owner describes the
+                // document exactly as they describe a question.
+                let objective = model.chat_session.input.trim().to_string();
+                let outcome = model.chat_document_begin(&directory, &name, &objective);
+                if outcome == crate::model::CommandOutcome::Ok {
+                    model.chat().replace_draft(String::new());
+                }
+            }
+        }
+        return;
+    }
+    let Some(document) = model.chat_document().cloned() else {
+        return;
+    };
+    ui.separator();
+    ui.add(egui::Label::new(RichText::new(model.t("ai.document.title")).strong()).wrap());
+    match &document.stage {
+        DocumentStage::Composing => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(model.t("ai.document.composing"));
+            });
+            if ui.small_button(model.t("ai.document.cancel")).clicked() {
+                model.chat_document_cancel();
+            }
+        }
+        DocumentStage::Created(path) => {
+            ui.add(
+                egui::Label::new(model.tf(
+                    "ai.document.created",
+                    &[("path", &path.display().to_string())],
+                ))
+                .wrap(),
+            );
+            if ui.small_button(model.t("ai.document.cancel")).clicked() {
+                model.chat_document_cancel();
+            }
+        }
+        DocumentStage::Review | DocumentStage::Collision => {
+            ui.add(
+                egui::Label::new(RichText::new(model.t("ai.document.review")).small())
+                    .wrap()
+                    .halign(egui::Align::LEFT)
+                    .selectable(false),
+            );
+            if document.partial {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(model.t("ai.document.partial_warning"))
+                            .small()
+                            .color(palette.warning),
+                    )
+                    .wrap(),
+                );
+            }
+            // The exact target, before anything is written.
+            ui.add(
+                egui::Label::new(model.tf(
+                    "ai.document.target",
+                    &[("path", &document.destination().display().to_string())],
+                ))
+                .wrap(),
+            );
+            let mut name = document.name.clone();
+            ui.horizontal(|ui| {
+                // The visible label names the field for a screen reader too, so the
+                // destination is never an unnamed text box.
+                let label = ui.label(model.t("ai.document.name"));
+                let response = ui
+                    .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
+                    .labelled_by(label.id);
+                if response.lost_focus() && name != document.name {
+                    model.chat_document_set_name(&name);
+                }
+            });
+            if let Some(problem) = &document.problem {
+                ui.add(egui::Label::new(RichText::new(problem).color(palette.warning)).wrap());
+            }
+            let occupied = rc_core::artifacts::is_occupied(&document.destination());
+            if occupied && matches!(document.stage, DocumentStage::Collision) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(model.t("artifact.collision.title")).color(palette.warning),
+                    )
+                    .wrap(),
+                );
+            }
+            let mut choice = None;
+            ui.horizontal_wrapped(|ui| {
+                if occupied {
+                    // Four answers to a collision, exactly as configured.
+                    if ui.button(model.t("artifact.collision.overwrite")).clicked() {
+                        choice = Some(CollisionChoice::Overwrite);
+                    }
+                    if ui
+                        .button(model.t("artifact.collision.auto_rename"))
+                        .clicked()
+                    {
+                        choice = Some(CollisionChoice::AutoRename);
+                    }
+                    if ui.button(model.t("artifact.collision.skip")).clicked() {
+                        choice = Some(CollisionChoice::Skip);
+                    }
+                } else if ui.button(model.t("ai.document.create")).clicked() {
+                    choice = Some(CollisionChoice::Skip);
+                }
+                if ui.small_button(model.t("ai.document.cancel")).clicked() {
+                    model.chat_document_cancel();
+                }
+            });
+            if let Some(choice) = choice {
+                model.chat_document_create(choice);
+            }
+        }
+    }
+}
+
 pub(super) fn privacy_hint(model: &Model) -> String {
     let details = model.t("ai.privacy.indicator_hint");
     let evidence: Vec<_> = model

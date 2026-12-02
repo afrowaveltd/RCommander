@@ -15,6 +15,7 @@ use generation::{GenerationDiagnostics, GenerationOverride, GenerationPlan};
 use rc_core::generation::GenerationBinding;
 
 use super::{CommandOutcome, Model, Side};
+pub(crate) mod document;
 use progressive::{MAX_RETRY_OUTPUT, ProgressivePass, ProgressiveSession, run_chat};
 use rc_core::admission::Refusal;
 use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
@@ -136,6 +137,11 @@ pub struct ChatSession {
     pub(super) sources: rc_runtime::analysis_sources::AnalysisSourceSet,
     pub(super) original_encoding: String,
     progressive: Option<ProgressiveSession>,
+    /// The draft of a new document composed from the sources (#58).
+    pub(super) document: Option<document::DocumentState>,
+    /// The composing job behind that draft, while it runs.
+    pub(super) document_job: Option<document::DocumentJob>,
+
     /// A question held back because the live selection changed. The draft is preserved
     /// until the owner answers Add / Replace / Keep / Cancel.
     pending_consent: Option<PendingConsent>,
@@ -1317,6 +1323,7 @@ impl Model {
                     failed: None,
                     completed: false,
                     reads: 0,
+                    reports: Vec::new(),
                 })
                 .collect();
             let handles = sources.iter().map(|source| source.target.clone()).collect();
@@ -2720,6 +2727,7 @@ impl Model {
                         {
                             entry.checkpoint = checkpoint.clone();
                             entry.reads += 1;
+                            entry.reports.push(report.clone());
                         }
                         // The conversation's set keeps its own view, so the panel's
                         // per-source progress is the pipeline's real coverage.
@@ -3627,7 +3635,7 @@ mod tests {
     }
 
     /// A verified local model that can answer a tool round, which analysis mode requires.
-    fn local_tool_model(
+    pub(super) fn local_tool_model(
         pieces: Vec<&str>,
     ) -> (tempfile::TempDir, Model, Arc<Mutex<Vec<ChatRequest>>>) {
         let (dir, mut model, seen) = chat_model(vec![], None);
@@ -3767,7 +3775,7 @@ mod tests {
         }
     }
 
-    fn settle(model: &mut Model) {
+    pub(super) fn settle(model: &mut Model) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline && model.chat_is_running() {
             model.poll_chat();

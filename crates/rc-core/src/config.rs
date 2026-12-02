@@ -1033,6 +1033,16 @@ pub struct Agent {
     /// model still has to be admitted against the rest of the catalogue.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_remote_models: bool,
+    /// What to do when a newly created document's destination already exists (#58).
+    ///
+    /// `Ask` is the default and is answered per file. The two unattended options never
+    /// replace an existing file. A previously saved profile has no such key and loads as
+    /// `Ask`, so nothing destructive becomes the default by accident.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::artifacts::CollisionPreference::is_ask"
+    )]
+    pub artifact_collision: crate::artifacts::CollisionPreference,
     /// What we remember about each connected MCP server and its tools (Phase 16.37).
     ///
     /// Kept in the settings file so a second connection does not ask the same questions again.
@@ -1089,6 +1099,7 @@ impl Default for Agent {
             model_catalog: crate::model_catalog::ModelCatalog::default(),
             generation_profiles: Default::default(),
             allow_remote_models: false,
+            artifact_collision: crate::artifacts::CollisionPreference::Ask,
             mcp_servers: Vec::new(),
             research: None,
             preapproved: Vec::new(),

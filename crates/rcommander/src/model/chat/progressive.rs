@@ -39,6 +39,11 @@ pub(super) struct ProgressiveSource {
     /// result, so "no bytes left" alone would schedule it forever without ever asking
     /// the model for its one report.
     pub reads: u64,
+    /// Every committed report for this source, in reading order.
+    ///
+    /// They are the source's derived evidence: a later synthesis reads them instead of the
+    /// original bytes, and dropping the source drops them with it.
+    pub reports: Vec<String>,
 }
 
 impl ProgressiveSource {

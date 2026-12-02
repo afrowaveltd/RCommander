@@ -6161,3 +6161,70 @@ EN/CS/AR and on both surfaces. Evidence is in `target/issue57-evidence/`.
 Still open for #57: an authenticated live model run on Windows and Linux with
 synthetic fixtures, zero-egress measurement for the private path, and the
 opt-in snapshot job.
+
+## 2026-12-02 — Source-grounded document creation, first slice (#58)
+
+The first slice of #58: selected sources become one new Markdown/text document that is
+reviewed and then created without replacing anything. The owner's collision rules are
+implemented as specified, and the two effects stay apart — creating a new file is not
+editing an existing one.
+
+**Shared, not an AI-only mechanism.** `rc-core::artifacts` owns the collision decision
+and the guarded create, because any new artifact needs both. It implements the owner's
+numbering rule exactly: `_1` before the final extension, then `_2`, …, using the smallest
+free positive integer and filling gaps; `Context.md` → `Context_1.md`, `README` →
+`README_1`, `archive.tar.gz` → `archive.tar_1.gz`, and a leading-dot name is extensionless
+so `.gitignore` → `.gitignore_1`. A directory or a dangling symlink occupies a name,
+because `Path::exists` follows links and would have let a create overwrite one. Creation
+is an atomic no-replace open (`O_CREAT|O_EXCL`, `CREATE_NEW`), so a file that appears
+after the name was chosen is a reported collision rather than a silent overwrite, and
+`AutoRename` retries a bounded number of times. The existing `ops::unique_name` helper is
+untouched: it numbers as `name (2).ext` for file transfers, which is the convention users
+already know there, and the module documents why the two differ.
+
+**Collision preference.** `agent.artifact_collision` is `Ask` by default and is only
+written to settings when the owner changes it; an unknown or absent value reads back as
+`Ask`, so nothing destructive becomes a default by accident. `Skip` and `AutoRename` are
+the unattended, non-destructive choices. `Overwrite` is refused by this slice with an
+explicit message: replacing an existing document is a separate, authorized operation, and
+the model-level test asserts the existing file's bytes are unchanged after the refusal.
+
+**Bounded synthesis with application-owned provenance.**
+`rc-runtime::document_draft` builds one request from the per-source reports the analysis
+committed, states each source's real coverage in the request itself, and reports any
+source that did not fit the window as omitted instead of dropping it silently. The
+provenance section appended to the document is written by the application from what it
+actually read — never by the model — so a document cannot overstate its own coverage. A
+partial analysis makes the request say so and makes the section say so.
+
+**Preflight before inference.** The destination's shape is checked before a model call:
+a missing parent, a non-directory parent or an empty name stops the draft in
+milliseconds. A test asserts zero recorded provider requests after a known destination
+problem. The preflight is advisory and grants nothing; the create still re-resolves the
+name and re-checks the filesystem at the moment of creation.
+
+**The interface.** The destination defaults to the visible local files panel — the same
+deterministic rule the source selection uses — and the file name starts as a suggestion
+derived from the owner's own words and stays editable. The document action is a primary
+row, not a detail, after a test proved a button inside the height-limited details scroller
+could not be activated. The same run caught an unnamed text input through the
+accessibility check; the name field is now labelled by its visible label.
+
+Per-source reports are now kept on the analyzed source, so a later synthesis reads them
+instead of the original bytes, and removing a source drops its reports with it.
+
+Verification on Linux x86_64 with Rust/Cargo 1.97.1 and isolated profiles:
+`cargo test --locked --workspace` 2,425 passed, 0 failed, 10 opt-in skips;
+`cargo test --locked --workspace --all-targets` 2,402 passed, 0 failed, same 10 skips;
+`cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D
+warnings`, `cargo build --locked --workspace --release` and `git diff --check` exit 0.
+Nine new tests cover the numbering rule (including compound, extensionless, dot-only,
+directory and dangling-link cases), never-replace creation, destination escapes,
+preflight, the saved preference, and both document flows; one new interface test drives
+compose → review → create in EN/CS/AR on both surfaces. Evidence is in
+`target/issue57-evidence/`.
+
+Deliberately not in this slice, and next: the four-choice collision dialog wired to a real
+occupancy prompt (the model layer already accepts all four answers), a folder picker for
+an explicit alternate destination, the collision preference control in settings, the
+batch manifest for multiple outputs, and explicit bounded directory documentation.

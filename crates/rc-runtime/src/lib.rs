@@ -28,6 +28,7 @@ pub mod analysis_sources;
 pub mod broker;
 pub mod chat_context;
 pub mod dispatch;
+pub mod document_draft;
 pub mod model_verification;
 pub mod native;
 pub mod original_analysis;

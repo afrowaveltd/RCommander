@@ -268,6 +268,11 @@ fn body(
     if model.chat_source_consent().is_some() {
         analysis::consent(ui, model, palette, running);
     }
+    // Document creation is a primary action, so it is not hidden inside the collapsible
+    // details panel where a long source list could scroll it out of reach.
+    if model.chat_session.read_original {
+        analysis::document(ui, model, palette, running);
+    }
     if ui_state.analysis_details_open {
         analysis::details(ui, model, palette, running, rtl);
     }

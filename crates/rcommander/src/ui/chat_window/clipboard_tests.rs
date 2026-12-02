@@ -148,6 +148,7 @@ fn fixture(
             move |ui, (model, chat)| {
                 let _fixture = &dir;
                 model.poll_chat();
+                model.poll_document();
                 if embedded {
                     pane(ui, model, chat, &Palette::light(), crate::Side::Right);
                 } else {
@@ -553,6 +554,106 @@ fn cancelling_a_selection_question_changes_nothing_in_either_surface() {
         assert_eq!(model.chat_analysis_sources().len(), 1);
         assert_eq!(model.chat_session.input, "Keep my draft");
         assert!(!model.chat_is_running());
+    }
+}
+
+/// Compose a new document from the analysed sources, review the exact target, and create
+/// it — in every language pack and on both surfaces.
+#[test]
+fn a_new_document_is_reviewed_and_created_without_touching_the_sources() {
+    for language in ["en", "cs", "ar"] {
+        for embedded in [false, true] {
+            let (mut harness, _reads) = fixture(language, embedded, Vec::new());
+            let dir = harness
+                .state()
+                .0
+                .left
+                .location()
+                .as_path()
+                .unwrap()
+                .to_path_buf();
+            std::fs::write(dir.join("alpha.log"), "ALPHA-PAYLOAD\n").unwrap();
+            std::fs::write(dir.join("beta.log"), "BETA-PAYLOAD\n").unwrap();
+            {
+                let model = &mut harness.state_mut().0;
+                model.left = crate::model::Panel::new(Location::local(&dir), &model.settings);
+                model.left.selection.toggle("alpha.log");
+                model.left.selection.toggle("beta.log");
+                model.settings.agent.profile = "user".into();
+                model.refresh_policy();
+                assert_eq!(
+                    model.analyze_original(),
+                    crate::model::CommandOutcome::Ok,
+                    "{language}"
+                );
+                model.settings.agent.model = "selected:1b".into();
+                model.set_ai_provider(Some(Arc::new(ReportingProvider {
+                    calls: Arc::new(Mutex::new(0)),
+                    fail_at: None,
+                })));
+                model.chat().input = "Summarise both files".into();
+            }
+            assert_eq!(
+                harness.state_mut().0.chat_send_from(if embedded {
+                    Some(crate::Side::Right)
+                } else {
+                    None
+                }),
+                crate::model::CommandOutcome::Ok
+            );
+            settle(&mut harness);
+            // The analysis is open in the details panel, where the document action lives.
+            harness.state_mut().1.analysis_details_open = true;
+            harness.run();
+            {
+                let model = &mut harness.state_mut().0;
+                model.chat().input = "Write one report about both files".into();
+            }
+            click(&mut harness, "ai.document.title");
+            // The compose runs on a worker thread; the interface polls it.
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while harness.state().0.chat_document().is_some_and(|document| {
+                document.stage == crate::model::chat::document::DocumentStage::Composing
+            }) {
+                assert!(Instant::now() < deadline, "{language}: compose stalled");
+                std::thread::sleep(Duration::from_millis(5));
+                harness.step();
+            }
+            harness.run();
+            let document = harness.state().0.chat_document().cloned().expect("a draft");
+            assert_eq!(
+                document.stage,
+                crate::model::chat::document::DocumentStage::Review,
+                "{language}/{embedded}: the draft must be reviewed, not written"
+            );
+            // The exact target is shown before anything is written.
+            let target = harness.state().0.tf(
+                "ai.document.target",
+                &[("path", &document.destination().display().to_string())],
+            );
+            harness.get_by_label(&target);
+            let name = document.name.clone();
+            let destination = document.destination();
+            assert!(!destination.exists(), "review must precede the write");
+            click(&mut harness, "ai.document.create");
+            harness.run();
+            assert!(
+                destination.is_file(),
+                "{language}/{embedded}: the document was created at {name}"
+            );
+            let created = std::fs::read_to_string(&destination).unwrap();
+            assert!(created.contains("## Sources"), "{created}");
+            assert!(created.contains("alpha.log") && created.contains("beta.log"));
+            // The sources are untouched.
+            assert_eq!(
+                std::fs::read_to_string(dir.join("alpha.log")).unwrap(),
+                "ALPHA-PAYLOAD\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("beta.log")).unwrap(),
+                "BETA-PAYLOAD\n"
+            );
+        }
     }
 }
 

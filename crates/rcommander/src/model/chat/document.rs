@@ -1,0 +1,644 @@
+//! Draft and safely create one new document from the conversation's sources (#58).
+//!
+//! Three decisions are kept apart here, because conflating them is how a new document
+//! ends up destroying an old one: what the owner asked for (the objective), where it goes
+//! (a destination the owner names), and what happens if something is already there (a
+//! collision answer). The model only ever supplies the body; the application supplies the
+//! provenance section, resolves the name and performs the create.
+
+use super::Model;
+use crate::model::CommandOutcome;
+use rc_core::artifacts::{self, CollisionChoice};
+use rc_llm::ChatRequest;
+use rc_runtime::document_draft::{DocumentDraft, DraftSource, provenance, suggested_name};
+use std::path::{Path, PathBuf};
+
+/// Where one document draft stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentStage {
+    /// Waiting for the model to compose the body.
+    Composing,
+    /// The body is ready and shows the exact target before anything is written.
+    Review,
+    /// The destination exists and the owner must choose what happens.
+    Collision,
+    /// A document was created, at this exact path.
+    Created(PathBuf),
+}
+
+/// A new document being composed, reviewed and created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentState {
+    pub objective: String,
+    pub directory: PathBuf,
+    /// The name as the owner will see it. Editable until the file is created.
+    pub name: String,
+    /// The composed body, without the application's provenance section.
+    pub body: String,
+    pub stage: DocumentStage,
+    /// True when the analysis behind the draft was partial.
+    pub partial: bool,
+    /// The problem that stopped creation, already localized.
+    pub problem: Option<String>,
+}
+
+impl DocumentState {
+    /// The destination this draft would create.
+    pub fn destination(&self) -> PathBuf {
+        self.directory.join(&self.name)
+    }
+}
+
+/// One composing job on a worker thread.
+pub struct DocumentJob {
+    receiver: std::sync::mpsc::Receiver<Result<String, String>>,
+    control: rc_llm::StreamControl,
+    pub partial: bool,
+}
+
+impl Drop for DocumentJob {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+
+/// Why a draft could not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftRefusal {
+    /// No analysed sources to synthesize.
+    NoSources,
+    /// Nothing has been reported yet.
+    NoReports,
+    /// The destination cannot be written, with a localized reason.
+    Destination(String),
+    /// The owner's request for the document is empty.
+    NoObjective,
+    /// The request cannot fit the window.
+    Context,
+    /// A composing job is already running.
+    Busy,
+    /// The conversation is private and the provider is not verified local.
+    NotLocal(String),
+    /// No provider is configured.
+    NoProvider(String),
+}
+
+impl Model {
+    /// True while a document is being composed, so the surface keeps redrawing.
+    pub fn chat_document_is_composing(&self) -> bool {
+        self.chat_session.document_job.is_some()
+    }
+
+    /// The document draft, if one is open.
+    pub fn chat_document(&self) -> Option<&DocumentState> {
+        self.chat_session.document.as_ref()
+    }
+
+    /// The folder a new document is created in unless the owner changes it.
+    ///
+    /// It follows the same deterministic rule as the source selection: the first visible
+    /// local panel that is not showing the chat, left before right. That is the directory
+    /// the owner is looking at when the analysis is open, so the destination is explicit
+    /// and visible without a second picker. A panel showing something that is not a local
+    /// directory contributes nothing, so the destination is never guessed.
+    pub fn chat_document_default_directory(&self) -> Option<PathBuf> {
+        for side in [crate::Side::Left, crate::Side::Right] {
+            if self.panel_shows_chat(side) {
+                continue;
+            }
+            if let rc_core::location::Location::Local(path) = self.panel(side).location() {
+                return Some(path.clone());
+            }
+        }
+        None
+    }
+
+    /// Default name suggested for a new document, so the field starts useful.
+    pub fn chat_document_suggested_name(&self) -> String {
+        let objective = if self.chat_session.input.trim().is_empty() {
+            self.chat_session
+                .document
+                .as_ref()
+                .map(|document| document.objective.as_str())
+                .unwrap_or_default()
+        } else {
+            self.chat_session.input.trim()
+        };
+        suggested_name(objective, "md")
+    }
+
+    /// Replace the destination name before anything is created.
+    pub fn chat_document_set_name(&mut self, name: &str) -> CommandOutcome {
+        let Some(directory) = self
+            .chat_document()
+            .map(|document| document.directory.clone())
+        else {
+            return CommandOutcome::None;
+        };
+        match artifacts::destination_for(&directory, name) {
+            Ok(path) => {
+                if let Some(document) = &mut self.chat_session.document {
+                    document.name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| name.to_string());
+                    document.problem = None;
+                    // A new name is a new collision question.
+                    if document.stage != DocumentStage::Composing {
+                        document.stage = DocumentStage::Review;
+                    }
+                }
+                CommandOutcome::Ok
+            }
+            Err(error) => {
+                let message = self.tf(
+                    "artifact.destination.invalid",
+                    &[("reason", &error.to_string())],
+                );
+                self.report_error(&message);
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    /// Compose a new document from the analysed sources.
+    ///
+    /// The destination is preflighted *before* any inference, so a known impossibility is
+    /// reported in milliseconds instead of after an expensive model call. Nothing is
+    /// created here: the body is composed, then reviewed, then created on an explicit
+    /// answer.
+    pub fn chat_document_begin(
+        &mut self,
+        directory: &Path,
+        name: &str,
+        objective: &str,
+    ) -> CommandOutcome {
+        match self.begin_document(directory, name, objective) {
+            Ok(()) => CommandOutcome::Ok,
+            Err(refusal) => {
+                let message = self.draft_refusal_message(&refusal);
+                self.report_error(&message);
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    fn begin_document(
+        &mut self,
+        directory: &Path,
+        name: &str,
+        requested: &str,
+    ) -> Result<(), DraftRefusal> {
+        if self.chat_session.document_job.is_some() {
+            return Err(DraftRefusal::Busy);
+        }
+        // The objective is the owner's own words for this document. It is passed in rather
+        // than read from the composer, because the composer text belongs to the question
+        // that started the analysis and has already been consumed.
+        let objective = requested.trim().to_string();
+        if objective.is_empty() {
+            return Err(DraftRefusal::NoObjective);
+        }
+        let destination = artifacts::destination_for(directory, name)
+            .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
+        // A stable snapshot of the reports, taken before any worker starts.
+        let draft = self.document_draft(&objective, &destination)?;
+        let preference = self.settings.agent.artifact_collision;
+        artifacts::preflight(&destination, preference)
+            .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
+        // Private evidence stays local: the composing provider must have local weights.
+        let provider = self
+            .ai_provider()
+            .ok_or_else(|| DraftRefusal::NoProvider(self.t("ai.provider.unknown")))?;
+        if self.chat_is_private()
+            && !provider
+                .model_details(&self.settings.agent.model)
+                .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+        {
+            return Err(DraftRefusal::NotLocal(self.t("ai.privacy.local_only")));
+        }
+        let context = self.document_context_budget();
+        let request = rc_runtime::document_draft::synthesis_request(
+            &draft,
+            &self.chat_session.system,
+            context,
+        )
+        .map_err(|error| match error {
+            rc_runtime::document_draft::DraftError::NoSources => DraftRefusal::NoSources,
+            rc_runtime::document_draft::DraftError::NoObjective => DraftRefusal::NoObjective,
+            rc_runtime::document_draft::DraftError::ContextTooSmall => DraftRefusal::Context,
+        })?;
+        let partial = request.partial;
+        let model = self.settings.agent.model.clone();
+        let control = rc_llm::StreamControl::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker_control = control.clone();
+        let request_model = model.clone();
+        std::thread::spawn(move || {
+            if worker_control.is_cancelled() {
+                return;
+            }
+            let answer = provider.chat(&ChatRequest::new(model, request.messages));
+            let _ = sender.send(match answer {
+                Ok(reply) if !reply.content.trim().is_empty() => Ok(reply.content),
+                Ok(_) => Err("document.compose.empty".to_string()),
+                Err(error) => Err(error.to_string()),
+            });
+            let _ = request_model;
+        });
+        self.chat_session.document = Some(DocumentState {
+            objective,
+            directory: directory.to_path_buf(),
+            name: destination
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| name.to_string()),
+            body: String::new(),
+            stage: DocumentStage::Composing,
+            partial,
+            problem: None,
+        });
+        self.chat_session.document_job = Some(DocumentJob {
+            receiver,
+            control,
+            partial,
+        });
+        Ok(())
+    }
+
+    /// The draft description the synthesis and provenance use, built from the approved
+    /// sources and the reports already committed for each of them.
+    fn document_draft(
+        &self,
+        objective: &str,
+        destination: &Path,
+    ) -> Result<DocumentDraft, DraftRefusal> {
+        let progress = self
+            .chat_session
+            .progressive
+            .as_ref()
+            .ok_or(DraftRefusal::NoSources)?;
+        if progress.sources.is_empty() {
+            return Err(DraftRefusal::NoSources);
+        }
+        let mut sources = Vec::new();
+        for source in &progress.sources {
+            sources.push(DraftSource {
+                index: source.index,
+                name: source.name.clone(),
+                path: source.path.display().to_string(),
+                reports: source.reports.clone(),
+                covered_bytes: source
+                    .checkpoint
+                    .next_offset()
+                    .min(source.target.total_bytes()),
+                total_bytes: source.target.total_bytes(),
+                encoding: source.target.detected_encoding().map(str::to_string),
+            });
+        }
+        if sources
+            .iter()
+            .all(|source| source.reports.iter().all(|report| report.trim().is_empty()))
+        {
+            return Err(DraftRefusal::NoReports);
+        }
+        Ok(DocumentDraft {
+            objective: objective.to_string(),
+            sources,
+            suggested_name: destination
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        })
+    }
+
+    fn document_context_budget(&self) -> u64 {
+        self.chat_session
+            .generation_diagnostics
+            .as_ref()
+            .and_then(|diagnostics| diagnostics.resolved.working_context)
+            .map_or(rc_runtime::original_analysis::FALLBACK_CONTEXT, |tokens| {
+                tokens.get()
+            })
+    }
+
+    fn draft_refusal_message(&self, refusal: &DraftRefusal) -> String {
+        match refusal {
+            DraftRefusal::NoSources => self.t("ai.document.no_sources"),
+            DraftRefusal::NoReports => self.t("ai.document.no_reports"),
+            DraftRefusal::Destination(reason) => {
+                self.tf("artifact.destination.unusable", &[("reason", reason)])
+            }
+            DraftRefusal::NoObjective => self.t("ai.document.no_objective"),
+            DraftRefusal::Context => self.t("workspace.read_context"),
+            DraftRefusal::Busy => self.t("ai.document.busy"),
+            DraftRefusal::NotLocal(message) => message.clone(),
+            DraftRefusal::NoProvider(message) => message.clone(),
+        }
+    }
+
+    /// Collect a finished composing job. Returns true when the state changed.
+    pub fn poll_document(&mut self) -> bool {
+        let Some(job) = self.chat_session.document_job.as_ref() else {
+            return false;
+        };
+        let Ok(outcome) = job.receiver.try_recv() else {
+            return false;
+        };
+        let partial = job.partial;
+        self.chat_session.document_job = None;
+        match outcome {
+            Ok(body) => {
+                if let Some(document) = &mut self.chat_session.document {
+                    document.body = body;
+                    document.partial = partial;
+                    document.stage = DocumentStage::Review;
+                }
+                true
+            }
+            Err(error) => {
+                let message = if error == "document.compose.empty" {
+                    self.t("ai.document.empty")
+                } else {
+                    self.tf("ai.document.failed", &[("reason", &error)])
+                };
+                if let Some(document) = &mut self.chat_session.document {
+                    document.problem = Some(message.clone());
+                }
+                self.report_error(&message);
+                true
+            }
+        }
+    }
+
+    /// Cancel a running compose, keeping the draft and the sources.
+    pub fn chat_document_cancel(&mut self) {
+        if let Some(job) = self.chat_session.document_job.take() {
+            job.control.cancel();
+        }
+        self.chat_session.document = None;
+    }
+
+    /// Create the reviewed document.
+    ///
+    /// `choice` answers a collision; when the destination is free it is ignored. The
+    /// create is an atomic no-replace open, so nothing can be overwritten except by the
+    /// separate overwrite path, which this first slice does not offer.
+    pub fn chat_document_create(&mut self, choice: CollisionChoice) -> CommandOutcome {
+        let Some(document) = self.chat_session.document.clone() else {
+            return CommandOutcome::None;
+        };
+        if document.stage != DocumentStage::Review && document.stage != DocumentStage::Collision {
+            return CommandOutcome::None;
+        }
+        if document.body.trim().is_empty() {
+            return CommandOutcome::None;
+        }
+        // The document is the body the model wrote plus the application's own provenance:
+        // the model never states its own coverage.
+        let draft = match self.document_draft(&document.objective, &document.destination()) {
+            Ok(draft) => draft,
+            Err(refusal) => {
+                let message = self.draft_refusal_message(&refusal);
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let contents = format!("{}\n{}", document.body.trim_end(), provenance(&draft));
+        let destination = document.destination();
+        // Re-check the destination immediately before creating: the answer was given for
+        // the target as it was then.
+        let effective = match choice {
+            CollisionChoice::Overwrite => {
+                // Overwriting an existing document is a separate authorized operation.
+                let message = self.t("ai.document.overwrite_separate");
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+            CollisionChoice::Skip => {
+                if artifacts::is_occupied(&destination) {
+                    let message = self.t("ai.document.skipped");
+                    if let Some(document) = &mut self.chat_session.document {
+                        document.problem = Some(message);
+                    }
+                    return CommandOutcome::Ok;
+                }
+                CollisionChoice::Skip
+            }
+            CollisionChoice::Name(name) => {
+                match artifacts::destination_for(&document.directory, &name) {
+                    Ok(path) => {
+                        let chosen = path
+                            .file_name()
+                            .map(|file| file.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| name.clone());
+                        if let Some(document) = &mut self.chat_session.document {
+                            document.name = chosen;
+                        }
+                        CollisionChoice::Name(name)
+                    }
+                    Err(error) => {
+                        let message = self.tf(
+                            "artifact.destination.invalid",
+                            &[("reason", &error.to_string())],
+                        );
+                        self.report_error(&message);
+                        return CommandOutcome::Failed(message);
+                    }
+                }
+            }
+            CollisionChoice::AutoRename => CollisionChoice::AutoRename,
+        };
+        let target = match effective {
+            CollisionChoice::Name(_) => self
+                .chat_session
+                .document
+                .as_ref()
+                .map(DocumentState::destination),
+            _ => Some(destination),
+        };
+        let Some(target) = target else {
+            return CommandOutcome::None;
+        };
+        match artifacts::create_new(&target, contents.as_bytes(), &effective) {
+            Ok(created) => {
+                let message = self.tf(
+                    "ai.document.created",
+                    &[("path", &created.display().to_string())],
+                );
+                if let Some(document) = &mut self.chat_session.document {
+                    document.stage = DocumentStage::Created(created.clone());
+                    document.name = created
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    document.problem = None;
+                }
+                self.chat_session
+                    .push(super::Speaker::System, message.clone());
+                self.report(message);
+                CommandOutcome::Ok
+            }
+            Err(error) => {
+                // A collision that appeared after the review asks the question again.
+                let message = self.tf(
+                    "ai.document.create_failed",
+                    &[("reason", &error.to_string())],
+                );
+                if let Some(document) = &mut self.chat_session.document {
+                    document.stage = if artifacts::is_occupied(&target) {
+                        DocumentStage::Collision
+                    } else {
+                        DocumentStage::Review
+                    };
+                    document.problem = Some(message.clone());
+                }
+                self.report_error(&message);
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CollisionChoice, DocumentStage, artifacts};
+    use crate::model::{CommandOutcome, Model, Panel, Side};
+    use rc_core::location::Location;
+    use rc_llm::ChatRequest;
+    use std::sync::{Arc, Mutex};
+
+    fn model_with_sources(
+        files: &[(&str, &str)],
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        Model,
+        Arc<Mutex<Vec<ChatRequest>>>,
+    ) {
+        let (profile, mut model, seen) = super::super::tests::local_tool_model(vec!["reviewed"]);
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in files {
+            std::fs::write(dir.path().join(name), body).unwrap();
+        }
+        model.left = Panel::new(Location::local(dir.path()), &model.settings);
+        for (name, _) in files {
+            model.left.selection.toggle(name);
+        }
+        model.focus = Side::Left;
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        (profile, dir, model, seen)
+    }
+
+    #[test]
+    fn a_new_document_is_composed_from_the_sources_and_never_replaces_anything() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[
+            ("alpha.log", "ALPHA-PAYLOAD\n"),
+            ("beta.log", "BETA-PAYLOAD\n"),
+        ]);
+        model.chat().input = "Write one report from these two files".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let existing = out.join("report.md");
+        std::fs::write(&existing, b"the owner's file").unwrap();
+
+        assert_eq!(
+            model.chat_document_begin(&out, "report.md", "Write one report"),
+            CommandOutcome::Ok
+        );
+        // The body arrives from the model, then the document is reviewed, not created.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.poll_document().eq(&false) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let document = model.chat_document().expect("a draft").clone();
+        assert_eq!(document.stage, DocumentStage::Review);
+        assert!(!document.body.trim().is_empty());
+        assert!(!artifacts::is_occupied(&out.join("report_1.md")));
+
+        // Automatically renaming creates beside the existing file and leaves it intact.
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::AutoRename),
+            CommandOutcome::Ok
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"the owner's file");
+        assert!(out.join("report_1.md").is_file());
+        let created = std::fs::read_to_string(out.join("report_1.md")).unwrap();
+        assert!(created.contains("## Sources"), "{created}");
+        assert!(created.contains("alpha.log") && created.contains("beta.log"));
+        // The originals are untouched.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("alpha.log")).unwrap(),
+            "ALPHA-PAYLOAD\n"
+        );
+    }
+
+    #[test]
+    fn a_known_destination_problem_stops_before_any_inference() {
+        let (_profile, dir, mut model, seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Write a report".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        let before = seen.lock().unwrap().len();
+        let missing = dir.path().join("absent");
+        assert!(matches!(
+            model.chat_document_begin(&missing, "report.md", "Write one report"),
+            CommandOutcome::Failed(_)
+        ));
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            before,
+            "a known destination problem must not spend inference"
+        );
+        assert!(model.chat_document().is_none());
+    }
+
+    #[test]
+    fn skipping_and_overwriting_never_touch_the_existing_file() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Write a report".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let existing = out.join("report.md");
+        std::fs::write(&existing, b"keep me").unwrap();
+        assert_eq!(
+            model.chat_document_begin(&out, "report.md", "Write one report"),
+            CommandOutcome::Ok
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.poll_document().eq(&false) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Overwrite is not offered by this slice and must be refused, not performed.
+        assert!(matches!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Failed(_)
+        ));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+        // Skip keeps the file and the draft.
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Skip),
+            CommandOutcome::Ok
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+        assert!(model.chat_document().is_some(), "the draft is kept");
+    }
+
+    #[test]
+    fn composing_without_analyzed_sources_is_refused() {
+        let (profile, mut model, _seen) = super::super::tests::local_tool_model(vec!["x"]);
+        model.chat().input = "Write a report".into();
+        assert!(matches!(
+            model.chat_document_begin(profile.path(), "report.md", "Write one report"),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(model.chat_document().is_none());
+    }
+}
