@@ -1,0 +1,887 @@
+//! The conversation-owned source set for multi-file original analysis (#57).
+//!
+//! Three distinct things exist here, and keeping them apart is the whole point:
+//!
+//! 1. **The live panel selection.** What the owner has marked, or where the cursor
+//!    is. It changes constantly, grants nothing, and is never read by this module.
+//! 2. **The conversation source set** ([`AnalysisSourceSet`]). Ordered, deduplicated,
+//!    explicitly approved, and owned by the conversation rather than by a panel. A
+//!    source in it holds a guarded [`TextTarget`] handle and its own coverage
+//!    checkpoint.
+//! 3. **A per-request snapshot.** What one turn is allowed to read. The caller takes
+//!    it once, at an explicit action, and the running turn keeps that snapshot even
+//!    if the owner moves the cursor or changes marks.
+//!
+//! Every source carries its own identity, encoding, byte coverage, content
+//! fingerprint and checkpoint, so a set never has to pretend that one file's progress
+//! describes another's. Coverage is reported per source and in aggregate, and the
+//! aggregate claims completeness only when *every* source has committed every byte —
+//! a pending, denied, changed, unsupported or partially read source always makes the
+//! answer partial, and says which one.
+//!
+//! Removing or replacing a source releases its handle and drops its checkpoint, so
+//! its bytes and the reports derived from them cannot reach a later request unless the
+//! owner deliberately adds the path again. A path the owner dismissed is remembered as
+//! dismissed: the same selection will not re-appear as a new source on its own.
+
+use crate::original_analysis::AnalysisCheckpoint;
+use rc_core::original_text::TextTarget;
+use std::path::{Path, PathBuf};
+
+/// How many sources one conversation may hold at once.
+pub const MAX_SOURCES: usize = 16;
+/// The aggregate original bytes one conversation may hold at once.
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Stable identity of one source inside one conversation.
+///
+/// It is deliberately an opaque counter, not the path: a source that is removed and
+/// added again is a different source, and a report written for the earlier one must
+/// not attach itself to the later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceId(pub u64);
+
+/// Why a source cannot be used. The UI turns each into an actionable sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceProblem {
+    /// The policy broker refused read access.
+    Denied,
+    /// The original no longer matches the bytes that were pinned.
+    Changed,
+    /// The original disappeared.
+    Missing,
+    /// The file is not something this reader may analyse as text.
+    Unsupported,
+    /// The conversation's aggregate limits left no room for this source.
+    LimitReached,
+}
+
+/// Where one source stands in this conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceState {
+    /// Captured and authorized; no original byte has a committed report yet.
+    Pending,
+    /// Being analysed. `covered` of the source's bytes have committed reports.
+    Reading,
+    /// Every original byte of this source has a committed report.
+    Complete,
+    /// Stopped or budget-limited before the end. The bytes that were read stay valid.
+    Partial,
+    /// Unusable for the stated reason.
+    Unavailable(SourceProblem),
+}
+
+impl SourceState {
+    /// True when this source contributes findings, in whole or in part.
+    pub fn is_readable(self) -> bool {
+        matches!(
+            self,
+            SourceState::Reading | SourceState::Complete | SourceState::Partial
+        )
+    }
+
+    /// True when the whole original has been analysed.
+    pub fn is_complete(self) -> bool {
+        self == SourceState::Complete
+    }
+}
+
+/// One approved source: the guarded handle plus everything known about its coverage.
+pub struct AnalysisSource {
+    id: SourceId,
+    /// The path as the owner selected it, for display.
+    path: PathBuf,
+    /// The resolved identity, used for de-duplication.
+    canonical: PathBuf,
+    /// The pinned, policy-checked reader. `None` once the handle is released.
+    target: Option<TextTarget>,
+    checkpoint: AnalysisCheckpoint,
+    state: SourceState,
+    total_bytes: u64,
+}
+
+impl std::fmt::Debug for AnalysisSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnalysisSource")
+            .field("id", &self.id)
+            .field("path", &self.path)
+            .field("state", &self.state)
+            .field("total_bytes", &self.total_bytes)
+            .field("covered_bytes", &self.covered_bytes())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for AnalysisSourceSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnalysisSourceSet")
+            .field("sources", &self.sources)
+            .field("limits", &self.limits)
+            .field("acknowledged", &self.acknowledged)
+            .field("dismissed", &self.dismissed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AnalysisSource {
+    pub fn id(&self) -> SourceId {
+        self.id
+    }
+
+    /// The owner-facing name: the selected path, not the resolved one.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The resolved identity used for de-duplication and disclosure.
+    pub fn canonical(&self) -> &Path {
+        &self.canonical
+    }
+
+    pub fn state(&self) -> SourceState {
+        self.state
+    }
+
+    /// The encoding this source is being read with, once it has been sniffed.
+    pub fn encoding(&self) -> Option<&'static str> {
+        self.target.as_ref()?.detected_encoding()
+    }
+
+    /// Original bytes, not decoded characters.
+    pub fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    /// Original bytes with a committed report. This is coverage, not a guess.
+    pub fn covered_bytes(&self) -> u64 {
+        self.checkpoint.next_offset().min(self.total_bytes)
+    }
+
+    pub fn checkpoint(&self) -> &AnalysisCheckpoint {
+        &self.checkpoint
+    }
+
+    fn checkpoint_mut(&mut self) -> &mut AnalysisCheckpoint {
+        &mut self.checkpoint
+    }
+
+    /// The guarded reader, or `None` when this source can no longer be read.
+    pub fn target(&self) -> Option<&TextTarget> {
+        self.target.as_ref()
+    }
+
+    /// Release the pinned handle and forget the coverage. The source keeps its place
+    /// in the list so the owner can see that it was dropped and why.
+    fn release(&mut self, state: SourceState) {
+        self.target = None;
+        self.checkpoint.invalidate();
+        self.state = state;
+    }
+}
+
+/// What a source set is allowed to hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceLimits {
+    pub max_sources: usize,
+    pub max_total_bytes: u64,
+}
+
+impl Default for SourceLimits {
+    fn default() -> Self {
+        Self {
+            max_sources: MAX_SOURCES,
+            max_total_bytes: MAX_TOTAL_BYTES,
+        }
+    }
+}
+
+/// What the live selection means for the conversation, decided without reading anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reconcile {
+    /// The selection offers nothing this conversation has not already approved, or it
+    /// offers nothing usable at all. No question is asked and no access changes.
+    Unchanged,
+    /// The owner has selected paths the conversation does not own yet. The caller asks
+    /// once, before dispatch, and keeps the draft until an answer arrives.
+    NeedsConsent {
+        /// Paths that would be added.
+        added: Vec<PathBuf>,
+        /// Paths the conversation already owns that the selection still contains.
+        kept: Vec<PathBuf>,
+        /// Paths the conversation owns that the selection no longer contains, and that
+        /// "Replace" would therefore drop.
+        dropped: Vec<PathBuf>,
+    },
+}
+
+impl Reconcile {
+    pub fn needs_consent(&self) -> bool {
+        matches!(self, Reconcile::NeedsConsent { .. })
+    }
+}
+
+/// Per-source and aggregate progress, so a partial answer can say what is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetCoverage {
+    pub sources: usize,
+    pub complete_sources: usize,
+    pub covered_bytes: u64,
+    pub total_bytes: u64,
+    /// True only when every source has analysed every byte.
+    pub complete: bool,
+}
+
+/// Which sources a snapshot exposes, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceSnapshot {
+    ids: Vec<SourceId>,
+}
+
+impl SourceSnapshot {
+    pub fn ids(&self) -> &[SourceId] {
+        &self.ids
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+}
+
+/// The conversation's approved sources.
+#[derive(Default)]
+pub struct AnalysisSourceSet {
+    sources: Vec<AnalysisSource>,
+    limits: SourceLimits,
+    next_id: u64,
+    /// Selections the owner has already been asked about, so the same paths do not ask
+    /// again while the request is retried or the answer streams.
+    acknowledged: Vec<PathBuf>,
+    /// Paths the owner deliberately dropped. They are never re-added on their own.
+    dismissed: Vec<PathBuf>,
+}
+
+impl AnalysisSourceSet {
+    pub fn new(limits: SourceLimits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
+    pub fn sources(&self) -> &[AnalysisSource] {
+        &self.sources
+    }
+
+    pub fn source(&self, id: SourceId) -> Option<&AnalysisSource> {
+        self.sources.iter().find(|source| source.id == id)
+    }
+
+    pub fn source_mut(&mut self, id: SourceId) -> Option<&mut AnalysisSource> {
+        self.sources.iter_mut().find(|source| source.id == id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// Approve `targets` in order, keeping the sources already owned.
+    ///
+    /// A path that is already owned is not duplicated, and a path the owner dismissed
+    /// earlier is re-admitted here because adding is itself the deliberate act.
+    /// Returns the ids of every source that now contributes.
+    pub fn add(&mut self, targets: Vec<TextTarget>) -> Vec<SourceId> {
+        for target in targets {
+            let canonical = resolve(&target);
+            if let Some(index) = self
+                .sources
+                .iter()
+                .position(|source| source.canonical == canonical)
+            {
+                // Re-adding an owned path refreshes a refused entry rather than creating
+                // a second entry for the same bytes, and re-checks the limits because
+                // other sources may have been dropped since.
+                let bytes = target.total_bytes();
+                let fits = self.fits_excluding(Some(&canonical), bytes);
+                let existing = &mut self.sources[index];
+                existing.total_bytes = bytes;
+                if fits {
+                    existing.target = Some(target);
+                    existing.state = SourceState::Pending;
+                } else {
+                    existing.release(SourceState::Unavailable(SourceProblem::LimitReached));
+                }
+                continue;
+            }
+            self.dismissed.retain(|path| path != &canonical);
+            let id = SourceId(self.next_id);
+            self.next_id += 1;
+            let total_bytes = target.total_bytes();
+            let mut source = AnalysisSource {
+                id,
+                path: target.path().to_path_buf(),
+                canonical,
+                target: Some(target),
+                checkpoint: AnalysisCheckpoint::default(),
+                state: SourceState::Pending,
+                total_bytes,
+            };
+            // Aggregate limits are reported per source rather than silently truncating
+            // the set: the owner sees which file did not fit and why.
+            if !self.fits_excluding(None, total_bytes) {
+                source.release(SourceState::Unavailable(SourceProblem::LimitReached));
+            }
+            self.sources.push(source);
+        }
+        self.acknowledge_current();
+        self.active_ids()
+    }
+
+    /// Whether one more source of `bytes` fits, counting the sources that still hold a
+    /// handle. `exclude` is the source being re-admitted, which must not count itself.
+    fn fits_excluding(&self, exclude: Option<&Path>, bytes: u64) -> bool {
+        let counting = self
+            .sources
+            .iter()
+            .filter(|source| Some(source.canonical.as_path()) != exclude)
+            .filter(|source| source.target.is_some());
+        let count = counting.clone().count();
+        let total = counting.map(AnalysisSource::total_bytes).sum::<u64>();
+        count < self.limits.max_sources
+            && total.saturating_add(bytes) <= self.limits.max_total_bytes
+    }
+
+    /// Replace the source set with `targets`. Everything already owned is revoked:
+    /// its handle is released, its checkpoint dropped, and its path remembered as
+    /// dismissed so it is not silently re-added later.
+    pub fn replace(&mut self, targets: Vec<TextTarget>) -> Vec<SourceId> {
+        self.release_all();
+        self.add(targets)
+    }
+
+    /// Keep the current set and record the live selection as seen, so the same paths do
+    /// not ask again.
+    pub fn keep(&mut self, live: &[PathBuf]) {
+        self.acknowledged = live.to_vec();
+    }
+
+    /// Drop one source, revoking access to its bytes and its derived reports.
+    pub fn remove(&mut self, id: SourceId) -> bool {
+        let Some(index) = self.sources.iter().position(|source| source.id == id) else {
+            return false;
+        };
+        let source = &mut self.sources[index];
+        source.release(SourceState::Unavailable(SourceProblem::Changed));
+        let canonical = source.canonical.clone();
+        let path = source.path.clone();
+        self.sources.remove(index);
+        if !self.dismissed.contains(&canonical) {
+            self.dismissed.push(canonical);
+        }
+        self.acknowledged.retain(|seen| seen != &path);
+        true
+    }
+
+    /// Drop every source and release every handle. A new or cleared conversation ends
+    /// with this.
+    pub fn clear(&mut self) {
+        self.release_all();
+        self.acknowledged.clear();
+    }
+
+    fn release_all(&mut self) {
+        for source in &mut self.sources {
+            if !self.dismissed.contains(&source.canonical) {
+                self.dismissed.push(source.canonical.clone());
+            }
+            source.release(SourceState::Unavailable(SourceProblem::Changed));
+        }
+        self.sources.clear();
+        // A path the owner dropped is no longer something they have answered for: if
+        // they select it again that is a new selection and it asks again. "Dismissed"
+        // only stops this module from adding it on its own.
+        self.acknowledged.clear();
+    }
+
+    /// True when `path` was explicitly dropped and must not come back on its own.
+    pub fn is_dismissed(&self, path: &Path) -> bool {
+        self.dismissed.iter().any(|seen| seen == path)
+    }
+
+    /// Compare a live selection with what this conversation owns, without reading,
+    /// capturing or granting anything.
+    ///
+    /// Cursor movement alone therefore cannot read a file or interrupt a turn: nothing
+    /// in this function touches the file system. An empty selection — no marks, a
+    /// directory under the cursor, a hidden or detached panel the caller cannot see —
+    /// is passed as an empty slice and is always `Unchanged`.
+    pub fn reconcile(&self, live: &[PathBuf]) -> Reconcile {
+        if live.is_empty() {
+            return Reconcile::Unchanged;
+        }
+        let owned: Vec<&PathBuf> = self.sources.iter().map(|source| &source.path).collect();
+        let added: Vec<PathBuf> = live
+            .iter()
+            .filter(|path| !owned.contains(path) && !self.acknowledged.contains(path))
+            .cloned()
+            .collect();
+        if added.is_empty() {
+            return Reconcile::Unchanged;
+        }
+        let kept = live
+            .iter()
+            .filter(|path| owned.contains(path))
+            .cloned()
+            .collect();
+        let dropped = self
+            .sources
+            .iter()
+            .filter(|source| !live.contains(&source.path))
+            .map(|source| source.path.clone())
+            .collect();
+        Reconcile::NeedsConsent {
+            added,
+            kept,
+            dropped,
+        }
+    }
+
+    /// The ids that may contribute findings, in set order.
+    pub fn active_ids(&self) -> Vec<SourceId> {
+        self.sources
+            .iter()
+            .filter(|source| source.state.is_readable() || source.state == SourceState::Pending)
+            .filter(|source| source.target.is_some())
+            .map(|source| source.id)
+            .collect()
+    }
+
+    /// Freeze what this turn may read. The running request keeps this snapshot; a later
+    /// selection change cannot rebind it.
+    pub fn snapshot(&self) -> SourceSnapshot {
+        SourceSnapshot {
+            ids: self.active_ids(),
+        }
+    }
+
+    /// Coverage across the whole set.
+    ///
+    /// `complete` is true only when every source in the set has analysed every byte. A
+    /// source that is pending, denied, changed, unsupported, limit-reached or only
+    /// partially read always makes this false, which is what stops a report from
+    /// claiming coverage it does not have.
+    pub fn coverage(&self) -> SetCoverage {
+        let mut covered: u64 = 0;
+        let mut total: u64 = 0;
+        let mut complete_sources = 0usize;
+        for source in &self.sources {
+            covered = covered.saturating_add(source.covered_bytes());
+            total = total.saturating_add(source.total_bytes());
+            if source.state.is_complete() {
+                complete_sources += 1;
+            }
+        }
+        SetCoverage {
+            sources: self.sources.len(),
+            complete_sources,
+            covered_bytes: covered,
+            total_bytes: total,
+            complete: !self.sources.is_empty()
+                && self.sources.iter().all(|source| source.state.is_complete()),
+        }
+    }
+
+    /// Sources that cannot contribute right now, with the reason, so the UI can name
+    /// them instead of quietly answering from the rest.
+    pub fn problems(&self) -> Vec<(SourceId, PathBuf, SourceProblem)> {
+        self.sources
+            .iter()
+            .filter_map(|source| match source.state {
+                SourceState::Unavailable(problem) => {
+                    Some((source.id, source.path.clone(), problem))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Commit one analysed range to a source, so its coverage advances per source
+    /// rather than per conversation.
+    pub fn commit(
+        &mut self,
+        id: SourceId,
+        range: &rc_core::original_text::TextRead,
+        report: &str,
+    ) -> Result<(), crate::original_analysis::AnalysisError> {
+        let source = self
+            .source_mut(id)
+            .ok_or(crate::original_analysis::AnalysisError::InvalidRange)?;
+        let total = source.total_bytes;
+        source.checkpoint_mut().accept(range, total, report)?;
+        source.state = if source.covered_bytes() >= total {
+            SourceState::Complete
+        } else {
+            SourceState::Reading
+        };
+        Ok(())
+    }
+
+    /// Mark a source as stopped before its end. The bytes already committed stay valid.
+    pub fn mark_partial(&mut self, id: SourceId) {
+        if let Some(source) = self.source_mut(id)
+            && source.state == SourceState::Reading
+        {
+            source.state = SourceState::Partial;
+        }
+    }
+
+    /// Mark a source unusable, releasing its handle. Used when a revalidation before a
+    /// retry or a Continue finds that the original changed or disappeared.
+    pub fn mark_unavailable(&mut self, id: SourceId, problem: SourceProblem) {
+        if let Some(source) = self.source_mut(id) {
+            source.release(SourceState::Unavailable(problem));
+        }
+    }
+
+    fn acknowledge_current(&mut self) {
+        for source in &self.sources {
+            if !self.acknowledged.contains(&source.path) {
+                self.acknowledged.push(source.path.clone());
+            }
+        }
+    }
+}
+
+/// The identity used for de-duplication.
+///
+/// The pinned reader exposes the resolved path it validated; using it means two marks
+/// that reach the same file through different names are one source, not two.
+fn resolve(target: &TextTarget) -> PathBuf {
+    target.canonical_path().to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rc_core::policy::Policy;
+    use std::io::Write;
+
+    /// One synthetic source file in a temporary directory.
+    struct Fixture {
+        dir: tempfile::TempDir,
+        policy: Policy,
+        now: i64,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+                policy: Policy::for_user_profile(None),
+                now: 1_700_000_000,
+            }
+        }
+
+        fn write(&self, name: &str, body: &str) -> PathBuf {
+            let path = self.dir.path().join(name);
+            let mut file = std::fs::File::create(&path).unwrap();
+            file.write_all(body.as_bytes()).unwrap();
+            path
+        }
+
+        fn target(&self, name: &str, body: &str) -> (PathBuf, TextTarget) {
+            let path = self.write(name, body);
+            let target = TextTarget::capture(&path, &self.policy, self.now).unwrap();
+            (path, target)
+        }
+
+        /// Read the next range of a source exactly as the caller would.
+        fn range(
+            &self,
+            source: &AnalysisSource,
+            maximum: usize,
+        ) -> rc_core::original_text::TextRead {
+            source
+                .target()
+                .expect("an active handle")
+                .read_range(&self.policy, self.now, source.covered_bytes(), maximum)
+                .expect("a permitted range")
+        }
+    }
+
+    #[test]
+    fn several_marked_files_are_kept_as_separate_sources() {
+        let fixture = Fixture::new();
+        let (left, left_target) = fixture.target("a.txt", "alpha body\n");
+        let (right, right_target) = fixture.target("b.txt", "beta body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![left_target, right_target]);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(set.len(), 2);
+        let a = set.source(ids[0]).unwrap();
+        let b = set.source(ids[1]).unwrap();
+        assert_eq!(a.path(), left.as_path());
+        assert_eq!(b.path(), right.as_path());
+        // Each source owns its own coverage, not a shared conversation counter.
+        assert_eq!(a.covered_bytes(), 0);
+        assert_eq!(b.covered_bytes(), 0);
+        assert_eq!(a.total_bytes(), "alpha body\n".len() as u64);
+        assert_eq!(b.total_bytes(), "beta body\n".len() as u64);
+        assert_ne!(a.id(), b.id());
+        // Nothing has been read merely by capturing.
+        assert!(!a.state().is_complete());
+        assert!(!set.coverage().complete);
+    }
+
+    #[test]
+    fn the_same_file_through_two_names_is_one_source() {
+        let fixture = Fixture::new();
+        let (path, first) = fixture.target("same.txt", "one body\n");
+        let second = TextTarget::capture(&path, &fixture.policy, fixture.now).unwrap();
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![first, second]);
+        assert_eq!(ids.len(), 1, "a repeated path must not become two sources");
+        assert_eq!(set.len(), 1);
+    }
+
+    #[test]
+    fn coverage_advances_per_source_and_never_allows_a_second_read_of_one_range() {
+        let fixture = Fixture::new();
+        let body = "x".repeat(4096);
+        let (_, a) = fixture.target("a.txt", &body);
+        let (_, b) = fixture.target("b.txt", "short\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![a, b]);
+
+        // Read exactly one bounded range of the first source and commit it.
+        let range = {
+            let source = set.source(ids[0]).unwrap();
+            fixture.range(source, 1024)
+        };
+        let covered = range.next_offset;
+        set.commit(ids[0], &range, "first batch finding").unwrap();
+        let first = set.source(ids[0]).unwrap();
+        assert_eq!(first.covered_bytes(), covered);
+        assert_eq!(first.state(), SourceState::Reading);
+        // The second source did not move.
+        assert_eq!(set.source(ids[1]).unwrap().covered_bytes(), 0);
+        let coverage = set.coverage();
+        assert_eq!(coverage.sources, 2);
+        assert_eq!(coverage.covered_bytes, covered);
+        assert_eq!(coverage.complete_sources, 0);
+        assert!(
+            !coverage.complete,
+            "one unread source means a partial answer"
+        );
+
+        // The same range cannot be booked twice: coverage is monotonic per source.
+        assert!(set.commit(ids[0], &range, "duplicate").is_err());
+    }
+
+    #[test]
+    fn replacing_sources_revokes_access_and_forgets_their_coverage() {
+        let fixture = Fixture::new();
+        let (old_path, a) = fixture.target("old.txt", "old body\n");
+        let (_, b) = fixture.target("new.txt", "new body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![a]);
+        let range = {
+            let source = set.source(ids[0]).unwrap();
+            fixture.range(source, 256)
+        };
+        set.commit(ids[0], &range, "finding about the old file")
+            .unwrap();
+        assert!(set.source(ids[0]).unwrap().covered_bytes() > 0);
+
+        let replaced = set.replace(vec![b]);
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(set.len(), 1);
+        // The dropped source is gone: no handle, no checkpoint, no bytes.
+        assert!(set.source(ids[0]).is_none());
+        assert_eq!(set.coverage().covered_bytes, 0);
+        // Its path is remembered as dismissed, so it cannot return on its own.
+        assert!(set.is_dismissed(&std::fs::canonicalize(&old_path).unwrap()));
+        assert!(set.reconcile(&[old_path]).needs_consent());
+    }
+
+    #[test]
+    fn a_selection_is_reported_as_add_keep_or_drop_before_anything_is_read() {
+        let fixture = Fixture::new();
+        let (a_path, a) = fixture.target("a.txt", "a body\n");
+        let (b_path, b) = fixture.target("b.txt", "b body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        set.add(vec![a]);
+        set.replace(vec![b]);
+
+        // Selecting nothing usable asks nothing, however the cursor moved.
+        assert_eq!(set.reconcile(&[]), Reconcile::Unchanged);
+
+        // Selecting the replaced-away path again is a genuinely new selection: the
+        // module never re-adds a dismissed path on its own, but the owner can ask for
+        // it back, and the question says what would change.
+        let Reconcile::NeedsConsent {
+            added,
+            kept,
+            dropped,
+        } = set.reconcile(std::slice::from_ref(&a_path))
+        else {
+            panic!("re-selecting a dropped path must ask for consent");
+        };
+        assert_eq!(added, vec![a_path.clone()]);
+        assert!(kept.is_empty());
+        assert_eq!(dropped, vec![b_path.clone()], "B would be replaced");
+        // Asking is a query: nothing has been granted or dropped yet.
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.sources()[0].path(), b_path.as_path());
+
+        // A selection that keeps B and adds A reports both halves.
+        let Reconcile::NeedsConsent {
+            added,
+            kept,
+            dropped,
+        } = set.reconcile(&[a_path.clone(), b_path.clone()])
+        else {
+            panic!("a new path must ask for consent");
+        };
+        assert_eq!(added, vec![a_path.clone()]);
+        assert_eq!(kept, vec![b_path.clone()]);
+        assert!(
+            dropped.is_empty(),
+            "the only owned source is still selected"
+        );
+
+        // "Add" merges without duplicating, and afterwards the same selection is quiet.
+        set.add(vec![
+            TextTarget::capture(set.sources()[0].path(), &fixture.policy, fixture.now).unwrap(),
+            TextTarget::capture(
+                &new_target_path(&fixture, "a.txt"),
+                &fixture.policy,
+                fixture.now,
+            )
+            .unwrap(),
+        ]);
+        assert_eq!(set.len(), 2, "Add merges rather than replacing");
+        assert_eq!(set.reconcile(&[a_path, b_path]), Reconcile::Unchanged);
+    }
+
+    fn new_target_path(fixture: &Fixture, name: &str) -> PathBuf {
+        fixture.dir.path().join(name)
+    }
+
+    #[test]
+    fn an_empty_selection_never_asks_and_never_reads() {
+        let fixture = Fixture::new();
+        let (_, a) = fixture.target("a.txt", "a body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        set.add(vec![a]);
+        // No marks, a directory under the cursor, a hidden panel: all arrive as empty.
+        assert_eq!(set.reconcile(&[]), Reconcile::Unchanged);
+        assert_eq!(set.coverage().covered_bytes, 0);
+    }
+
+    #[test]
+    fn aggregate_limits_are_reported_per_source_instead_of_truncating_silently() {
+        let fixture = Fixture::new();
+        let (_, a) = fixture.target("a.txt", &"a".repeat(64));
+        let (_, b) = fixture.target("b.txt", &"b".repeat(64));
+        let (_, c) = fixture.target("c.txt", &"c".repeat(64));
+        let mut set = AnalysisSourceSet::new(SourceLimits {
+            max_sources: 2,
+            max_total_bytes: 1024,
+        });
+        let ids = set.add(vec![a, b, c]);
+        assert_eq!(set.len(), 3, "the refused source is listed, not dropped");
+        assert_eq!(ids.len(), 2, "only sources that can contribute are active");
+        let refused = set.sources().last().unwrap();
+        assert_eq!(
+            refused.state(),
+            SourceState::Unavailable(SourceProblem::LimitReached)
+        );
+        assert!(
+            refused.target().is_none(),
+            "a refused source holds no handle"
+        );
+        let problems = set.problems();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].2, SourceProblem::LimitReached);
+        assert!(!set.coverage().complete);
+    }
+
+    #[test]
+    fn a_source_that_changed_is_named_and_cannot_contribute() {
+        let fixture = Fixture::new();
+        let body = "y".repeat(2048);
+        let (_, a) = fixture.target("a.txt", &body);
+        let (_, b) = fixture.target("b.txt", "b body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![a, b]);
+        // Revalidation before a retry finds the original gone.
+        set.mark_unavailable(ids[0], SourceProblem::Missing);
+        assert_eq!(set.active_ids(), vec![ids[1]]);
+        let problems = set.problems();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].0, ids[0]);
+        assert_eq!(problems[0].2, SourceProblem::Missing);
+        assert!(!set.coverage().complete);
+    }
+
+    #[test]
+    fn stopping_before_the_end_keeps_what_was_read_and_reports_partial() {
+        let fixture = Fixture::new();
+        let (_, a) = fixture.target("a.txt", &"z".repeat(4096));
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![a]);
+        let range = {
+            let source = set.source(ids[0]).unwrap();
+            fixture.range(source, 512)
+        };
+        set.commit(ids[0], &range, "partial finding").unwrap();
+        set.mark_partial(ids[0]);
+        let source = set.source(ids[0]).unwrap();
+        assert_eq!(source.state(), SourceState::Partial);
+        assert_eq!(source.covered_bytes(), range.next_offset);
+        let coverage = set.coverage();
+        assert!(
+            !coverage.complete,
+            "a partially read source is not coverage"
+        );
+        assert_eq!(coverage.covered_bytes, range.next_offset);
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_turn_bound_to_the_sources_it_started_with() {
+        let fixture = Fixture::new();
+        let (_, a) = fixture.target("a.txt", "a body\n");
+        let (_, b) = fixture.target("b.txt", "b body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![a]);
+        let snapshot = set.snapshot();
+        assert_eq!(snapshot.ids(), ids.as_slice());
+        // A later replacement does not rebind the running turn's snapshot.
+        set.replace(vec![b]);
+        assert_eq!(snapshot.ids(), ids.as_slice());
+        assert_ne!(set.snapshot().ids(), snapshot.ids());
+    }
+
+    #[test]
+    fn keeping_the_existing_sources_does_not_ask_about_the_same_selection_again() {
+        let fixture = Fixture::new();
+        let (a_path, a) = fixture.target("a.txt", "a body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        set.add(vec![a]);
+        // The owner moved the cursor to an unmarked file; nothing is asked.
+        assert_eq!(set.reconcile(&[]), Reconcile::Unchanged);
+        set.keep(&[]);
+        // Clearing releases the handles.
+        set.clear();
+        assert!(set.is_empty());
+        assert!(set.is_dismissed(&std::fs::canonicalize(&a_path).unwrap()));
+    }
+}

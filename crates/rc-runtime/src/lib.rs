@@ -24,6 +24,7 @@
 
 pub mod ai_diagnostics;
 pub mod ai_setup;
+pub mod analysis_sources;
 pub mod broker;
 pub mod chat_context;
 pub mod dispatch;

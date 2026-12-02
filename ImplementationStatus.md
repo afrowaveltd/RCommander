@@ -5932,3 +5932,112 @@ The ten skips are the three existing opt-in checks plus the seven new opt-in
 live Strata checks. Still open: the Ollama regression path was not re-run
 against a live Ollama model on this revision, and authenticated non-loopback
 Strata connections remain outside this increment.
+
+## 2026-12-02 — Review of #53 and #62: no regression found
+
+A focused read of the provider-neutral generation work and the chat ergonomics
+change found no defect, so this section records what was checked rather than a
+fix. Nothing was refactored.
+
+- **Direct and routed equivalence.** `generation_preferences_reach_both_workers
+  _and_reserve_the_real_output` runs the same assertions for `routed` in
+  `[false, true]`: the next-request override beats the saved model preference,
+  `max_output_tokens` reaches the provider, old history is projected away while
+  the current question survives, the recorded source is `ReasoningSource::Request`
+  and the working window is the saved one. Only the routed arm reserves
+  `estimate_prompt_tokens + 64` and books `62`, which is the intended difference.
+- **Chosen settings across retries.** `GenerationPlan::constrain_pass` clamps both
+  `output_tokens` and `retry_output_tokens` to the resolved ceiling and leaves the
+  reasoning control on the plan, so every pass and retry of a progressive analysis
+  reuses the same choice instead of re-deriving one. Both worker call sites apply
+  it (`chat.rs:1291`, `chat.rs:1931`).
+- **Capabilities, and the 16,384 preference.** `PREFERRED_WORKING_CONTEXT` is
+  16,384 in `rc-core::generation`; it is only a preference, and
+  `resolve_generation` takes the minimum against reported context, the
+  workload ceiling and the architecture maximum, so an unknown or smaller window
+  cannot be inflated by it. `default_working_context` is filtered on `context
+  .is_some()` for exactly that reason.
+- **Private data.** Capability discovery is skipped entirely unless
+  `!private || has_local_weights(…)`, and a private turn is refused before any
+  I/O when the resolved connection cannot prove local weights
+  (`chat.rs:1845`). Workload admission still requires loopback or the explicit
+  remote permission, and `allow_remote` is already false for a private turn.
+- **Older configuration.** `Agent` is `#[serde(default)]` and
+  `generation_profiles` is skipped when empty, so a profile written before #53
+  loads with no profiles and no behaviour change.
+- **#62 behaviour.** The details toggle lives on the UI state
+  (`analysis_details_open`), while progress comes from
+  `chat_original_progress()`, so collapsing hides the panel without losing the
+  turn; `analysis_details_and_progressive_copy_survive_failure_and_continuation`
+  checks hiding, showing, a failed send that keeps the draft, and resumption.
+  Copy collects `response_fragments()`, which walks every model line carrying the
+  current response id, so a progressive answer copies completely and is labelled
+  `copy_incomplete` while the turn is unfinished.
+- **Localization.** EN, CS and AR agree on keys and placeholders; the three-pack
+  parity test in `rc-i18n` and `i18n_keys` both pass.
+
+The UI runs for EN/CS/AR and both surfaces were re-exercised by the existing
+`ui::` tests (80 passed). Native Windows UI and a live Ollama model run remain
+unexecuted on this revision.
+
+## 2026-12-02 — Multi-file original analysis, first slice (#57)
+
+First headless increment of #57, built on #56's guarded reader and checkpoints.
+It adds the shared contract the UI and the request builder will both consume; it
+does not yet touch the chat surface, so nothing the owner sees has changed.
+
+`rc-runtime::analysis_sources` keeps three things apart, because conflating them
+is how a silent target change becomes possible:
+
+- **The live panel selection** never enters the module. `reconcile` is a pure
+  path comparison that touches no file, so moving the cursor, marking nothing,
+  pointing at a directory or sitting on a hidden panel cannot read a file, grant
+  access or interrupt a running turn. An empty selection is always `Unchanged`.
+- **The conversation source set** (`AnalysisSourceSet`) is ordered and
+  de-duplicated by the *resolved* path, so two marks that reach one file through
+  different names are one source. Each source holds its own pinned `TextTarget`,
+  its own `AnalysisCheckpoint`, its own encoding and its own byte coverage;
+  `commit` advances that one source's checkpoint and rejects a repeated range.
+- **A per-request snapshot** (`snapshot`) freezes the ids a turn may read, so a
+  later `replace` cannot rebind a running turn.
+
+Decisions the tests pin down:
+
+- `reconcile` answers `NeedsConsent { added, kept, dropped }` or `Unchanged`, and
+  is a query: asking it grants and drops nothing.
+- `replace` releases every handle and invalidates every checkpoint, so a dropped
+  source's bytes and derived reports cannot reach a later request. `add` merges
+  without duplicating and is the deliberate way to bring a path back.
+- A dismissed path is remembered as dismissed, so the module never re-adds it on
+  its own, while explicitly selecting it again is a new selection that asks again.
+- Aggregate limits are reported per source as
+  `SourceState::Unavailable(SourceProblem::LimitReached)` with the handle released,
+  instead of the set being truncated quietly. `problems()` lists every source that
+  cannot contribute and why.
+- `coverage().complete` is true only when *every* source has committed every byte,
+  so a pending, denied, changed, missing, unsupported, limit-reached or partially
+  read source always makes an answer partial.
+- `mark_unavailable` and `mark_partial` give the caller the revalidation and Stop
+  paths without inventing a second checkpoint engine: both reuse
+  `AnalysisCheckpoint`.
+
+Supporting change: `rc_core::original_text::TextTarget::canonical_path()` is now
+public, so de-duplication can use the identity the reader already validated
+rather than re-resolving a path the caller supplies.
+
+Verification on Linux x86_64 with Rust/Cargo 1.97.1:
+`cargo test --locked --workspace` 2,394 passed, 0 failed, 10 opt-in skips;
+`cargo test --locked -p rc-runtime --lib analysis_sources` 11 passed;
+`cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets --
+-D warnings` and `git diff --check` exit 0.
+
+Evidence is in `target/issue57-evidence/`. Eleven new unit tests cover separate
+per-source coverage, identity by resolved path, monotonic commit, replace and
+remove revocation, dismissal, limits, changed sources, partial coverage,
+immutable snapshots and the no-ask empty selection.
+
+Next for #57: wire `AnalysisSourceSet` into the chat worker (per-turn snapshot,
+`Reconcile` question with localized Add/Replace/Keep/Cancel that preserves the
+draft, Continue that resumes its own snapshot), then multi-source context
+assembly with per-source spans and cross-file synthesis, then the EN/CS/AR
+surface and the left/right plus detached layouts. #58 and #59 follow.

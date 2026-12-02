@@ -207,6 +207,15 @@ impl TextTarget {
         &self.path
     }
 
+    /// The resolved path this reader validated and pinned.
+    ///
+    /// Two selections that reach the same file through different names resolve to one
+    /// path, so this — not the selected spelling — is what identifies a source for
+    /// de-duplication and disclosure.
+    pub fn canonical_path(&self) -> &Path {
+        &self.canonical
+    }
+
     pub fn total_bytes(&self) -> u64 {
         self.metadata.len()
     }
