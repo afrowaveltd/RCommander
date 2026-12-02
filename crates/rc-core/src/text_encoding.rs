@@ -422,9 +422,10 @@ fn decode_clean(bytes: &[u8], kind: Kind) -> Option<String> {
                 return None;
             }
             bytes
-                .chunks_exact(4)
-                .map(|chunk| {
-                    let unit: [u8; 4] = chunk.try_into().ok()?;
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&unit| {
                     let raw = if matches!(kind, Kind::Utf32Le) {
                         u32::from_le_bytes(unit)
                     } else {
