@@ -41,6 +41,31 @@ using fixtures from earlier configuration formats.
 
 **Owner decision, 2026-11-29:** [Controlled self-development and cross-phase extensions](Docs/OwnerDecisions-2026-11-29.md) defines the 1.0 end-to-end gate, additive work items R1–R9 and revised integration priorities. [Independent source review](Docs/NetworkResearchReview-2026-11-29.md) defines the blocking hardening queue before public research/download exposure. Preserve existing phase IDs and historical status; the addendum supersedes conflicting earlier release scope or ordering.
 
+### Compact chat and original-analysis details (owner request, 2026-12-02)
+
+**Ready, small independent usability slice:** [#62](https://github.com/afrowaveltd/RCommander/issues/62), Stage A/K, cross-reference 14.8/14.9 and 16 chat UI. Build on the verified original-analysis foundation (#56/#60/#61). No dependency on multi-file analysis (#57), document creation (#58), or the provider-independent generation settings follow-up (#53).
+
+- Move the selected/actual answering model to a compact bottom chat status row.
+  Make original path, encoding, progress and technical/secondary analysis controls
+  collapsible behind an accessible details icon. Auto-collapse after an accepted
+  Send/Continue; keep explicit user control. Prioritize transcript space.
+- Keep a visible compact private/local-only indicator and accessible progress,
+  Continue, Stop and error recovery. Collapsing must not affect source selection,
+  checkpoints, draft, permissions or running work.
+- Add a clearly discoverable **Copy response to clipboard** action near the
+  existing Paste action. Reuse existing per-message and code-block copy in
+  `crates/rcommander/src/ui/chat_window.rs`. Copy the complete visible Markdown
+  answer, including committed reports across continuation passes of that analysis,
+  not hidden prompts, reasoning, system messages or unrelated turns. Label
+  incomplete output, disable when no output exists, preserve Unicode exactly.
+  Clipboard handoff is an explicit local action; do not make a new AI call.
+- **DoD:** test first; shared embedded/detached UI, accepted-send auto-collapse,
+  manual expansion, running/failed/finished/continued analysis, compact privacy
+  and model status, keyboard/small-window/RTL behavior, exact complete and partial
+  response copy, no unintended clipboard write, existing clipboard/privacy
+  regressions, EN/CS/AR, Linux and Windows evidence. Update status/help after
+  verified implementation. Keep this narrowly scoped; no provider/runtime rewrite.
+
 **Version 1.0 scope:** verified file manager and demonstrated extensibility, including the controlled self-development gate above,
 not every optional provider or Academy capability in phases 0–38. Candidate reference demos:
 declarative source, MCP tool, renderer, external agent bridge, reviewed
