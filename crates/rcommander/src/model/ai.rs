@@ -92,22 +92,22 @@ impl Model {
         if let Some(provider) = &self.ai_provider {
             return Some(provider.clone());
         }
-        match self
-            .settings
-            .agent
-            .provider_kind
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "ollama" | "" => Some(std::sync::Arc::new(
-                rc_llm::OllamaProvider::new(self.settings.agent.provider_url.clone())
-                    .with_timeout(std::time::Duration::from_secs(5))
-                    .with_proxy(self.settings.proxy.clone()),
-            )),
-            // Only Ollama is built in so far; an unknown kind is reported by the caller.
-            _ => None,
-        }
+        self.legacy_provider(std::time::Duration::from_secs(5), None)
+    }
+
+    fn legacy_provider(
+        &self,
+        timeout: Duration,
+        generation_timeout: Option<Duration>,
+    ) -> Option<std::sync::Arc<dyn Provider>> {
+        use rc_core::providers::{ProviderConnection, ProviderKind};
+        let agent = &self.settings.agent;
+        let kind = ProviderKind::parse(&agent.provider_kind)?;
+        let connection = ProviderConnection {
+            kind,
+            ..ProviderConnection::new("default", &agent.provider_url)
+        };
+        Some(self.build_connection_provider(&connection, timeout, generation_timeout))
     }
 
     /// Replace the provider (tests and future provider selection).
@@ -220,17 +220,10 @@ impl Model {
         self.last_ai_reply = None;
         self.last_ai_test_error = None;
         let wait = response_wait(self.settings.agent.response_wait_seconds);
-        let provider = self.ai_provider.clone().or_else(|| {
-            self.ai_provider().map(|provider| {
-                let provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(
-                    rc_llm::OllamaProvider::new(provider.base_url())
-                        .with_timeout(model_verification::METADATA_TIMEOUT)
-                        .with_generation_timeout(wait)
-                        .with_proxy(self.settings.proxy.clone()),
-                );
-                provider
-            })
-        });
+        let provider = self
+            .ai_provider
+            .clone()
+            .or_else(|| self.legacy_provider(model_verification::METADATA_TIMEOUT, Some(wait)));
         let Some(provider) = provider else {
             return self.fail_ai_test("ai.provider.unknown");
         };

@@ -284,48 +284,80 @@ impl Backend for std::sync::Arc<dyn Backend> {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct ProviderCredentials(std::collections::BTreeMap<String, String>);
+
+impl ProviderCredentials {
+    pub fn insert(&mut self, slot: String, key: String) {
+        self.0.insert(slot, key);
+    }
+}
+
+impl std::fmt::Debug for ProviderCredentials {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("ProviderCredentials")
+            .finish_non_exhaustive()
+    }
+}
+
 /// The real backend, selected by the connection's provider kind.
 #[derive(Clone, Debug, Default)]
 pub struct LlmBackend {
-    /// Per-request timeout, when the caller has an opinion.
     pub timeout: Option<std::time::Duration>,
+    pub generation_timeout: Option<std::time::Duration>,
     pub proxy: rc_core::network::ProxySettings,
+    pub credentials: ProviderCredentials,
 }
 
 impl LlmBackend {
-    /// Build the provider the connection asks for.
-    ///
-    /// `ProviderKind` only lists families `rc-llm` implements, so this match cannot claim a
-    /// transport that does not exist.
     pub fn provider(&self, resolved: &ResolvedModel) -> Box<dyn rc_llm::Provider> {
-        match resolved.kind {
-            ProviderKind::Ollama => {
-                let provider = rc_llm::OllamaProvider::new(resolved.base_url.clone())
-                    .with_proxy(self.proxy.clone());
-                match self.timeout {
-                    Some(timeout) => Box::new(provider.with_timeout(timeout)),
-                    None => Box::new(provider),
-                }
-            }
-        }
+        self.build_provider(resolved.kind, &resolved.connection_id, &resolved.base_url)
     }
 
-    /// Build the provider for a configured connection, before any model is chosen.
-    ///
-    /// Discovery needs a server, not a model, and this is the same construction [`Self::provider`]
-    /// uses, so a connection cannot behave one way while listing and another way while answering.
     pub fn provider_for_connection(
         &self,
         connection: &rc_core::providers::ProviderConnection,
     ) -> Box<dyn rc_llm::Provider> {
-        match connection.kind {
+        let endpoint = providers::normalize_base_url(&connection.base_url)
+            .unwrap_or_else(|_| connection.base_url.clone());
+        self.build_provider(connection.kind, &connection.id, &endpoint)
+    }
+
+    fn build_provider(
+        &self,
+        kind: ProviderKind,
+        id: &str,
+        base_url: &str,
+    ) -> Box<dyn rc_llm::Provider> {
+        match kind {
             ProviderKind::Ollama => {
-                let provider = rc_llm::OllamaProvider::new(connection.base_url.clone())
-                    .with_proxy(self.proxy.clone());
-                match self.timeout {
-                    Some(timeout) => Box::new(provider.with_timeout(timeout)),
-                    None => Box::new(provider),
+                let mut provider =
+                    rc_llm::OllamaProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = self.timeout {
+                    provider = provider.with_timeout(timeout);
                 }
+                if let Some(timeout) = self.generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                Box::new(provider)
+            }
+            ProviderKind::Strata => {
+                let mut provider =
+                    rc_llm::StrataProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = self.timeout {
+                    provider = provider.with_timeout(timeout);
+                }
+                if let Some(timeout) = self.generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                if let Some(key) = self
+                    .credentials
+                    .0
+                    .get(&providers::provider_secret_id(kind, id, base_url))
+                {
+                    provider = provider.with_api_key(key);
+                }
+                Box::new(provider)
             }
         }
     }
@@ -339,7 +371,7 @@ impl Backend for LlmBackend {
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
         Self {
             timeout: Some(std::time::Duration::from_secs(3)),
-            proxy: self.proxy.clone(),
+            ..self.clone()
         }
         .provider(resolved)
         .model_details(&resolved.provider_model)
@@ -352,7 +384,7 @@ impl Backend for LlmBackend {
     ) -> Result<GenerationCapabilities, LlmError> {
         Self {
             timeout: Some(std::time::Duration::from_secs(3)),
-            proxy: self.proxy.clone(),
+            ..self.clone()
         }
         .provider(resolved)
         .generation_capabilities(&resolved.provider_model)
@@ -365,7 +397,7 @@ impl Backend for LlmBackend {
     fn model_context_tokens(&self, resolved: &ResolvedModel) -> Option<u64> {
         Self {
             timeout: Some(std::time::Duration::from_secs(3)),
-            proxy: self.proxy.clone(),
+            ..self.clone()
         }
         .provider(resolved)
         .model_context_tokens(&resolved.provider_model)

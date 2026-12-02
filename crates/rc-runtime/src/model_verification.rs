@@ -134,11 +134,7 @@ pub fn picker_binding<'a>(
         .map_err(|_| VerificationError::UnsupportedEndpoint)?;
     let mut models = agent.model_catalog.models.iter().filter(|entry| {
         entry.connection_id == connection.id
-            && entry
-                .model_id
-                .strip_suffix(":latest")
-                .unwrap_or(&entry.model_id)
-                == model.strip_suffix(":latest").unwrap_or(model)
+            && connection.kind.matches_model_id(&entry.model_id, model)
     });
     let Some(binding) = models.next() else {
         return Ok(None);

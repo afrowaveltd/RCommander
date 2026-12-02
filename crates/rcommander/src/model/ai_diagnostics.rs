@@ -89,6 +89,7 @@ impl Model {
         let dir = self.config_dir();
         let provider = self.ai_provider.clone();
         let mcp = self.mcp_connector_override.clone();
+        let credentials = self.provider_credentials(&settings.agent.model_catalog.connections);
         state.error = None;
         state.selected.clear();
         state.page = DiagnosticsPage::Running {
@@ -99,6 +100,7 @@ impl Model {
                     provider.as_deref(),
                     mcp.as_deref(),
                     control,
+                    credentials,
                 );
                 let ledger = QuotaLedger::load_in(dir, &settings.agent.model_catalog).ok();
                 Ok(diagnose(
@@ -142,6 +144,7 @@ fn collect_probes(
     provider: Option<&dyn Provider>,
     mcp: Option<&dyn McpConnector>,
     control: &StreamControl,
+    credentials: rc_runtime::dispatch::ProviderCredentials,
 ) -> Probes {
     let agent = &settings.agent;
     let mut probes = Probes::default();
@@ -153,6 +156,8 @@ fn collect_probes(
         let backend = rc_runtime::LlmBackend {
             timeout: Some(Duration::from_secs(2)),
             proxy: settings.proxy.clone(),
+            credentials,
+            ..rc_runtime::LlmBackend::default()
         };
         let list = |connection: &ProviderConnection| {
             if connection.validate().is_err() {
@@ -320,7 +325,14 @@ mod tests {
             mcp: false,
             remote: true,
         };
-        let skipped = collect_probes(&settings, checks, Some(&provider), Some(&peer), &control);
+        let skipped = collect_probes(
+            &settings,
+            checks,
+            Some(&provider),
+            Some(&peer),
+            &control,
+            Default::default(),
+        );
         assert!(skipped.providers.is_empty());
         assert!(skipped.mcp.is_empty());
         assert_eq!(provider.0.load(Ordering::Relaxed), 0);
@@ -328,7 +340,14 @@ mod tests {
 
         settings.agent.allow_remote_models = true;
         checks.mcp = true;
-        let allowed = collect_probes(&settings, checks, Some(&provider), Some(&peer), &control);
+        let allowed = collect_probes(
+            &settings,
+            checks,
+            Some(&provider),
+            Some(&peer),
+            &control,
+            Default::default(),
+        );
         assert_eq!(provider.0.load(Ordering::Relaxed), 1);
         assert_eq!(peer.0.load(Ordering::Relaxed), 1);
         assert_eq!(allowed.providers.get(&0), Some(&Probe::Reached(Vec::new())));

@@ -150,6 +150,22 @@ model = "qwen3:8b"
 When no model is selected the chat says so instead of failing silently; open the
 picker, press *Look for models again* and pick one.
 
+## Optional Strata connection
+
+With a Strata model already loaded, select **Strata** in **Quick AI setup**
+and run its bounded local check, or choose **Add Strata connection** on the
+**Models** options page. The preset starts at `http://127.0.0.1:8080`. Set the
+address and port to match your server, then use **Discover** to list the
+loaded model. Discovery leaves new model entries disabled for your review.
+For a loopback server protected by a key, enter the key and select **Remember
+key** to use the credential wallet for that exact connection.
+
+Strata's loaded model identity comes from its discovery endpoints. A private
+conversation also needs local-engine evidence and a loopback address.
+Generation settings use the verified model capabilities. When Strata reports
+timings, the panel shows prompt processing and generation separately and
+includes the reasoning token count when available.
+
 ## Generation settings
 
 Open **Generation settings** beside the chat input. Select a model binding and

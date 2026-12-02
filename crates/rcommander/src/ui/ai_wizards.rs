@@ -49,6 +49,31 @@ pub fn quick_setup(ui: &mut egui::Ui, model: &mut Model, state: &mut QuickSetup)
     let (back, next, cancel) = match &state.page {
         SetupPage::Detect => {
             ui.label(model.t("ai.quick.detect"));
+            use rc_core::providers::{ProviderConnection, ProviderKind};
+            let before = state.connection.kind;
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut state.connection.kind, ProviderKind::Ollama, "Ollama");
+                ui.radio_value(&mut state.connection.kind, ProviderKind::Strata, "Strata");
+            });
+            if state.connection.kind != before {
+                let kind = state.connection.kind;
+                state.connection = model
+                    .catalogue_connections()
+                    .iter()
+                    .find(|connection| {
+                        connection.kind == kind && connection.looks_local() && connection.enabled
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| ProviderConnection {
+                        kind,
+                        ..ProviderConnection::new(
+                            format!("{}-local", kind.label()),
+                            kind.default_url(),
+                        )
+                    });
+                state.error = None;
+            }
+
             ui.monospace(&state.connection.base_url);
             (false, Some("ai.wizard.next"), "ai.wizard.cancel")
         }

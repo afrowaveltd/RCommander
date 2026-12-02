@@ -932,8 +932,13 @@ where
         rounds += 1;
         // The assistant's request is part of the conversation, so the provider can see what it
         // asked for when it reads the results.
-        messages.push(Message::assistant(describe_calls(&reply)));
-        for call in reply.tool_calls.iter().take(MAX_CALLS_PER_ROUND) {
+        let selected = &reply.tool_calls[..reply.tool_calls.len().min(MAX_CALLS_PER_ROUND)];
+        if selected.iter().all(|call| call.id.is_some()) {
+            messages.push(Message::assistant(&reply.content).with_tool_calls(selected.to_vec()));
+        } else {
+            messages.push(Message::assistant(describe_calls(&reply)));
+        }
+        for call in selected {
             if control.is_cancelled() {
                 return Err(RoundError::Message("request cancelled".to_string()));
             }
@@ -942,7 +947,7 @@ where
                     name: call.name.clone(),
                 };
                 emit(ChatEvent::Tool(note.clone()));
-                messages.push(Message::tool(note.summary()));
+                messages.push(Message::tool(note.summary()).for_tool_call(call));
                 continue;
             };
             let mut request = ToolCallRequest {
@@ -1000,7 +1005,7 @@ where
                             reason: "the owner declined".to_string(),
                         };
                         emit(ChatEvent::Tool(note.clone()));
-                        messages.push(Message::tool(note.summary()));
+                        messages.push(Message::tool(note.summary()).for_tool_call(call));
                         continue;
                     }
                     None => {
@@ -1009,7 +1014,7 @@ where
                             reason: "nobody answered the question".to_string(),
                         };
                         emit(ChatEvent::Tool(note.clone()));
-                        messages.push(Message::tool(note.summary()));
+                        messages.push(Message::tool(note.summary()).for_tool_call(call));
                         continue;
                     }
                 }
@@ -1029,7 +1034,7 @@ where
                         text: result.to_string(),
                     };
                     emit(ChatEvent::Tool(note.clone()));
-                    messages.push(tool_message(&offered, &result));
+                    messages.push(tool_message(&offered, &result).for_tool_call(call));
                 }
                 ToolOutcome::Denied { denial, .. } => {
                     let note = ToolNote::Refused {
@@ -1037,7 +1042,7 @@ where
                         reason: denial.message,
                     };
                     emit(ChatEvent::Tool(note.clone()));
-                    messages.push(Message::tool(note.summary()));
+                    messages.push(Message::tool(note.summary()).for_tool_call(call));
                     if denial.reason == DenialReason::StaleToolDefinition {
                         round
                             .authorization_invalidated
@@ -1053,7 +1058,7 @@ where
                         reason: question,
                     };
                     emit(ChatEvent::Tool(note.clone()));
-                    messages.push(Message::tool(note.summary()));
+                    messages.push(Message::tool(note.summary()).for_tool_call(call));
                 }
                 ToolOutcome::Failed { error, .. } => {
                     let note = ToolNote::Failed {
@@ -1061,7 +1066,7 @@ where
                         error,
                     };
                     emit(ChatEvent::Tool(note.clone()));
-                    messages.push(Message::tool(note.summary()));
+                    messages.push(Message::tool(note.summary()).for_tool_call(call));
                 }
             }
         }

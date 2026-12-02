@@ -12,14 +12,29 @@ const EXCERPT_CHARS: usize = 240;
 pub fn estimate_prompt_tokens(messages: &[Message]) -> u64 {
     messages
         .iter()
-        .map(|message| message.content.chars().count() as u64)
+        .map(message_chars)
         .sum::<u64>()
         .div_ceil(4)
         .max(1)
 }
 
 fn message_tokens(message: &Message) -> u64 {
-    (message.content.chars().count() as u64).div_ceil(4) + FRAMING_PER_MESSAGE
+    message_chars(message).div_ceil(4) + FRAMING_PER_MESSAGE
+}
+
+fn message_chars(message: &Message) -> u64 {
+    let calls = message
+        .tool_calls
+        .iter()
+        .map(|call| {
+            let id = call.id.as_ref().map_or(0, String::len);
+            // Include the protocol fields and JSON-encoded arguments carried to the model.
+            id + call.name.len() + call.arguments.to_string().len() + 40
+        })
+        .sum::<usize>();
+    (message.content.chars().count()
+        + calls
+        + message.tool_call_id.as_ref().map_or(0, |id| id.len() + 16)) as u64
 }
 
 /// Keep the system instructions and the entire current turn. Fit eligible

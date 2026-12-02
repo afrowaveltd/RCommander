@@ -490,7 +490,9 @@ fn a_streamed_answer_is_forwarded_in_order_and_charged_once() {
                 chunks += 1;
                 seen.push(text.to_string());
             }
-            rc_llm::StreamEvent::Activity | rc_llm::StreamEvent::LoadDuration(_) => {}
+            rc_llm::StreamEvent::Activity
+            | rc_llm::StreamEvent::LoadDuration(_)
+            | rc_llm::StreamEvent::Metrics(_) => {}
         },
         NOON,
     );
@@ -710,4 +712,98 @@ fn a_tighter_dispatch_ceiling_cannot_consume_the_final_answer_reserve() {
     assert_eq!(dispatcher.backend.call_count(), 0);
     assert_eq!(remaining(&ledger), 1000);
     assert!(ledger.outstanding().is_empty());
+}
+
+#[test]
+fn strata_connections_resolve_to_the_shared_strata_adapter() {
+    let mut catalogue = catalog(true, 1000);
+    catalogue.connections[0].kind = ProviderKind::parse("strata").unwrap();
+    catalogue.connections[0].base_url = "http://127.0.0.1:8080/v1".into();
+    let resolved = providers::resolve(&catalogue, "tiny").unwrap();
+    let backend = LlmBackend::default();
+    let discovery = backend.provider_for_connection(&catalogue.connections[0]);
+    let chat = backend.provider(&resolved);
+    assert_eq!(discovery.kind(), "strata");
+    assert_eq!(chat.kind(), "strata");
+    assert_eq!(chat.base_url(), discovery.base_url());
+}
+
+#[test]
+fn routed_strata_reserves_the_same_budget_it_sends_over_http() {
+    use rc_core::generation::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::num::NonZeroU64;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let fixture = std::thread::spawn(move || {
+        let routes = [
+            (
+                "/health",
+                r#"{"status":"ok","service":"strata","model":"tiny:1b","loaded":true,"max_context":8192,"family":null}"#,
+            ),
+            (
+                "/v1/models",
+                r#"{"data":[{"id":"tiny:1b","owned_by":"strata","status":{"value":"loaded"}}]}"#,
+            ),
+            (
+                "/props",
+                r#"{"model_alias":"tiny:1b","is_sleeping":false,"model_path":"/synthetic/weights","build_info":"Strata 0.1.70"}"#,
+            ),
+            (
+                "/v1/chat/completions",
+                r#"{"model":"tiny:1b","choices":[{"index":0,"message":{"content":"visible"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":9}}"#,
+            ),
+        ];
+        for (path, response) in routes {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert_eq!(first.split_whitespace().nth(1), Some(path));
+            let mut size = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    size = value.trim().parse::<usize>().unwrap();
+                }
+            }
+            if size > 0 {
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(json["reasoning_effort"], "none");
+                assert_eq!(json["max_tokens"], 30);
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        }
+    });
+    let mut catalogue = catalog(true, 1000);
+    catalogue.connections[0].kind = ProviderKind::Strata;
+    catalogue.connections[0].base_url = base_url;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = ledger(&dir, &catalogue);
+    let mut generation = resolved_generation(8192);
+    generation.reasoning = Some(ReasoningControl::Off);
+    generation.max_generated = NonZeroU64::new(30);
+    let request = request("tiny").with_generation(generation);
+    let outcome = Dispatcher::new(LlmBackend {
+        timeout: Some(std::time::Duration::from_secs(3)),
+        ..LlmBackend::default()
+    })
+    .dispatch(&catalogue, &mut ledger, &request, NOON);
+    let DispatchOutcome::Answered { receipt, reply } = outcome else {
+        panic!("expected routed Strata reply, got {outcome:?}");
+    };
+    fixture.join().unwrap();
+    assert_eq!(reply.content, "visible");
+    assert_eq!(receipt.reserved, 130);
+    assert_eq!(receipt.charged, Some(109));
+    assert!(!receipt.remote);
 }

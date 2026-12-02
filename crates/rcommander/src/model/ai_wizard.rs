@@ -2,7 +2,7 @@
 
 use super::{CommandOutcome, Dialog, Model};
 use rc_core::providers::ProviderConnection;
-use rc_llm::{OllamaProvider, StreamControl};
+use rc_llm::StreamControl;
 use rc_runtime::ai_setup::{self, LocalSetupPlan, SetupConfirmation, SetupError};
 use rc_runtime::model_verification::{self, VerificationError, VerificationTask};
 use std::sync::{Arc, Mutex, mpsc};
@@ -146,11 +146,10 @@ impl Model {
         let wait = super::ai::response_wait(self.settings.agent.response_wait_seconds);
         setup.error = None;
         let provider = self.ai_provider.clone().unwrap_or_else(|| {
-            Arc::new(
-                OllamaProvider::new(&setup.connection.base_url)
-                    .with_timeout(model_verification::METADATA_TIMEOUT)
-                    .with_generation_timeout(wait)
-                    .with_proxy(self.settings.proxy.clone()),
+            self.build_connection_provider(
+                &setup.connection,
+                model_verification::METADATA_TIMEOUT,
+                Some(wait),
             )
         });
         match &setup.page {

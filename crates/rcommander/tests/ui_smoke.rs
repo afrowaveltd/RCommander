@@ -4008,6 +4008,31 @@ fn the_models_page_adds_a_connection_and_shows_the_egress_switch() {
 }
 
 #[test]
+fn the_models_page_offers_an_optional_strata_preset() {
+    use rc_core::providers::ProviderKind;
+
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Models);
+    harness.run();
+    harness.get_by_label("ai.strata.add_connection").click();
+    harness.run();
+    let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    else {
+        panic!("the options dialog is open");
+    };
+    let connection = &state.draft.agent.model_catalog.connections[0];
+    assert_eq!(connection.kind, ProviderKind::Strata);
+    assert_eq!(connection.base_url, ProviderKind::Strata.default_url());
+    harness.get_by_label("ai.strata.save_key");
+    assert!(harness.state().model.catalogue_connections().is_empty());
+}
+
+#[test]
 fn the_route_editor_keeps_a_duplicate_out() {
     let (left, right) = fixture();
     let app = app(left.path(), right.path());

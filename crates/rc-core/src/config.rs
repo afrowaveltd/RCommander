@@ -1007,7 +1007,7 @@ pub struct Agent {
     pub allow_exec: Vec<String>,
     /// Write an audit log next to the other per-user files.
     pub audit: bool,
-    /// Model provider kind: `ollama` (the only one built in so far).
+    /// Model provider kind for the legacy single-server configuration.
     pub provider_kind: String,
     /// Base URL of that provider.
     pub provider_url: String,

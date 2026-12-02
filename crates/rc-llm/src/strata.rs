@@ -1,0 +1,464 @@
+//! Optional Strata inference over its documented Chat Completions endpoint.
+
+use crate::{
+    ChatReply, ChatRequest, LlmError, Model, ModelDetails, Provider, StreamControl, StreamEvent,
+    http, openai_chat, provider_client,
+};
+use rc_core::generation::{
+    ContextCapacity, ContextSource, GenerationCapabilities, ReasoningControl, ReasoningOptions,
+    Support,
+};
+use serde_json::{Value, json};
+use std::num::NonZeroU64;
+use std::time::Duration;
+
+const CHAT_PATH: &str = "/v1/chat/completions";
+
+#[derive(Clone)]
+pub struct StrataProvider {
+    base_url: String,
+    proxy: http::ProxySettings,
+    timeout: Duration,
+    generation_timeout: Option<Duration>,
+    api_key: Option<String>,
+}
+
+impl std::fmt::Debug for StrataProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StrataProvider")
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StrataProvider {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            proxy: http::ProxySettings::default(),
+            timeout: crate::DEFAULT_TIMEOUT,
+            generation_timeout: None,
+            api_key: None,
+        }
+    }
+
+    pub fn with_proxy(mut self, proxy: http::ProxySettings) -> Self {
+        self.proxy = proxy;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn with_generation_timeout(mut self, timeout: Duration) -> Self {
+        self.generation_timeout = Some(timeout);
+        self
+    }
+
+    pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
+        self.api_key = Some(key.into());
+        self
+    }
+
+    fn origin(&self) -> &str {
+        let url = self.base_url.trim().trim_end_matches('/');
+        url.strip_suffix("/v1").unwrap_or(url)
+    }
+
+    fn client(&self) -> Result<http::Client, LlmError> {
+        provider_client(self.origin(), &self.proxy)
+    }
+
+    fn options(&self, authenticated: bool, stream: bool) -> Result<http::RequestOptions, LlmError> {
+        let mut options = http::RequestOptions::new();
+        if stream {
+            options = options
+                .accept("text/event-stream")
+                .map_err(LlmError::from_http)?;
+        }
+        if authenticated && let Some(key) = &self.api_key {
+            let target = http::Target::parse(self.origin()).map_err(LlmError::from_http)?;
+            if !target.is_loopback() && !target.is_tls() {
+                return Err(LlmError::new(
+                    "Strata credentials require loopback or HTTPS",
+                ));
+            }
+            options = options
+                .header("Authorization", &format!("Bearer {key}"))
+                .map_err(LlmError::from_http)?;
+        }
+        Ok(options)
+    }
+
+    fn metadata(
+        &self,
+        client: &http::Client,
+        path: &str,
+        control: &StreamControl,
+        optional: bool,
+    ) -> Result<Option<Value>, LlmError> {
+        // The unprotected health check identifies the configured service before
+        // a credential is attached to any request at that address.
+        let opts = self.options(path != "/health", false)?;
+        let budget = http::Budget::new(self.timeout.min(Duration::from_secs(5)));
+        let response = client
+            .send("GET", path, None, &opts, budget, control)
+            .map_err(LlmError::from_http)?
+            .complete(256 * 1024)
+            .map_err(LlmError::from_http)?;
+        if optional && response.status == 404 {
+            return Ok(None);
+        }
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, path));
+        }
+        serde_json::from_str(&response.body)
+            .map(Some)
+            .map_err(|_| LlmError::new("invalid Strata metadata response"))
+    }
+
+    fn observation(
+        &self,
+        client: &http::Client,
+        control: &StreamControl,
+    ) -> Result<Option<Observation>, LlmError> {
+        let health = self
+            .metadata(client, "/health", control, false)?
+            .unwrap_or(Value::Null);
+        if health["status"] != "ok" || health["service"] != "strata" {
+            return Err(LlmError::new(
+                "the configured endpoint did not identify itself as Strata",
+            ));
+        }
+        if health["loaded"] != true {
+            return Ok(None);
+        }
+        let name = health["model"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| LlmError::new("Strata did not report a loaded model"))?;
+        let listed = self.metadata(client, "/v1/models", control, true)?;
+        let listed_model = if let Some(listed) = &listed {
+            let item = listed["data"].as_array().and_then(|items| {
+                items.iter().find(|item| {
+                    item["id"] == name
+                        && item["owned_by"] == "strata"
+                        && item["status"]["value"] == "loaded"
+                })
+            });
+            Some(item.ok_or_else(|| {
+                LlmError::new("the loaded Strata model was not confirmed by its catalogue")
+            })?)
+        } else {
+            None
+        };
+        let props = self
+            .metadata(client, "/props", control, true)?
+            .unwrap_or(Value::Null);
+        if props["model_alias"]
+            .as_str()
+            .is_some_and(|alias| alias != name)
+            || props["is_sleeping"] == true
+        {
+            return Err(LlmError::new(
+                "the loaded Strata model changed during discovery",
+            ));
+        }
+        let version = props["build_info"]
+            .as_str()
+            .and_then(|info| info.strip_prefix("Strata "));
+        let local_weights = listed_model.is_some()
+            && props["model_alias"] == name
+            && props["is_sleeping"] == false
+            && version.is_some()
+            && props["model_path"]
+                .as_str()
+                .is_some_and(|path| !path.is_empty())
+            && http::Target::parse(self.origin()).is_ok_and(|target| target.is_loopback());
+        let context = [
+            health["max_context"].as_u64(),
+            listed_model.and_then(|model| model["context_length"].as_u64()),
+            props["default_generation_settings"]["n_ctx"].as_u64(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(NonZeroU64::new)
+        .min();
+        let max_generated = listed_model
+            .and_then(|model| model["limit"]["output"].as_u64())
+            .and_then(NonZeroU64::new);
+        let caps = &props["chat_template_caps"];
+        let tools = caps["supports_tools"] == true && caps["supports_tool_calls"] == true;
+        let capabilities = GenerationCapabilities {
+            effective_context: context.map(|tokens| ContextCapacity {
+                tokens,
+                source: ContextSource::ProviderReported,
+            }),
+            runtime_context: Support::Unavailable,
+            max_generated,
+            reasoning: reasoning_support(health.get("family"), version, max_generated.or(context)),
+            ..GenerationCapabilities::default()
+        };
+        Ok(Some(Observation {
+            name: name.into(),
+            tools,
+            local_weights,
+            capabilities,
+        }))
+    }
+
+    fn exact(
+        &self,
+        client: &http::Client,
+        control: &StreamControl,
+        wanted: &str,
+    ) -> Result<Observation, LlmError> {
+        self.observation(client, control)?
+            .filter(|observed| observed.name == wanted)
+            .ok_or_else(|| LlmError::new("the selected Strata model is not loaded"))
+    }
+
+    fn complete(
+        &self,
+        request: &ChatRequest,
+        stream: bool,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        if request.requested_runtime_context.is_some() || request.max_output_tokens == Some(0) {
+            return Err(LlmError::new(
+                "invalid Strata generation limit or runtime context",
+            ));
+        }
+        let client = self.client()?;
+        let observation = self.exact(&client, control, &request.model)?;
+        if !request.tools.is_empty() && !observation.tools {
+            return Err(LlmError::new(
+                "tool calling was not confirmed by the Strata template",
+            ));
+        }
+        let mut body = openai_chat::request_body(request, stream);
+        set_reasoning(
+            &mut body,
+            request.reasoning.as_ref(),
+            &observation.capabilities.reasoning,
+        )?;
+        if stream {
+            body["stream_options"] = json!({"include_usage":true});
+        }
+        let options = self
+            .options(true, stream)?
+            .content_type("application/json")
+            .map_err(LlmError::from_http)?;
+        let mut budget = http::Budget::new(self.generation_timeout.unwrap_or(self.timeout));
+        if stream {
+            budget.timeout = Duration::from_secs(7200);
+        }
+        let limit = budget.response_bytes;
+        let mut response = client
+            .send(
+                "POST",
+                CHAT_PATH,
+                Some(&body.to_string()),
+                &options,
+                budget,
+                control,
+            )
+            .map_err(LlmError::from_http)?;
+        if !response.is_success() {
+            let error = response.complete(limit).map_err(LlmError::from_http)?;
+            return Err(LlmError::from_response(error, CHAT_PATH));
+        }
+        let mut completion = openai_chat::Completion::new(&request.model);
+        if !stream {
+            return completion.plain(&response.complete(limit).map_err(LlmError::from_http)?.body);
+        }
+        let mut failure = None;
+        response
+            .for_each_line(limit, &mut |line| {
+                if control.is_cancelled() {
+                    return Ok(http::LineAction::Stop);
+                }
+                match completion.line(line, on_event) {
+                    Ok(false) => Ok(http::LineAction::Continue),
+                    Ok(true) => Ok(http::LineAction::Stop),
+                    Err(error) => {
+                        failure = Some(error);
+                        Ok(http::LineAction::Stop)
+                    }
+                }
+            })
+            .map_err(LlmError::from_http)?;
+        if control.is_cancelled() {
+            return Err(LlmError::new("request cancelled"));
+        }
+        failure.map_or_else(|| completion.finish(), Err)
+    }
+}
+
+struct Observation {
+    name: String,
+    tools: bool,
+    local_weights: bool,
+    capabilities: GenerationCapabilities,
+}
+
+impl Observation {
+    fn capabilities(&self) -> Vec<String> {
+        let mut result = vec!["completion".into()];
+        if self.tools {
+            result.push("tools".into());
+        }
+        if matches!(self.capabilities.reasoning, Support::Available(_)) {
+            result.push("thinking".into());
+        }
+        result
+    }
+}
+
+impl Provider for StrataProvider {
+    fn kind(&self) -> &'static str {
+        "strata"
+    }
+
+    fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    fn list_models(&self) -> Result<Vec<Model>, LlmError> {
+        Ok(self
+            .observation(&self.client()?, &StreamControl::default())?
+            .into_iter()
+            .map(|one| Model {
+                capabilities: one.capabilities(),
+                id: one.name,
+                size: None,
+                parameters: None,
+            })
+            .collect())
+    }
+
+    fn model_details(&self, model: &str) -> Result<Option<ModelDetails>, LlmError> {
+        let evidence = self.exact(&self.client()?, &StreamControl::default(), model)?;
+        Ok(Some(ModelDetails {
+            capabilities: evidence.capabilities(),
+            local_weights: evidence.local_weights,
+        }))
+    }
+
+    fn generation_capabilities(&self, model: &str) -> Result<GenerationCapabilities, LlmError> {
+        Ok(self
+            .exact(&self.client()?, &StreamControl::default(), model)?
+            .capabilities)
+    }
+
+    fn model_loaded(&self, model: &str) -> Result<Option<bool>, LlmError> {
+        Ok(Some(
+            self.observation(&self.client()?, &StreamControl::default())?
+                .is_some_and(|observation| observation.name == model),
+        ))
+    }
+
+    fn model_context_tokens(&self, model: &str) -> Result<Option<u64>, LlmError> {
+        Ok(self
+            .generation_capabilities(model)?
+            .effective_context
+            .map(|value| value.tokens.get()))
+    }
+
+    fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+        self.complete(request, false, &StreamControl::default(), &mut |_| {})
+    }
+
+    fn chat_stream(
+        &self,
+        request: &ChatRequest,
+        on_chunk: &mut dyn FnMut(&str),
+    ) -> Result<ChatReply, LlmError> {
+        self.chat_stream_controlled(request, &StreamControl::default(), &mut |event| {
+            if let StreamEvent::Text(text) = event {
+                on_chunk(text);
+            }
+        })
+    }
+
+    fn chat_stream_controlled(
+        &self,
+        request: &ChatRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        self.complete(request, true, control, on_event)
+    }
+}
+
+fn reasoning_support(
+    family: Option<&Value>,
+    version: Option<&str>,
+    budget: Option<NonZeroU64>,
+) -> Support<ReasoningOptions> {
+    // The verified 0.1.70 Qwen protocol exposes these levels. Other reported
+    // dialects can have different semantics for the same setting names.
+    let standard =
+        matches!(family, Some(Value::Null)) || family.and_then(Value::as_str) == Some("qwen36");
+    let verified_version = version
+        .and_then(|version| {
+            let mut parts = version.split('.');
+            Some((
+                parts.next()?.parse::<u64>().ok()?,
+                parts.next()?.parse::<u64>().ok()?,
+                parts.next()?.parse::<u64>().ok()?,
+            ))
+        })
+        .is_some_and(|version| version >= (0, 1, 70));
+    if !standard || !verified_version {
+        return Support::Unknown;
+    }
+    Support::Available(ReasoningOptions {
+        off: true,
+        efforts: ["low", "medium", "high"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        lowest_effort: Some("low".into()),
+        budget: budget.map(|limit| NonZeroU64::MIN..=limit),
+        ..ReasoningOptions::default()
+    })
+}
+
+fn set_reasoning(
+    body: &mut Value,
+    choice: Option<&ReasoningControl>,
+    support: &Support<ReasoningOptions>,
+) -> Result<(), LlmError> {
+    let Some(choice) = choice else {
+        return Ok(());
+    };
+    if let Support::Available(options) = support {
+        match choice {
+            ReasoningControl::Off if options.off => body["reasoning_effort"] = json!("none"),
+            ReasoningControl::Effort(level) if options.efforts.contains(level) => {
+                body["reasoning_effort"] = json!(level)
+            }
+            ReasoningControl::Budget(amount)
+                if options
+                    .budget
+                    .as_ref()
+                    .is_some_and(|range| range.contains(amount)) =>
+            {
+                body["reasoning_budget_tokens"] = json!(amount);
+            }
+            _ => {
+                return Err(LlmError::new(
+                    "the selected Strata model does not advertise this reasoning control",
+                ));
+            }
+        }
+        return Ok(());
+    }
+    Err(LlmError::new(
+        "the selected Strata model does not advertise this reasoning control",
+    ))
+}

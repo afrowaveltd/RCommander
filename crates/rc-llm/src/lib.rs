@@ -12,6 +12,11 @@ pub use http::StreamControl;
 pub use rc_network::http;
 
 mod ollama_generation;
+mod openai_chat;
+mod strata;
+pub use strata::StrataProvider;
+#[cfg(test)]
+mod strata_tests;
 
 use rc_core::generation::{
     ContextCapacity, ContextSource, GenerationCapabilities, ReasoningControl, ResolvedGeneration,
@@ -229,36 +234,47 @@ impl Role {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 impl Message {
-    pub fn system(text: impl Into<String>) -> Message {
-        Message {
-            role: Role::System,
+    fn new(role: Role, text: impl Into<String>) -> Self {
+        Self {
+            role,
             content: text.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
         }
     }
 
-    pub fn user(text: impl Into<String>) -> Message {
-        Message {
-            role: Role::User,
-            content: text.into(),
-        }
+    pub fn system(text: impl Into<String>) -> Self {
+        Self::new(Role::System, text)
     }
 
-    pub fn assistant(text: impl Into<String>) -> Message {
-        Message {
-            role: Role::Assistant,
-            content: text.into(),
-        }
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::new(Role::User, text)
+    }
+
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self::new(Role::Assistant, text)
     }
 
     /// A tool result. The text is data the model may read; it grants nothing.
-    pub fn tool(text: impl Into<String>) -> Message {
-        Message {
-            role: Role::Tool,
-            content: text.into(),
-        }
+    pub fn tool(text: impl Into<String>) -> Self {
+        Self::new(Role::Tool, text)
+    }
+
+    pub fn with_tool_calls(mut self, calls: Vec<ToolCall>) -> Self {
+        self.tool_calls = calls;
+        self
+    }
+
+    pub fn for_tool_call(mut self, call: &ToolCall) -> Self {
+        self.tool_call_id.clone_from(&call.id);
+        self
     }
 }
 
@@ -293,8 +309,10 @@ impl ToolSpec {
 /// Nothing in this type implies permission: an argument can say `"recursive": true` and it means
 /// only that the model asked for it. The caller validates, authorizes and audits before running
 /// anything.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     /// Arguments as JSON. A provider that sends them as a string has them parsed here, and text
     /// that is not JSON is kept as a string rather than silently dropped.
@@ -304,6 +322,7 @@ pub struct ToolCall {
 impl ToolCall {
     pub fn new(name: impl Into<String>, arguments: serde_json::Value) -> ToolCall {
         ToolCall {
+            id: None,
             name: name.into(),
             arguments,
         }
@@ -420,6 +439,23 @@ pub enum StreamEvent<'a> {
     Text(&'a str),
     /// How long the model needed before the first token, as the server reported it.
     LoadDuration(Duration),
+    Metrics(GenerationMetrics),
+}
+
+/// Native measurements for one model call, when the provider supplies them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GenerationMetrics {
+    pub prompt_duration: Option<Duration>,
+    pub generation_duration: Option<Duration>,
+    pub reasoning_tokens: Option<u64>,
+}
+
+impl GenerationMetrics {
+    pub fn merge(&mut self, measured: Self) {
+        self.prompt_duration = measured.prompt_duration.or(self.prompt_duration);
+        self.generation_duration = measured.generation_duration.or(self.generation_duration);
+        self.reasoning_tokens = measured.reasoning_tokens.or(self.reasoning_tokens);
+    }
 }
 
 /// A connection to one model server.
@@ -494,6 +530,17 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     }
 }
 
+fn provider_client(base_url: &str, proxy: &http::ProxySettings) -> Result<http::Client, LlmError> {
+    let target = http::Target::parse(base_url).map_err(LlmError::from_http)?;
+    let addresses = if target.is_loopback() {
+        http::AddressScope::Loopback
+    } else {
+        http::AddressScope::Configured
+    };
+    let scope = http::Scope::authorize(target, addresses, |_| true).map_err(LlmError::from_http)?;
+    Ok(http::Client::new(scope, proxy.clone()))
+}
+
 /// The Ollama provider (plain HTTP on the loopback interface by default).
 #[derive(Clone, Debug)]
 pub struct OllamaProvider {
@@ -537,17 +584,7 @@ impl OllamaProvider {
     }
 
     fn client(&self) -> Result<http::Client, LlmError> {
-        // Provider construction follows runtime admission or the legacy probe authorization.
-        // Bind this adapter to that configured origin before sending any request.
-        let target = http::Target::parse(&self.base_url).map_err(LlmError::from_http)?;
-        let addresses = if target.is_loopback() {
-            http::AddressScope::Loopback
-        } else {
-            http::AddressScope::Configured
-        };
-        let scope =
-            http::Scope::authorize(target, addresses, |_| true).map_err(LlmError::from_http)?;
-        Ok(http::Client::new(scope, self.proxy.clone()))
+        provider_client(&self.base_url, &self.proxy)
     }
 
     fn get(&self, path: &str) -> Result<http::Response, LlmError> {
@@ -749,7 +786,7 @@ fn parse_tool_call(raw: RawToolCall) -> Option<ToolCall> {
             .unwrap_or(serde_json::Value::String(text)),
         other => other,
     };
-    Some(ToolCall { name, arguments })
+    Some(ToolCall::new(name, arguments))
 }
 
 // Ollama's num_predict is a positive signed integer. In particular, do not let

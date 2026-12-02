@@ -148,6 +148,7 @@ pub struct ChatSession {
     latest_response: Option<ChatResponse>,
     generation_override: Option<GenerationOverride>,
     generation_diagnostics: Option<GenerationDiagnostics>,
+    pub(crate) provider_metrics: rc_llm::GenerationMetrics,
     /// Counter behind [`ChatLine::seq`].
     next_seq: u64,
 }
@@ -296,6 +297,7 @@ impl ChatSession {
         self.latest_response = None;
         self.generation_override = None;
         self.generation_diagnostics = None;
+        self.provider_metrics = Default::default();
         self.model.clear();
         self.privacy.make_public();
     }
@@ -559,6 +561,7 @@ pub(crate) enum ChatEvent {
     OriginalContext,
     Activity,
     LoadDuration(Duration),
+    ProviderMetrics(rc_llm::GenerationMetrics),
     Chunk(String),
     AnalysisOutput(usize),
     AnalysisRange {
@@ -619,6 +622,7 @@ fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
         StreamEvent::Text(text) if progressive => ChatEvent::AnalysisOutput(text.chars().count()),
         StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
         StreamEvent::LoadDuration(duration) => ChatEvent::LoadDuration(duration),
+        StreamEvent::Metrics(metrics) => ChatEvent::ProviderMetrics(metrics),
     }
 }
 
@@ -1048,6 +1052,7 @@ impl Model {
         self.chat_session.last_usage = None;
         self.chat_session.last_receipt = None;
         self.chat_session.generation_diagnostics = None;
+        self.chat_session.provider_metrics = Default::default();
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let control = StreamControl::default();
@@ -2239,7 +2244,12 @@ impl Model {
                 Ok(ChatEvent::LoadDuration(duration)) => {
                     job.load_duration = Some(duration);
                 }
+                Ok(ChatEvent::ProviderMetrics(metrics)) => {
+                    self.chat_session.provider_metrics.merge(metrics);
+                    changed = true;
+                }
                 Ok(ChatEvent::RoundStarted(input, at)) => {
+                    self.chat_session.provider_metrics = Default::default();
                     job.last_activity = Instant::now();
                     job.responding = false;
                     job.usage.start(input, at);

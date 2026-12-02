@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 pub struct FakeServer {
     pub base_url: String,
     pub requests: Arc<Mutex<Vec<String>>>,
+    pub request_headers: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeServer {
@@ -18,6 +19,8 @@ impl FakeServer {
         let address = listener.local_addr().unwrap();
         let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
+        let request_headers = Arc::new(Mutex::new(Vec::new()));
+        let header_log = request_headers.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
@@ -27,11 +30,13 @@ impl FakeServer {
                     continue;
                 }
                 let mut content_length = 0usize;
+                let mut headers = String::new();
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
                         break;
                     }
+                    headers.push_str(&line);
                     let lower = line.to_ascii_lowercase();
                     if let Some(value) = lower.strip_prefix("content-length:") {
                         content_length = value.trim().parse().unwrap_or(0);
@@ -50,6 +55,7 @@ impl FakeServer {
                 log.lock()
                     .unwrap()
                     .push(format!("{path} {}", String::from_utf8_lossy(&body)));
+                header_log.lock().unwrap().push(headers);
                 let (status, response) = routes
                     .iter()
                     .find(|(route, _, _)| *route == path)
@@ -67,6 +73,7 @@ impl FakeServer {
         FakeServer {
             base_url: format!("http://{address}"),
             requests,
+            request_headers,
         }
     }
 }
@@ -285,6 +292,7 @@ fn streaming_server(chunks: Vec<String>) -> FakeServer {
     FakeServer {
         base_url: format!("http://{address}"),
         requests,
+        request_headers: Default::default(),
     }
 }
 

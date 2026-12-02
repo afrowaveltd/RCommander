@@ -33,6 +33,8 @@ pub enum ProviderKind {
     /// Ollama over plain HTTP (the loopback interface by default).
     #[default]
     Ollama,
+    /// Optional Strata inference through Chat Completions.
+    Strata,
 }
 
 impl ProviderKind {
@@ -40,6 +42,25 @@ impl ProviderKind {
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::Ollama => "ollama",
+            ProviderKind::Strata => "strata",
+        }
+    }
+
+    pub const fn default_url(self) -> &'static str {
+        match self {
+            Self::Ollama => "http://127.0.0.1:11434",
+            Self::Strata => "http://127.0.0.1:8080",
+        }
+    }
+
+    /// Compare model identities using the selected provider's default-tag semantics.
+    pub fn matches_model_id(self, configured: &str, observed: &str) -> bool {
+        match self {
+            Self::Ollama => {
+                configured.strip_suffix(":latest").unwrap_or(configured)
+                    == observed.strip_suffix(":latest").unwrap_or(observed)
+            }
+            Self::Strata => configured == observed,
         }
     }
 
@@ -51,6 +72,7 @@ impl ProviderKind {
     pub fn parse(text: &str) -> Option<ProviderKind> {
         match text.trim().to_ascii_lowercase().as_str() {
             "" | "ollama" => Some(ProviderKind::Ollama),
+            "strata" => Some(ProviderKind::Strata),
             _ => None,
         }
     }
@@ -101,6 +123,11 @@ impl ProviderConnection {
         }
     }
 
+    /// Wallet key bound to this exact account and endpoint.
+    pub fn provider_secret_id(&self) -> Result<String, ConnectionError> {
+        normalize_base_url(&self.base_url).map(|url| provider_secret_id(self.kind, &self.id, &url))
+    }
+
     /// True when the URL points at this machine, which is a *hint* for the first-run wizard.
     ///
     /// It is not a locality decision: only the owner may say that a model is local, because only
@@ -131,6 +158,10 @@ impl ProviderConnection {
         }
         normalize_base_url(&self.base_url).map(|_| ())
     }
+}
+
+pub fn provider_secret_id(kind: ProviderKind, id: &str, normalized_url: &str) -> String {
+    format!("ai:{}:{}:{id}:{normalized_url}", kind.label(), id.len())
 }
 
 /// Why a connection cannot be used.
@@ -608,6 +639,13 @@ mod tests {
                 ..ObservedModel::new(*name)
             })
             .collect()
+    }
+
+    #[test]
+    fn only_ollama_recognizes_the_implicit_default_model_tag() {
+        assert!(ProviderKind::Ollama.matches_model_id("fixture", "fixture:latest"));
+        assert!(!ProviderKind::Strata.matches_model_id("fixture", "fixture:latest"));
+        assert!(ProviderKind::Strata.matches_model_id("fixture:latest", "fixture:latest"));
     }
 
     #[test]

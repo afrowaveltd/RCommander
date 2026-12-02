@@ -5772,3 +5772,52 @@ no Chat Completions adapter. The Strata server's branded health response,
 model list and properties provide separate evidence for service identity,
 exact loaded model and local engine. A reply that echoes a client-supplied
 model alias cannot establish that identity.
+
+## 2026-12-02 — Optional Strata provider (#52)
+
+Built on `77748bc` after the #53 chat settings and tests. The configured
+provider registry and quick setup offer an optional Strata connection. Ordinary
+file management and existing providers remain independent of it. RCommander
+ships no engine or weights and performs no install, download, start, unload
+or restart request.
+
+- `rc-llm/src/strata.rs` checks the branded health response and exact loaded
+  model before generation. A canonical name comes from health and is checked
+  against the Strata catalogue when available. API reply aliases, an unrelated
+  service on the default port and missing local-engine evidence cannot qualify
+  for private inference. Local evidence uses loopback plus matching loaded
+  catalogue and engine properties. An endpoint with branded health but missing
+  catalogue discovery can be configured manually, with locality unconfirmed.
+- `rc-llm/src/openai_chat.rs` supplies reusable Chat Completions framing,
+  usage and SSE decoding. The adapter closes its controlled stream on Stop
+  and requires terminal evidence before returning a successful result.
+  Model output omits reasoning text. Provider-reported prompt/decode duration
+  and reasoning-token count are shown separately when present. Structured
+  tool IDs are carried into paired assistant and tool-result messages through
+  the existing tool broker. Server-managed tools are never requested.
+- The common generation contract advertises fixed runtime context and exact
+  Qwen-dialect controls for verified Strata protocol versions. Unverified
+  dialects have unknown reasoning controls. Routed dispatch reserves the cap
+  it passes to the adapter and books provider token counts when supplied.
+- Settings offer an editable endpoint and port, explicit discovery, and
+  loopback Bearer authentication using an endpoint-and-connection-bound
+  credential-wallet entry. The unauthenticated health check precedes
+  any transmission of the key. LAN use remains subject to the existing
+  remote-model permission and cannot qualify for private data. Authenticated
+  non-loopback connections are outside this increment. EN, CS and AR strings
+  and the English/Czech Help are updated.
+
+Primary evidence: Strata upstream main `03bb4f48`, the
+[v0.2.23 server implementation](https://github.com/Niko1221/Strata/blob/v0.2.23/terminal/serve/server.py)
+and its [engine/API reference](https://github.com/Niko1221/Strata/blob/v0.2.23/docs/DETAILS.md).
+The installed CLI reports Strata 0.2.23, build 0.1.70. A bounded read-only
+probe at its default loopback port 8080 found no listener. No live Strata
+generation was run.
+
+Test-first evidence in `target/strata52-evidence/`: the missing adapter
+failed to compile, the missing provider preset failed the dispatch test, and
+the first cancellation test delivered a second buffered chunk after Stop.
+The fix checks cancellation before processing each SSE line. Focused fixtures
+cover wrong service/model, context and reasoning, authentication, separate
+native metrics, incomplete replies, structured call IDs, and exact quota
+reservation and charge over the real HTTP client. Final verification is running.

@@ -20,11 +20,6 @@ fn legacy_connection(agent: &Agent) -> Option<ProviderConnection> {
         .filter(ProviderConnection::looks_local)
 }
 
-fn same_model(first: &str, second: &str) -> bool {
-    first.strip_suffix(":latest").unwrap_or(first)
-        == second.strip_suffix(":latest").unwrap_or(second)
-}
-
 /// Project a legacy catalogue onto its already selected local server.
 ///
 /// A pre-registry profile identifies one connection and explicitly marks the selected text model
@@ -37,7 +32,9 @@ pub fn migrate_legacy_catalogue(agent: &Agent) -> Option<ModelCatalog> {
     }
     let mut connection = legacy_connection(agent)?;
     let selected = saved.models.iter().find(|model| {
-        same_model(&model.model_id, agent.model.trim())
+        connection
+            .kind
+            .matches_model_id(&model.model_id, agent.model.trim())
             && model.local
             && model.enabled
             && model.effective_capabilities().contains(&Capability::Text)
@@ -78,7 +75,9 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
             && (!connection.enabled
                 || catalog.models.iter().any(|model| {
                     model.connection_id == connection.id
-                        && same_model(&model.model_id, agent.model.trim())
+                        && connection
+                            .kind
+                            .matches_model_id(&model.model_id, agent.model.trim())
                 }))
     })
 }
@@ -87,7 +86,9 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
 pub fn effective_chat_catalogue(agent: &Agent, catalog: &ModelCatalog) -> ModelCatalog {
     let preferred = legacy_connection(agent).and_then(|legacy| {
         catalog.models.iter().find(|model| {
-            same_model(&model.model_id, agent.model.trim())
+            legacy
+                .kind
+                .matches_model_id(&model.model_id, agent.model.trim())
                 && is_local_chat_candidate(catalog, model)
                 && catalog.connections.iter().any(|connection| {
                     connection.id == model.connection_id && same_endpoint(connection, &legacy)

@@ -146,6 +146,21 @@ model = "qwen3:8b"
 Když není vybraný žádný model, chat to řekne místo tichého selhání: otevřete
 nabídku modelů, stiskněte *Znovu vyhledat modely* a nějaký vyberte.
 
+## Volitelné připojení Strata
+
+Pokud již máte ve Strata načtený model, vyberte **Strata** v **Rychlém
+nastavení AI** a spusťte místní ověření. V nastavení **Modely** můžete
+také zvolit **Přidat připojení Strata**. Výchozí adresa je
+`http://127.0.0.1:8080`. Nastavte adresu a port serveru a volbou pro
+vyhledání modelů zjistíte načtený model. Nové položky zůstanou do kontroly
+vypnuté. Pro místní server chráněný klíčem použijte **Zapamatovat klíč**.
+Klíč patří konkrétnímu připojení a uloží se do úložiště přihlašovacích údajů.
+
+Identita načteného modelu vychází z údajů serveru. Soukromá konverzace
+vyžaduje místní adresu i doklad místního běhu modelu. Nastavení generování
+vychází z ověřených schopností. Diagnostika samostatně ukáže dobu zpracování
+vstupu, dobu generování a počet tokenů uvažování, pokud je server poskytne.
+
 ## Nastavení generování
 
 Otevřete **Nastavení generování** vedle pole chatu. Vyberte model a připojení

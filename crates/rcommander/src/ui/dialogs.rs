@@ -1708,7 +1708,9 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     ];
     let mut remove: Option<String> = None;
     let mut discover: Option<String> = None;
-    let mut add = false;
+    use rc_core::providers::ProviderKind;
+    let mut add = None;
+    let mut remember_key = None;
     for index in 0..state.draft.agent.model_catalog.connections.len() {
         let connection = &mut state.draft.agent.model_catalog.connections[index];
         ui.horizontal(|ui| {
@@ -1745,12 +1747,53 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 remove = Some(connection.id.clone());
             }
         });
+        if connection.kind == ProviderKind::Strata && connection.looks_local() {
+            ui.horizontal_wrapped(|ui| {
+                let key_slot = ui.make_persistent_id((
+                    "strata_password",
+                    index,
+                    &connection.id,
+                    &connection.base_url,
+                ));
+                let mut key = ui
+                    .data_mut(|data| data.remove_temp::<String>(key_slot))
+                    .unwrap_or_default();
+                let label = ui.label(model.t("ai.strata.key"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut key)
+                        .password(true)
+                        .desired_width(140.0),
+                )
+                .labelled_by(label.id);
+                if ui
+                    .add_enabled(
+                        !key.is_empty(),
+                        egui::Button::new(model.t("ai.strata.save_key")),
+                    )
+                    .clicked()
+                {
+                    remember_key = Some((connection.clone(), key));
+                } else if !key.is_empty() {
+                    ui.data_mut(|data| data.insert_temp(key_slot, key));
+                }
+            });
+        }
     }
-    if ui.button(model.t("ai.route.add_connection")).clicked() {
-        add = true;
+    if let Some((connection, key)) = remember_key {
+        state.routing_status = match model.remember_provider_key(&connection, &key) {
+            Ok(note) | Err(note) => note,
+        };
     }
-    if add {
-        let connection = model.new_connection_for(&state.draft.agent.model_catalog);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("ai.route.add_connection")).clicked() {
+            add = Some(ProviderKind::Ollama);
+        }
+        if ui.button(model.t("ai.strata.add_connection")).clicked() {
+            add = Some(ProviderKind::Strata);
+        }
+    });
+    if let Some(kind) = add {
+        let connection = model.new_connection_of_kind(&state.draft.agent.model_catalog, kind);
         match model.add_connection_to(&mut state.draft.agent.model_catalog, connection) {
             Ok(()) => state.routing_status.clear(),
             Err(message) => state.routing_status = message,

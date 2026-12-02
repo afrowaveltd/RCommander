@@ -89,9 +89,13 @@ impl ReviewedCatalogue {
 
 /// Prefer an existing loopback address. Never dial a configured remote endpoint during setup.
 pub fn local_connection(agent: &Agent) -> ProviderConnection {
-    let mut connection = ProviderConnection::new("ollama-local", &agent.provider_url);
+    let kind = providers::ProviderKind::parse(&agent.provider_kind).unwrap_or_default();
+    let mut connection = ProviderConnection {
+        kind,
+        ..ProviderConnection::new(format!("{}-local", kind.label()), &agent.provider_url)
+    };
     if !connection.looks_local() || connection.validate().is_err() {
-        connection.base_url = "http://127.0.0.1:11434".into();
+        connection.base_url = kind.default_url().into();
     }
     connection
 }
@@ -111,7 +115,9 @@ pub fn discover(provider: &dyn Provider) -> Result<Vec<Model>, SetupError> {
 fn endpoint(provider: &dyn Provider) -> Result<String, SetupError> {
     let url = providers::normalize_base_url(provider.base_url())
         .map_err(|_| SetupError::UnsupportedEndpoint)?;
-    if provider.kind() != "ollama" || !ProviderConnection::new("setup", &url).looks_local() {
+    if providers::ProviderKind::parse(provider.kind()).is_none()
+        || !ProviderConnection::new("setup", &url).looks_local()
+    {
         return Err(SetupError::UnsupportedEndpoint);
     }
     Ok(url)
@@ -240,18 +246,16 @@ pub fn verify_with_progress(
     }
 
     let mut catalogue = baseline.clone();
+    let kind =
+        providers::ProviderKind::parse(provider.kind()).ok_or(SetupError::UnsupportedEndpoint)?;
     let (connection_id, connection_enabled) = setup_connection_id(
         &mut catalogue,
         &url,
+        kind,
         confirmation == SetupConfirmation::Connection,
     )?;
     let existing = catalogue.models.iter().find(|model| {
-        model.connection_id == connection_id
-            && model
-                .model_id
-                .strip_suffix(":latest")
-                .unwrap_or(&model.model_id)
-                == selected.id.strip_suffix(":latest").unwrap_or(&selected.id)
+        model.connection_id == connection_id && kind.matches_model_id(&model.model_id, &selected.id)
     });
     let model_reclassified = existing.is_some_and(|model| !model.enabled || !model.local);
     if confirmation == SetupConfirmation::None
@@ -344,10 +348,12 @@ pub fn verify_with_progress(
 fn setup_connection_id(
     catalogue: &mut ModelCatalog,
     url: &str,
+    kind: providers::ProviderKind,
     confirm_connection: bool,
 ) -> Result<(String, bool), SetupError> {
     let mut matching = catalogue.connections.iter_mut().filter(|connection| {
-        providers::normalize_base_url(&connection.base_url).is_ok_and(|saved| saved == url)
+        connection.kind == kind
+            && providers::normalize_base_url(&connection.base_url).is_ok_and(|saved| saved == url)
     });
     if let Some(connection) = matching.next() {
         if matching.next().is_some() {
@@ -361,7 +367,7 @@ fn setup_connection_id(
         return Ok((connection.id.clone(), changed));
     }
     let id = (1..)
-        .map(|n| format!("ollama-local-{n}"))
+        .map(|n| format!("{}-local-{n}", kind.label()))
         .find(|id| {
             catalogue
                 .connections
@@ -369,9 +375,10 @@ fn setup_connection_id(
                 .all(|connection| connection.id != *id)
         })
         .expect("a finite catalogue has a free connection id");
-    catalogue
-        .connections
-        .push(ProviderConnection::new(&id, url));
+    catalogue.connections.push(ProviderConnection {
+        kind,
+        ..ProviderConnection::new(&id, url)
+    });
     Ok((id, false))
 }
 

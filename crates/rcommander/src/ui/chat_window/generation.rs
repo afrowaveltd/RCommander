@@ -210,6 +210,7 @@ impl GenerationUi {
         if let Some(last) = last {
             diagnostics(ui, model, last);
         }
+        provider_metrics(ui, model);
         if let Some(key) = self.feedback {
             ui.label(model.t(key));
         }
@@ -454,6 +455,36 @@ fn control_label(model: &Model, control: &ReasoningControl) -> String {
         ReasoningControl::Budget(count) => return count.to_string(),
     };
     reasoning_label(model, Some(&setting))
+}
+
+fn provider_metrics(ui: &mut egui::Ui, model: &Model) {
+    let metric = model.chat_session.provider_metrics;
+    if metric != rc_llm::GenerationMetrics::default() {
+        let missing = || model.t("ai.generation.unknown");
+        let duration = |duration: Option<std::time::Duration>| {
+            duration.map_or_else(missing, |duration| {
+                format!("{:.1}", duration.as_secs_f64() * 1000.0)
+            })
+        };
+        ui.add(
+            egui::Label::new(
+                model.tf(
+                    "ai.strata.timings",
+                    &[
+                        ("prompt", &duration(metric.prompt_duration)),
+                        ("generation", &duration(metric.generation_duration)),
+                        (
+                            "reasoning",
+                            &metric
+                                .reasoning_tokens
+                                .map_or_else(missing, |tokens| tokens.to_string()),
+                        ),
+                    ],
+                ),
+            )
+            .wrap(),
+        );
+    }
 }
 
 fn diagnostics(ui: &mut egui::Ui, model: &Model, latest: &GenerationDiagnostics) {

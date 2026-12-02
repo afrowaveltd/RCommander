@@ -294,6 +294,9 @@ impl Model {
                     self.settings.agent.response_wait_seconds.clamp(3, 3600),
                 )),
                 proxy: self.settings.proxy.clone(),
+                credentials: self
+                    .provider_credentials(&self.settings.agent.model_catalog.connections),
+                ..LlmBackend::default()
             })
         })
     }

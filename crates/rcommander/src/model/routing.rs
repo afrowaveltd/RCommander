@@ -71,6 +71,14 @@ impl Model {
         &self,
         catalogue: &rc_core::model_catalog::ModelCatalog,
     ) -> ProviderConnection {
+        self.new_connection_of_kind(catalogue, providers::ProviderKind::Ollama)
+    }
+
+    pub fn new_connection_of_kind(
+        &self,
+        catalogue: &rc_core::model_catalog::ModelCatalog,
+        kind: providers::ProviderKind,
+    ) -> ProviderConnection {
         let mut index = catalogue.connections.len() + 1;
         loop {
             let id = format!("connection-{index}");
@@ -79,7 +87,10 @@ impl Model {
                 .iter()
                 .any(|connection| connection.id == id)
             {
-                return ProviderConnection::new(id, "http://127.0.0.1:11434");
+                return ProviderConnection {
+                    kind,
+                    ..ProviderConnection::new(id, kind.default_url())
+                };
             }
             index += 1;
         }
@@ -159,6 +170,12 @@ impl Model {
         else {
             return Err(self.tf("ai.route.unknown_connection", &[("id", connection_id)]));
         };
+        if connection.kind == providers::ProviderKind::Strata
+            && !connection.looks_local()
+            && !self.settings.agent.allow_remote_models
+        {
+            return Err(self.t("ai.strata.remote_denied"));
+        }
         let provider = self.provider_for_connection(&connection)?;
         let listed = provider.list_models().map_err(|error| {
             self.tf(
@@ -203,13 +220,67 @@ impl Model {
         }
         rc_core::providers::normalize_base_url(&connection.base_url)
             .map_err(|error| error.to_string())?;
-        let built = rc_runtime::LlmBackend {
-            // Listing models is a small request; a dead server must not freeze the page.
-            timeout: Some(std::time::Duration::from_secs(5)),
-            proxy: self.settings.proxy.clone(),
+        Ok(self.build_connection_provider(connection, std::time::Duration::from_secs(5), None))
+    }
+
+    pub(super) fn build_connection_provider(
+        &self,
+        connection: &ProviderConnection,
+        timeout: std::time::Duration,
+        generation_timeout: Option<std::time::Duration>,
+    ) -> std::sync::Arc<dyn Provider> {
+        std::sync::Arc::from(
+            rc_runtime::LlmBackend {
+                timeout: Some(timeout),
+                generation_timeout,
+                proxy: self.settings.proxy.clone(),
+                credentials: self.provider_credentials([connection]),
+            }
+            .provider_for_connection(connection),
+        )
+    }
+
+    pub(super) fn provider_credentials<'a>(
+        &self,
+        connections: impl IntoIterator<Item = &'a ProviderConnection>,
+    ) -> rc_runtime::dispatch::ProviderCredentials {
+        let mut credentials = rc_runtime::dispatch::ProviderCredentials::default();
+        for connection in connections {
+            if connection.kind == providers::ProviderKind::Strata
+                && let Ok(slot) = connection.provider_secret_id()
+                && let Ok(Some(key)) = self.secrets.get(&slot)
+            {
+                credentials.insert(slot, key);
+            }
         }
-        .provider_for_connection(connection);
-        Ok(std::sync::Arc::from(built))
+        credentials
+    }
+
+    pub fn remember_provider_key(
+        &mut self,
+        connection: &ProviderConnection,
+        key: &str,
+    ) -> Result<String, String> {
+        if !connection.looks_local()
+            || key.is_empty()
+            || !key.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(self.t("ai.strata.key_invalid"));
+        }
+        let slot = connection
+            .provider_secret_id()
+            .map_err(|error| error.to_string())?;
+        self.secrets
+            .set(&slot, key)
+            .map_err(|error| error.to_string())?;
+        if self.secrets_unlocked() {
+            self.persist_secrets()?;
+            Ok(self.t("ai.strata.key_saved"))
+        } else {
+            self.pending_secrets.retain(|(pending, _)| pending != &slot);
+            self.pending_secrets.push((slot, key.to_string()));
+            Ok(self.t("dialog.secrets.pending"))
+        }
     }
 
     /// A short description of what the catalogue holds, for the page's summary line.
