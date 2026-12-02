@@ -5578,3 +5578,59 @@ surface exists yet.
 The live model acceptance was repeated at this exact head after every change and
 still answered all three questions from the tool, with six approved audit
 decisions (`target/live-evidence/live-sysinfo-final.log`).
+
+## 2026-12-02 — Compact chat and response copying (#62)
+
+Local implementation on `main` from upstream `4aafa52`. The previous
+`feature/chat-clipboard` checkout was clean and its work is already in main.
+The #62 owner discussion and roadmap entry govern this slice.
+
+- Embedded and floating chat share the compact analysis controls. Local-only
+  status, byte coverage, Continue and Stop stay visible. The optional,
+  bounded details area contains the pinned source, encoding controls and
+  Return to chat. Accepted Send and Continue collapse the details. A rejected
+  submission preserves the draft and the opened details.
+- The footer shows direct or routed selection, the responding model when
+  supplied, wait status and available token counts. The application footer
+  still exposes usage for active chat work while the chat itself is hidden.
+- The button beside Paste uses the existing egui clipboard path. Model output
+  is grouped by answer identity across original-analysis continuations. An
+  empty new answer disables the action. Incomplete answers use their own
+  visible label. Copy emits the received Markdown and excludes user turns,
+  internal reasoning and system notes. The original source-coverage and stop
+  notes remain visible as system lines. Per-message and fenced-code copy remain
+  available. English, Czech and Arabic strings and English/Czech Help are
+  updated.
+- View changes live in `ui/chat_window.rs`, `ui/chat_window/analysis.rs` and
+  the application status bar. Answer identity and reporting live in
+  `model/chat.rs` and `model/chat/progressive.rs`. Localized strings are
+  synchronized between the embedded and portable locale packs.
+
+Evidence on Linux x86_64, Rust/Cargo 1.97.1, with isolated application profiles:
+
+| Check | Result |
+| --- | --- |
+| Test-first baseline, `cargo test --locked -p rcommander --lib ui::chat_window` | 2 passed, 4 expected failures on the old UI. Missing footer copy/details and expanded encoding panel. |
+| Same focused command on implementation | 6 passed, 0 failed, 0 ignored. |
+| `cargo test --locked -p rcommander --lib model::chat` | 71 passed, 0 failed, 0 ignored. |
+| `cargo fmt --all --check` and `git diff --check` | Pass. |
+| `cargo test --locked --workspace` | 2,346 passed, 0 failed, 3 ignored, exit 0. |
+| `cargo test --locked --workspace --all-targets` | 2,323 passed, 0 failed, 3 ignored, exit 0. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. |
+| `cargo build --locked --workspace --release` | Exit 0. |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --tests --target-dir target/windows-chat62` | Exit 0. Existing unused Windows proxy helper warning in `rc-network`. |
+
+The focused harness uses synthetic providers, temporary source files and
+clipboard output events. It checks both surfaces, a 360 × 400 viewport, keyboard
+activation, Arabic control order, exact Unicode Markdown, failure/recovery and
+scope across continuation. The logs are in `target/chat62-evidence/`.
+The three workspace skips are opt-in SFTP, live GitHub and UI snapshots.
+Windows evidence is compile-only. Native Windows chat, desktop clipboard
+handoff on this revision, hosted CI and independent review remain pending.
+
+Subsequent work remains #53, followed by optional #52. Start #53 by pinning
+provider-neutral semantics and precedence in contract tests. Distinguish
+advertised capacity from effective runtime context and keep exact native
+reasoning parameters in their adapters. Use the owner's #53 follow-up as
+acceptance criteria and preserve #61 behavior until replacement settings have
+equivalent direct/routed and private-analysis coverage.

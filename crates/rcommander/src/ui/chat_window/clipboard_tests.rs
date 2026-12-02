@@ -1,6 +1,9 @@
 use super::*;
 use crate::i18n::TranslatorStrings;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use rc_core::{
     config::Settings,
     location::Location,
@@ -13,6 +16,50 @@ use std::time::{Duration, Instant};
 
 const CODE: &str = "printf '%s\\n' 'ž'\nprintf '%s\\n' '🙂'";
 const TERMINAL_OUTPUT: &str = "ž\n🙂\n";
+const ANSWER: &str = "**Result**\n\nPříliš žluťoučký kůň · مرحبًا · 🙂\n\n```text\n a  b\n```\n";
+
+#[derive(Debug)]
+struct ReportingProvider {
+    calls: Arc<Mutex<usize>>,
+    fail_at: Option<usize>,
+}
+
+impl Provider for ReportingProvider {
+    fn kind(&self) -> &'static str {
+        "ollama"
+    }
+
+    fn base_url(&self) -> &str {
+        "http://127.0.0.1:11434"
+    }
+
+    fn list_models(&self) -> Result<Vec<rc_llm::Model>, LlmError> {
+        Ok(Vec::new())
+    }
+
+    fn model_details(&self, _: &str) -> Result<Option<ModelDetails>, LlmError> {
+        Ok(Some(ModelDetails {
+            capabilities: vec!["completion".into()],
+            local_weights: true,
+        }))
+    }
+
+    fn chat(&self, _: &ChatRequest) -> Result<ChatReply, LlmError> {
+        let mut calls = self.calls.lock().unwrap();
+        *calls += 1;
+        if self.fail_at == Some(*calls) {
+            return Err(LlmError::new("synthetic read interruption"));
+        }
+        Ok(ChatReply {
+            content: ANSWER.into(),
+            model: "actual:2b".into(),
+            done_reason: Some("stop".into()),
+            prompt_tokens: Some(50),
+            answer_tokens: Some(30),
+            tool_calls: Vec::new(),
+        })
+    }
+}
 
 #[derive(Debug)]
 struct Advisor(Arc<Mutex<Vec<ChatRequest>>>);
@@ -275,6 +322,13 @@ fn clipboard_feedback_and_controls_are_localized_and_oversized_text_is_utf8_safe
             assert!(!model.chat_is_running());
         }
         assert_eq!(*reads.lock().unwrap(), 3);
+
+        click(&mut harness, "ai.chat.clipboard.copy_response");
+        assert_eq!(copies(&harness), ["```bash\nprintf '%s' test\n```"]);
+        harness.run();
+        let warning = harness.state().0.t("ai.chat.clipboard.truncated");
+        harness.get_by_label(&warning);
+        assert!(harness.state().0.chat_session.has_clipboard_draft());
     }
 }
 
@@ -303,6 +357,9 @@ fn analysis_controls_and_clipboard_controls_share_both_surfaces() {
             crate::model::CommandOutcome::Ok,
             "embedded={embedded}"
         );
+        harness.run();
+        let details = harness.state().0.t("ai.chat.details.show");
+        harness.get_by_label(&details).click();
         harness.run();
         let model = &harness.state().0;
         for key in [
@@ -337,5 +394,234 @@ fn analysis_controls_and_clipboard_controls_share_both_surfaces() {
                 if text == "printf '%s' test")
         ));
         assert_eq!(*reads.lock().unwrap(), 0);
+    }
+}
+
+fn copies<'a>(harness: &'a Harness<'_, (Model, ChatUi)>) -> Vec<&'a str> {
+    harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn click(harness: &mut Harness<'_, (Model, ChatUi)>, key: &str) {
+    let label = harness.state().0.t(key);
+    harness.get_by_label(&label).click();
+    harness.step();
+}
+
+fn original(model: &mut Model) {
+    let dir = model.left.location().as_path().unwrap().to_path_buf();
+    std::fs::write(dir.join("synthetic.log"), "record\n".repeat(4_000)).unwrap();
+    model.left = crate::model::Panel::new(Location::local(&dir), &model.settings);
+    model.left.selection.toggle("synthetic.log");
+    model.settings.agent.profile = "user".into();
+    model.refresh_policy();
+    assert_eq!(model.analyze_original(), crate::model::CommandOutcome::Ok);
+    model.chat().input = "Find repeated records.".into();
+}
+
+#[test]
+fn footer_copies_exact_latest_markdown_and_names_the_answering_model() {
+    for embedded in [false, true] {
+        let (mut harness, reads) = fixture("en", embedded, vec![]);
+        let calls = Arc::new(Mutex::new(0));
+        let model = &mut harness.state_mut().0;
+        model.settings.agent.model = "selected:1b".into();
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: calls.clone(),
+            fail_at: Some(2),
+        })));
+        model.chat().input = "First question".into();
+        harness.run();
+        let copy = "Copy response to clipboard";
+        assert!(harness.get_by_label(copy).accesskit_node().is_disabled());
+        assert!(copies(&harness).is_empty());
+
+        click(&mut harness, "ai.chat.send");
+        settle(&mut harness);
+        let actual = harness
+            .state()
+            .0
+            .tf("ai.chat.answering_model", &[("model", "actual:2b")]);
+        let paste = harness.get_by_label("Paste clipboard text").rect();
+        let footer = harness.get_by_label(&actual).rect();
+        assert!(footer.min.y > paste.max.y);
+        assert!(copies(&harness).is_empty());
+        harness.get_by_label(copy).focus();
+        harness.step();
+        assert!(harness.get_by_label(copy).is_focused());
+        harness.key_down(egui::Key::Enter);
+        harness.step();
+        assert_eq!(copies(&harness), [ANSWER]);
+        harness.key_up(egui::Key::Enter);
+        harness.run();
+        let feedback = harness.state().0.t("ai.chat.clipboard.response_copied");
+        harness.get_by_label(&feedback);
+
+        harness.state_mut().0.chat().input = "Second question".into();
+        harness.run();
+        click(&mut harness, "ai.chat.send");
+        settle(&mut harness);
+        assert!(harness.get_by_label(copy).accesskit_node().is_disabled());
+        assert!(copies(&harness).is_empty());
+        assert_eq!(*calls.lock().unwrap(), 2);
+        assert_eq!(*reads.lock().unwrap(), 0);
+    }
+}
+
+#[test]
+fn analysis_details_and_progressive_copy_survive_failure_and_continuation() {
+    for embedded in [false, true] {
+        let (mut harness, reads) = fixture("en", embedded, vec![]);
+        let calls = Arc::new(Mutex::new(0));
+        let model = &mut harness.state_mut().0;
+        original(model);
+        model.chat().push(Speaker::Model, "Unrelated older answer");
+        model.chat_note("Unrelated system note");
+        model.settings.agent.model = "selected:1b".into();
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: calls.clone(),
+            fail_at: Some(2),
+        })));
+        harness.run();
+        let details = "Analysis details";
+        let encoding = "Text encoding";
+        assert!(harness.query_by_label(encoding).is_none());
+        harness.get_by_label(details).focus();
+        harness.step();
+        harness.key_press(egui::Key::Space);
+        harness.step();
+        harness.run();
+        harness.get_by_label(encoding);
+
+        click(&mut harness, "ai.chat.details.hide");
+        harness.run();
+        assert!(harness.query_by_label(encoding).is_none());
+        click(&mut harness, "ai.chat.details.show");
+        harness.run();
+        let path = harness
+            .state()
+            .0
+            .analysis_original_path()
+            .unwrap()
+            .to_path_buf();
+        let held = path.with_extension("held");
+        std::fs::rename(&path, &held).unwrap();
+        click(&mut harness, "ai.chat.send");
+        harness.run();
+        harness.get_by_label(encoding);
+        assert_eq!(*calls.lock().unwrap(), 0);
+        assert_eq!(
+            harness.state().0.chat_session.input,
+            "Find repeated records."
+        );
+        std::fs::rename(held, path).unwrap();
+
+        click(&mut harness, "ai.chat.send");
+        settle(&mut harness);
+        assert!(harness.query_by_label(encoding).is_none());
+        let (_, covered, total) = harness.state().0.chat_original_progress().unwrap();
+        assert!(covered > 0 && covered < total);
+        let mode = harness.state().0.t("ai.chat.analysis_local");
+        harness.get_by_label(&mode);
+        let failure = harness.state().0.t("ai.chat.incomplete");
+        assert!(
+            harness
+                .state()
+                .0
+                .chat_session
+                .lines
+                .iter()
+                .any(|line| { line.speaker == Speaker::System && line.text.contains(&failure) })
+        );
+        let partial = "Copy incomplete response to clipboard";
+        harness.get_by_label(partial).click();
+        harness.step();
+        let first = copies(&harness)[0].to_owned();
+        assert!(first.contains(ANSWER.trim()));
+        assert!(!first.contains("synthetic read interruption"));
+        assert!(!first.contains("Unrelated"));
+        harness.run();
+        click(&mut harness, "ai.chat.details.show");
+        harness.run();
+        harness.get_by_label(encoding);
+        harness.state_mut().0.chat().input = "Keep this next question".into();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            assert!(Instant::now() < deadline);
+            harness.run();
+            click(&mut harness, "workspace.read_continue");
+            settle(&mut harness);
+            assert!(harness.query_by_label(encoding).is_none());
+            let (_, covered, total) = harness.state().0.chat_original_progress().unwrap();
+            if covered == total {
+                break;
+            }
+        }
+        harness.get_by_label("Copy response to clipboard").click();
+        harness.step();
+        let complete = copies(&harness);
+        assert_eq!(complete.len(), 1);
+        assert!(complete[0].starts_with(&first));
+        assert_eq!(
+            complete[0].matches(ANSWER.trim()).count(),
+            *calls.lock().unwrap() - 1
+        );
+        assert!(!complete[0].contains("Content verified:"));
+        assert!(!complete[0].contains("synthetic read interruption"));
+        assert!(!complete[0].contains("Unrelated"));
+        assert_eq!(
+            harness.state().0.chat_session.input,
+            "Keep this next question"
+        );
+        assert_eq!(*reads.lock().unwrap(), 0);
+    }
+}
+
+#[test]
+fn narrow_chat_keeps_actions_in_bounds_in_all_three_languages() {
+    for (language, copy_text) in [
+        ("en", "Copy response to clipboard"),
+        ("cs", "Kopírovat odpověď do schránky"),
+        ("ar", "نسخ الرد إلى الحافظة"),
+    ] {
+        for embedded in [false, true] {
+            let (mut harness, _) = fixture(language, embedded, vec![]);
+            harness.set_size(egui::vec2(360.0, 400.0));
+            original(&mut harness.state_mut().0);
+            harness.run();
+            let model = &harness.state().0;
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 400.0));
+            let copy = harness.get_by_label(copy_text).rect();
+            let paste = harness
+                .get_by_label(&model.t("ai.chat.clipboard.paste"))
+                .rect();
+            for rect in [
+                paste,
+                copy,
+                harness.get_by_label(&model.t("ai.chat.send")).rect(),
+                harness
+                    .get_by_label(&model.t("ai.chat.details.show"))
+                    .rect(),
+                harness
+                    .get_by_label(&model.t("ai.chat.analysis_local"))
+                    .rect(),
+            ] {
+                assert!(
+                    viewport.contains_rect(rect),
+                    "{language}, embedded={embedded}, {rect:?}"
+                );
+            }
+            if (paste.center().y - copy.center().y).abs() < 5.0 {
+                assert_eq!(paste.center().x > copy.center().x, language == "ar");
+            }
+        }
     }
 }

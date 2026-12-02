@@ -19,7 +19,11 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 
 Po dokončení odpovědi použijte u bloku **Kopírovat kód**. Zkopíruje se
 obsah bloku včetně původních mezer a konců řádků. **Kopírovat odpověď**
-zkopíruje celou odpověď v Markdownu. Před vložením do terminálu příkaz
+zkopíruje danou zprávu v Markdownu. **Kopírovat odpověď do schránky** vedle
+volby **Vložit text ze schránky** zkopíruje poslední odpověď včetně výsledků
+ze všech navazujících dávek téže analýzy. **Kopírovat neúplnou odpověď
+do schránky** zkopíruje dosud přijatý text. Zkopírovaný text spravuje
+operační systém. Před vložením do terminálu příkaz
 zkontrolujte, zejména pokud chat upozorní na více řádků nebo skryté řídicí
 znaky. Kopírování funguje i při zakázaném spouštění příkazů agentem.
 
@@ -90,8 +94,11 @@ Odešlete otázku, například „Které chyby se v protokolu opakují?“ U sou
 větších než 8 KiB RCommander v jedné dávce přečte a předá ověřenému místnímu
 modelu až osm navazujících úryvků. Funguje i s modely bez podpory nástrojů.
 
-Chat zobrazuje připnutý zdroj, počet zpracovaných bajtů a rozsah každého
-úryvku. Malý překryv pomáhá spojit rozdělené záznamy. Každý požadavek
+Chat zobrazuje, že analýza zůstává místní, a uvádí počet zpracovaných bajtů.
+V části **Podrobnosti analýzy** najdete připnutý zdroj, kódování textu a volbu
+**Zpět do chatu**. Při spuštění otázky nebo pokračování se podrobnosti sbalí.
+Znovu je můžete otevřít i během analýzy. Každý výsledek uvádí rozsah úryvku.
+Malý překryv pomáhá spojit rozdělené záznamy. Každý požadavek
 obsahuje krátké shrnutí dosavadní práce a uvedené rozsahy lze ověřit v
 originálu. Úplné pokrytí znamená, že každý bajt byl předán úspěšně
 dokončenému požadavku. Přesnost závěrů závisí na analýze modelu.
@@ -109,6 +116,9 @@ otázku vyžadující průchod souborem nebo pro jeho novější verzi spusťte 
 analýzu.
 
 ## Modely
+
+Stavový řádek pod konceptem ukazuje přímo vybraný nebo směrovaný model,
+model, který odpověděl, pokud jej poskytovatel uvede, a dostupné počty tokenů.
 
 Při nastaveném katalogu modelů chat používá trasu Chat (nebo Default) nezávisle
 na původní nabídce jediného modelu. Pokud trasa neobsahuje povolený místní

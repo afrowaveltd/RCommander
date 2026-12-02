@@ -15,6 +15,7 @@ pub(super) struct ProgressiveSession {
     pub objective: String,
     pub checkpoint: AnalysisCheckpoint,
     pub preferred_output_tokens: Option<u64>,
+    pub response_id: u64,
 }
 
 impl ProgressiveSession {
@@ -189,6 +190,7 @@ impl ProgressivePass {
                 checkpoint: checkpoint.clone(),
                 start,
                 report: std::mem::take(&mut reply.content),
+                model: reply.model.clone(),
                 output_tokens,
             });
             completed += 1;

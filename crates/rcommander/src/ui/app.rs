@@ -1443,11 +1443,15 @@ impl RCommanderApp {
             }
         }
         let activity = self.current_activity();
-        let usage = self.model.chat_usage().filter(|_| {
-            self.model.chat_is_running()
-                || self.model.panel_shows_chat(self.model.focus)
-                || self.model.show_chat_panel
-        });
+        let chat_visible = (self.model.show_chat_panel && !self.chat_ui.chrome.collapsed)
+            || [Side::Left, Side::Right]
+                .into_iter()
+                .any(|side| self.model.panel_shows_chat(side));
+        let usage = if self.model.chat_is_running() && !chat_visible {
+            crate::ui::chat_window::usage_text(&self.model)
+        } else {
+            None
+        };
         let file_details = activity
             .is_none()
             .then(|| self.model.status_file_details())
@@ -1465,25 +1469,7 @@ impl RCommanderApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(usage) = usage {
-                        let input = format!(
-                            "{}{}",
-                            if usage.input_estimated { "≈" } else { "" },
-                            usage.input
-                        );
-                        let output = usage.output.map_or_else(
-                            || "—".into(),
-                            |count| {
-                                format!("{}{count}", if usage.output_estimated { "≈" } else { "" })
-                            },
-                        );
-                        let rate = usage
-                            .rate
-                            .map_or_else(|| "—".into(), |rate| format!("≈{rate:.1}"));
-                        let text = self.model.tf(
-                            "ai.usage.status",
-                            &[("input", &input), ("output", &output), ("rate", &rate)],
-                        );
-                        ui.add(egui::Label::new(egui::RichText::new(text).small()).truncate())
+                        ui.add(egui::Label::new(egui::RichText::new(usage).small()).truncate())
                             .on_hover_text(self.model.t("ai.usage.hint"));
                     }
                 });

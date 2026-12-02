@@ -32,6 +32,8 @@ pub struct ChatLine {
     pub text: String,
     /// True while the answer is still being received.
     pub streaming: bool,
+    /// The answer this fragment belongs to, which may span several analysis passes.
+    response_id: Option<u64>,
     /// An answer that could echo automatic local metadata stays local.
     local_context: bool,
 }
@@ -52,6 +54,7 @@ impl ChatLine {
             speaker,
             text: text.into(),
             streaming: false,
+            response_id: None,
             local_context: false,
         }
     }
@@ -138,11 +141,57 @@ pub struct ChatSession {
     /// What the last routed answer cost and which connection produced it (Phase 16.20).
     pub last_receipt: Option<Receipt>,
     last_usage: Option<ChatUsageSnapshot>,
+    latest_response: Option<ChatResponse>,
     /// Counter behind [`ChatLine::seq`].
     next_seq: u64,
 }
 
+struct ChatResponse {
+    id: u64,
+    complete: bool,
+    answering_model: String,
+}
+
 impl ChatSession {
+    /// Visible model fragments of the latest answer, in transcript order.
+    /// A new turn with no output has no copy target, even if older answers remain.
+    pub(crate) fn response_fragments(&self) -> impl Iterator<Item = &str> {
+        let current = self.latest_response.as_ref().map(|response| response.id);
+        let target = self
+            .lines
+            .iter()
+            .rev()
+            .find(|line| line.speaker != Speaker::System);
+        self.lines.iter().filter_map(move |line| {
+            let belongs = match current {
+                Some(id) => line.response_id == Some(id),
+                // Imported transcripts have no live turn metadata.
+                None => target.is_some_and(|last| last.seq == line.seq),
+            };
+            (belongs && line.speaker == Speaker::Model && !line.text.is_empty())
+                .then_some(line.text.as_str())
+        })
+    }
+
+    pub(crate) fn response_is_incomplete(&self) -> bool {
+        self.latest_response
+            .as_ref()
+            .is_some_and(|response| !response.complete)
+    }
+
+    pub(crate) fn answering_model(&self) -> Option<&str> {
+        let name = &self.latest_response.as_ref()?.answering_model;
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn record_answering_model(&mut self, model: &str) {
+        if !model.is_empty()
+            && let Some(response) = &mut self.latest_response
+        {
+            response.answering_model = model.to_string();
+        }
+    }
+
     pub(crate) fn has_clipboard_draft(&self) -> bool {
         self.clipboard_draft && !self.input.trim().is_empty()
     }
@@ -224,6 +273,7 @@ impl ChatSession {
             speaker,
             text: text.into(),
             streaming: false,
+            response_id: None,
             local_context: self.read_original,
         });
         self.lines.len() - 1
@@ -237,6 +287,8 @@ impl ChatSession {
         self.lines.clear();
         self.last_usage = None;
         self.last_receipt = None;
+        self.latest_response = None;
+        self.model.clear();
         self.privacy.make_public();
     }
 
@@ -249,6 +301,7 @@ impl ChatSession {
             speaker: Speaker::Model,
             text: String::new(),
             streaming: true,
+            response_id: self.latest_response.as_ref().map(|response| response.id),
             local_context: local_context || self.read_original,
         });
         self.lines.len() - 1
@@ -499,6 +552,7 @@ pub(crate) enum ChatEvent {
         checkpoint: AnalysisCheckpoint,
         start: u64,
         report: String,
+        model: String,
         output_tokens: u64,
     },
     AnalysisError(AnalysisError),
@@ -827,6 +881,7 @@ impl Model {
                         objective: input.clone(),
                         checkpoint: AnalysisCheckpoint::default(),
                         preferred_output_tokens: None,
+                        response_id: self.chat_session.next_seq,
                     });
                     Some(self.tool_round().with_original_reader(target))
                 }
@@ -950,6 +1005,13 @@ impl Model {
             }
         }
         let turn_start = self.chat_session.lines.len();
+        self.chat_session.latest_response = Some(ChatResponse {
+            id: progressive
+                .as_ref()
+                .map_or(self.chat_session.next_seq, |pass| pass.response_id),
+            complete: false,
+            answering_model: String::new(),
+        });
         if !continuing {
             let user_line = self.chat_session.push(Speaker::User, input.clone());
             if clipboard_turn {
@@ -1413,6 +1475,13 @@ impl Model {
     /// Keep a partial answer verbatim and put the termination reason in an
     /// application-owned system line, not in the model's answer or prompt history.
     fn record_chat_failure(&mut self, message: &str, local_context: bool) {
+        self.finish_chat_fragment();
+        let note = format!("⚠ {}\n\n{message}", self.t("ai.chat.incomplete"));
+        let index = self.chat_session.push(Speaker::System, note);
+        self.chat_session.lines[index].local_context |= local_context;
+    }
+
+    fn finish_chat_fragment(&mut self) {
         if let Some(line) = self.chat_session.lines.last_mut()
             && line.streaming
         {
@@ -1421,9 +1490,6 @@ impl Model {
                 self.chat_session.lines.pop();
             }
         }
-        let note = format!("⚠ {}\n\n{message}", self.t("ai.chat.incomplete"));
-        let index = self.chat_session.push(Speaker::System, note);
-        self.chat_session.lines[index].local_context |= local_context;
     }
 
     /// Start a routed answer: the owner's route picks the model, admission decides whether it may
@@ -2010,8 +2076,10 @@ impl Model {
                     checkpoint,
                     start,
                     report,
+                    model,
                     output_tokens,
                 }) => {
+                    self.chat_session.record_answering_model(&model);
                     if let Some(progress) = &mut self.chat_session.progressive {
                         let end = checkpoint.next_offset();
                         progress.checkpoint = checkpoint;
@@ -2027,10 +2095,13 @@ impl Model {
                             .last_mut()
                             .filter(|line| line.streaming)
                         {
-                            line.text.push_str(&format!(
-                                "\n\n**{label}**\n\n{source}\n\n{}",
-                                report.trim(),
-                            ));
+                            if !line.text.is_empty() {
+                                line.text.push_str("\n\n");
+                            }
+                            line.text
+                                .push_str(
+                                    &format!("**{label}**\n\n{source}\n\n{}", report.trim(),),
+                                );
                         }
                         changed = true;
                     }
@@ -2043,7 +2114,7 @@ impl Model {
                     // Record what was proved, so the transcript never implies more than was
                     // checked. A windowed check of a very large prefix says so.
                     if let Some(progress) = &self.chat_session.progressive {
-                        let source = source_reference(progress.target.path());
+                        let source = progress.target.path().display().to_string();
                         let label = self.tf(
                             "workspace.read_verified",
                             &[
@@ -2056,13 +2127,16 @@ impl Model {
                         } else {
                             format!("{label} {}", self.t("workspace.read_verified_partial"))
                         };
-                        if let Some(line) = self
+                        if self
                             .chat_session
                             .lines
-                            .last_mut()
-                            .filter(|line| line.streaming)
+                            .last()
+                            .is_some_and(|line| line.streaming)
                         {
-                            line.text.push_str(&format!("\n\n_{note}_\n\n{source}"));
+                            let index = self
+                                .chat_session
+                                .push(Speaker::System, format!("{note}\n\n{source}"));
+                            self.chat_session.lines.swap(index - 1, index);
                         }
                         changed = true;
                     }
@@ -2104,6 +2178,7 @@ impl Model {
                     finished = true;
                 }
                 Ok(ChatEvent::Done(reply)) => {
+                    self.chat_session.record_answering_model(&reply.model);
                     if job.cold
                         && let Some(duration) = job.load_duration
                     {
@@ -2223,6 +2298,13 @@ impl Model {
         if finished {
             self.chat_session.last_usage = job.usage.snapshot(Instant::now());
             self.drop_tool_questions();
+            if done && let Some(response) = &mut self.chat_session.latest_response {
+                response.complete = !self
+                    .chat_session
+                    .progressive
+                    .as_ref()
+                    .is_some_and(|pass| pass.response_id == response.id && pass.pending());
+            }
             if let Some(message) = failure {
                 self.record_chat_failure(&message, job.local_context);
                 changed = true;
@@ -2272,20 +2354,18 @@ impl Model {
 
     /// Stop a running answer; the text received so far stays.
     pub fn chat_stop(&mut self) -> CommandOutcome {
+        let local_context = self
+            .chat_session
+            .job
+            .as_ref()
+            .is_some_and(|job| job.local_context);
         if !self.cancel_chat_job() {
             return CommandOutcome::None;
         }
         let note = self.t("ai.stopped");
-        if let Some(line) = self.chat_session.lines.last_mut()
-            && line.streaming
-        {
-            line.streaming = false;
-            if line.text.is_empty() {
-                line.text = note.clone();
-            } else {
-                line.text.push_str(&format!("\n\n{note}"));
-            }
-        }
+        self.finish_chat_fragment();
+        let index = self.chat_session.push(Speaker::System, &note);
+        self.chat_session.lines[index].local_context |= local_context;
         self.report(note);
         CommandOutcome::Ok
     }
@@ -2436,6 +2516,8 @@ impl Model {
         }
         self.cancel_chat_job();
         self.chat_session.lines = lines;
+        self.chat_session.latest_response = None;
+        self.chat_session.model.clear();
         self.exit_original_analysis();
         let count = self.chat_session.lines.len().to_string();
         let message = self.tf("prompt.import.done", &[("count", &count)]);

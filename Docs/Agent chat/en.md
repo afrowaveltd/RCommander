@@ -19,7 +19,11 @@ can ask about what you are looking at without switching windows. Open it from
 
 After an answer finishes, select **Copy code** on a fenced block to copy its
 contents with the original spacing and line breaks. **Copy response** copies
-the whole Markdown answer. Review commands before using your terminal, especially
+that message's Markdown. **Copy response to clipboard**, beside **Paste clipboard
+text**, copies the latest answer in Markdown, including original-analysis reports
+from its continuation batches. **Copy incomplete response to clipboard** copies
+the text received so far. The operating system manages the copied text.
+Review commands before using your terminal, especially
 when the chat flags multiple lines or hidden control characters. Copying is a
 desktop action that works with agent execution denied.
 
@@ -93,8 +97,10 @@ defined?” For files over 8 KiB, RCommander reads and analyzes up to eight
 consecutive excerpts per batch with a verified local model. This workflow also
 supports text-only models.
 
-The chat shows the pinned source, how many bytes have been reviewed, and the
-source span supplied for each report. A small overlap helps with records split
+The chat shows the local-only status and how many bytes have been reviewed.
+Open **Analysis details** for the pinned source, text encoding and **Return to
+chat**. The details close when a question or continuation starts. You can reopen
+them during analysis. Each report shows its source span. A small overlap helps with records split
 across excerpts. Each request carries a short summary of earlier work. The
 reports are model interpretations, and the displayed byte spans let you check
 the original. Full coverage means every byte was supplied to a completed
@@ -114,6 +120,9 @@ Start a new analysis when you need coverage for a new question or a newer
 version of the file.
 
 ## Models
+
+The status row underneath the draft shows the selected or routed model,
+the responding model when reported, and available token counts.
 
 With a configured model catalogue, the chat uses the Chat route (or the
 Default route), independently of the legacy model picker. If no enabled,

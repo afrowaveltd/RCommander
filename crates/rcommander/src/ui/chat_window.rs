@@ -11,12 +11,13 @@
 
 use std::collections::HashMap;
 
-use crate::model::Model;
 use crate::model::chat::Speaker;
+use crate::model::{CommandOutcome, Model};
 use crate::theme::Palette;
 use crate::ui::markdown_view::{CodeCopyLabels, render_blocks_with_copy};
 use egui::{Context, RichText};
 
+mod analysis;
 mod clipboard;
 #[cfg(test)]
 mod clipboard_tests;
@@ -32,6 +33,9 @@ pub struct ChatUi {
     /// Where the window sits: collapsed, maximized, pinned.
     pub chrome: crate::ui::workspace_window::Chrome,
     clipboard_feedback: Option<&'static str>,
+    response_copied: bool,
+    analysis_details_open: bool,
+    dispatch_error: Option<String>,
     #[cfg(test)]
     clipboard_reader: Option<Box<dyn FnMut() -> ClipboardSnapshot>>,
 }
@@ -59,6 +63,7 @@ impl ChatUi {
     }
 
     fn paste_clipboard(&mut self, model: &mut Model) {
+        self.response_copied = false;
         #[cfg(test)]
         let snapshot = self
             .clipboard_reader
@@ -193,20 +198,10 @@ fn body(
     {
         ui_state.clipboard_feedback = None;
     }
-    let model_name = if model.routing_enabled() {
-        if model.chat_session.model.is_empty() {
-            model.t("ai.chat.routed")
-        } else {
-            model.chat_session.model.clone()
-        }
-    } else {
-        model
-            .ai_model()
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| model.t("ai.model.none"))
-    };
-    // Strings are resolved up front: the body borrows the model mutably for the input field.
-    let label_model = model.t("ai.chat.model");
+    let rtl = model.direction().is_rtl();
+    if !model.chat_session.read_original {
+        ui_state.analysis_details_open = false;
+    }
     let label_clear = model.t("ai.chat.clear");
     let label_stop = model.t("ai.wait.cancel");
     let label_send = model.t("ai.chat.send");
@@ -225,7 +220,6 @@ fn body(
     let mut stop = false;
     let mut clear = false;
     let mut resume_analysis = false;
-    let mut return_to_chat = false;
     let mut paste_clipboard = false;
     let copy_reply = model.t("ai.chat.clipboard.copy_reply");
     let copy_code = model.t("ai.chat.clipboard.copy_code");
@@ -237,173 +231,60 @@ fn body(
         controls: &controls,
     };
 
-    // Header: which model answers, and the two transcript-wide actions.
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(&label_model).small().color(palette.hidden));
-        ui.label(RichText::new(&model_name).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(&label_clear).clicked() {
-                clear = true;
-            }
-            if running
-                && ui
-                    .button(RichText::new(&label_stop).color(palette.warning))
-                    .clicked()
-            {
-                stop = true;
-            }
-        });
-    });
-    ui.separator();
-
-    if !model.chat_session.read_original {
-        let label = model.t("ai.chat.context_free");
-        let hint = model.t("ai.chat.context_free_hint");
-        ui.add_enabled(
-            !running,
-            egui::Checkbox::new(&mut model.chat_session.context_free, label),
-        )
-        .on_hover_text(hint);
-    }
-
-    if model.chat_is_private() {
-        let evidence: Vec<String> = model
-            .chat_privacy()
-            .evidence()
-            .map(|evidence| model.t(evidence.key()))
-            .collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(model.t("ai.privacy.indicator"))
-                    .strong()
-                    .color(palette.warning),
-            );
-            ui.label(
-                RichText::new(evidence.join(", "))
-                    .small()
-                    .color(palette.warning),
-            );
-        });
-        ui.label(RichText::new(model.t("ai.privacy.indicator_hint")).small());
-        if !running
+    row(ui, rtl, |ui| {
+        if ui.small_button(&label_clear).clicked() {
+            clear = true;
+        }
+        if running
             && ui
-                .button(model.t("ai.privacy.start_public"))
-                .on_hover_text(model.t("ai.privacy.start_public_hint"))
+                .small_button(RichText::new(&label_stop).color(palette.warning))
                 .clicked()
         {
-            model.chat_request_public_context();
+            stop = true;
         }
-        ui.separator();
-    }
-
-    if model.chat_session.read_original {
-        ui.label(RichText::new(model.t("workspace.read_mode")).strong());
-        let target = model
-            .analysis_original_path()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| model.t("workspace.read_select"));
-        ui.label(target);
-        ui.label(model.t("workspace.read_limit"));
-        let auto = model.t("workspace.read_encoding_auto");
-        let previous_encoding = model.chat_original_encoding().to_string();
-        let mut encoding = previous_encoding.clone();
-        ui.add_enabled_ui(!running, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(model.t("workspace.read_encoding"));
-                egui::ComboBox::from_id_salt("original_encoding")
-                    .selected_text(if encoding.is_empty() {
-                        auto.as_str()
-                    } else {
-                        encoding.as_str()
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut encoding, String::new(), &auto);
-                        for label in [
-                            "utf-8",
-                            "windows-1250",
-                            "cp852",
-                            "windows-1252",
-                            "iso-8859-2",
-                            "utf-16le",
-                            "utf-16be",
-                            "utf-32le",
-                            "utf-32be",
-                            "windows-1251",
-                            "windows-1253",
-                            "windows-1254",
-                            "windows-1255",
-                            "windows-1256",
-                            "windows-1257",
-                            "windows-1258",
-                            "ibm866",
-                            "koi8-r",
-                            "shift_jis",
-                            "euc-jp",
-                            "euc-kr",
-                            "gbk",
-                            "gb18030",
-                            "big5",
-                        ] {
-                            ui.selectable_value(&mut encoding, label.to_string(), label);
-                        }
-                    })
-                    .response
-                    .on_hover_text(model.t("workspace.read_encoding_hint"));
-            });
-        });
-        if encoding != previous_encoding {
-            model.chat_set_original_encoding(&encoding);
-        }
-        if let Some(detected) = model.chat_detected_original_encoding() {
-            ui.label(model.tf(
-                "workspace.read_encoding_detected",
-                &[("encoding", detected)],
-            ));
-        }
-        if let Some((source, processed, total)) = model.chat_original_progress() {
-            ui.label(model.tf(
-                "workspace.read_source",
-                &[("path", &source.display().to_string())],
-            ));
-            let key = if processed == total {
-                "workspace.read_complete"
-            } else {
-                "workspace.read_progress"
-            };
-            ui.label(model.tf(
-                key,
-                &[
-                    ("processed", &processed.to_string()),
-                    ("total", &total.to_string()),
-                ],
-            ));
-            if !running && processed < total {
-                resume_analysis = ui.button(model.t("workspace.read_continue")).clicked();
+        if model.chat_session.read_original {
+            resume_analysis = analysis::controls(ui, model, ui_state, palette, running);
+        } else {
+            let label = model.t("ai.chat.context_free");
+            let hint = model.t("ai.chat.context_free_hint");
+            ui.add_enabled(
+                !running,
+                egui::Checkbox::new(&mut model.chat_session.context_free, label),
+            )
+            .on_hover_text(hint);
+            if model.chat_is_private() {
+                ui.label(
+                    RichText::new(model.t("ai.privacy.indicator"))
+                        .strong()
+                        .color(palette.warning),
+                )
+                .on_hover_text(analysis::privacy_hint(model));
+                analysis::public_action(ui, model, running);
             }
         }
-        if !running {
-            return_to_chat = ui.button(model.t("workspace.read_back_to_chat")).clicked();
-        }
-        ui.separator();
+    });
+    if ui_state.analysis_details_open {
+        analysis::details(ui, model, palette, running, rtl);
     }
+    ui.separator();
 
+    let mut wait_status = None;
     if let Some(wait) = model.chat_waiting() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
         let label = model.t(wait.status_key());
         let elapsed = wait.elapsed_label();
-        ui.horizontal_wrapped(|ui| {
-            ui.spinner();
-            ui.label(format!("{label} · {elapsed}"));
-            if !wait.responding
-                && !wait.awaiting_approval
-                && wait.loaded != Some(true)
-                && let Some(seconds) = wait.estimate
-            {
-                let estimate = format!("{}:{:02}", seconds / 60, seconds % 60);
-                ui.label(model.tf("ai.wait.estimate", &[("time", &estimate)]));
-            }
-        });
+        let mut status = format!("{label} · {elapsed}");
+        if !wait.responding
+            && !wait.awaiting_approval
+            && wait.loaded != Some(true)
+            && let Some(seconds) = wait.estimate
+        {
+            let estimate = format!("{}:{:02}", seconds / 60, seconds % 60);
+            status.push_str(" · ");
+            status.push_str(&model.tf("ai.wait.estimate", &[("time", &estimate)]));
+        }
+        wait_status = Some(status);
         if wait.ask {
             egui::Window::new(model.t("ai.wait.title"))
                 .id(egui::Id::unique("ai_wait_for_response"))
@@ -439,62 +320,83 @@ fn body(
             if model.prompt_picker.open {
                 prompt_picker(ui, model, palette);
             }
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 110.0).max(80.0);
-                let height = ui.text_style_height(&egui::TextStyle::Body) * rows + 8.0;
-                let input = egui::ScrollArea::vertical()
-                    .id_salt("chat_draft")
-                    .max_width(width)
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut model.chat().input)
-                                .desired_rows(rows as usize)
-                                .desired_width(width)
-                                .hint_text(&label_placeholder),
-                        )
-                    })
-                    .inner;
-                if input.changed() && model.chat().reset_empty_draft_privacy() {
-                    ui_state.clipboard_feedback = None;
+            let width = ui.available_width();
+            let height = ui.text_style_height(&egui::TextStyle::Body) * rows + 8.0;
+            let input = egui::ScrollArea::vertical()
+                .id_salt("chat_draft")
+                .max_height(height)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut model.chat().input)
+                            .desired_rows(rows as usize)
+                            .desired_width(width)
+                            .align(if rtl {
+                                egui::Align2::RIGHT_TOP
+                            } else {
+                                egui::Align2::LEFT_TOP
+                            })
+                            .hint_text(&label_placeholder),
+                    )
+                })
+                .inner;
+            if input.changed() && model.chat().reset_empty_draft_privacy() {
+                ui_state.clipboard_feedback = None;
+            }
+            if !running
+                && input.has_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter) && !input.modifiers.shift)
+            {
+                send = true;
+            }
+            row(ui, rtl, |ui| {
+                let button = ui.add_enabled(
+                    !running && !model.chat().input.trim().is_empty(),
+                    egui::Button::new(&label_send),
+                );
+                if button.clicked() {
+                    send = true;
                 }
-                if !running
-                    && input.has_focus()
-                    && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))
+                if ui
+                    .add_enabled(!running, egui::Button::new(&label_prompts))
+                    .clicked()
                 {
-                    let shift = ui.ctx().input(|i| i.modifiers.shift);
-                    if !shift {
-                        send = true;
-                    }
+                    model.prompt_picker.open = !model.prompt_picker.open;
                 }
-                ui.vertical(|ui| {
-                    let button = ui.add_enabled(
-                        !running && !model.chat().input.trim().is_empty(),
-                        egui::Button::new(&label_send),
-                    );
-                    if button.clicked() {
-                        send = true;
-                    }
-                    // The prompt catalogue: the chat is more useful when a good question is one
-                    // click away, and a prompt is only text — it cannot grant anything.
-                    if ui
-                        .add_enabled(!running, egui::Button::new(&label_prompts))
-                        .clicked()
-                    {
-                        model.prompt_picker.open = !model.prompt_picker.open;
-                    }
-                    ui.label(RichText::new(send_hint).small().color(palette.hidden));
-                });
+                ui.label(RichText::new(send_hint).small().color(palette.hidden));
             });
-            ui.horizontal_wrapped(|ui| {
+            row(ui, rtl, |ui| {
                 paste_clipboard = ui.button(model.t("ai.chat.clipboard.paste")).clicked();
+                let incomplete = model.chat_session.response_is_incomplete();
+                let can_copy = model.chat_session.response_fragments().next().is_some();
+                let key = if incomplete && can_copy {
+                    "ai.chat.clipboard.copy_incomplete"
+                } else {
+                    "ai.chat.clipboard.copy_response"
+                };
+                if ui
+                    .add_enabled(can_copy, egui::Button::new(model.t(key)).wrap())
+                    .on_hover_text(model.t("ai.chat.clipboard.copy_hint"))
+                    .clicked()
+                {
+                    let response = model
+                        .chat_session
+                        .response_fragments()
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    ui.ctx().copy_text(response);
+                    ui_state.response_copied = true;
+                }
                 if model.chat().has_clipboard_draft() {
                     ui.label(RichText::new(model.t("ai.chat.clipboard.private_draft")).small());
                 }
                 if let Some(key) = ui_state.clipboard_feedback {
                     ui.label(RichText::new(model.t(key)).small().color(palette.warning));
                 }
+                if ui_state.response_copied {
+                    ui.label(RichText::new(model.t("ai.chat.clipboard.response_copied")).small());
+                }
             });
+            chat_status(ui, model, palette, rtl, wait_status.as_deref());
         });
 
     // The transcript takes whatever the bottom panel left, and scrolls on its own.
@@ -524,30 +426,121 @@ fn body(
                     &code_labels,
                 );
             }
+            if let Some(error) = &ui_state.dispatch_error {
+                ui.add(egui::Label::new(RichText::new(error).color(palette.warning)).wrap());
+            }
         });
 
     if clear {
         model.chat_clear();
+        ui_state.analysis_details_open = false;
+        ui_state.dispatch_error = None;
+        ui_state.clipboard_feedback = None;
+        ui_state.response_copied = false;
         ui_state.follow = true;
     }
     if stop {
         model.chat_stop();
     }
-    if return_to_chat {
-        model.chat_return_from_original();
-    }
-    if paste_clipboard {
+    let outcome = if paste_clipboard {
         ui_state.paste_clipboard(model);
         ui.ctx().request_repaint();
+        CommandOutcome::None
     } else if send {
-        model.chat_send_from(placement);
-        ui_state.follow = true;
-    }
-    if resume_analysis {
-        model.chat_continue_original();
-        ui_state.follow = true;
+        model.chat_send_from(placement)
+    } else if resume_analysis {
+        model.chat_continue_original()
+    } else {
+        CommandOutcome::None
+    };
+    match outcome {
+        CommandOutcome::Ok => {
+            ui_state.analysis_details_open = false;
+            ui_state.dispatch_error = None;
+            ui_state.clipboard_feedback = None;
+            ui_state.response_copied = false;
+            ui_state.follow = true;
+            ui.ctx().request_repaint();
+        }
+        CommandOutcome::Failed(message) => {
+            let shown_in_transcript = model.chat_session.lines.last().is_some_and(|line| {
+                line.speaker == Speaker::System && line.text.contains(&message)
+            });
+            ui_state.dispatch_error = (!shown_in_transcript).then_some(message);
+            ui.ctx().request_repaint();
+        }
+        _ => {}
     }
     actions
+}
+
+/// Wrap controls in reading order while retaining each widget's keyboard behavior.
+fn row<R>(ui: &mut egui::Ui, rtl: bool, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let layout = if rtl {
+        egui::Layout::right_to_left(egui::Align::Center)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Center)
+    };
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+        layout.with_main_wrap(true),
+        contents,
+    )
+    .inner
+}
+
+fn chat_status(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool, wait: Option<&str>) {
+    row(ui, rtl, |ui| {
+        let session = &model.chat_session;
+        let actual = session.answering_model();
+        if model.routing_enabled() {
+            let label = if session.model.is_empty() || actual.is_some() {
+                model.t("ai.chat.routed")
+            } else {
+                model.tf("ai.chat.routed_model", &[("model", &session.model)])
+            };
+            ui.add(egui::Label::new(RichText::new(label).small()).wrap());
+        } else if model.ai_model() != actual || actual.is_none() {
+            let selected = model
+                .ai_model()
+                .map(str::to_string)
+                .unwrap_or_else(|| model.t("ai.model.none"));
+            let label = model.tf("ai.chat.selected_model", &[("model", &selected)]);
+            ui.add(egui::Label::new(RichText::new(label).small()).wrap());
+        }
+        if let Some(actual) = actual {
+            let label = model.tf("ai.chat.answering_model", &[("model", actual)]);
+            ui.add(egui::Label::new(RichText::new(label).small().strong()).wrap());
+        }
+        if let Some(usage) = usage_text(model) {
+            ui.add(egui::Label::new(RichText::new(usage).small()).wrap())
+                .on_hover_text(model.t("ai.usage.hint"));
+        }
+        if let Some(wait) = wait {
+            ui.spinner();
+            ui.add(egui::Label::new(RichText::new(wait).small().color(palette.accent)).wrap());
+        }
+    });
+}
+
+pub(super) fn usage_text(model: &Model) -> Option<String> {
+    let usage = model.chat_usage()?;
+    let input = format!(
+        "{}{}",
+        if usage.input_estimated { "≈" } else { "" },
+        usage.input
+    );
+    let output = usage.output.map_or_else(
+        || "—".into(),
+        |count| format!("{}{count}", if usage.output_estimated { "≈" } else { "" }),
+    );
+    let rate = usage
+        .rate
+        .map_or_else(|| "—".into(), |rate| format!("≈{rate:.1}"));
+    Some(model.tf(
+        "ai.usage.status",
+        &[("input", &input), ("output", &output), ("rate", &rate)],
+    ))
 }
 
 /// The prompt catalogue: category tabs, a search field, the list and a preview.
