@@ -317,6 +317,9 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     /// Requested generation ceiling; None preserves legacy unbudgeted chat.
     pub max_output_tokens: Option<u64>,
+    /// Native provider thinking preference. None keeps the model's normal
+    /// behavior; false requests no thinking (or the lowest supported level).
+    pub think: Option<bool>,
     /// Tools the model may ask for. Empty keeps the request exactly as it was before tools.
     pub tools: Vec<ToolSpec>,
 }
@@ -328,6 +331,7 @@ impl ChatRequest {
             messages,
             temperature: None,
             max_output_tokens: None,
+            think: None,
             tools: Vec::new(),
         }
     }
@@ -340,6 +344,11 @@ impl ChatRequest {
 
     pub fn max_output_tokens(mut self, value: u64) -> Self {
         self.max_output_tokens = Some(value);
+        self
+    }
+
+    pub fn think(mut self, value: bool) -> Self {
+        self.think = Some(value);
         self
     }
 
@@ -656,6 +665,9 @@ pub fn chat_body(request: &ChatRequest) -> String {
     }
     if let Some(limit) = request.max_output_tokens {
         body["options"]["num_predict"] = serde_json::json!(limit);
+    }
+    if let Some(think) = request.think {
+        body["think"] = serde_json::json!(think);
     }
     if !request.tools.is_empty() {
         let tools: Vec<serde_json::Value> = request

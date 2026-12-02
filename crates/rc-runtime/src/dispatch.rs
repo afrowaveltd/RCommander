@@ -33,6 +33,9 @@ pub struct DispatchRequest {
     /// Maximum output the answer may use, reserved in full before dispatch.
     pub max_output_tokens: u64,
     pub temperature: Option<f32>,
+    /// Optional native thinking preference, passed through without changing
+    /// the routing decision or the reserved generation allowance.
+    pub think: Option<bool>,
     /// Workload/role the owner's routing preferences are keyed by.
     pub task: String,
     /// Capabilities the workload requires.
@@ -60,6 +63,7 @@ impl DispatchRequest {
             prompt_tokens,
             max_output_tokens,
             temperature: None,
+            think: None,
             task: "default".into(),
             requires: [Capability::Text].into_iter().collect(),
             allow_remote: false,
@@ -420,6 +424,9 @@ impl<B: Backend> Dispatcher<B> {
             .max_output_tokens(request.max_output_tokens);
         if let Some(temperature) = request.temperature {
             chat = chat.temperature(temperature);
+        }
+        if let Some(think) = request.think {
+            chat = chat.think(think);
         }
         if !request.tools.is_empty() {
             chat = chat.tools(request.tools.clone());

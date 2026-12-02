@@ -31,7 +31,7 @@ pub(super) struct ProgressivePass {
     pub connection: Option<String>,
 }
 
-pub(super) const MAX_RETRY_OUTPUT: u64 = 2048;
+pub(super) const MAX_RETRY_OUTPUT: u64 = 4096;
 
 impl ProgressivePass {
     pub fn constrain_context(&mut self, runtime_context: Option<u64>) {
@@ -59,15 +59,35 @@ impl ProgressivePass {
         // available at all.
         self.verify_checkpoint(round, control, emit)?;
         let mut last_reply = None;
+        let effective_context = self.context_tokens.unwrap_or(FALLBACK_CONTEXT);
+        // Keep the larger default on ordinary contexts without forcing it on
+        // small models or overriding a lower catalogue output allowance.
+        let initial_output = self.output_tokens.min((effective_context / 2).max(1));
+        let initial_output = if self
+            .session
+            .checkpoint
+            .prepare(
+                instructions,
+                &self.session.objective,
+                total,
+                self.context_tokens,
+                initial_output,
+            )
+            .is_ok()
+        {
+            initial_output
+        } else {
+            initial_output.min(384)
+        };
         let ceiling = self
             .retry_output_tokens
-            .min(self.context_tokens.unwrap_or(FALLBACK_CONTEXT) / 2)
-            .max(self.output_tokens);
+            .min(effective_context / 2)
+            .max(initial_output);
         let mut output_tokens = self
             .session
             .preferred_output_tokens
-            .unwrap_or(self.output_tokens)
-            .clamp(self.output_tokens, ceiling);
+            .unwrap_or(initial_output)
+            .clamp(initial_output, ceiling);
         if self
             .session
             .checkpoint
@@ -80,7 +100,7 @@ impl ProgressivePass {
             )
             .is_err()
         {
-            output_tokens = self.output_tokens;
+            output_tokens = initial_output;
         }
         let mut completed = 0;
         let mut retried = false;
@@ -121,10 +141,12 @@ impl ProgressivePass {
                 .target
                 .validate(&round.policy, chrono::Utc::now().timestamp())
                 .map_err(RoundError::Message)?;
-            if matches!(
+            let length_limited = matches!(
                 reply.done_reason.as_deref(),
                 Some("length" | "max_tokens" | "max_output_tokens")
-            ) {
+            );
+            let no_answer = reply.content.trim().is_empty() && !reply.wants_tools();
+            if length_limited || no_answer {
                 // Retry only unconfirmed bytes, with a smaller input and larger
                 // output reserve. Never accept a truncated answer as coverage.
                 if !retried {
@@ -146,8 +168,16 @@ impl ProgressivePass {
                         continue;
                     }
                 }
-                emit(ChatEvent::AnalysisOutputLimit);
-                return Err(RoundError::Reported);
+                if length_limited || reply.answer_tokens.is_some_and(|n| n >= output_tokens) {
+                    emit(ChatEvent::AnalysisOutputLimit {
+                        requested: output_tokens,
+                        generated: reply.answer_tokens,
+                        visible: reply.content.chars().count(),
+                        context: self.context_tokens,
+                    });
+                    return Err(RoundError::Reported);
+                }
+                return Err(failed(AnalysisError::InvalidReport));
             }
             if reply.wants_tools() {
                 return Err(failed(AnalysisError::InvalidReport));

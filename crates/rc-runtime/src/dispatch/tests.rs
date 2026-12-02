@@ -20,6 +20,7 @@ struct FakeBackend {
     reply: Mutex<Option<Result<ChatReply, LlmError>>>,
     calls: Mutex<Vec<(String, String, String)>>,
     output_limits: Mutex<Vec<Option<u64>>>,
+    thinking: Mutex<Vec<Option<bool>>>,
     /// Pieces handed out by `chat_stream` before the answer itself arrives.
     chunks: Vec<String>,
 }
@@ -58,6 +59,7 @@ impl FakeBackend {
             reply: Mutex::new(Some(reply)),
             calls: Mutex::new(Vec::new()),
             output_limits: Mutex::new(Vec::new()),
+            thinking: Mutex::new(Vec::new()),
             chunks: Vec::new(),
         }
     }
@@ -81,6 +83,7 @@ impl Backend for FakeBackend {
             .lock()
             .unwrap()
             .push(request.max_output_tokens);
+        self.thinking.lock().unwrap().push(request.think);
         self.calls.lock().unwrap().push((
             resolved.connection_id.clone(),
             resolved.provider_model.clone(),
@@ -539,7 +542,8 @@ fn dispatch_passes_the_reserved_output_limit_to_the_backend() {
         let dir = tempfile::tempdir().unwrap();
         let mut ledger = ledger(&dir, &catalog);
         let dispatcher = Dispatcher::new(FakeBackend::answering(100, 30));
-        let req = request("tiny");
+        let mut req = request("tiny");
+        req.think = Some(false);
         let result = if streaming {
             dispatcher.dispatch_stream(
                 &catalog,
@@ -556,6 +560,10 @@ fn dispatch_passes_the_reserved_output_limit_to_the_backend() {
         assert_eq!(
             *dispatcher.backend().output_limits.lock().unwrap(),
             vec![Some(50)]
+        );
+        assert_eq!(
+            *dispatcher.backend().thinking.lock().unwrap(),
+            vec![Some(false)]
         );
     }
 }

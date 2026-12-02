@@ -449,6 +449,49 @@ fn output_token_limit_is_sent_for_streamed_and_nonstreamed_requests() {
 }
 
 #[test]
+fn analysis_thinking_preference_is_sent_to_ollama_in_both_modes() {
+    // The reasoning field is not user-visible output. Only content is returned.
+    let response = r#"{"model":"fixture","message":{"role":"assistant","thinking":"private reasoning","content":"answer"},"done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":8}"#;
+    let server = FakeServer::start(vec![("/api/chat".into(), 200, response.into())]);
+    let provider = OllamaProvider::new(&server.base_url);
+    let request = ChatRequest::new("fixture", vec![Message::user("Read the source")])
+        .max_output_tokens(768)
+        .think(false);
+    assert_eq!(provider.chat(&request).unwrap().content, "answer");
+    let stream = streaming_server(vec![
+        r#"{"model":"fixture","message":{"thinking":"private reasoning"},"done":false}"#
+            .into(),
+        r#"{"model":"fixture","message":{"content":"answer"},"done":false}"#.into(),
+        r#"{"model":"fixture","done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":8}"#
+            .into(),
+    ]);
+    let provider = OllamaProvider::new(&stream.base_url);
+    let mut visible = String::new();
+    let reply = provider
+        .chat_stream(&request, &mut |chunk| visible.push_str(chunk))
+        .unwrap();
+    assert_eq!(visible, "answer");
+    assert_eq!(reply.content, "answer");
+    assert_eq!(reply.answer_tokens, Some(8));
+    let plain = server.requests.lock().unwrap();
+    let streamed = stream.requests.lock().unwrap();
+    assert_eq!(plain.len(), 1);
+    assert_eq!(streamed.len(), 1);
+    for (body, streaming) in [
+        (plain[0].strip_prefix("/api/chat ").unwrap(), false),
+        (streamed[0].as_str(), true),
+    ] {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["think"], false);
+        assert_eq!(body["options"]["num_predict"], 768);
+        assert_eq!(body["stream"], streaming);
+    }
+    let ordinary = ChatRequest::new("fixture", vec![]);
+    let body: serde_json::Value = serde_json::from_str(&chat_body(&ordinary)).unwrap();
+    assert!(body.get("think").is_none());
+}
+
+#[test]
 fn invalid_generation_limits_do_not_contact_the_provider() {
     let provider = OllamaProvider::new("http://127.0.0.1:1");
     for limit in [0, i32::MAX as u64 + 1] {
