@@ -6088,3 +6088,76 @@ connections remain outside the #52 increment; the Strata reasoning dialect is
 recognised for the unnamed/Qwen template family only, and another family still
 reports unknown reasoning controls; `coverage().complete` in the new source set is
 deliberately conservative and reports false when the set is empty.
+
+## 2026-12-02 — Multi-file original analysis in the chat surface (#57)
+
+The headless source set from `51c356a` is now the chat workflow, in both the
+embedded and the detached surface. Ordinary file management is untouched:
+analysis is still opened by an explicit action, and an ordinary chat that owns no
+sources never asks anything.
+
+**Three things stay separate.** The live panel selection never enters the model
+directly: `reconcile` compares paths and touches no file, so moving the cursor,
+marking nothing, pointing at a directory or hiding a panel can neither read a
+file nor interrupt a turn. The conversation source set owns ordered,
+de-duplicated, explicitly approved sources. A per-request snapshot freezes the
+handles one turn may read.
+
+**The explicit action is where authority starts.** `analyze_original` gathers
+every file marked in the visible local panels (left before right, marks before
+cursor, directories and links excluded, the chat's own panel skipped, hidden or
+non-local panels contributing nothing) and pins each one through the existing
+guarded reader and policy broker. Each source keeps its own encoding, byte
+coverage, content fingerprint and checkpoint.
+
+**A changed selection asks once, before dispatch.** On a new question the live
+selection is compared with the approved set. `NeedsConsent { added, kept,
+dropped }` holds the question back, leaves the draft byte-for-byte as typed, and
+offers Add / Replace / Keep existing / Cancel. Add merges without duplicating;
+Replace releases every old handle, invalidates every old checkpoint and re-pins
+the new selection; Keep records the selection as seen without adding; Cancel
+sends nothing and changes nothing. A dismissed path is never re-added on its own
+but asks again when selected. Continue never asks: it resumes the snapshot it
+started with, even if the selection changed meanwhile.
+
+**Each source is read on its own terms.** The progressive pipeline interleaves
+the set instead of draining one file before opening the next, so a cross-file
+question sees all of them. Every range request names its source ("Source 2 of 3:
+beta.log") and states its offsets as within that source, never within the set. A
+source that changed is dropped with its checkpoint — its carried summary
+describes bytes it no longer holds — while the other sources keep their progress;
+if nothing readable is left, the turn fails as a whole. A file that vanished
+before dispatch is reported before any inference starts, and the selection is
+kept so the owner can put it back and send again.
+
+**Coverage is never overstated.** `coverage().complete` is true only when every
+source has committed every byte, and the panel says "Partial analysis: N of M
+sources fully read" otherwise. Per-source rows show the name, encoding, status
+(complete, reading, partly read, waiting, or why it cannot contribute) and
+original-byte progress — never decoded UTF-8 length. Removing a source releases
+its handle, drops its checkpoint and drops the reports derived from it, so
+neither its bytes nor its derived evidence can reach a later request; the
+transcript stays visible locally, and the conversation stays private.
+
+**Localization and layout.** 34 new keys in EN, CS and AR, including the four
+consent answers, every source status and the coverage sentences. The analysis
+details panel remains collapsible per #62.
+
+One existing contract changed deliberately: a cursor move now makes the next
+question ask instead of silently analyzing the old target. The test that
+described the old behaviour was rewritten to assert both halves — nothing is sent
+before the answer, and "Keep" analyzes only the originally approved source.
+
+Verification on Linux x86_64 with Rust/Cargo 1.97.1 and isolated profiles:
+`cargo test --locked --workspace` 2,406 passed, 0 failed, 10 opt-in skips;
+`cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D
+warnings` and `git diff --check` exit 0. Ten new model tests cover multiple marks
+with distinct evidence and identity, a cursor change during generation, Add,
+Replace with no reuse of the removed source, Cancel preserving the draft,
+Continue resuming its own snapshot, repeated and duplicated selection, and a
+source that disappears before dispatch. Two new UI tests drive the workflow in
+EN/CS/AR and on both surfaces. Evidence is in `target/issue57-evidence/`.
+
+Still open for #57: an authenticated live model run on Windows and Linux with
+synthetic fixtures, zero-egress measurement for the private path, and the
+opt-in snapshot job.

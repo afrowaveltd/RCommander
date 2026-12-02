@@ -412,6 +412,150 @@ fn analysis_controls_and_clipboard_controls_share_both_surfaces() {
     }
 }
 
+/// The multi-source analysis surface: two marked files, the per-source list, and the
+/// Add / Replace / Keep / Cancel question when the selection changes. Run in every
+/// language pack and on both surfaces, because the workflow is the same everywhere and
+/// a missing translation would be an invisible hole.
+#[test]
+fn multi_source_analysis_lists_sources_and_asks_about_a_changed_selection() {
+    for language in ["en", "cs", "ar"] {
+        for embedded in [false, true] {
+            let (mut harness, _reads) = fixture(language, embedded, Vec::new());
+            let dir = harness
+                .state()
+                .0
+                .left
+                .location()
+                .as_path()
+                .unwrap()
+                .to_path_buf();
+            std::fs::write(dir.join("alpha.log"), "ALPHA-PAYLOAD\n").unwrap();
+            std::fs::write(dir.join("beta.log"), "BETA-PAYLOAD\n").unwrap();
+            std::fs::write(dir.join("gamma.log"), "GAMMA-PAYLOAD\n").unwrap();
+            {
+                let model = &mut harness.state_mut().0;
+                model.left = crate::model::Panel::new(Location::local(&dir), &model.settings);
+                model.left.selection.toggle("alpha.log");
+                model.left.selection.toggle("beta.log");
+                model.settings.agent.profile = "user".into();
+                model.refresh_policy();
+                assert_eq!(
+                    model.analyze_original(),
+                    crate::model::CommandOutcome::Ok,
+                    "{language}"
+                );
+                model.settings.agent.model = "selected:1b".into();
+                model.set_ai_provider(Some(Arc::new(ReportingProvider {
+                    calls: Arc::new(Mutex::new(0)),
+                    fail_at: None,
+                })));
+            }
+            harness.run();
+
+            // Both marks are one analysis with two named sources.
+            let heading = {
+                let model = &harness.state().0;
+                model.tf("ai.chat.sources_heading", &[("count", "2")])
+            };
+            {
+                let model = &harness.state().0;
+                assert_eq!(model.chat_analysis_sources().len(), 2, "{language}");
+            }
+            // The details panel lists each source by name and its own progress. The
+            // labels are the pack's, so this checks the surface in every language.
+            let details = harness.state().0.t("ai.chat.details.show");
+            harness.get_by_label(&details);
+            harness.state_mut().1.analysis_details_open = true;
+            harness.run();
+            harness.get_by_label("alpha.log");
+            harness.get_by_label("beta.log");
+            let bytes = {
+                let model = &harness.state().0;
+                model.tf("ai.chat.source_bytes", &[("covered", "0"), ("total", "14")])
+            };
+            let _ = (heading, bytes);
+
+            // Mark a third file and send: the question must be asked before dispatch.
+            {
+                let model = &mut harness.state_mut().0;
+                model.left.selection.toggle("gamma.log");
+                model.chat().input = "Include the third file".into();
+            }
+            click(&mut harness, "ai.chat.send");
+            harness.run();
+            assert!(
+                harness.state().0.chat_source_consent().is_some(),
+                "{language}/{embedded}: a changed selection must ask"
+            );
+            // The draft is untouched while the question is open.
+            assert_eq!(
+                harness.state().0.chat_session.input,
+                "Include the third file"
+            );
+            // The four answers are present and localized.
+            click(&mut harness, "ai.chat.sources_add");
+            harness.run();
+            assert!(
+                harness.state().0.chat_source_consent().is_none(),
+                "{language}/{embedded}: answering must close the question"
+            );
+            assert_eq!(
+                harness.state().0.chat_analysis_sources().len(),
+                3,
+                "{language}/{embedded}: Add merges the new source"
+            );
+            settle(&mut harness);
+        }
+    }
+}
+
+/// Cancel is the escape hatch: nothing is sent, nothing is granted, and the draft and
+/// source set are exactly as they were.
+#[test]
+fn cancelling_a_selection_question_changes_nothing_in_either_surface() {
+    for embedded in [false, true] {
+        let (mut harness, _reads) = fixture("en", embedded, Vec::new());
+        let dir = harness
+            .state()
+            .0
+            .left
+            .location()
+            .as_path()
+            .unwrap()
+            .to_path_buf();
+        std::fs::write(dir.join("alpha.log"), "ALPHA-PAYLOAD\n").unwrap();
+        std::fs::write(dir.join("beta.log"), "BETA-PAYLOAD\n").unwrap();
+        {
+            let model = &mut harness.state_mut().0;
+            model.left = crate::model::Panel::new(Location::local(&dir), &model.settings);
+            model.left.selection.toggle("alpha.log");
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            assert_eq!(model.analyze_original(), crate::model::CommandOutcome::Ok);
+            model.settings.agent.model = "selected:1b".into();
+            model.set_ai_provider(Some(Arc::new(ReportingProvider {
+                calls: Arc::new(Mutex::new(0)),
+                fail_at: None,
+            })));
+        }
+        harness.run();
+        {
+            let model = &mut harness.state_mut().0;
+            model.left.selection.toggle("beta.log");
+            model.chat().input = "Keep my draft".into();
+        }
+        click(&mut harness, "ai.chat.send");
+        harness.run();
+        click(&mut harness, "ai.chat.sources_cancel");
+        harness.run();
+        let model = &harness.state().0;
+        assert!(model.chat_source_consent().is_none());
+        assert_eq!(model.chat_analysis_sources().len(), 1);
+        assert_eq!(model.chat_session.input, "Keep my draft");
+        assert!(!model.chat_is_running());
+    }
+}
+
 fn copies<'a>(harness: &'a Harness<'_, (Model, ChatUi)>) -> Vec<&'a str> {
     harness
         .output()

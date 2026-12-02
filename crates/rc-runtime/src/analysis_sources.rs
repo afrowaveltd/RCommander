@@ -27,6 +27,7 @@
 use crate::original_analysis::AnalysisCheckpoint;
 use rc_core::original_text::TextTarget;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// How many sources one conversation may hold at once.
 pub const MAX_SOURCES: usize = 16;
@@ -94,7 +95,7 @@ pub struct AnalysisSource {
     /// The resolved identity, used for de-duplication.
     canonical: PathBuf,
     /// The pinned, policy-checked reader. `None` once the handle is released.
-    target: Option<TextTarget>,
+    target: Option<Arc<TextTarget>>,
     checkpoint: AnalysisCheckpoint,
     state: SourceState,
     total_bytes: u64,
@@ -167,7 +168,15 @@ impl AnalysisSource {
 
     /// The guarded reader, or `None` when this source can no longer be read.
     pub fn target(&self) -> Option<&TextTarget> {
-        self.target.as_ref()
+        self.target.as_deref()
+    }
+
+    /// A shareable handle for a request that must keep reading this source after the
+    /// set changes. Releasing the source here does not interrupt such a request: a turn
+    /// that already started keeps its own snapshot, which is what stops a selection
+    /// change from altering work in flight.
+    pub fn handle(&self) -> Option<Arc<TextTarget>> {
+        self.target.clone()
     }
 
     /// Release the pinned handle and forget the coverage. The source keeps its place
@@ -231,23 +240,53 @@ pub struct SetCoverage {
     pub complete: bool,
 }
 
-/// Which sources a snapshot exposes, in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One source inside a frozen snapshot.
+#[derive(Clone)]
+pub struct FrozenSource {
+    pub id: SourceId,
+    /// 1-based position in the snapshot, used when a prompt names its source.
+    pub index: usize,
+    /// The owner-facing name to put in a prompt, bounded so a long path cannot crowd
+    /// out the source bytes it is supposed to describe.
+    pub name: String,
+    pub path: PathBuf,
+    /// The pinned handle this snapshot keeps alive for its own turn.
+    pub handle: Arc<TextTarget>,
+}
+
+impl std::fmt::Debug for FrozenSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrozenSource")
+            .field("id", &self.id)
+            .field("index", &self.index)
+            .field("name", &self.name)
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Which sources a snapshot exposes, in order, with their handles.
+#[derive(Clone, Debug, Default)]
 pub struct SourceSnapshot {
-    ids: Vec<SourceId>,
+    sources: Vec<FrozenSource>,
 }
 
 impl SourceSnapshot {
-    pub fn ids(&self) -> &[SourceId] {
-        &self.ids
+    pub fn ids(&self) -> Vec<SourceId> {
+        self.sources.iter().map(|source| source.id).collect()
+    }
+
+    /// The frozen sources, in set order.
+    pub fn sources(&self) -> &[FrozenSource] {
+        &self.sources
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+        self.sources.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.ids.len()
+        self.sources.len()
     }
 }
 
@@ -313,7 +352,7 @@ impl AnalysisSourceSet {
                 let existing = &mut self.sources[index];
                 existing.total_bytes = bytes;
                 if fits {
-                    existing.target = Some(target);
+                    existing.target = Some(Arc::new(target));
                     existing.state = SourceState::Pending;
                 } else {
                     existing.release(SourceState::Unavailable(SourceProblem::LimitReached));
@@ -328,7 +367,7 @@ impl AnalysisSourceSet {
                 id,
                 path: target.path().to_path_buf(),
                 canonical,
-                target: Some(target),
+                target: Some(Arc::new(target)),
                 checkpoint: AnalysisCheckpoint::default(),
                 state: SourceState::Pending,
                 total_bytes,
@@ -366,10 +405,16 @@ impl AnalysisSourceSet {
         self.add(targets)
     }
 
-    /// Keep the current set and record the live selection as seen, so the same paths do
-    /// not ask again.
+    /// Keep the current set and record the live selection as seen.
+    ///
+    /// Paths already seen stay seen: answering "Keep existing sources" for one selection
+    /// must not make an earlier, still-approved path ask again on the next question.
     pub fn keep(&mut self, live: &[PathBuf]) {
-        self.acknowledged = live.to_vec();
+        for path in live {
+            if !self.acknowledged.contains(path) {
+                self.acknowledged.push(path.clone());
+            }
+        }
     }
 
     /// Drop one source, revoking access to its bytes and its derived reports.
@@ -466,9 +511,24 @@ impl AnalysisSourceSet {
     /// Freeze what this turn may read. The running request keeps this snapshot; a later
     /// selection change cannot rebind it.
     pub fn snapshot(&self) -> SourceSnapshot {
-        SourceSnapshot {
-            ids: self.active_ids(),
+        let mut sources: Vec<FrozenSource> = Vec::new();
+        for source in &self.sources {
+            let Some(handle) = source.handle() else {
+                continue;
+            };
+            if !(source.state.is_readable() || source.state == SourceState::Pending) {
+                continue;
+            }
+            let index = sources.len() + 1;
+            sources.push(FrozenSource {
+                id: source.id,
+                index,
+                name: prompt_name(&source.path, sources.len() + 1),
+                path: source.path.clone(),
+                handle,
+            });
         }
+        SourceSnapshot { sources }
     }
 
     /// Coverage across the whole set.
@@ -533,6 +593,22 @@ impl AnalysisSourceSet {
         Ok(())
     }
 
+    /// Adopt a checkpoint the analysis pipeline has already validated and committed.
+    ///
+    /// The worker owns the reading; this keeps the conversation's own view of the set in
+    /// step, so the panel can show per-source progress without a second reader.
+    pub fn record_checkpoint(&mut self, id: SourceId, checkpoint: AnalysisCheckpoint) {
+        if let Some(source) = self.source_mut(id) {
+            let total = source.total_bytes;
+            source.checkpoint = checkpoint;
+            source.state = if source.covered_bytes() >= total {
+                SourceState::Complete
+            } else {
+                SourceState::Reading
+            };
+        }
+    }
+
     /// Mark a source as stopped before its end. The bytes already committed stay valid.
     pub fn mark_partial(&mut self, id: SourceId) {
         if let Some(source) = self.source_mut(id)
@@ -557,6 +633,21 @@ impl AnalysisSourceSet {
             }
         }
     }
+}
+
+/// The name a prompt uses for one source: its file name when that is distinctive, and
+/// its position otherwise, always short enough to leave room for the bytes.
+fn prompt_name(path: &Path, index: usize) -> String {
+    const LONGEST: usize = 96;
+    let name = path.file_name().map_or_else(
+        || path.to_string_lossy().into_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut bounded: String = name.chars().take(LONGEST).collect();
+    if bounded.trim().is_empty() {
+        bounded = format!("source {index}");
+    }
+    bounded
 }
 
 /// The identity used for de-duplication.
@@ -863,11 +954,59 @@ mod tests {
         let mut set = AnalysisSourceSet::new(SourceLimits::default());
         let ids = set.add(vec![a]);
         let snapshot = set.snapshot();
-        assert_eq!(snapshot.ids(), ids.as_slice());
-        // A later replacement does not rebind the running turn's snapshot.
+        assert_eq!(snapshot.ids(), ids);
+        // The snapshot carries a usable handle and a prompt-safe name per source, so the
+        // worker owns everything it needs without reaching back into the set.
+        assert_eq!(snapshot.len(), 1);
+        let frozen = &snapshot.sources()[0];
+        assert_eq!(frozen.index, 1);
+        assert_eq!(frozen.name, "a.txt");
+        assert!(frozen.handle.canonical_path().ends_with("a.txt"));
+
+        // A later replacement does not rebind the running turn's snapshot, and the
+        // handle it froze still reads the source it was given.
         set.replace(vec![b]);
-        assert_eq!(snapshot.ids(), ids.as_slice());
+        assert_eq!(snapshot.ids(), ids);
         assert_ne!(set.snapshot().ids(), snapshot.ids());
+        let range = snapshot.sources()[0]
+            .handle
+            .read_range(&fixture.policy, fixture.now, 0, 64)
+            .expect("the frozen handle still reads");
+        assert!(range.text.starts_with("a body"));
+        // The live set no longer offers that source at all.
+        assert!(
+            set.sources()
+                .iter()
+                .all(|source| source.path().ends_with("b.txt"))
+        );
+    }
+
+    #[test]
+    fn a_snapshot_names_sources_by_position_and_skips_refused_ones() {
+        let fixture = Fixture::new();
+        let (_, a) = fixture.target("a.txt", &"a".repeat(32));
+        let (_, b) = fixture.target("b.txt", &"b".repeat(32));
+        let (_, c) = fixture.target("c.txt", &"c".repeat(32));
+        let mut set = AnalysisSourceSet::new(SourceLimits {
+            max_sources: 2,
+            max_total_bytes: 1024,
+        });
+        let ids = set.add(vec![a, b, c]);
+        let snapshot = set.snapshot();
+        assert_eq!(snapshot.ids(), ids);
+        assert_eq!(
+            snapshot.len(),
+            2,
+            "a limit-refused source is not in a snapshot"
+        );
+        // Indexes are positions in the snapshot, so a prompt can say "2 of 2".
+        let names: Vec<&str> = snapshot
+            .sources()
+            .iter()
+            .map(|frozen| frozen.name.as_str())
+            .collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        assert_eq!(snapshot.sources()[1].index, 2);
     }
 
     #[test]

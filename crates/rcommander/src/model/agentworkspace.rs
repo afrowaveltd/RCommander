@@ -16,6 +16,45 @@ use rc_core::workspace::{Skipped, Workspace};
 impl Model {
     /// A live selection reference: marks take precedence over the cursor, and a
     /// detached chat uses the focused file panel. Never use a hidden chat listing.
+    /// Every file the owner has selected in the visible local panels.
+    ///
+    /// Deterministic multi-panel rule: the chat panel's own side is skipped, then the
+    /// left panel is read before the right, and each panel contributes its marks when
+    /// it has any and its cursor row otherwise — the same rule every other file
+    /// operation follows. Directories, links and the parent row are not sources. A
+    /// panel showing a non-local location, or hidden by the detached layout, simply
+    /// contributes nothing: its listing is never guessed at.
+    pub fn selected_original_paths(&self, placement: Option<Side>) -> Vec<std::path::PathBuf> {
+        let sides = match placement {
+            Some(Side::Left) => &[Side::Right][..],
+            Some(Side::Right) => &[Side::Left][..],
+            None => &[Side::Left, Side::Right][..],
+        };
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        for &side in sides {
+            if self.panel_shows_chat(side) {
+                continue;
+            }
+            let panel = self.panel(side);
+            if !matches!(panel.location(), rc_core::location::Location::Local(_)) {
+                continue;
+            }
+            for entry in panel.operation_targets() {
+                if entry.kind != rc_core::entry::EntryKind::File
+                    || entry.kind.is_link()
+                    || entry.name == ".."
+                    || entry.path.as_os_str().is_empty()
+                {
+                    continue;
+                }
+                if !paths.contains(&entry.path) {
+                    paths.push(entry.path.clone());
+                }
+            }
+        }
+        paths
+    }
+
     pub fn selected_original_path(&self, placement: Option<Side>) -> Option<std::path::PathBuf> {
         let side = placement.map_or_else(
             || {
@@ -49,18 +88,58 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        let Some(path) = self.selected_original_path(None) else {
+        let paths = self.selected_original_paths(None);
+        if paths.is_empty() {
             let message = self.t("workspace.read_select");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
-        };
-        // Choose the path now; capture the guarded handle at Send, as before.
-        // Another explicit Analyze action starts a new analysis of its target.
+        }
+        // The explicit action is where the selection becomes the conversation's source
+        // set: paths are resolved, policy-checked and pinned now, so a later cursor move
+        // or a re-mark cannot change what this conversation is analysing. Another
+        // explicit Analyze action starts a new set.
         self.exit_original_analysis();
-        self.chat_session.original_path = Some(path);
+        let now = chrono::Utc::now().timestamp();
+        let mut targets = Vec::new();
+        let mut refused = Vec::new();
+        for path in &paths {
+            match rc_core::original_text::TextTarget::capture_with_encoding(
+                path,
+                &self.policy,
+                now,
+                &self.chat_session.original_encoding,
+            ) {
+                Ok(target) => targets.push(target),
+                Err(message) => refused.push(format!("{}: {message}", path.display())),
+            }
+        }
+        let captured = targets.len();
+        self.chat_session.sources.add(targets);
+        for problem in refused {
+            let message = self.tf("ai.chat.source_refused", &[("reason", &problem)]);
+            self.report_error(&message);
+        }
+        if captured == 0 {
+            let message = self.t("workspace.read_select");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let problems = self.chat_session.sources.problems().len();
+        if problems > 0 {
+            let message = self.tf(
+                "ai.chat.sources_limited",
+                &[("count", &problems.to_string())],
+            );
+            self.report_error(&message);
+        }
         self.chat_session.read_original = true;
         if self.chat_session.input.trim().is_empty() {
             self.chat_session.input = self.t("workspace.read_question");
+        }
+        if captured > 1 {
+            let message = self.tf("ai.chat.sources_ready", &[("count", &captured.to_string())]);
+            self.chat_session
+                .push(super::chat::Speaker::System, message);
         }
         self.open_chat_beside_files();
         CommandOutcome::Ok

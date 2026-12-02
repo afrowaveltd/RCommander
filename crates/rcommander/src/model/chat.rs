@@ -21,7 +21,6 @@ use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
 pub use rc_runtime::chat_context::estimate_prompt_tokens;
 use rc_runtime::original_analysis::{AnalysisCheckpoint, AnalysisError, OUTPUT_RESERVE};
 use rc_runtime::{DispatchOutcome, DispatchRequest, Dispatcher, Receipt};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One line of the transcript.
@@ -129,11 +128,17 @@ pub struct ChatSession {
     clipboard_import: Option<ClipboardImport>,
     /// Which local evidence entered this conversation. Application-owned.
     pub privacy: super::privacy::ConversationPrivacy,
-    /// Explicit local-only analysis of an original chosen by the user.
+    /// Explicit local-only analysis of sources chosen by the user.
     pub read_original: bool,
-    pub(super) original_path: Option<std::path::PathBuf>,
-    original_encoding: String,
+    /// The conversation-owned approved sources. Ordered, de-duplicated, and owned here
+    /// rather than by a panel, so a visible selection can never silently become the
+    /// target of a running or later turn.
+    pub(super) sources: rc_runtime::analysis_sources::AnalysisSourceSet,
+    pub(super) original_encoding: String,
     progressive: Option<ProgressiveSession>,
+    /// A question held back because the live selection changed. The draft is preserved
+    /// until the owner answers Add / Replace / Keep / Cancel.
+    pending_consent: Option<PendingConsent>,
     /// Explicit opt-out of local panel context for ordinary external-tool chat.
     pub context_free: bool,
     /// The system prompt sent before the conversation.
@@ -303,6 +308,20 @@ impl ChatSession {
     }
 
     /// Append a line that is still being written, and return its index.
+    /// Record a sentence next to the answer without displacing it.
+    ///
+    /// The answer line must stay last: `finish_chat_fragment` closes whatever line is last,
+    /// so a note appended afterwards would leave the answer marked as still streaming and
+    /// therefore invisible to every later turn.
+    fn note_beside_answer(&mut self, note: String) {
+        if self.lines.last().is_some_and(|line| line.streaming) {
+            let index = self.push(Speaker::System, note);
+            self.lines.swap(index - 1, index);
+        } else {
+            self.push(Speaker::System, note);
+        }
+    }
+
     fn push_streaming(&mut self, local_context: bool) -> usize {
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -555,6 +574,49 @@ pub enum ChatRoutingFailure {
 }
 
 /// What the worker sends back.
+/// One approved source as the analysis panel shows it: name, encoding, and how much of
+/// its own original bytes has a committed report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatAnalysisSource {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub encoding: Option<String>,
+    pub covered: u64,
+    pub total: u64,
+    pub state: rc_runtime::analysis_sources::SourceState,
+}
+
+impl ChatAnalysisSource {
+    /// Original-byte progress, never a decoded UTF-8 length.
+    pub fn complete(&self) -> bool {
+        self.state.is_complete()
+    }
+}
+
+/// What the owner decided about a changed selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceConsent {
+    /// Add the new paths to the existing set.
+    Add,
+    /// Replace the whole set with the live selection.
+    Replace,
+    /// Keep the existing set and do not add anything.
+    Keep,
+    /// Send nothing and change nothing.
+    Cancel,
+}
+
+/// A selection change the owner has to decide about before the question is sent.
+pub struct PendingConsent {
+    /// What the new selection would add, keep and drop.
+    pub added: Vec<std::path::PathBuf>,
+    pub kept: Vec<std::path::PathBuf>,
+    pub dropped: Vec<std::path::PathBuf>,
+    /// The question exactly as the owner typed it. It is not sent until they choose.
+    pub input: String,
+    pub placement: Option<Side>,
+}
+
 pub(crate) enum ChatEvent {
     Probe(Option<bool>),
     LocalContext,
@@ -565,15 +627,35 @@ pub(crate) enum ChatEvent {
     Chunk(String),
     AnalysisOutput(usize),
     AnalysisRange {
+        /// Which source this range came from. Its own checkpoint advanced; no other.
+        source: rc_runtime::analysis_sources::SourceId,
+        source_index: usize,
+        source_count: usize,
+        source_name: String,
+        path: std::path::PathBuf,
         checkpoint: AnalysisCheckpoint,
+        /// Offsets are relative to `source`, never to the whole set.
         start: u64,
+        end: u64,
         report: String,
         model: String,
         output_tokens: u64,
     },
+    /// Every byte of one source now has a committed report.
+    AnalysisSourceComplete {
+        source: rc_runtime::analysis_sources::SourceId,
+    },
+    /// One source stopped contributing. The others keep going.
+    AnalysisSourceFailed {
+        source: rc_runtime::analysis_sources::SourceId,
+        name: String,
+        error: AnalysisError,
+    },
     AnalysisError(AnalysisError),
     /// The checkpoint's content fingerprint was checked against the file.
     AnalysisVerified {
+        source: rc_runtime::analysis_sources::SourceId,
+        path: std::path::PathBuf,
         delivered: u64,
         compared: u64,
         complete: bool,
@@ -631,6 +713,20 @@ fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
 /// A Windows path rendered with `Debug` shows doubled separators, which is unreadable and invites a
 /// failed copy-and-paste. The path is shown inside code spans and any backtick in it is replaced,
 /// so an adversarial file name cannot close the span and inject Markdown into the transcript.
+/// The message key for one analysis failure. Shared by the fatal path and by the
+/// per-source path, so a dropped source is explained in the same words.
+pub(crate) fn analysis_error_key(
+    error: rc_runtime::original_analysis::AnalysisError,
+) -> &'static str {
+    use rc_runtime::original_analysis::AnalysisError;
+    match error {
+        AnalysisError::ContextTooSmall => "workspace.read_context",
+        AnalysisError::InvalidRange => "workspace.read_invalid_range",
+        AnalysisError::InvalidReport => "workspace.read_invalid_report",
+        AnalysisError::SourceChanged => "workspace.read_changed",
+    }
+}
+
 pub(crate) fn source_reference(path: &std::path::Path) -> String {
     let text = path.display().to_string();
     let safe = if text.contains('`') {
@@ -786,10 +882,164 @@ impl Model {
         self.chat_send_request(None, progressive.objective.clone(), Some(progressive))
     }
 
+    /// The question held back by a changed selection, if any.
+    pub fn chat_source_consent(&self) -> Option<&PendingConsent> {
+        self.chat_session.pending_consent.as_ref()
+    }
+
+    /// The localized sentence describing a pending selection decision: how many paths
+    /// would be added, kept and dropped, and their names.
+    pub fn chat_source_consent_message(&self, pending: &PendingConsent) -> String {
+        let names = |paths: &[std::path::PathBuf]| {
+            paths
+                .iter()
+                .map(|path| {
+                    path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let dropped = if pending.dropped.is_empty() {
+            self.t("ai.chat.sources_none_dropped")
+        } else {
+            self.tf(
+                "ai.chat.sources_dropped",
+                &[("names", &names(&pending.dropped))],
+            )
+        };
+        self.tf(
+            "ai.chat.sources_changed",
+            &[
+                ("added", &names(&pending.added)),
+                ("kept", &names(&pending.kept)),
+                ("dropped", &dropped),
+            ],
+        )
+    }
+
+    /// What a changed selection would do, or `None` when nothing needs asking.
+    ///
+    /// Pure: it compares paths and never opens, reads or grants anything.
+    fn pending_source_consent(
+        &self,
+        input: String,
+        placement: Option<Side>,
+    ) -> Option<PendingConsent> {
+        let live = self.selected_original_paths(placement);
+        match self.chat_session.sources.reconcile(&live) {
+            rc_runtime::analysis_sources::Reconcile::Unchanged => None,
+            rc_runtime::analysis_sources::Reconcile::NeedsConsent {
+                added,
+                kept,
+                dropped,
+            } => Some(PendingConsent {
+                added,
+                kept,
+                dropped,
+                input,
+                placement,
+            }),
+        }
+    }
+
+    /// Answer the selection question: add, replace, keep, or cancel.
+    ///
+    /// Cancel and Replace both leave the question unsent; only Add and Replace change
+    /// the set, and all four end the question so it is asked once.
+    pub fn chat_source_consent_choice(&mut self, choice: SourceConsent) -> CommandOutcome {
+        let Some(pending) = self.chat_session.pending_consent.take() else {
+            return CommandOutcome::None;
+        };
+        let now = chrono::Utc::now().timestamp();
+        let mut refused: Vec<String> = Vec::new();
+        let capture = |paths: &[std::path::PathBuf], refused: &mut Vec<String>| {
+            let mut targets = Vec::new();
+            for path in paths {
+                match rc_core::original_text::TextTarget::capture_with_encoding(
+                    path,
+                    &self.policy,
+                    now,
+                    &self.chat_session.original_encoding,
+                ) {
+                    Ok(target) => targets.push(target),
+                    Err(message) => refused.push(format!("{}: {message}", path.display())),
+                }
+            }
+            targets
+        };
+        match choice {
+            SourceConsent::Cancel => {
+                self.report(self.t("ai.chat.sources_cancelled"));
+                return CommandOutcome::Ok;
+            }
+            SourceConsent::Keep => {
+                // Keep existing sources: record the live selection as seen so the same
+                // paths do not ask again, and dispatch exactly as before.
+                let live = self.selected_original_paths(pending.placement);
+                self.chat_session.sources.keep(&live);
+            }
+            SourceConsent::Add => {
+                let targets = capture(&pending.added, &mut refused);
+                self.chat_session.sources.add(targets);
+            }
+            SourceConsent::Replace => {
+                let live = self.selected_original_paths(pending.placement);
+                let targets = capture(&live, &mut refused);
+                self.chat_session.sources.replace(targets);
+            }
+        }
+        for problem in refused {
+            let message = self.tf("ai.chat.source_refused", &[("reason", &problem)]);
+            self.report_error(&message);
+        }
+        if self.chat_session.sources.is_empty() {
+            let message = self.t("workspace.read_select");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        // The question was held back intact; send it against the set the owner chose.
+        self.chat_send_request(pending.placement, pending.input, None)
+    }
+
     /// The original chosen when the user explicitly opened analysis.
     /// Moving the file-panel cursor must not change this target.
     pub fn analysis_original_path(&self) -> Option<&std::path::Path> {
-        self.chat_session.original_path.as_deref()
+        self.chat_session
+            .sources
+            .sources()
+            .first()
+            .map(|source| source.path())
+    }
+
+    /// Every approved source, in set order, as the analysis panel shows it.
+    pub fn chat_analysis_sources(&self) -> Vec<ChatAnalysisSource> {
+        self.chat_session
+            .sources
+            .sources()
+            .iter()
+            .map(|source| ChatAnalysisSource {
+                name: source.path().file_name().map_or_else(
+                    || source.path().display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                path: source.path().to_path_buf(),
+                encoding: source.encoding().map(str::to_string).or_else(|| {
+                    Some(self.chat_session.original_encoding.clone())
+                        .filter(|label| !label.is_empty())
+                }),
+                covered: source.covered_bytes(),
+                total: source.total_bytes(),
+                state: source.state(),
+            })
+            .collect()
+    }
+
+    /// The coverage sentence for the whole set, so a partial answer says so.
+    pub fn chat_analysis_coverage(&self) -> Option<rc_runtime::analysis_sources::SetCoverage> {
+        (!self.chat_session.sources.is_empty()).then(|| self.chat_session.sources.coverage())
     }
 
     pub fn chat_original_encoding(&self) -> &str {
@@ -797,11 +1047,18 @@ impl Model {
     }
 
     pub fn chat_detected_original_encoding(&self) -> Option<&'static str> {
-        self.chat_session
-            .progressive
-            .as_ref()?
-            .target
-            .detected_encoding()
+        let progressive = self.chat_session.progressive.as_ref()?;
+        progressive
+            .sources
+            .iter()
+            .find_map(|source| source.target.detected_encoding())
+            .or_else(|| {
+                self.chat_session
+                    .sources
+                    .sources()
+                    .iter()
+                    .find_map(|source| source.encoding())
+            })
     }
 
     /// An encoding change starts a fresh read of the same selected source.
@@ -819,6 +1076,45 @@ impl Model {
             return CommandOutcome::Failed(message);
         }
         self.chat_session.original_encoding = label.to_string();
+        // Never reuse coverage or its summary under a different decoder: every approved
+        // source is re-captured with the new label and its pinned handle replaced, so the
+        // next read starts from byte zero with the chosen encoding.
+        let now = chrono::Utc::now().timestamp();
+        let paths: Vec<std::path::PathBuf> = self
+            .chat_session
+            .sources
+            .sources()
+            .iter()
+            .map(|source| source.path().to_path_buf())
+            .collect();
+        if !paths.is_empty() {
+            let mut targets = Vec::new();
+            for path in paths {
+                match rc_core::original_text::TextTarget::capture_with_encoding(
+                    &path,
+                    &self.policy,
+                    now,
+                    label,
+                ) {
+                    Ok(target) => targets.push(target),
+                    Err(message) => {
+                        let message = self.tf(
+                            "ai.chat.source_refused",
+                            &[("reason", &format!("{}: {message}", path.display()))],
+                        );
+                        self.report_error(&message);
+                    }
+                }
+            }
+            let kept = targets.len();
+            self.chat_session.sources.replace(targets);
+            if kept == 0 {
+                self.exit_original_analysis();
+                let message = self.t("workspace.read_select");
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        }
         if let Some(previous) = self.chat_session.progressive.take()
             && self.chat_session.input.trim().is_empty()
         {
@@ -827,13 +1123,72 @@ impl Model {
         CommandOutcome::Ok
     }
 
+    /// Aggregate byte progress across the approved sources.
+    ///
+    /// The path returned is the first source that still has unread bytes, or the first
+    /// source when everything is done, so a single-source conversation reads exactly as
+    /// it did before. Per-source numbers come from [`Self::chat_analysis_sources`].
     pub fn chat_original_progress(&self) -> Option<(&std::path::Path, u64, u64)> {
         let progress = self.chat_session.progressive.as_ref()?;
-        Some((
-            progress.target.path(),
-            progress.checkpoint.next_offset(),
-            progress.target.total_bytes(),
-        ))
+        let pending = progress
+            .sources
+            .iter()
+            .find(|source| source.checkpoint.next_offset() < source.target.total_bytes())
+            .or_else(|| progress.sources.first())?;
+        let covered = progress
+            .sources
+            .iter()
+            .map(|source| {
+                source
+                    .checkpoint
+                    .next_offset()
+                    .min(source.target.total_bytes())
+            })
+            .sum::<u64>();
+        let total = progress
+            .sources
+            .iter()
+            .map(|source| source.target.total_bytes())
+            .sum::<u64>();
+        Some((pending.target.path(), covered, total))
+    }
+
+    /// Drop one approved source from the conversation.
+    ///
+    /// Its pinned handle is released and its checkpoint discarded, so no byte of it and no
+    /// report derived from it can reach a later request unless the owner adds it again.
+    pub fn chat_remove_analysis_source(&mut self, path: &std::path::Path) -> CommandOutcome {
+        if self.chat_is_running() {
+            return CommandOutcome::None;
+        }
+        let Some(id) = self
+            .chat_session
+            .sources
+            .sources()
+            .iter()
+            .find(|source| source.path() == path)
+            .map(|source| source.id())
+        else {
+            return CommandOutcome::None;
+        };
+        self.chat_session.sources.remove(id);
+        if self.chat_session.sources.is_empty() {
+            self.exit_original_analysis();
+        }
+        self.chat_session.push(
+            Speaker::System,
+            self.tf(
+                "ai.chat.source_removed",
+                &[(
+                    "name",
+                    &path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                )],
+            ),
+        );
+        CommandOutcome::Ok
     }
 
     /// Return to ordinary chat with the private analysis reports still in history.
@@ -847,9 +1202,12 @@ impl Model {
 
     pub(super) fn exit_original_analysis(&mut self) {
         self.chat_session.read_original = false;
-        self.chat_session.original_path = None;
+        // Clearing releases every pinned handle and drops every checkpoint, so no byte
+        // and no report derived from these sources can reach a later request.
+        self.chat_session.sources.clear();
         self.chat_session.original_encoding.clear();
         self.chat_session.progressive = None;
+        self.chat_session.pending_consent = None;
     }
 
     fn chat_send_request(
@@ -866,50 +1224,113 @@ impl Model {
         let continuing = continuation.is_some();
         let mut progressive = continuation;
         let clipboard_turn = self.chat_session.has_clipboard_draft();
+        // A new question in a conversation that already owns sources asks about a
+        // changed selection before anything is sent. The check is a pure path
+        // comparison: moving the cursor, marking nothing or pointing at a directory
+        // reads and grants nothing. Continue never asks, because it resumes its own
+        // frozen snapshot rather than the live selection.
+        if !clipboard_turn
+            && !continuing
+            && !self.chat_session.sources.is_empty()
+            && let Some(consent) = self.pending_source_consent(input.clone(), placement)
+        {
+            // The draft stays exactly as the owner typed it until they choose.
+            self.chat_session.pending_consent = Some(consent);
+            return CommandOutcome::Ok;
+        }
         // A clipboard draft takes precedence over both analysis modes: its data
         // stays local and no reader is offered. An unfinished analysis keeps its
-        // checkpoint in the session, so Continue resumes it once the draft is
-        // gone.
+        // per-source checkpoints in the session, so Continue resumes it once the
+        // draft is gone.
         let original_round = if clipboard_turn {
             progressive = None;
             None
         } else if let Some(progress) = &progressive {
             Some(
-                self.tool_round()
-                    .with_original_reader(progress.target.clone()),
+                self.tool_round().with_original_readers(
+                    progress
+                        .sources
+                        .iter()
+                        .map(|source| source.target.clone())
+                        .collect(),
+                ),
             )
         } else if self.chat_session.read_original {
-            let target = self
-                .analysis_original_path()
-                .ok_or_else(|| self.t("workspace.read_select"))
-                .and_then(|path| {
-                    rc_core::original_text::TextTarget::capture_with_encoding(
-                        path,
-                        &self.policy,
-                        chrono::Utc::now().timestamp(),
-                        &self.chat_session.original_encoding,
-                    )
-                });
-            match target {
-                Ok(target) => {
-                    let target = Arc::new(target);
-                    // An explicit read is an application operation, not a tool
-                    // call the model may decide to omit. Use the same brokered,
-                    // bounded range pipeline even for a one-byte or empty file.
-                    progressive = Some(ProgressiveSession {
-                        target: target.clone(),
-                        objective: input.clone(),
-                        checkpoint: AnalysisCheckpoint::default(),
-                        preferred_output_tokens: None,
-                        response_id: self.chat_session.next_seq,
-                    });
-                    Some(self.tool_round().with_original_reader(target))
-                }
-                Err(message) => {
-                    self.report_error(&message);
-                    return CommandOutcome::Failed(message);
+            if self.chat_session.sources.is_empty() {
+                let message = self.t("workspace.read_select");
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+            // Every approved source is re-validated and re-pinned before dispatch, so a
+            // file that vanished, was replaced or lost permission is reported before any
+            // inference starts. The re-pin is also what makes a retry work: a source the
+            // owner put back is opened again rather than refused for having moved. The
+            // analysis session survives a refusal, so the selection, the encoding and the
+            // question are all still there when they try again.
+            let now = chrono::Utc::now().timestamp();
+            let paths: Vec<std::path::PathBuf> = self
+                .chat_session
+                .sources
+                .sources()
+                .iter()
+                .map(|source| source.path().to_path_buf())
+                .collect();
+            let encoding = self.chat_session.original_encoding.clone();
+            let mut targets = Vec::new();
+            for path in &paths {
+                match rc_core::original_text::TextTarget::capture_with_encoding(
+                    path,
+                    &self.policy,
+                    now,
+                    &encoding,
+                ) {
+                    Ok(target) => targets.push(target),
+                    Err(problem) => {
+                        let message = self.tf(
+                            "ai.chat.source_refused",
+                            &[("reason", &format!("{}: {problem}", path.display()))],
+                        );
+                        self.report_error(&message);
+                        return CommandOutcome::Failed(message);
+                    }
                 }
             }
+            // Replace in set order with the fresh handles; this drops any coverage from the
+            // previous question, exactly as a new analysis turn starts from byte zero.
+            self.chat_session.sources.replace(targets);
+            // The pinned handles were opened by the explicit action that approved these
+            // sources; freeze them for this turn so a later selection change cannot
+            // rebind it.
+            let snapshot = self.chat_session.sources.snapshot();
+            let count = snapshot.len();
+            let sources: Vec<progressive::ProgressiveSource> = snapshot
+                .sources()
+                .iter()
+                .map(|frozen| progressive::ProgressiveSource {
+                    id: frozen.id,
+                    index: frozen.index,
+                    count,
+                    name: frozen.name.clone(),
+                    path: frozen.path.clone(),
+                    target: frozen.handle.clone(),
+                    checkpoint: AnalysisCheckpoint::default(),
+                    failed: None,
+                    completed: false,
+                    reads: 0,
+                })
+                .collect();
+            let handles = sources.iter().map(|source| source.target.clone()).collect();
+            // An explicit read is an application operation, not a tool call the model
+            // may decide to omit. Use the same brokered, bounded range pipeline for
+            // every approved source, even for a one-byte or empty file.
+            progressive = Some(ProgressiveSession {
+                sources,
+                cursor: 0,
+                objective: input.clone(),
+                preferred_output_tokens: None,
+                response_id: self.chat_session.next_seq,
+            });
+            Some(self.tool_round().with_original_readers(handles))
         } else {
             None
         };
@@ -2277,22 +2698,53 @@ impl Model {
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisRange {
+                    source,
+                    source_index,
+                    source_count,
+                    source_name,
+                    path,
                     checkpoint,
                     start,
+                    end,
                     report,
                     model,
                     output_tokens,
                 }) => {
                     self.chat_session.record_answering_model(&model);
                     if let Some(progress) = &mut self.chat_session.progressive {
-                        let end = checkpoint.next_offset();
-                        progress.checkpoint = checkpoint;
+                        // Only this source's checkpoint moves. The others keep the offsets
+                        // they had, which is what stops one file's progress from being
+                        // reported as another's.
+                        if let Some(entry) =
+                            progress.sources.iter_mut().find(|entry| entry.id == source)
+                        {
+                            entry.checkpoint = checkpoint.clone();
+                            entry.reads += 1;
+                        }
+                        // The conversation's set keeps its own view, so the panel's
+                        // per-source progress is the pipeline's real coverage.
+                        self.chat_session
+                            .sources
+                            .record_checkpoint(source, checkpoint);
                         progress.preferred_output_tokens = Some(output_tokens);
-                        let source = source_reference(progress.target.path());
-                        let label = self.tf(
+                        let range = self.tf(
                             "workspace.read_range",
                             &[("start", &start.to_string()), ("end", &end.to_string())],
                         );
+                        let owner = source_reference(&path);
+                        let label = if source_count > 1 {
+                            let heading = self.tf(
+                                "workspace.read_source_of",
+                                &[
+                                    ("index", &source_index.to_string()),
+                                    ("count", &source_count.to_string()),
+                                    ("name", &source_name),
+                                ],
+                            );
+                            format!("{heading} · {range}")
+                        } else {
+                            range
+                        };
                         if let Some(line) = self
                             .chat_session
                             .lines
@@ -2303,55 +2755,86 @@ impl Model {
                                 line.text.push_str("\n\n");
                             }
                             line.text
-                                .push_str(
-                                    &format!("**{label}**\n\n{source}\n\n{}", report.trim(),),
-                                );
+                                .push_str(&format!("**{label}**\n\n{owner}\n\n{}", report.trim()));
                         }
                         changed = true;
                     }
                 }
+                Ok(ChatEvent::AnalysisSourceComplete { source }) => {
+                    // Per-source status belongs in the analysis panel, not in the answer:
+                    // pushing a line here would leave the answer line "streaming" and make
+                    // it invisible to every later turn.
+                    if let Some(progress) = &mut self.chat_session.progressive
+                        && let Some(entry) =
+                            progress.sources.iter_mut().find(|entry| entry.id == source)
+                    {
+                        entry.completed = true;
+                    }
+                    changed = true;
+                }
+                Ok(ChatEvent::AnalysisSourceFailed {
+                    source,
+                    name,
+                    error,
+                }) => {
+                    // One source stopping must not silently shrink the answer: the rest
+                    // keep reading and the transcript names what was dropped.
+                    if let Some(progress) = &mut self.chat_session.progressive
+                        && let Some(entry) =
+                            progress.sources.iter_mut().find(|entry| entry.id == source)
+                    {
+                        entry.failed = Some(error);
+                    }
+                    let note = self.tf(
+                        "workspace.read_source_failed",
+                        &[
+                            ("name", &name),
+                            ("reason", &self.t(analysis_error_key(error))),
+                        ],
+                    );
+                    // A dropped source must be named where the owner will see it, which is
+                    // the answer's own metadata, never a line that displaces the answer.
+                    self.chat_session.note_beside_answer(note);
+                    changed = true;
+                }
                 Ok(ChatEvent::AnalysisVerified {
+                    source,
+                    path,
                     delivered,
                     compared,
                     complete,
                 }) => {
                     // Record what was proved, so the transcript never implies more than was
                     // checked. A windowed check of a very large prefix says so.
-                    if let Some(progress) = &self.chat_session.progressive {
-                        let source = progress.target.path().display().to_string();
-                        let label = self.tf(
-                            "workspace.read_verified",
-                            &[
-                                ("delivered", &delivered.to_string()),
-                                ("compared", &compared.to_string()),
-                            ],
-                        );
-                        let note = if complete {
-                            label
-                        } else {
-                            format!("{label} {}", self.t("workspace.read_verified_partial"))
-                        };
-                        if self
+                    let _ = source;
+                    let owner = path.display().to_string();
+                    let label = self.tf(
+                        "workspace.read_verified",
+                        &[
+                            ("delivered", &delivered.to_string()),
+                            ("compared", &compared.to_string()),
+                        ],
+                    );
+                    let note = if complete {
+                        label
+                    } else {
+                        format!("{label} {}", self.t("workspace.read_verified_partial"))
+                    };
+                    if self
+                        .chat_session
+                        .lines
+                        .last()
+                        .is_some_and(|line| line.streaming)
+                    {
+                        let index = self
                             .chat_session
-                            .lines
-                            .last()
-                            .is_some_and(|line| line.streaming)
-                        {
-                            let index = self
-                                .chat_session
-                                .push(Speaker::System, format!("{note}\n\n{source}"));
-                            self.chat_session.lines.swap(index - 1, index);
-                        }
-                        changed = true;
+                            .push(Speaker::System, format!("{note}\n\n{owner}"));
+                        self.chat_session.lines.swap(index - 1, index);
                     }
+                    changed = true;
                 }
                 Ok(ChatEvent::AnalysisError(error)) => {
-                    let key = match error {
-                        AnalysisError::ContextTooSmall => "workspace.read_context",
-                        AnalysisError::InvalidRange => "workspace.read_invalid_range",
-                        AnalysisError::InvalidReport => "workspace.read_invalid_report",
-                        AnalysisError::SourceChanged => "workspace.read_changed",
-                    };
+                    let key = analysis_error_key(error);
                     if error == AnalysisError::SourceChanged {
                         // The checkpoint and its carried summary describe text that is gone.
                         self.exit_original_analysis();
@@ -4226,6 +4709,377 @@ mod tests {
         );
     }
 
+    use crate::model::CommandOutcome;
+    use crate::model::Side;
+    use crate::model::chat::SourceConsent;
+
+    /// Build a local panel with the given files and mark all of them.
+    fn marked_panel(model: &mut Model, dir: &std::path::Path, names: &[(&str, &str)]) {
+        use crate::model::Panel;
+        for (name, body) in names {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        model.left = Panel::new(Location::local(dir), &model.settings);
+        for (name, _) in names {
+            model.left.selection.toggle(name);
+        }
+        model.focus = Side::Left;
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+    }
+
+    #[test]
+    fn several_marked_sources_are_analysed_together_with_their_own_evidence() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", "ALPHA-PAYLOAD\n"),
+                ("beta.log", "BETA-PAYLOAD\n"),
+            ],
+        );
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        assert_eq!(model.chat_analysis_sources().len(), 2);
+        model.chat().input = "Cross-reference both".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+
+        // Both sources reached the model, each with its own identity and bytes.
+        {
+            let requests = seen.lock().unwrap();
+            let all: String = requests
+                .iter()
+                .flat_map(|request| request.messages.iter())
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(all.contains("ALPHA-PAYLOAD"), "alpha bytes were sent");
+            assert!(all.contains("BETA-PAYLOAD"), "beta bytes were sent");
+            assert!(all.contains("alpha.log"), "alpha was named");
+            assert!(all.contains("beta.log"), "beta was named");
+            assert!(
+                all.contains("Source 1 of 2") && all.contains("Source 2 of 2"),
+                "each range names its position in the set"
+            );
+        }
+        // Each source's own coverage advanced; neither borrowed the other's progress.
+        let listed = model.chat_analysis_sources();
+        for source in &listed {
+            assert_eq!(source.covered, source.total);
+            assert!(source.complete());
+        }
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert!(coverage.complete);
+        assert_eq!(coverage.sources, 2);
+        // The transcript attributes each report to its own source.
+        let transcript: String = model
+            .chat_session
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(transcript.contains("alpha.log"));
+        assert!(transcript.contains("beta.log"));
+    }
+
+    #[test]
+    fn a_cursor_change_during_generation_never_reads_the_new_file() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", "ALPHA-PAYLOAD\n"),
+                ("other.log", "OTHER-PAYLOAD\n"),
+            ],
+        );
+        // Mark only alpha, leave the cursor on other.
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Explain alpha".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        // The cursor moves onto an unmarked file while the turn is in flight.
+        let other = model
+            .left
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "other.log")
+            .unwrap();
+        model.left.set_cursor(other);
+        settle(&mut model);
+        let all: String = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|request| request.messages.iter())
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("ALPHA-PAYLOAD"));
+        assert!(
+            !all.contains("OTHER-PAYLOAD"),
+            "a cursor move during a turn must not pull in a new file"
+        );
+        assert_eq!(model.chat_analysis_sources().len(), 1);
+    }
+
+    #[test]
+    fn adding_a_newly_selected_source_keeps_both_and_answering_uses_the_set() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", "ALPHA-PAYLOAD\n"),
+                ("beta.log", "BETA-PAYLOAD\n"),
+            ],
+        );
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "First question".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+
+        // The owner now also marks beta and asks again.
+        model.left.selection.toggle("beta.log");
+        model.chat().input = "Second question".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        let consent = model.chat_source_consent().expect("a selection question");
+        assert_eq!(consent.added, vec![profile.path().join("beta.log")]);
+        assert_eq!(consent.kept, vec![profile.path().join("alpha.log")]);
+        // Nothing was sent while the question was open.
+        let before = seen.lock().unwrap().len();
+        assert_eq!(model.chat().input, "Second question");
+        assert_eq!(
+            model.chat_source_consent_choice(SourceConsent::Add),
+            CommandOutcome::Ok
+        );
+        settle(&mut model);
+        assert!(model.chat_source_consent().is_none());
+        assert_eq!(model.chat_analysis_sources().len(), 2);
+        // The held question went out against the merged set.
+        let after: String = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(before)
+            .flat_map(|request| request.messages.iter())
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(after.contains("ALPHA-PAYLOAD"));
+        assert!(after.contains("BETA-PAYLOAD"));
+        assert!(after.contains("Second question"));
+    }
+
+    #[test]
+    fn replacing_the_set_drops_the_removed_source_from_later_context() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", "ALPHA-PAYLOAD\n"),
+                ("beta.log", "BETA-PAYLOAD\n"),
+            ],
+        );
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "First question".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(
+            model
+                .chat()
+                .lines
+                .iter()
+                .any(|line| line.text.contains("alpha.log"))
+        );
+
+        // Select beta only and ask again, choosing Replace.
+        model.left.selection.clear();
+        model.left.selection.toggle("beta.log");
+        model.chat().input = "Second question".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        let before = seen.lock().unwrap().len();
+        assert_eq!(
+            model.chat_source_consent_choice(SourceConsent::Replace),
+            CommandOutcome::Ok
+        );
+        settle(&mut model);
+
+        let listed = model.chat_analysis_sources();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "beta.log");
+        // The removed source's bytes and its derived report are not in any later request,
+        // although the earlier transcript is still visible locally.
+        let after: String = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(before)
+            .flat_map(|request| request.messages.iter())
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(after.contains("BETA-PAYLOAD"));
+        assert!(
+            !after.contains("ALPHA-PAYLOAD"),
+            "a replaced source must not be read again: {after}"
+        );
+        assert!(
+            !after.contains("alpha.log"),
+            "nor may its name reappear in the context"
+        );
+    }
+
+    #[test]
+    fn cancelling_the_selection_question_sends_nothing_and_keeps_the_draft() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", "ALPHA-PAYLOAD\n"),
+                ("beta.log", "BETA-PAYLOAD\n"),
+            ],
+        );
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "First question".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let before = seen.lock().unwrap().len();
+
+        model.left.selection.toggle("beta.log");
+        model.chat().input = "Unsent question".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        assert_eq!(
+            model.chat_source_consent_choice(SourceConsent::Cancel),
+            CommandOutcome::Ok
+        );
+        settle(&mut model);
+        assert!(model.chat_source_consent().is_none());
+        assert_eq!(model.chat().input, "Unsent question");
+        assert_eq!(seen.lock().unwrap().len(), before, "nothing may be sent");
+        assert_eq!(model.chat_analysis_sources().len(), 1);
+        assert!(!model.chat_is_running());
+    }
+
+    #[test]
+    fn continue_resumes_its_own_snapshot_even_after_the_selection_changes() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        // A body large enough that one pass cannot finish it.
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", &"a".repeat(40_000)),
+                ("beta.log", &"b".repeat(40_000)),
+            ],
+        );
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        model.left.selection.toggle("beta.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Read both".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let partial = model.chat_original_progress().unwrap();
+        assert!(partial.1 > 0 && partial.1 < partial.2);
+
+        // The selection changes while the analysis is unfinished. Continue must resume the
+        // snapshot it started with, not the new selection, and must not ask a question.
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        let before = seen.lock().unwrap().len();
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        assert!(model.chat_source_consent().is_none());
+        settle(&mut model);
+        let after: String = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(before)
+            .flat_map(|request| request.messages.iter())
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            after.contains("Source 2 of 2"),
+            "Continue keeps reading the second source of its own snapshot"
+        );
+        assert_eq!(model.chat_analysis_sources().len(), 2);
+    }
+
+    #[test]
+    fn a_repeated_or_duplicated_selection_never_asks_twice_or_duplicates_a_source() {
+        let (profile, mut model, _seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[("alpha.log", "ALPHA-PAYLOAD\n")],
+        );
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        assert_eq!(model.chat_analysis_sources().len(), 1);
+        // Asking again with the same selection is quiet.
+        model.chat().input = "Same selection".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        assert!(model.chat_source_consent().is_none());
+        settle(&mut model);
+        assert_eq!(model.chat_analysis_sources().len(), 1);
+        // A second explicit Analyze of the same file starts a fresh single-source set.
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        assert_eq!(model.chat_analysis_sources().len(), 1);
+    }
+
+    #[test]
+    fn a_source_that_disappears_is_refused_before_dispatch_and_the_rest_survives() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", "ALPHA-PAYLOAD\n"),
+                ("beta.log", "BETA-PAYLOAD\n"),
+            ],
+        );
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        assert_eq!(model.chat_analysis_sources().len(), 2);
+        // One approved source vanishes before the question is sent.
+        std::fs::remove_file(profile.path().join("beta.log")).unwrap();
+        model.chat().input = "Explain both".into();
+        assert!(matches!(
+            model.chat_send_from(Some(Side::Right)),
+            CommandOutcome::Failed(_)
+        ));
+        // Nothing reached the provider, and both sources are still listed so the owner can
+        // put the file back instead of losing the selection.
+        assert!(seen.lock().unwrap().is_empty(), "no inference may start");
+        assert_eq!(model.chat_analysis_sources().len(), 2);
+        assert!(model.chat_session.read_original);
+        // Restoring the file makes the same question work.
+        std::fs::write(profile.path().join("beta.log"), "BETA-PAYLOAD\n").unwrap();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let all: String = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|request| request.messages.iter())
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("ALPHA-PAYLOAD"));
+        assert!(all.contains("BETA-PAYLOAD"));
+    }
+
     #[test]
     fn explicit_analysis_reads_the_unmarked_cursor_file_without_model_tools() {
         use crate::model::{CommandOutcome, Panel, Side};
@@ -4250,7 +5104,9 @@ mod tests {
             assert_eq!(model.analyze_original(), CommandOutcome::Ok);
             assert_eq!(model.analysis_original_path(), Some(original.as_path()));
 
-            // Moving the cursor does not authorize a different original.
+            // Moving the cursor does not authorize a different original, and it does not
+            // read one either. It is recognised as a new selection, so the question is
+            // held and the owner is asked once before anything is sent.
             let other = model
                 .left
                 .entries()
@@ -4263,8 +5119,25 @@ mod tests {
                 model.show_chat_panel = true;
             }
             model.chat().input = "Explain the original".into();
+            let placement = if detached { None } else { Some(Side::Right) };
+            assert_eq!(model.chat_send_from(placement), CommandOutcome::Ok);
+            settle(&mut model);
+            {
+                let held = seen.lock().unwrap();
+                assert!(held.is_empty(), "nothing may be sent before the answer");
+            }
+            let consent = model.chat_source_consent().expect("a selection question");
+            // The cursor moved onto an unselected file, so the selection adds it and no
+            // longer contains the approved source: "Replace" would drop that source.
+            assert_eq!(consent.added, vec![dir.path().join("other.cmd")]);
+            assert!(consent.kept.is_empty());
+            assert_eq!(consent.dropped, vec![original.clone()]);
+            // The pending question survives the decision, byte for byte.
+            assert_eq!(model.chat().input, "Explain the original");
+            // Keeping the existing sources answers it and sends the held question,
+            // analysing only the original the owner explicitly approved.
             assert_eq!(
-                model.chat_send_from(if detached { None } else { Some(Side::Right) }),
+                model.chat_source_consent_choice(crate::model::chat::SourceConsent::Keep),
                 CommandOutcome::Ok
             );
             settle(&mut model);
@@ -4379,6 +5252,7 @@ mod tests {
         let total = 36_000;
         let first = rc_runtime::original_analysis::AnalysisCheckpoint::default()
             .prepare(
+                rc_runtime::original_analysis::SourceRef::single("application.log"),
                 system,
                 objective,
                 total,
@@ -4460,6 +5334,11 @@ mod tests {
                         .lines()
                         .find_map(|line| line.strip_prefix("New bytes start at "))
                 })
+                .unwrap()
+                // The offset is stated with its frame of reference, e.g.
+                // "12 (offset within this source)".
+                .split_whitespace()
+                .next()
                 .unwrap()
                 .parse::<usize>()
                 .unwrap();

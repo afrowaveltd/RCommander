@@ -1,26 +1,76 @@
-//! Connect the headless range checkpoint to the chat worker and tool broker.
+//! Connect the headless range checkpoints to the chat worker and tool broker.
+//!
+//! One turn can read several sources. Each source keeps its own offset, encoding,
+//! content fingerprint and rolling summary, so a fact read from one file can never
+//! advance another file's coverage or be described with another file's span. The
+//! scheduler visits sources in turn rather than draining one to its end: a set of
+//! files is supposed to be cross-referenced, and finishing the first file completely
+//! before opening the second makes that impossible for a model that only ever sees one
+//! source at a time.
 
 use super::ChatEvent;
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
+use rc_runtime::analysis_sources::SourceId;
 use rc_runtime::original_analysis::{
-    AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS,
+    AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS, SourceRef,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// One source inside a running turn, with the state that belongs to it alone.
+#[derive(Clone)]
+pub(super) struct ProgressiveSource {
+    pub id: SourceId,
+    /// 1-based position in this turn's set, used when a prompt names its source.
+    pub index: usize,
+    pub count: usize,
+    pub name: String,
+    pub path: PathBuf,
+    pub target: Arc<TextTarget>,
+    pub checkpoint: AnalysisCheckpoint,
+    /// Set when this source stopped contributing, so the set can say which one and why
+    /// while the remaining sources keep being read.
+    pub failed: Option<AnalysisError>,
+    /// True once every byte of this source has a committed report.
+    pub completed: bool,
+    /// How many ranges this source has committed. A verified empty original is a real
+    /// result, so "no bytes left" alone would schedule it forever without ever asking
+    /// the model for its one report.
+    pub reads: u64,
+}
+
+impl ProgressiveSource {
+    fn pending(&self) -> bool {
+        self.failed.is_none()
+            && (self.reads == 0 || self.checkpoint.next_offset() < self.target.total_bytes())
+    }
+
+    fn prompt_ref(&self) -> SourceRef<'_> {
+        SourceRef {
+            index: self.index,
+            count: self.count,
+            name: &self.name,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct ProgressiveSession {
-    pub target: Arc<TextTarget>,
+    /// Frozen at the explicit action that started this turn. A later selection change
+    /// never rebinds it, which is why a running turn cannot start reading a new file.
+    pub sources: Vec<ProgressiveSource>,
+    /// Next source to visit, so consecutive passes interleave the set.
+    pub cursor: usize,
     pub objective: String,
-    pub checkpoint: AnalysisCheckpoint,
     pub preferred_output_tokens: Option<u64>,
     pub response_id: u64,
 }
 
 impl ProgressiveSession {
     pub fn pending(&self) -> bool {
-        self.checkpoint.next_offset() < self.target.total_bytes()
+        self.sources.iter().any(ProgressiveSource::pending)
     }
 }
 
@@ -43,6 +93,21 @@ impl ProgressivePass {
         }
     }
 
+    /// The source this pass should read next, or `None` when every source is done.
+    ///
+    /// Scanning from the cursor is what makes the schedule fair across a set: after one
+    /// range of source 1, the cursor moves on, so source 2 is visited before source 1 is
+    /// drained.
+    fn next_pending(&self) -> Option<usize> {
+        let count = self.session.sources.len();
+        if count == 0 {
+            return None;
+        }
+        (0..count)
+            .map(|offset| (self.session.cursor + offset) % count)
+            .find(|&position| self.session.sources[position].pending())
+    }
+
     fn run<F, R>(
         mut self,
         round: &ToolRound,
@@ -55,12 +120,11 @@ impl ProgressivePass {
         F: FnMut(&[Message], &[ToolSpec], Option<u64>) -> Result<R, RoundError>,
         R: Into<RoundReply>,
     {
-        let total = self.session.target.total_bytes();
-        // Before a pass adds to the checkpoint, prove that the bytes it already covers are still
-        // the bytes in the file. This is the check metadata cannot make: it survives a same-size
-        // rewrite with a restored modification time, and on Windows it is the only content check
-        // available at all.
-        self.verify_checkpoint(round, control, emit)?;
+        // Before a pass adds to any checkpoint, prove that the bytes each one already
+        // covers are still the bytes in that file. This is the check metadata cannot
+        // make: it survives a same-size rewrite with a restored modification time, and
+        // on Windows it is the only content check available at all.
+        self.verify_checkpoints(round, control, emit)?;
         let mut last_reply = None;
         let effective_context = self.context_tokens.unwrap_or(FALLBACK_CONTEXT);
         // Keep the larger default on ordinary contexts without forcing it on
@@ -74,183 +138,207 @@ impl ProgressivePass {
             .output_tokens
             .min(max_range_output)
             .max(self.minimum_output_tokens);
-        let initial_output = if self
-            .session
-            .checkpoint
-            .prepare(
-                instructions,
-                &self.session.objective,
-                total,
-                self.context_tokens,
-                initial_output,
-            )
-            .is_ok()
-        {
-            initial_output
-        } else {
-            initial_output.min(384).max(self.minimum_output_tokens)
-        };
-        let ceiling = self
-            .retry_output_tokens
-            .min(effective_context / 2)
-            .max(initial_output);
         let mut output_tokens = self
             .session
             .preferred_output_tokens
             .unwrap_or(initial_output)
-            .clamp(initial_output, ceiling);
-        if self
-            .session
-            .checkpoint
-            .prepare(
-                instructions,
-                &self.session.objective,
-                total,
-                self.context_tokens,
-                output_tokens,
-            )
-            .is_err()
-        {
-            output_tokens = initial_output;
-        }
+            .clamp(initial_output, max_range_output);
         let mut completed = 0;
-        let mut retried = false;
         while completed < RANGES_PER_PASS {
-            let checkpoint = &mut self.session.checkpoint;
-            let mut failed = |error| {
-                emit(ChatEvent::AnalysisError(error));
-                RoundError::Reported
+            let Some(position) = self.next_pending() else {
+                break;
             };
-            let input = checkpoint
-                .prepare(
+            let mut retried = false;
+            loop {
+                let source = &mut self.session.sources[position];
+                let total = source.target.total_bytes();
+                let prompt_ref = source.prompt_ref();
+                let mut failed = |error| {
+                    emit(ChatEvent::AnalysisError(error));
+                    RoundError::Reported
+                };
+                let input = match source.checkpoint.prepare(
+                    prompt_ref,
                     instructions,
                     &self.session.objective,
                     total,
                     self.context_tokens,
                     output_tokens,
-                )
-                .map_err(&mut failed)?;
-            let range = round
-                .read_original_range(
-                    &self.session.target,
-                    checkpoint.next_offset(),
-                    input.maximum_bytes,
-                    self.connection.as_deref(),
-                    control,
-                )
-                .map_err(RoundError::Message)?;
-            let start = input.start_with_overlap;
-            let messages = input.with_range(&range);
-            round
-                .admit(control)
-                .map_err(|denial| RoundError::Message(denial.message))?;
-            let mut reply = call_once(&messages, &[], Some(output_tokens))?.into().reply;
-            round
-                .admit(control)
-                .map_err(|denial| RoundError::Message(denial.message))?;
-            self.session
-                .target
-                .validate(&round.policy, chrono::Utc::now().timestamp())
-                .map_err(RoundError::Message)?;
-            let length_limited = matches!(
-                reply.done_reason.as_deref(),
-                Some("length" | "max_tokens" | "max_output_tokens")
-            );
-            let no_answer = reply.content.trim().is_empty() && !reply.wants_tools();
-            if length_limited || no_answer {
-                // Retry only unconfirmed bytes, with a smaller input and larger
-                // output reserve. Never accept a truncated answer as coverage.
-                if !retried {
-                    let middle = output_tokens + (ceiling - output_tokens) / 2;
-                    if let Some(next) = [ceiling, middle].into_iter().find(|candidate| {
-                        *candidate > output_tokens
-                            && checkpoint
-                                .prepare(
-                                    instructions,
-                                    &self.session.objective,
-                                    total,
-                                    self.context_tokens,
-                                    *candidate,
-                                )
-                                .is_ok()
-                    }) {
-                        output_tokens = next;
+                ) {
+                    Ok(input) => input,
+                    Err(error) => {
+                        // A window too small for the instructions is a refusal, never an
+                        // over-budget request. Try the smallest output reserve that still
+                        // has room before giving up.
+                        if retried {
+                            return Err(failed(error));
+                        }
+                        let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
+                        if smaller >= output_tokens {
+                            return Err(failed(error));
+                        }
+                        output_tokens = smaller;
                         retried = true;
                         continue;
                     }
+                };
+                let range = round
+                    .read_original_range(
+                        &source.target,
+                        source.checkpoint.next_offset(),
+                        input.maximum_bytes,
+                        self.connection.as_deref(),
+                        control,
+                    )
+                    .map_err(RoundError::Message)?;
+                let start = input.start_with_overlap;
+                let messages = input.with_range(&range);
+                round
+                    .admit(control)
+                    .map_err(|denial| RoundError::Message(denial.message))?;
+                let mut reply = call_once(&messages, &[], Some(output_tokens))?.into().reply;
+                round
+                    .admit(control)
+                    .map_err(|denial| RoundError::Message(denial.message))?;
+                source
+                    .target
+                    .validate(&round.policy, chrono::Utc::now().timestamp())
+                    .map_err(RoundError::Message)?;
+                let length_limited = matches!(
+                    reply.done_reason.as_deref(),
+                    Some("length" | "max_tokens" | "max_output_tokens")
+                );
+                let no_answer = reply.content.trim().is_empty() && !reply.wants_tools();
+                if length_limited || no_answer {
+                    // Retry only unconfirmed bytes, with a smaller input and larger
+                    // output reserve. Never accept a truncated answer as coverage.
+                    if !retried {
+                        let ceiling = self.retry_output_tokens.min(effective_context / 2).max(1);
+                        let middle = output_tokens + (ceiling.saturating_sub(output_tokens)) / 2;
+                        if let Some(next) = [ceiling, middle]
+                            .into_iter()
+                            .find(|candidate| *candidate > output_tokens)
+                        {
+                            output_tokens = next;
+                            retried = true;
+                            continue;
+                        }
+                    }
+                    if length_limited || reply.answer_tokens.is_some_and(|n| n >= output_tokens) {
+                        emit(ChatEvent::AnalysisOutputLimit {
+                            requested: output_tokens,
+                            generated: reply.answer_tokens,
+                            visible: reply.content.chars().count(),
+                            context: self.effective_context,
+                        });
+                        return Err(RoundError::Reported);
+                    }
+                    return Err(failed(AnalysisError::InvalidReport));
                 }
-                if length_limited || reply.answer_tokens.is_some_and(|n| n >= output_tokens) {
-                    emit(ChatEvent::AnalysisOutputLimit {
-                        requested: output_tokens,
-                        generated: reply.answer_tokens,
-                        visible: reply.content.chars().count(),
-                        context: self.effective_context,
+                if reply.wants_tools() {
+                    return Err(failed(AnalysisError::InvalidReport));
+                }
+                source
+                    .checkpoint
+                    .accept(&range, total, &reply.content)
+                    .map_err(failed)?;
+                let end = source.checkpoint.next_offset();
+                emit(ChatEvent::AnalysisRange {
+                    source: source.id,
+                    source_index: source.index,
+                    source_count: source.count,
+                    source_name: source.name.clone(),
+                    path: source.path.clone(),
+                    checkpoint: source.checkpoint.clone(),
+                    start,
+                    end,
+                    report: std::mem::take(&mut reply.content),
+                    model: reply.model.clone(),
+                    output_tokens,
+                });
+                last_reply = Some(reply);
+                source.reads += 1;
+                let exhausted = !source.pending();
+                source.completed = exhausted;
+                let finished_id = source.id;
+                completed += 1;
+                self.session.preferred_output_tokens = Some(output_tokens);
+                // Move on whether or not this source is finished: fairness comes from
+                // visiting the next source rather than continuing with this one.
+                let count = self.session.sources.len();
+                self.session.cursor = (position + 1) % count;
+                if exhausted {
+                    emit(ChatEvent::AnalysisSourceComplete {
+                        source: finished_id,
                     });
-                    return Err(RoundError::Reported);
                 }
-                return Err(failed(AnalysisError::InvalidReport));
-            }
-            if reply.wants_tools() {
-                return Err(failed(AnalysisError::InvalidReport));
-            }
-            checkpoint
-                .accept(&range, total, &reply.content)
-                .map_err(failed)?;
-            emit(ChatEvent::AnalysisRange {
-                checkpoint: checkpoint.clone(),
-                start,
-                report: std::mem::take(&mut reply.content),
-                model: reply.model.clone(),
-                output_tokens,
-            });
-            completed += 1;
-            last_reply = Some(reply);
-            if range.eof {
                 break;
             }
         }
         last_reply.ok_or_else(|| RoundError::Message("No original-file range was analyzed.".into()))
     }
-}
 
-impl ProgressivePass {
-    /// Re-read what the checkpoint covers and refuse to continue if the file changed.
+    /// Re-read what every checkpoint covers and refuse to continue if a file changed.
     ///
     /// A stale checkpoint is discarded entirely, because its carried summary and its reports
     /// describe bytes that are no longer there. `Coverage` is reported so a caller can say how much
     /// was actually compared: a very large prefix is checked by window, and claiming otherwise
     /// would be false.
-    fn verify_checkpoint(
-        &self,
+    fn verify_checkpoints(
+        &mut self,
         round: &ToolRound,
         control: &StreamControl,
         emit: &mut dyn FnMut(ChatEvent),
     ) -> Result<(), RoundError> {
-        let checkpoint = &self.session.checkpoint;
-        if !checkpoint.has_coverage() {
-            return Ok(());
-        }
-        round
-            .admit(control)
-            .map_err(|denial| RoundError::Message(denial.message))?;
-        match self.session.target.verify_content(
-            checkpoint.fingerprint(),
-            &round.policy,
-            chrono::Utc::now().timestamp(),
-        ) {
-            Ok(coverage) => {
-                emit(ChatEvent::AnalysisVerified {
-                    delivered: coverage.delivered_bytes(),
-                    compared: coverage.verified_bytes(),
-                    complete: coverage.is_complete(),
-                });
-                Ok(())
+        let mut changed: Option<String> = None;
+        let mut remaining = 0usize;
+        for source in &mut self.session.sources {
+            if !source.checkpoint.has_coverage() {
+                remaining += usize::from(source.pending() && source.failed.is_none());
+                continue;
             }
-            Err(message) => {
+            round
+                .admit(control)
+                .map_err(|denial| RoundError::Message(denial.message))?;
+            match source.target.verify_content(
+                source.checkpoint.fingerprint(),
+                &round.policy,
+                chrono::Utc::now().timestamp(),
+            ) {
+                Ok(coverage) => {
+                    remaining += usize::from(source.pending());
+                    emit(ChatEvent::AnalysisVerified {
+                        source: source.id,
+                        path: source.path.clone(),
+                        delivered: coverage.delivered_bytes(),
+                        compared: coverage.verified_bytes(),
+                        complete: coverage.is_complete(),
+                    });
+                }
+                Err(message) => {
+                    // This source's carried summary describes bytes it no longer holds, so
+                    // its checkpoint is discarded rather than reused. Any other source keeps
+                    // its own progress: one changed file must not silently discard the
+                    // reports already committed for the rest.
+                    source.checkpoint.invalidate();
+                    source.failed = Some(AnalysisError::SourceChanged);
+                    emit(ChatEvent::AnalysisSourceFailed {
+                        source: source.id,
+                        name: source.name.clone(),
+                        error: AnalysisError::SourceChanged,
+                    });
+                    changed.get_or_insert(message);
+                }
+            }
+        }
+        match changed {
+            // Nothing readable is left: this is the whole turn failing, not one source.
+            Some(message) if remaining == 0 => {
                 emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
-                // The message from the reader names the changed original; report it as-is.
                 Err(RoundError::Message(message))
             }
+            Some(_) => Ok(()),
+            None => Ok(()),
         }
     }
 }

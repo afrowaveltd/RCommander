@@ -1,6 +1,7 @@
 //! Compact status and optional source controls for explicit original-file analysis.
 
 use super::{ChatUi, row};
+use crate::model::chat::{ChatAnalysisSource, SourceConsent};
 use crate::{model::Model, theme::Palette};
 use egui::RichText;
 
@@ -70,16 +71,7 @@ pub(super) fn details(
         .max_height((ui.available_height() * 0.3).min(135.0))
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            let path = model.analysis_original_path().map_or_else(
-                || model.t("workspace.read_select"),
-                |path| {
-                    model.tf(
-                        "workspace.read_source",
-                        &[("path", &path.display().to_string())],
-                    )
-                },
-            );
-            ui.add(egui::Label::new(RichText::new(path).strong()).wrap());
+            sources(ui, model, palette, running, rtl);
             ui.add(egui::Label::new(model.t("workspace.read_limit")).wrap());
             encoding(ui, model, running, rtl);
             if let Some((_, processed, total)) = model.chat_original_progress() {
@@ -119,6 +111,163 @@ pub(super) fn details(
                 .wrap(),
             );
         });
+}
+
+/// The approved sources, one row each: name, encoding, original-byte progress and
+/// status. A source that cannot contribute is named with its reason instead of being
+/// silently averaged away.
+fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool, rtl: bool) {
+    let listed = model.chat_analysis_sources();
+    if listed.is_empty() {
+        ui.add(egui::Label::new(model.t("workspace.read_select")).wrap());
+        return;
+    }
+    let heading = if listed.len() == 1 {
+        model.t("ai.chat.sources_heading_one")
+    } else {
+        model.tf(
+            "ai.chat.sources_heading",
+            &[("count", &listed.len().to_string())],
+        )
+    };
+    ui.add(egui::Label::new(RichText::new(heading).strong()).wrap());
+    let mut remove = None;
+    for source in &listed {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Label::new(RichText::new(&source.name).strong()).wrap())
+                .on_hover_text(source.path.display().to_string());
+            let status = source_status(model, source);
+            ui.add(egui::Label::new(
+                RichText::new(status).small().color(palette.hidden),
+            ));
+            if let Some(encoding) = &source.encoding {
+                ui.add(egui::Label::new(
+                    RichText::new(model.tf("ai.chat.source_encoding", &[("encoding", encoding)]))
+                        .small()
+                        .color(palette.hidden),
+                ));
+            }
+            ui.add(egui::Label::new(RichText::new(source_progress(model, source)).small()).wrap())
+                .on_hover_text(model.t("ai.chat.source_bytes_hint"));
+            if listed.len() > 1
+                && !running
+                && ui
+                    .add_enabled(
+                        !running,
+                        egui::Button::new(model.t("ai.chat.source_remove")).small(),
+                    )
+                    .on_hover_text(model.t("ai.chat.source_remove_hint"))
+                    .clicked()
+            {
+                remove = Some(source.path.clone());
+            }
+        });
+    }
+    if let Some(path) = remove {
+        model.chat_remove_analysis_source(&path);
+    }
+    row(ui, rtl, |ui| {
+        if !running
+            && ui
+                .add_enabled(
+                    !running,
+                    egui::Button::new(model.t("ai.chat.sources_clear")).small(),
+                )
+                .clicked()
+        {
+            model.chat_return_from_original();
+        }
+    });
+    // The whole set's own sentence, so a partial analysis is never presented as complete.
+    if let Some(coverage) = model.chat_analysis_coverage() {
+        let key = if coverage.complete {
+            "ai.chat.sources_complete"
+        } else {
+            "ai.chat.sources_partial"
+        };
+        let text = model.tf(
+            key,
+            &[
+                ("complete", &coverage.complete_sources.to_string()),
+                ("sources", &coverage.sources.to_string()),
+                ("covered", &coverage.covered_bytes.to_string()),
+                ("total", &coverage.total_bytes.to_string()),
+            ],
+        );
+        ui.add(
+            egui::Label::new(RichText::new(text).small().color(if coverage.complete {
+                palette.hidden
+            } else {
+                palette.warning
+            }))
+            .wrap(),
+        );
+    }
+}
+
+fn source_status(model: &Model, source: &ChatAnalysisSource) -> String {
+    use rc_runtime::analysis_sources::SourceState;
+    match source.state {
+        SourceState::Complete => model.t("ai.chat.source_complete"),
+        SourceState::Reading => model.t("ai.chat.source_reading"),
+        SourceState::Partial => model.t("ai.chat.source_partial"),
+        SourceState::Pending => model.t("ai.chat.source_pending"),
+        SourceState::Unavailable(problem) => {
+            use rc_runtime::analysis_sources::SourceProblem;
+            let key = match problem {
+                SourceProblem::Denied => "ai.chat.source_denied",
+                SourceProblem::Changed => "ai.chat.source_changed",
+                SourceProblem::Missing => "ai.chat.source_missing",
+                SourceProblem::Unsupported => "ai.chat.source_unsupported",
+                SourceProblem::LimitReached => "ai.chat.source_limit_reached",
+            };
+            model.t(key)
+        }
+    }
+}
+
+fn source_progress(model: &Model, source: &ChatAnalysisSource) -> String {
+    model.tf(
+        "ai.chat.source_bytes",
+        &[
+            ("covered", &source.covered.to_string()),
+            ("total", &source.total.to_string()),
+        ],
+    )
+}
+
+/// The Add / Replace / Keep / Cancel question for a changed selection.
+///
+/// The pending question is never sent while this is open: the draft is untouched and
+/// only an explicit choice dispatches it.
+pub(super) fn consent(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
+    if running {
+        return;
+    }
+    let Some(pending) = model.chat_source_consent() else {
+        return;
+    };
+    let message = model.chat_source_consent_message(pending);
+    ui.add(egui::Label::new(RichText::new(message).color(palette.warning)).wrap())
+        .on_hover_text(model.t("ai.chat.sources_consent_hint"));
+    let mut choice = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("ai.chat.sources_add")).clicked() {
+            choice = Some(SourceConsent::Add);
+        }
+        if ui.button(model.t("ai.chat.sources_replace")).clicked() {
+            choice = Some(SourceConsent::Replace);
+        }
+        if ui.button(model.t("ai.chat.sources_keep")).clicked() {
+            choice = Some(SourceConsent::Keep);
+        }
+        if ui.button(model.t("ai.chat.sources_cancel")).clicked() {
+            choice = Some(SourceConsent::Cancel);
+        }
+    });
+    if let Some(choice) = choice {
+        model.chat_source_consent_choice(choice);
+    }
 }
 
 pub(super) fn privacy_hint(model: &Model) -> String {

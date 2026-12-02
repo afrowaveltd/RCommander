@@ -1,4 +1,7 @@
-//! A single explicitly selected original, exposed only during local analysis.
+//! The explicitly selected originals, exposed only during local analysis.
+
+use std::collections::BTreeMap;
+
 use super::{OfferedTool, ToolRound};
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
 use rc_core::original_text::{MAX_TEXT_BYTES, TextRead, TextTarget};
@@ -13,9 +16,23 @@ pub(super) const SERVER: &str = rc_runtime::native::BUILTIN_SERVER;
 pub(super) const TOOL: &str = "read_selected_text";
 
 struct OriginalReadTransport {
-    target: Arc<TextTarget>,
+    /// The approved set, by the path spelling the model was given. A path that is not
+    /// in this map is refused: the model never gets to name a file it was not given.
+    targets: BTreeMap<String, Arc<TextTarget>>,
     policy: Policy,
     include_source_bytes: bool,
+}
+
+impl OriginalReadTransport {
+    fn one(target: Arc<TextTarget>, policy: Policy, include_source_bytes: bool) -> Self {
+        let mut targets = BTreeMap::new();
+        targets.insert(target.path().to_string_lossy().into_owned(), target);
+        Self {
+            targets,
+            policy,
+            include_source_bytes,
+        }
+    }
 }
 
 impl ToolTransport for OriginalReadTransport {
@@ -23,12 +40,14 @@ impl ToolTransport for OriginalReadTransport {
         let args = arguments
             .as_object()
             .ok_or("Expected an object for selected original reading.")?;
-        if server != SERVER
-            || tool != TOOL
-            || args.get("path").and_then(Value::as_str) != self.target.path().to_str()
-        {
+        if server != SERVER || tool != TOOL {
             return Err("Only the exact selected original may be read.".into());
         }
+        let target = args
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(|path| self.targets.get(path))
+            .ok_or("Only the exact selected originals may be read.")?;
         if args
             .keys()
             .any(|key| !matches!(key.as_str(), "path" | "offset" | "maximum_bytes"))
@@ -47,14 +66,14 @@ impl ToolTransport for OriginalReadTransport {
                 .ok_or("Invalid maximum byte count.")?,
             None => MAX_TEXT_BYTES,
         };
-        let result = self.target.read_range(
+        let result = target.read_range(
             &self.policy,
             chrono::Utc::now().timestamp(),
             offset,
             maximum_bytes,
         )?;
         let mut response = json!({
-            "path": self.target.path().to_str(),
+            "path": target.path().to_str(),
             "text": result.text,
             "encoding": result.encoding,
             "truncated": result.truncated,
@@ -73,18 +92,35 @@ impl ToolTransport for OriginalReadTransport {
 
 impl ToolRound {
     /// Replace all external tools with the local-only reader for this explicit mode.
-    pub(in crate::model) fn with_original_reader(
-        mut self,
-        target: impl Into<Arc<TextTarget>>,
-    ) -> Self {
-        let target = target.into();
+    pub(in crate::model) fn with_original_reader(self, target: impl Into<Arc<TextTarget>>) -> Self {
+        self.with_original_readers(vec![target.into()])
+    }
+
+    /// Offer every explicitly approved source. The tool still names an exact path per
+    /// call, so cross-referencing a set never becomes an arbitrary path lookup: the
+    /// enum is the whole vocabulary the model may mention, and the transport refuses
+    /// anything outside it.
+    pub(in crate::model) fn with_original_readers(mut self, targets: Vec<Arc<TextTarget>>) -> Self {
+        let paths: Vec<String> = targets
+            .iter()
+            .map(|target| target.path().to_string_lossy().into_owned())
+            .collect();
+        let mut by_path = BTreeMap::new();
+        for target in &targets {
+            by_path.insert(target.path().to_string_lossy().into_owned(), target.clone());
+        }
+        let description = if targets.len() == 1 {
+            "Read a bounded decoded text range (4–8192 bytes maximum) of the exact selected original. Omit offset and maximum_bytes for the first 8192 bytes. Continue at next_offset until eof; offsets are bytes, not lines. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed."
+        } else {
+            "Read a bounded decoded text range (4–8192 bytes maximum) of one of the exact selected originals. Name the source with `path`; offsets are bytes within that source, not lines and not the set. Continue at next_offset until eof per source. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed."
+        };
         let definition = ToolDefinition {
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "enum": [target.path().to_str()]
+                        "enum": paths
                     },
                     "offset": {
                         "type": "integer",
@@ -113,12 +149,12 @@ impl ToolRound {
             trust: ToolTrust::Allow,
             danger: Some(Danger::ReadOnly),
             reaches_network: false,
-            description: "Read a bounded decoded text range (4–8192 bytes maximum) of the exact selected original. Omit offset and maximum_bytes for the first 8192 bytes. Continue at next_offset until eof; offsets are bytes, not lines. EOF alone does not establish full coverage. Read-only, no copies or writes; never claim unread ranges were analyzed.".into(),
+            description: description.into(),
             definition,
             configuration: None,
         }];
         self.transport = Arc::new(OriginalReadTransport {
-            target,
+            targets: by_path,
             policy: self.policy.clone(),
             include_source_bytes: false,
         });
@@ -150,11 +186,7 @@ impl ToolRound {
         let mut audit = self.audit.clone();
         // Raw bytes are only for the application checkpoint's fingerprint,
         // never part of a model-facing tool result.
-        let transport = OriginalReadTransport {
-            target: target.clone(),
-            policy: self.policy.clone(),
-            include_source_bytes: true,
-        };
+        let transport = OriginalReadTransport::one(target.clone(), self.policy.clone(), true);
         match ToolBroker::new(transport).call_controlled(
             &self.policy,
             &mut audit,
@@ -184,11 +216,7 @@ mod tests {
         std::fs::write(&path, "abcdž🙂END").unwrap();
         let policy = Policy::for_user_profile(None);
         let target = TextTarget::capture(&path, &policy, 0).unwrap();
-        let transport = OriginalReadTransport {
-            target: Arc::new(target),
-            policy,
-            include_source_bytes: false,
-        };
+        let transport = OriginalReadTransport::one(Arc::new(target), policy, false);
         let first = transport
             .call(
                 SERVER,
