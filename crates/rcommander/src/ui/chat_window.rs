@@ -355,7 +355,10 @@ fn body(
             model.chat_set_original_encoding(&encoding);
         }
         if let Some(detected) = model.chat_detected_original_encoding() {
-            ui.label(model.tf("workspace.read_encoding_detected", &[("encoding", detected)]));
+            ui.label(model.tf(
+                "workspace.read_encoding_detected",
+                &[("encoding", detected)],
+            ));
         }
         if let Some((source, processed, total)) = model.chat_original_progress() {
             ui.label(model.tf(

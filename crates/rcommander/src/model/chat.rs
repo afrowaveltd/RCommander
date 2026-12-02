@@ -3890,7 +3890,10 @@ mod tests {
         model.refresh_policy();
         model.left.selection.toggle("legacy.cmd");
         assert_eq!(model.analyze_original(), CommandOutcome::Ok);
-        assert_eq!(model.chat_set_original_encoding("cp852"), CommandOutcome::Ok);
+        assert_eq!(
+            model.chat_set_original_encoding("cp852"),
+            CommandOutcome::Ok
+        );
         model.chat().input = "Explain the original".into();
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         settle(&mut model);

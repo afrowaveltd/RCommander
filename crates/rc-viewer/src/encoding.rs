@@ -2,7 +2,9 @@
 
 use crate::options::EncodingChoice;
 pub use rc_core::text_encoding::decode_text;
-pub(crate) use rc_core::text_encoding::{BOM_UTF8, Scent, decode_with, looks_like_text, sniff_name};
+pub(crate) use rc_core::text_encoding::{
+    BOM_UTF8, Scent, decode_with, looks_like_text, sniff_name,
+};
 
 pub(crate) fn resolve(bytes: &[u8], choice: &EncodingChoice) -> Scent {
     match choice {
