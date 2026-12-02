@@ -125,6 +125,7 @@ pub struct ChatSession {
     /// Explicit local-only analysis of an original chosen by the user.
     pub read_original: bool,
     pub(super) original_path: Option<std::path::PathBuf>,
+    original_encoding: String,
     progressive: Option<ProgressiveSession>,
     /// Explicit opt-out of local panel context for ordinary external-tool chat.
     pub context_free: bool,
@@ -712,6 +713,41 @@ impl Model {
         self.chat_session.original_path.as_deref()
     }
 
+    pub fn chat_original_encoding(&self) -> &str {
+        &self.chat_session.original_encoding
+    }
+
+    pub fn chat_detected_original_encoding(&self) -> Option<&'static str> {
+        self.chat_session
+            .progressive
+            .as_ref()?
+            .target
+            .detected_encoding()
+    }
+
+    /// An encoding change starts a fresh read of the same selected source.
+    /// Never reuse coverage or its summary under a different decoder.
+    pub fn chat_set_original_encoding(&mut self, label: &str) -> CommandOutcome {
+        if self.chat_is_running()
+            || !self.chat_session.read_original
+            || self.chat_session.original_encoding == label
+        {
+            return CommandOutcome::None;
+        }
+        if !label.is_empty() && rc_core::text_encoding::from_label(label).is_none() {
+            let message = self.t("workspace.read_encoding_invalid");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        self.chat_session.original_encoding = label.to_string();
+        if let Some(previous) = self.chat_session.progressive.take()
+            && self.chat_session.input.trim().is_empty()
+        {
+            self.chat_session.replace_draft(previous.objective);
+        }
+        CommandOutcome::Ok
+    }
+
     pub fn chat_original_progress(&self) -> Option<(&std::path::Path, u64, u64)> {
         let progress = self.chat_session.progressive.as_ref()?;
         Some((
@@ -733,6 +769,7 @@ impl Model {
     pub(super) fn exit_original_analysis(&mut self) {
         self.chat_session.read_original = false;
         self.chat_session.original_path = None;
+        self.chat_session.original_encoding.clear();
         self.chat_session.progressive = None;
     }
 
@@ -767,10 +804,11 @@ impl Model {
                 .analysis_original_path()
                 .ok_or_else(|| self.t("workspace.read_select"))
                 .and_then(|path| {
-                    rc_core::original_text::TextTarget::capture(
+                    rc_core::original_text::TextTarget::capture_with_encoding(
                         path,
                         &self.policy,
                         chrono::Utc::now().timestamp(),
+                        &self.chat_session.original_encoding,
                     )
                 });
             match target {
@@ -3836,6 +3874,49 @@ mod tests {
             assert_eq!(model.chat_return_from_original(), CommandOutcome::Ok);
             assert!(model.analysis_original_path().is_none());
         }
+    }
+
+    #[test]
+    fn explicit_original_encoding_restarts_the_same_source_and_sends_decoded_text() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["reviewed"], None);
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("legacy.cmd");
+        let bytes = b"@echo off\r\nREM \x9fau\r\n";
+        std::fs::write(&original, bytes).unwrap();
+        model.left = Panel::new(Location::local(dir.path()), &model.settings);
+        model.focus = Side::Left;
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        model.left.selection.toggle("legacy.cmd");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        assert_eq!(model.chat_set_original_encoding("cp852"), CommandOutcome::Ok);
+        model.chat().input = "Explain the original".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(model.chat_detected_original_encoding(), Some("cp852"));
+        assert_eq!(
+            model.chat_original_progress(),
+            Some((original.as_path(), bytes.len() as u64, bytes.len() as u64))
+        );
+        {
+            let requests = seen.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].tools.is_empty());
+            assert_eq!(
+                requests[0].messages.last().unwrap().content,
+                "@echo off\r\nREM čau\r\n"
+            );
+        }
+        assert_eq!(
+            model.chat_set_original_encoding("windows-1250"),
+            CommandOutcome::Ok
+        );
+        assert!(model.chat_original_progress().is_none());
+        assert_eq!(model.analysis_original_path(), Some(original.as_path()));
+        assert_eq!(model.chat().input, "Explain the original");
+        assert!(model.chat_is_private());
+        assert_eq!(std::fs::read(original).unwrap(), bytes);
     }
 
     #[test]
