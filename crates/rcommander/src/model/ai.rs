@@ -434,6 +434,7 @@ mod tests {
                 prompt_tokens: Some(3),
                 answer_tokens: Some(2),
                 tool_calls: Vec::new(),
+                reasoning: None,
             })
         }
     }

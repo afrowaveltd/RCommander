@@ -1,5 +1,368 @@
 # RCommander development handoff
 
+## 2026-12-04 assignment V — executor hardening and real runtime integration
+
+Starting revision `e6b144a674469aa06cd6944cb2cbc55685da8618`, clean tree, equal to `origin`.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `abb8d53` | Five executor defects, each reproduced first: resources never evaluated, five persistence results discarded, a cancellation treated as success, tool presence treated as authorization, and a constructor that fabricated evidence for every criterion. |
+| `7179424` | Four real runtime capabilities over existing services, authorization through the real policy engine, and a three-step workload that produces a reviewed artifact, is inspectable mid-run and resumes without repeating verified work. |
+
+### The two things worth reading in the code
+
+`executor::run_step` now enforces this order and nothing may skip a step: dependencies,
+capability, **authorization for every operation before any runs**, resources (declared total
+then measured spend), approval, pre-checkpoint, operations, **verifier judgement**,
+post-checkpoint. A refusal in the first five leaves the step `Pending` with nothing recorded.
+
+`runtime_tools::PolicyAuthorizer` is the seam that makes "authorized" mean the application's
+own decision rather than the executor's opinion: it asks `rc_core::policy`, and
+`auth_decision` maps the verdict faithfully — `NeedsApproval` never becomes permission.
+
+### Verification
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,637 passed, 0 failed,
+10 ignored · `--all-targets` 2,615 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0.
+
+### Still open, in dependency order
+
+1. **Priority 3 — provider fit in the router.** `provider_fit` exists and is tested but the
+   live router still does not consult it. The configuration fields the assignment names
+   (input/cached-input/output price, credit, remaining quota, reset time, manual priority) do
+   not exist in `ModelCatalogConfig` yet, and adding them is the prerequisite rather than the
+   wiring itself.
+2. **Priority 4 — configurable context per model.** The assembler and the `context_tokens`
+   field already exist; the settings surface, the distinction between provider maximum and
+   configured capacity in the UI, and the connection to workload execution do not.
+3. **Priority 5 — the agent office.** Not started. Roles, task board, wallet and scheduler
+   contracts are untouched; the executor, journal, knowledge store and context assembler it
+   would be built on are stable and tested.
+4. **Priority 6 — remaining chat usability.** Test Model parity against a live provider,
+   provider/model recovery guidance, small-window and detached-window layout, and the context
+   configuration UI. No Linux UI acceptance run was performed this assignment.
+5. **A UI surface for workloads.** Progress is inspectable through `executor::progress` and
+   the journal; no window shows it yet.
+
+### Integration units
+
+Seven units were described in the previous handoff and are unchanged by this one; this
+assignment adds no new unit boundary, because both commits belong to the existing
+"workload journal and executor" unit and its successor. The critical warning still holds:
+`8d09565`, `7458d1f` and `cf892c6` ship together, and `a83d7a3` + `abb8d53` ship together —
+the first of each pair carries defects the second fixes.
+
+---
+
+## 2026-12-04 assignment IV — journal leases, executor, knowledge, context, replacement
+
+Starting revision `a0906f10ce2618e427c531ba909a4a7976dbc896`, clean tree, equal to `origin`.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `cf892c6` | The journal lease became an ownership claim: no displacement of a live writer, one winner per takeover race, ownership checked on every save and before release, lease renewal for long work, `ContentOnly` no longer treated as confirmed durability, and a persisted verdict so a restart reconciles before building on a record. |
+| `a83d7a3` | A headless executor with one enforced lifecycle: dependencies, capability, resources and approval before the pre-checkpoint; typed evidence before completion; an unknown effect blocks its step and is never replayed; automatic, semi-automatic and step-by-step share the same lifecycle. |
+| `05b1532` | Durable knowledge records that separate observed knowledge from model suggestions, keep stale records as evidence while refusing to read them as current, and a deterministic context assembler where mandatory material is either present or a refusal. |
+| `c939d4b` | The end-to-end replacement demonstration: provider A does two steps and vanishes, the journal holds the state, reconciliation avoids replay, provider B is evaluated independently, receives a fresh context and finishes — with no verified work repeated. |
+| `b569c59` | Provider fit evaluated from known facts as refused / suitable / suitable-with-named-unknowns, and the two overstated destination capability fields corrected. |
+| `f75d369` | Provisional analysis streaming, displayed with its own label and cleared by the commit that records the report. |
+
+### What each priority actually produced
+
+**Priority 1** found its own bug while being fixed: takeover-by-elapsed-time let two racers
+both win, and the first fix still failed because the lease age was read from the file's
+modification time instead of the claim's own timestamp, so a freshly written claim looked
+stale whenever the caller's clock was ahead. Four tests exist for that alone.
+
+**Priority 2** is the principal deliverable and the seam for everything after it. The
+executor is `rc-core::executor`; it takes a `Planner`, a set of `Tool`s and a `Mode`, and it
+enforces the order rather than documenting it.
+
+**Priorities 3 and 4** are additive and dependency-free by design: no vector store, no new
+crate, deterministic retrieval and deterministic selection.
+
+**Priority 5** is the architectural milestone. Its most useful finding was a real gap: a
+blocked step could not be reconciled at all, which left an unknown outcome permanently
+unresolvable. `Blocked` is now an accepted starting state for `reconcile_step`.
+
+**Priority 6** deliberately does not choose a model. It answers "would this one do, and what
+do I not know", which is what the existing router and the executor need.
+
+**Priority 7** closed the streaming gap and left the rest listed below.
+
+### Verification
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,617 passed, 0 failed,
+10 ignored · `--all-targets` 2,594 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0. No native Windows
+run, no live provider, no hosted CI.
+
+### Still open
+
+- **Priority 8, the agent office, was not started.** Nothing was added to it, and the roles,
+  wallet, scheduler and task-board contracts are untouched.
+- **Priority 7 remains partly open**: configurable context capacity per model in the chat
+  settings, Test Model parity against a live provider, provider/model recovery UX, and the
+  small-window and detached-window layout work. The reasoning work from the previous
+  assignment is preserved and the streaming gap is closed.
+- **`provider_fit` is available but not consulted by the live router.** Credit balances,
+  cached-input prices and cache affinity are not configured facts anywhere yet, and inventing
+  them is exactly what the module refuses to do.
+- **Windows file identity** is still unavailable by design; the stable-Win32 fix is documented
+  and needs a native session.
+- **Destination relaxations** remain a decision, not an implementation. The proposal in
+  [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md) now
+  records that `RENAME_EXCHANGE` and `ReplaceFileW` do not by themselves establish
+  compare-and-swap semantics, and that the remaining concurrent-writer and rollback races are
+  unresolved.
+
+### Integration units prepared, not opened
+
+Six reviewable units sit on this branch, in dependency order:
+
+1. **PR #65** — unchanged, the base. Keep it separate.
+2. Reviewed disclosure and replacement — `ff468f7` … `f5d7498`, `492e5a1`.
+3. Bounded directory documentation — `c0defd9`.
+4. Destination capabilities and the proposal — `80248f8`, corrected later by `b569c59`.
+5. Workload journal — `8d09565`, `7458d1f`, `cf892c6` **together**; the first of those alone
+   carries seven defects and the second six more.
+6. Executor, knowledge, context and the replacement demonstration — `a83d7a3`, `05b1532`,
+   `c939d4b`; these depend on unit 5.
+7. Provider fit and provisional streaming — `b569c59`, `f75d369`.
+
+No pull request was opened and nothing was merged: the base topology involves PR #65, which
+the owner controls. The command is
+`gh pr create --base <review-base> --head review/remote-original-analysis --draft`.
+
+---
+
+## 2026-12-04 assignment III — workload journal hardening and provider reasoning
+
+Starting revision `b43de0a889d8956f508e1e8225aadd3b356d812f`, clean tree, equal to
+`origin`. Two commits:
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `7458d1f` | Every workload transition is transactional; the record is flushed before publication and its durability is a reported verdict; record names are collision-free and identity-checked; a stale or concurrent writer cannot lose an update; interrupted steps keep the state they came from and stay discoverable; evidence is typed and tied to its criterion; credential-shaped text is scrubbed. |
+| `ed24f6d` | Provider-supplied reasoning is carried, shown collapsed by default, and kept out of the answer, the copy and the history. |
+
+### Priority A: seven defects, reproduced before they were fixed
+
+An independent inspection found the earlier workload journal mutated state outside its
+transaction in seven places, never flushed the temporary file before renaming, mapped
+`a/b` and `a_b` to the same record name, had no writer coordination, lost interrupted steps
+from the recovery scan, accepted any nonempty string as proof, and could persist a
+credential. Each was reproduced with a failing test first. 35 tests now cover the module,
+including per-transition rollback assertions on both memory and disk.
+
+Two things are worth reading in the code rather than the summary:
+
+- `Session::transact` distinguishes *"the disk did not change"* (roll back memory,
+  `NotPersisted`) from *"the disk changed but durability is unconfirmed"* (keep the disk's
+  state, return `DurabilityUnconfirmed`, refuse further transitions until `reconcile` reads
+  the record back). That distinction is the whole point of A2.
+- `interrupt()` had been mutating the steps before the snapshot was taken, so its rollback
+  restored the interrupted state and looked correct. The regression test that catches it
+  asserts memory *and* disk after a refused write, not merely that an error came back.
+
+`Journal::failing_writes` and `Journal::failing_durability` are `#[doc(hidden)]` test seams.
+They exist because a real `ENOSPC` cannot be arranged portably and a privileged test process
+can write into a directory with no permission bits. The synthesized write failure happens
+before anything is written, so the "disk unchanged" contract is still exercised genuinely.
+
+### Priority B: what was already there, and what was missing
+
+Verified rather than rebuilt: the bottom status row already distinguishes selected, routed
+and actual answering model with counts, rate and wait state; accepted Send/Continue already
+collapses the analysis details; per-message and fenced-code copy already exist. The real gap
+was reasoning, which the OpenAI-compatible decoder discarded.
+
+### Verification
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,556 passed, 0 failed,
+10 ignored · `--all-targets` 2,533 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0. No native Windows
+run, no live provider, no hosted CI.
+
+### Integration units prepared, not opened
+
+The branch now holds three architectural milestones plus PR #65's head. Suggested split, in
+dependency order, each independently reviewable:
+
+1. **PR #65 (unchanged)** — this branch's base. Do not merge it together with the rest.
+2. **Reviewed disclosure and replacement** — commits `ff468f7` … `f5d7498` on the earlier
+   history plus `492e5a1`: remote inference authorization, reviewed overwrite with verified
+   backups, the backup index and restore.
+3. **Bounded directory documentation** — `c0defd9`: inventory service and folder documents.
+4. **Destination capabilities and the proposal** — `80248f8`: capability split, directory
+   flush, the written owner proposal. The proposal needs a decision, so this unit can land
+   without one.
+5. **Workload journal** — `8d09565` + `7458d1f`: the record, then its hardening. Ship the
+   hardening with it; the first commit alone has the seven defects.
+6. **Provider reasoning** — `ed24f6d`.
+
+No pull request was opened and nothing was merged: the base topology involves PR #65, which
+the owner controls, and opening a stacked PR against the wrong base would make the review
+harder rather than easier. The exact command is
+`gh pr create --base <review-base> --head review/remote-original-analysis --draft`.
+
+### Still open
+
+- **Priority C (executor), D (knowledge), E (context builder), F (provider-switch
+  demonstration), G (office)** were not started. The journal is the seam the executor would
+  use; its API is now safe to build on.
+- **Destination relaxations** remain a decision, not an implementation; the proposal and the
+  tests a future change would need are in
+  [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md).
+- **Windows file identity** is still unavailable by design; the stable-Win32 path
+  (`GetFileInformationByHandle` through an explicit binding) is documented as the fix and
+  needs a native session to verify.
+- **`durable_placement` and profile-backup availability** in
+  `staged_output::capabilities` are still reported more confidently than measured: the
+  directory flush is attempted and reported, but "this filesystem honours it" is not
+  measured, and `backup_in_store: true` is a policy statement about the profile directory,
+  not a probe of it. Both are on the list for the destination follow-up.
+
+---
+
+## 2026-12-04 extended assignment
+
+Starting revision `3a850dd25abbad4406aa6f653ccd2c257f93502e` on
+`review/remote-original-analysis`, clean tree, equal to `origin`.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `492e5a1` | The replacement's copy is its own authorized creation, indexed in a profile store with fingerprints, identity and metadata; a preserved version can be restored through the same reviewed workflow; file identity is separated from content equality; verification moved after staging; permission bits preserved. |
+| `c0defd9` | A headless bounded directory inventory (depth, entries, bytes, time, filters, exclusions, cancellation, progress, deterministic order, links never followed) and a folder-documentation workflow that reads at most twelve files and keeps measurement, source text and non-coverage distinct. |
+| `80248f8` | Destinations described by capability rather than by one refusal; the directory entry is now flushed after placement and the flush is reported; the earlier sticky-bit proposal withdrawn with its reason and replaced by a three-option proposal. |
+| `8d09565` | A headless workload journal: prepare refuses without acceptance or a durable record, complete refuses without evidence, an unpersisted transition does not happen at all, and interruption is classified instead of replayed. |
+| `14e87e6` | A Windows cross-compilation defect (unstable `windows_by_handle`) corrected by reporting no file identity on Windows, documented as a gap. |
+
+### What was actually verified
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,528 passed, 0 failed,
+10 ignored · `--all-targets` 2,505 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0. No native
+Windows run, no live provider, no hosted CI. Details in
+[ImplementationStatus.md](ImplementationStatus.md).
+
+### Owner decisions requested
+
+1. **Destination relaxation** — three options in
+   [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md).
+   Nothing was relaxed. Recommendation: keep the current rule, because the capability split
+   now describes a shared folder as readable and analysable rather than unusable.
+2. **A correction you should know about:** the previous session's sticky-bit proposal was
+   wrong and is withdrawn in writing. Sticky restricts rename and unlink, not content
+   modification by another authorized writer.
+
+### What is not done
+
+- **Priority D (#62) is not started.** Per-message and fenced-code copy already exist; the
+  remaining work — collapsible technical details, bottom model status, auto-collapse after
+  an accepted send, incremental progressive display, optional provider-supplied reasoning,
+  Test Model parity, configurable context — is a UI and provider slice that should not be
+  half-finished. Nothing in it was changed.
+- **#58 third slice** — per-directory documents, child summaries, incremental refresh with
+  source fingerprints — is recorded in the plan as outside this workload.
+- **Priority E executor** — the journal exists and is tested; nothing drives a real
+  multi-step workload through it yet, reconciliation against live state is not implemented,
+  and resource monitoring is not invented.
+- **Priorities F and G** were not started.
+- **Windows file identity** is recorded as unavailable rather than guessed.
+
+### Next concrete step
+
+Either #62 as one reviewed slice, or the workload executor built on `rc_core::workload`,
+whichever the owner prefers. Both are bounded and have their acceptance criteria written
+down already.
+
+---
+
+## 2026-12-04 takeover review and continuation
+
+Starting revision `b4d83c26b407c4b1b7154aaaec4e8932cedacaf8` on
+`review/remote-original-analysis` (PR #65's head plus two commits). The working
+tree was clean and equal to `origin`, and the review below was made against the
+actual code, not the handover description.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `ff468f7` | Three workspace tests were red on the handover revision. Each asserted that `https` is an unusable provider URL after `e4449c9` made it valid; all three now pin the current contract and keep the refusal on a scheme with no adapter. Four owner-required remote-analysis scenarios gain controlled-wire regressions. |
+| `ff9c3aa` | The review sentence states the exchange budget as well as the time limit, from one constant; a refused remote target carries a locale key so availability and its explanation cannot drift. |
+| `f5d7498` | A reviewed overwrite now replaces the document and keeps a verified backup beside it, refusing when the destination changed after the review. |
+| `51c38d1` | A folder that cannot host guarded placement is named with the obstacle and the next step, in all three languages, without relaxing any check. |
+
+### What was wrong with the handover revision
+
+`b4d83c2` did not pass `cargo test --locked --workspace`. The reported focused
+runs were real but the full workspace gate was not green:
+
+- `rc-core` `model_catalog::tests::a_registered_connection_is_required_once_the_registry_exists`
+- `rc-runtime` `an_authorized_legacy_https_probe_does_not_add_a_catalogue_endpoint`
+- `rcommander` `model::routing::tests::a_connection_is_added_with_a_free_id_and_refused_when_it_collides`
+
+All three encoded the old rule that `https` is rejected, which `e4449c9`
+deliberately changed. No network path was affected: `rc-network`'s transport
+already supported TLS and already had a `cfg`-gated HTTPS test. The defect was a
+stale provider-layer validator, and the missed tests were the evidence that it
+had not been swept.
+
+### What the review confirmed is sound
+
+The reviewed-disclosure design holds up. Authorization is bound to the exact
+destination, provider, model, operation, source set and a counted, time-limited
+grant registered in the single egress broker; ordinary Send keeps local
+inference as the default; a loopback provider is local, not remote; and
+`cfg!(test)` is the only place the shipped rules are relaxed, so the tested
+branching is the shipped branching apart from TLS already being required.
+
+Four scenarios had no application-level evidence and now do: continuation after
+Stop without a second review, source removal withdrawing the grant, a changed
+original refused with zero provider connections, and a changed source set not
+inheriting the permission. The removal test was mutation-checked — deleting the
+`chat_revoke_remote()` call makes it fail.
+
+### What remains open
+
+- **Directory documentation is not approved scope.** Nothing exists for a
+  directory inventory or a `Context.md`-style overview, and no owner decision or
+  plan item authorises it. Building a traversal subsystem now would be exactly
+  the scope expansion the governance rules forbid; it needs a versioned change
+  with a bounded traversal and an explicit selection first.
+- **Chat usability #62 is not started.** Per-message and code-block copying
+  already exist in `ui/chat_window.rs`. The remaining items — compact bottom
+  model status, collapsible technical details, automatic collapse after an
+  accepted send — are a UI rework that should not be half-finished.
+- **Destination relaxations await the owner.** Three decisions are written up in
+  [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+  sticky-bit group-writable directories on Linux, network mounts whose
+  filesystem may not support `RENAME_NOREPLACE`, and a native handle-based
+  implementation for direct UNC paths.
+- **The remote path is only exercised over loopback in tests.** Production
+  requires TLS for a non-loopback endpoint, and no test drives that branch end
+  to end; `rc-network`'s `connect_tls` covers the transport separately.
+- An overwrite refused because the *backup* cannot be written is guaranteed by
+  ordering but not driven by a test with a real write failure.
+
+### Verification performed
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,466 passed,
+0 failed, 10 ignored · `cargo test --locked --workspace --all-targets` 2,443
+passed, 0 failed, 10 ignored · `cargo clippy --locked --workspace --all-targets
+-- -D warnings` clean · `cargo build --locked --workspace --release` exit 0 ·
+Windows GNU cross `check --workspace --all-targets` and cross test link exit 0.
+No native Windows run, no live paid provider, no hosted CI. Details and the
+disk accounting are in [ImplementationStatus.md](ImplementationStatus.md).
+
+### Next concrete step
+
+Owner decisions on the three destination relaxations, then #62 as one reviewed
+slice. For directory documentation, a versioned change request first.
+
+---
+
 ## 2026-12-03 evening review
 
 Starting revision `6388d60095c24cdbb5b7c2031b85d076b82c54ad` on `main`.

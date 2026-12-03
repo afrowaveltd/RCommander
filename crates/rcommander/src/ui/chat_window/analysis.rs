@@ -12,12 +12,29 @@ pub(super) fn controls(
     palette: &Palette,
     running: bool,
 ) -> bool {
-    ui.label(
-        RichText::new(model.t("ai.chat.analysis_local"))
-            .strong()
-            .color(palette.warning),
-    )
-    .on_hover_text(privacy_hint(model));
+    if let Some(target) = model.chat_remote_destination() {
+        ui.label(
+            RichText::new(model.tf("ai.remote.active", &[("target", &target)]))
+                .strong()
+                .color(palette.warning),
+        );
+    } else {
+        // A reviewed remote send is offered under these controls. When it cannot be, the
+        // privacy indicator names the setting or endpoint in the way instead of leaving the
+        // owner to guess why the choice is missing. The reason rides on the existing hover
+        // text so the primary document action keeps its place on the surface.
+        let mut hint = privacy_hint(model);
+        if let Some(reason) = model.chat_remote_unavailable() {
+            hint.push('\n');
+            hint.push_str(&reason);
+        }
+        ui.label(
+            RichText::new(model.t("ai.chat.analysis_local"))
+                .strong()
+                .color(palette.warning),
+        )
+        .on_hover_text(hint);
+    }
     let details_key = if state.analysis_details_open {
         "ai.chat.details.hide"
     } else {
@@ -57,6 +74,46 @@ pub(super) fn controls(
                 egui::Button::new(model.t("workspace.read_continue")).small(),
             )
             .clicked()
+}
+
+pub(super) fn remote(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
+    if let Some(message) = model.chat_remote_review() {
+        ui.add(egui::Label::new(RichText::new(message).color(palette.warning)).wrap());
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!running, egui::Button::new(model.t("ai.remote.send")))
+                .clicked()
+            {
+                model.chat_confirm_remote_review();
+            }
+            if ui.button(model.t("dialog.cancel")).clicked() {
+                model.chat_cancel_remote_review();
+            }
+        });
+        return;
+    }
+    if model.chat_remote_destination().is_some()
+        && ui.small_button(model.t("ai.remote.revoke")).clicked()
+    {
+        model.chat_revoke_remote();
+    }
+    if running
+        || model.chat_session.input.trim().is_empty()
+        || model.chat_session.has_clipboard_draft()
+    {
+        return;
+    }
+    let targets = model.chat_remote_targets();
+    if !targets.is_empty() {
+        ui.menu_button(model.t("ai.remote.choose"), |ui| {
+            for (id, label) in targets {
+                if ui.button(label).clicked() {
+                    model.chat_begin_remote_review(id.as_deref());
+                    ui.close();
+                }
+            }
+        });
+    }
 }
 
 pub(super) fn details(
@@ -280,26 +337,49 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
 
     let open = model.chat_document().is_some();
     if !open {
-        if !running
-            && model.chat_original_progress().is_some()
-            && ui
-                .add_enabled(
-                    !running,
-                    egui::Button::new(model.t("ai.document.title")).small(),
-                )
-                .clicked()
-        {
-            let name = model.chat_document_suggested_name();
-            if let Some(directory) = model.chat_document_default_directory() {
-                // The objective is the composer's text: the owner describes the
-                // document exactly as they describe a question.
-                let objective = model.chat_session.input.trim().to_string();
-                let outcome = model.chat_document_begin(&directory, &name, &objective);
-                if outcome == crate::model::CommandOutcome::Ok {
+        // Both document actions share one row, so adding the directory action cannot push
+        // the primary control out of reach on a short surface.
+        ui.horizontal_wrapped(|ui| {
+            if !running
+                && model.chat_original_progress().is_some()
+                && ui
+                    .add_enabled(
+                        !running,
+                        egui::Button::new(model.t("ai.document.title")).small(),
+                    )
+                    .clicked()
+            {
+                let name = model.chat_document_suggested_name();
+                if let Some(directory) = model.chat_document_default_directory() {
+                    let objective = model.chat_session.input.trim().to_string();
+                    let outcome = model.chat_document_begin(&directory, &name, &objective);
+                    if outcome == crate::model::CommandOutcome::Ok {
+                        model.chat().replace_draft(String::new());
+                    }
+                }
+            }
+            if !running
+                && let Some(directory) = model.chat_document_default_directory()
+                && ui
+                    .small_button(model.t("ai.document.directory"))
+                    .on_hover_text(model.t("ai.document.directory_hint"))
+                    .clicked()
+            {
+                let objective = match model.chat_session.input.trim() {
+                    "" => model.t("ai.document.directory_question"),
+                    typed => typed.to_string(),
+                };
+                let request = crate::model::chat::directory::DirectoryRequest::new(
+                    directory,
+                    String::new(),
+                    objective,
+                );
+                if model.chat_document_begin_directory(request) == crate::model::CommandOutcome::Ok
+                {
                     model.chat().replace_draft(String::new());
                 }
             }
-        }
+        });
         return;
     }
     let Some(document) = model.chat_document().cloned() else {
@@ -325,6 +405,16 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                 ))
                 .wrap(),
             );
+            // The preserved version is reachable from where the owner is looking, and the
+            // restore goes through the same reviewed replacement workflow.
+            if model.chat_document_can_restore()
+                && ui
+                    .small_button(model.t("ai.document.restore"))
+                    .on_hover_text(model.t("ai.document.restore_hint"))
+                    .clicked()
+            {
+                model.chat_document_restore();
+            }
             if ui.small_button(model.t("ai.document.cancel")).clicked() {
                 model.chat_document_cancel();
             }
@@ -336,6 +426,9 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                     .halign(egui::Align::LEFT)
                     .selectable(false),
             );
+            if let Some(survey) = &document.survey {
+                ui.add(egui::Label::new(RichText::new(survey).small()).wrap());
+            }
             if document.partial {
                 ui.add(
                     egui::Label::new(
@@ -354,6 +447,19 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                 ))
                 .wrap(),
             );
+            // And the exact copy that will preserve what is already there.
+            if let Some(backup) = model.chat_document_backup_path() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(model.tf(
+                            "ai.document.backup_target",
+                            &[("path", &backup.display().to_string())],
+                        ))
+                        .small(),
+                    )
+                    .wrap(),
+                );
+            }
             let mut name = document.name.clone();
             ui.horizontal(|ui| {
                 // The visible label names the field for a screen reader too, so the

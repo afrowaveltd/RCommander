@@ -1,4 +1,4 @@
-use super::{File, Metadata, Path, PathBuf, io};
+use super::{File, Metadata, Path, PathBuf, PlacementProblem, io};
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -10,29 +10,42 @@ const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const READ_WRITE_DELETE: u32 = 0xc001_0000;
 const TRAVERSE_AND_READ_ATTRIBUTES: u32 = 0x0010_00a0;
+/// `ERROR_CANT_ACCESS_FILE`: a reparse point the guard refused to follow.
+const ERROR_CANT_ACCESS_FILE: i32 = 1920;
 
 pub(super) struct Guard(Vec<File>);
 
 impl Guard {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self, PlacementProblem> {
         let mut parts = path.components();
         let Some(Component::Prefix(prefix)) = parts.next() else {
-            return Err(invalid_path());
+            return Err(PlacementProblem::NotAbsolute);
         };
+        if matches!(prefix.kind(), Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _)) {
+            // A UNC share cannot be pinned by handle here, but a mapped drive can, and
+            // that is the answer the owner gets told to use.
+            return Err(PlacementProblem::UncPath);
+        }
         if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
             || parts.next() != Some(Component::RootDir)
         {
-            return Err(invalid_path());
+            return Err(PlacementProblem::NotAbsolute);
         }
         let mut current = PathBuf::from(prefix.as_os_str());
         current.push(r"\");
-        let mut opened = vec![open_directory(&current)?];
+        let diagnose = |error: io::Error| match error.kind() {
+            io::ErrorKind::NotFound => PlacementProblem::Refused(error.to_string()),
+            io::ErrorKind::PermissionDenied => PlacementProblem::NotOwned,
+            _ if error.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE) => PlacementProblem::Linked,
+            _ => PlacementProblem::Refused(error.to_string()),
+        };
+        let mut opened = vec![open_directory(&current).map_err(diagnose)?];
         for part in parts {
             let Component::Normal(name) = part else {
-                return Err(invalid_path());
+                return Err(PlacementProblem::NotAbsolute);
             };
             current.push(name);
-            opened.push(open_directory(&current)?);
+            opened.push(open_directory(&current).map_err(diagnose)?);
         }
         Ok(Self(opened))
     }

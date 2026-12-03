@@ -121,6 +121,7 @@ impl Provider for ToolProvider {
             prompt_tokens: None,
             answer_tokens: None,
             tool_calls: Vec::new(),
+            reasoning: None,
         })
     }
     fn chat_stream(
@@ -145,6 +146,7 @@ impl Provider for ToolProvider {
             done_reason: Some("stop".into()),
             prompt_tokens: Some(4),
             answer_tokens: Some(2),
+            reasoning: None,
             tool_calls: if first {
                 vec![ToolCall::new(
                     self.name.clone(),

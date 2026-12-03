@@ -412,6 +412,16 @@ impl AnalysisSourceSet {
         self.add(targets);
     }
 
+    /// Begin a fresh question without recapturing any reviewed file handle.
+    pub fn reset_coverage(&mut self) {
+        for source in &mut self.sources {
+            if source.target.is_some() {
+                source.checkpoint = AnalysisCheckpoint::default();
+                source.state = SourceState::Pending;
+            }
+        }
+    }
+
     /// Keep the current set and record the live selection as seen.
     ///
     /// Paths already seen stay seen: answering "Keep existing sources" for one selection

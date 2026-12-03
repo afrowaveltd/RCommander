@@ -779,11 +779,17 @@ mod tests {
         assert!(model.settings_dirty);
         let error = model.add_catalogue_connection(fresh).unwrap_err();
         assert!(error.contains("connection-2"), "message: {error}");
-        // A URL the transport cannot dial is refused before it is stored.
+        // A URL the transport cannot dial is refused before it is stored. `https` is a
+        // transported scheme now, so the refusal rests on a scheme with no adapter, while
+        // an HTTPS connection — what a reviewed remote analysis needs — is accepted.
         let mut broken = model.new_catalogue_connection();
-        broken.base_url = "https://models.example.com".into();
+        broken.base_url = "ftp://models.example.com".into();
         assert!(model.add_catalogue_connection(broken).is_err());
         assert_eq!(model.catalogue_connections().len(), 2);
+        let mut remote = model.new_catalogue_connection();
+        remote.base_url = "https://models.example.com".into();
+        assert!(model.add_catalogue_connection(remote).is_ok());
+        assert_eq!(model.catalogue_connections().len(), 3);
     }
 
     #[test]

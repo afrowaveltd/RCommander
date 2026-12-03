@@ -36,6 +36,7 @@ impl FakeBackend {
             prompt_tokens: Some(prompt_tokens),
             answer_tokens: Some(answer_tokens),
             tool_calls: Vec::new(),
+            reasoning: None,
         }))
     }
 
@@ -48,6 +49,7 @@ impl FakeBackend {
             prompt_tokens: None,
             answer_tokens: None,
             tool_calls: Vec::new(),
+            reasoning: None,
         }))
     }
 
@@ -223,6 +225,7 @@ fn dispatch_preserves_a_structured_tool_reply_and_accounts_for_it() {
         done_reason: Some("tool_calls".into()),
         prompt_tokens: Some(10),
         answer_tokens: Some(5),
+        reasoning: None,
         tool_calls: vec![rc_llm::ToolCall::new(
             "notes__read_note",
             serde_json::json!({"id": [1, 2]}),
@@ -491,6 +494,7 @@ fn a_streamed_answer_is_forwarded_in_order_and_charged_once() {
                 seen.push(text.to_string());
             }
             rc_llm::StreamEvent::Activity
+            | rc_llm::StreamEvent::Reasoning(_)
             | rc_llm::StreamEvent::LoadDuration(_)
             | rc_llm::StreamEvent::Metrics(_) => {}
         },

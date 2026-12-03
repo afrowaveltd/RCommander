@@ -1,4 +1,4 @@
-use super::{Metadata, Path, PathBuf, io};
+use super::{Metadata, Path, PathBuf, PlacementProblem, io};
 use rustix::fs::{CWD, Mode, OFlags, RenameFlags, fstat, open, openat, renameat_with};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
@@ -7,38 +7,44 @@ use std::path::Component;
 pub(super) struct Guard(OwnedFd);
 
 impl Guard {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self, PlacementProblem> {
         let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let mut directory = open("/", flags, Mode::empty())?;
+        let mut directory = open("/", flags, Mode::empty())
+            .map_err(|error| PlacementProblem::Refused(error.to_string()))?;
         let mut components = path.components();
         if components.next() != Some(Component::RootDir) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid download root",
-            ));
+            return Err(PlacementProblem::NotAbsolute);
         }
         for component in components {
             let Component::Normal(name) = component else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid directory component",
-                ));
+                return Err(PlacementProblem::NotAbsolute);
             };
-            directory = openat(&directory, name, flags, Mode::empty())?;
+            directory =
+                openat(&directory, name, flags, Mode::empty()).map_err(|error| match error {
+                    rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => PlacementProblem::Linked,
+                    other => PlacementProblem::Refused(other.to_string()),
+                })?;
         }
-        let metadata = fstat(&directory)?;
-        if metadata.st_uid != rustix::process::geteuid().as_raw() || metadata.st_mode & 0o022 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the download directory must belong to the current user and exclude other writers",
-            ));
+        let metadata =
+            fstat(&directory).map_err(|error| PlacementProblem::Refused(error.to_string()))?;
+        if metadata.st_uid != rustix::process::geteuid().as_raw() {
+            return Err(PlacementProblem::NotOwned);
+        }
+        // Other users and group members are refused separately: the first is never safe,
+        // while the second is the collaborative-folder case the owner may want to allow
+        // one day. They are distinct so the interface can say which one applies.
+        if metadata.st_mode & 0o002 != 0 {
+            return Err(PlacementProblem::WorldWritable);
+        }
+        if metadata.st_mode & 0o020 != 0 {
+            return Err(PlacementProblem::GroupWritable);
         }
         Ok(Self(directory))
     }
 
     pub(super) fn recheck(&self, path: &Path) -> io::Result<()> {
         let opened = fstat(&self.0)?;
-        let current = fstat(&Self::open(path)?.0)?;
+        let current = fstat(&Self::open(path).map_err(PlacementProblem::into_io)?.0)?;
         if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

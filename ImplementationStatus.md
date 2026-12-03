@@ -6467,3 +6467,1105 @@ directory documentation, reviewed overwrite, versioned edit backups and the
 Windows live-provider desktop session. See [DevelopmentHandoff.md](DevelopmentHandoff.md)
 for the owner test procedure and dependencies. GitHub Actions records hosted
 checks against the review revision.
+
+## 2026-12-03 — Endpoint-bound inference transport
+
+The existing egress broker issues an owner-reviewed inference session with one
+POST endpoint, model, caller, deadline and counted grant. Generic grants and
+other sessions cannot subsidize its budget. The broker rechecks live Network
+and Publish policy, checks the wire model before resolution, and cancels
+active transport on revocation. A reviewed exchange uses the existing
+Ollama NDJSON or Strata SSE decoder without discovery or metadata calls.
+Provider base URL validation now accepts the HTTPS transport the adapters
+already implement. The controlled fixtures verify the Strata POST path, a
+wrong model with zero connections, cancellation, revocation and exhaustion
+despite another grant. The focused run passed the 56 egress checks and the
+Strata fixture without failures or ignores.
+
+## 2026-12-03 — Reviewed original analysis in chat
+
+Regular Send preserves local inference as the default. The shared attached
+and detached analysis controls offer a separately reviewed send to a selected
+HTTPS binding. Review displays the actual endpoint, connection, model,
+question and source paths. An immutable source snapshot and its existing
+checkpoints back the same progressive worker. It sends system instructions
+specific to this operation, the current question, source-relative excerpts
+and their rolling reports. Existing history, panel context, custom system
+text and external tools stay out of the request. Routed analysis keeps the
+dispatcher and quota ledger and restricts the route to the reviewed model.
+Scope changes prevent another send. Stop cancels the exchange and revocation
+ends access while leaving confirmed coverage in the conversation.
+
+Controlled wire tests ran both direct and routed multi-pass Ollama requests,
+rejected a stale endpoint and a changed routed model before sending again,
+and checked cancel, explicit revoke, no private history and unchanged
+originals. The focused run recorded 94 app passes, 14 runtime source/egress
+passes, 56 broker/egress passes and one Strata adapter pass. A final targeted
+rerun of two application wire/scope tests passed. No live paid provider ran.
+Logs are in `target/remote-original-evidence/`.
+
+## 2026-12-04 — Independent review of the reviewed-disclosure slice
+
+The handover revision `b4d83c2` was reviewed against the owner's remote-analysis
+contract. Three workspace tests were red on that revision, all from one cause:
+`e4449c9` made `https` a valid provider base URL, and three pre-existing tests
+still asserted that `https` is refused. None of them was weakened; each now
+pins the current contract:
+
+- `rc_core::model_catalog::tests::a_registered_connection_is_required_once_the_registry_exists`
+  asserts that an `https` connection now validates **and** that an `ftp`
+  connection is still refused at validation time.
+- `rc_runtime` `model_verification::an_authorized_legacy_https_probe_does_not_add_a_catalogue_endpoint`
+  asserts that registering the same HTTPS endpoint keeps the probe on the
+  legacy path without inventing a catalogue endpoint, and that a provider
+  endpoint with no transport adapter is refused with zero generations.
+- `rcommander::model::routing::tests::a_connection_is_added_with_a_free_id_and_refused_when_it_collides`
+  asserts that an `ftp` connection is refused when stored while an `https`
+  connection — what a reviewed remote analysis needs — is accepted.
+
+The transport layer already supported TLS (`rc_network::http::Target::parse`
+has a `cfg`-gated HTTPS test); only the provider-layer validator was stale, so
+no network path changed.
+
+Four owner-required scenarios had no application-level evidence and now have
+controlled-wire regression tests: continuation after **Stop** without a second
+review, source removal withdrawing the grant, a changed original refused with
+zero provider connections and the unspent grant withdrawn, and a changed
+source set not inheriting the reviewed permission. The removal test was
+mutation-checked: deleting the `chat_revoke_remote()` call in
+`chat_remove_analysis_source` makes it fail.
+
+Evidence for this entry, Linux x86_64, Rust/Cargo 1.97.1, isolated
+`RCOMMANDER_CONFIG_DIR`, `CARGO_INCREMENTAL=0` with
+`CARGO_PROFILE_DEV_DEBUG=0`/`CARGO_PROFILE_TEST_DEBUG=0` verified absent from
+the `rustc` invocation:
+
+```bash
+cargo test --locked --workspace                 # green, 0 failed (3 repairs above)
+cargo test --locked -p rcommander --lib model::chat   # 100 passed, 0 failed
+cargo fmt --all --check                         # clean
+```
+
+The handover's revision is not the state of this branch; the three repairs are
+real regressions that a full workspace run catches and the reported focused
+runs did not.
+
+## 2026-12-04 — The review states the limits it enforces, and an absent remote choice says why
+
+The owner's contract requires an approval that is bound to a scope **and** to
+resource limits, and is understandable. The review sentence stated the time
+limit as a hand-copied "30 minutes" while the exchange budget was invisible.
+`rc_network::egress` now publishes `INFERENCE_GRANT_SECONDS`,
+`INFERENCE_EXCHANGE_SECONDS` and `INFERENCE_GRANT_BYTES`; `approve_inference`
+and the application's `REVIEW_EXCHANGES` are the single source for them, and
+`ai.remote.review` renders `{minutes}` and `{exchanges}` from those values in
+English, Czech and Arabic. A test pins the rendered sentence.
+
+A second usability gap: when no reviewed remote target is eligible, the
+"Analyze with a remote model" entry simply did not exist and the owner had no
+way to learn which setting or endpoint was in the way. `Model::remote_decision`
+now returns a locale key for each refusal, so `remote_target` (availability)
+and `chat_remote_unavailable` (explanation) cannot drift; the reason rides on
+the existing hover text of the "Analysis stays local" indicator.
+
+That last placement is a corrected design, not the first attempt: rendering
+the reason as its own label above the controls displaced the primary
+"Create a document" action out of the clickable area, which
+`a_new_document_is_reviewed_and_created_without_touching_the_sources` caught
+across all three languages and both surfaces. The reason therefore adds no
+widget, and that existing test remains the guard for the surface layout.
+
+The translation guard `crates/rcommander/tests/i18n_keys.rs` now also reads
+`src/model/chat/remote.rs` and `src/ui/chat_window/analysis.rs`, which it did
+not before, so the keys of the reviewed-disclosure controls are checked in
+both the English and Czech packs. `rc-i18n`'s Arabic parity test still checks
+the byte-identical mirror, the key count and each key's placeholder set.
+
+Evidence, same environment as the previous entry:
+
+```bash
+cargo test --locked --workspace                       # green, 0 failed
+cargo test --locked -p rcommander --lib model::chat   # 102 passed, 0 failed
+cargo test --locked -p rcommander --test i18n_keys    # 5 passed
+cargo clippy --locked --workspace --all-targets -- -D warnings  # clean
+cargo fmt --all --check                               # clean
+```
+
+## 2026-12-04 — Reviewed overwrite with a verified backup beside the original
+
+Priority B's remaining gap was the overwrite answer: the review offered
+**Overwrite** but `artifacts::create_in` refused it, so the owner had to rename
+or skip. `rc_core::artifacts` now owns the replacement instead of a second
+file-operation path:
+
+- `OriginalSnapshot` fingerprints the bytes at the destination when the review
+  shows it. A comparison over content, not metadata, so a same-length rewrite
+  with a restored modification time is caught.
+- `backup_beside` answers `name.backup`, then `name_1.backup` and so on. An
+  existing backup is never a candidate, so earlier evidence cannot be lost.
+- `replace_with_backup` is the ordered contract: prove the target is still the
+  reviewed bytes, read it once (that read becomes both the backup and the second
+  check), write the copy with a no-replace open, read the copy back and compare,
+  check the target again, and only then publish the staged file over the
+  original with the already-guarded atomic replace (`renameat_with` on Linux,
+  `FileRenameInfoEx` with `REPLACE_IF_EXISTS` on Windows). Every rejection
+  before the publish leaves the original untouched.
+
+`chat_document_create(Overwrite)` now authorizes `Operation::Write` for the
+exact reviewed path — the overwrite answer is that path's approval, and any
+other path is refused instead of being written — records the audit event, and
+reports the backup path. A destination that changed, vanished or stopped being
+a regular file after the review is refused with a localized explanation and the
+review asks again. The four collision answers (overwrite, automatic rename, a
+typed name, skip) stay on the same surface, and the overwrite label now says a
+backup is kept. New strings exist in English, Czech and Arabic, and
+`ai.document.overwrite_separate` — the string that described the old refusal —
+was removed from every pack rather than left as a lie.
+
+The translation guard now also reads `src/model/chat/document.rs`, so the
+document strings are checked in both packs for the first time.
+
+Evidence, same environment:
+
+```bash
+cargo test --locked -p rc-core --lib artifacts          # 18 passed
+cargo test --locked -p rcommander --lib model::chat::document  # 12 passed
+cargo test --locked --workspace                         # green, 0 failed
+cargo clippy --locked --workspace --all-targets -- -D warnings  # clean
+cargo fmt --all --check                                 # clean
+```
+
+Mutation check: disabling the `OriginalSnapshot` comparison makes
+`a_changed_original_stops_the_replacement_and_keeps_its_bytes` fail.
+
+Not covered yet: an overwrite refused because the *backup* cannot be written
+(the copy is only exercised for success, mismatch and refusal paths) and a
+copy that is short because the volume filled up. Both keep the original, which
+`write_backup` guarantees by writing before the publish, but no test drives a
+real write failure.
+
+## 2026-12-04 — Destination restrictions: named obstacle and next step
+
+The staged-output guard refused a folder with a platform sentence from
+`io::Error` ("the download directory must belong to the current user and
+exclude other writers", "invalid download root"), wrapped in a generic
+message, so an owner with a group-writable project folder was told nothing
+they could act on.
+
+`rc_core::staged_output::PlacementProblem` now carries the refusal as a value
+— `NotAbsolute`, `NotDirectory`, `NotOwned`, `WorldWritable`,
+`GroupWritable`, `Linked`, `UncPath`, `Unsupported`, `Refused(String)` — and
+each platform guard returns it, so the decision the guard makes and the
+explanation the interface shows have one source. `Directory::open_diagnosed`
+exposes it; `Directory::open` keeps its `io::Result` signature. Group and
+world writes are reported separately rather than merged, because they are the
+two different answers a future policy decision would need.
+
+Each `artifact.placement.*` string in English, Czech and Arabic names the
+obstacle and the corrective action. A UNC destination now says to map the share
+to a drive letter, which the Windows guard already accepts.
+
+**No security check was removed or relaxed.** The investigation is
+[Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+it records what each check protects, why the ownership and group-write rules
+are not redundant with the guarded pin, and three decisions that need the
+owner before any relaxation is written — sticky-bit group-writable
+directories on Linux, network mounts whose filesystem may not support
+`RENAME_NOREPLACE`, and a native handle-based implementation for direct UNC
+paths, which cannot be claimed from a cross-compile.
+
+Evidence, same environment:
+
+```bash
+cargo test --locked -p rc-core --lib staged_output   # 5 passed
+cargo test --locked -p rcommander --lib model::chat::document  # 13 passed
+cargo test --locked --workspace                      # green, 0 failed
+cargo clippy --locked --workspace --all-targets -- -D warnings  # clean
+cargo fmt --all --check                              # clean
+cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu   # exit 0
+cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-network  # linked, exit 0
+```
+
+The Windows results are compile-and-link only; no Windows test executed and no
+Windows runtime behaviour is claimed. The pre-existing `rc-agent` test-fixture
+`unused_mut` warnings on that target are unchanged and unrelated.
+
+## 2026-12-04 — Integration verification for the takeover branch
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, `cargo` from the pinned stable
+toolchain, isolated `RCOMMANDER_CONFIG_DIR` per run,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
+`CARGO_PROFILE_TEST_DEBUG=0`. The settings were verified effective rather than
+assumed: a forced re-check of `rc-core` emitted
+`-C opt-level=1 -C embed-bitcode=no -C debug-assertions=on` with no
+`-C debuginfo` and no `-C incremental`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 2,466 passed, 0 failed, 10 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,443 passed, 0 failed, 10 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Optimized build | `cargo build --locked --workspace --release` | exit 0, `target/release/rcommander` (39 MB) |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-network` | linked, exit 0 |
+
+The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP
+cases. The Linux UI regression workflow's command list is embodied in these
+suites — every one of its test functions runs inside the all-targets pass — but
+the workflow file was not executed command by command.
+
+Not run, and therefore not claimed: any native Windows or macOS execution, the
+opt-in Vulkan snapshot render, the real loopback OpenSSH SFTP round trip, any
+live paid provider, and the hosted CI gates. Cross-compilation is compile and
+link evidence only.
+
+Disk: 207 GB free at the end of the session (7% of 224 GB used), from 210 GB
+free at the start. The working tree never exceeded a 3 GB `target/debug`; no
+`cargo clean` was run and no pre-existing evidence directory was removed. One
+accidental duplicate cross-target directory created during this session
+(`target/x86_64-pc-windows-gnu-home`, 477 MB) was removed after the standard
+`target/x86_64-pc-windows-gnu` location was used instead.
+
+## 2026-12-04 — Reviewed replacement: authorized backups, a recoverable index, identity and metadata
+
+Priority A of the extended assignment. The replacement written in the previous
+session kept a verified copy and refused a changed original; this slice closes
+the remaining concerns an independent review raised.
+
+**The copy is its own authorized creation.** `replace_with_backup` now takes a
+`BackupTarget` and asks for authorization twice — `Write` for the exact
+replacement path and `Create` for the exact copy path — because creating a
+backup file is not implied by permission to replace the original. A refused copy
+destination writes nothing at all: `a_denied_backup_destination_writes_nothing_at_all`
+and `a_refused_copy_destination_writes_nothing` both assert that the original,
+the copy and every intermediate directory are untouched.
+
+**A fallback location, with an index.** `rc_core::backups::BackupStore` keeps
+copies in `<profile>/backups/` when the reviewed folder cannot take a new entry.
+It extends the existing owners rather than adding a second file-operation path:
+the copy is published by the same guarded staged placement, the record is the
+same `transaction::FileRecord` the edit workspace already writes (now carrying
+source identity, creation time, original and copy fingerprints, size,
+modification time, permission bits and the operation), and the manifest uses the
+existing serializer. `Transaction` is deliberately *not* used for the copy step
+because it is built around changing a target and this step changes nothing. An
+existing record directory is never reused and an existing copy is never a
+candidate.
+
+**Recovery is discoverable and goes through the same reviewed workflow.**
+`chat_document_restore` puts the preserved bytes back by replacing the current
+file — fingerprinting it, copying *it* first, and publishing atomically — so a
+restore is itself reversible. `BackupStore::verify` refuses a tampered copy, and
+`a_restore_without_a_verified_copy_is_refused` proves the document is left alone
+when the recorded copy no longer matches its fingerprint. Both beside-original
+and profile-store copies are indexed.
+
+**Identity is separated from content equality.** `FileIdentity` records
+`st_dev`/`st_ino` or the Windows volume serial and file index. A different file
+object holding identical bytes is now refused
+(`a_changed_file_object_is_refused_even_when_its_bytes_match`): that is exactly
+what another program's write-and-rename produces, and destroying it would
+discard a change the review never saw.
+
+**The last verification moved as late as it can.** Staging, writing, syncing and
+the permission fix now all happen *before* the final check, so the interval
+before the atomic replace contains no heavy syscall. `replace_with_hook` is the
+seam that proves it: `a_change_during_staging_is_caught_before_publication`
+writes the destination from inside the window and asserts both that the
+replacement is refused and that the other writer's bytes survive.
+
+**Controlled write failures.** `a_failed_copy_stops_the_replacement_and_keeps_the_original`
+pins a store directory and then removes it, which is the shape of a volume
+becoming unavailable; `a_taken_copy_name_is_reported_and_never_reused` and
+`an_unwritable_store_reports_rather_than_losing_the_original` cover the other
+reachable failure shapes.
+
+**Metadata.** The reviewed original's nine permission bits are carried onto the
+replacement, so access is neither widened nor narrowed;
+set-user-ID, set-group-ID and the sticky bit are deliberately dropped rather
+than creating a privileged file the application just wrote
+(`the_replacement_keeps_the_originals_permissions`,
+`privileged_bits_are_not_copied_onto_the_replacement`). Ownership, ACLs, extended
+attributes and Windows attributes are documented as **not** preserved, with the
+reason, in [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md),
+which also now states exactly what the concurrency guarantee is and is not.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib artifacts             # 26 passed
+cargo test --locked -p rc-core --lib backups               # 8 passed
+cargo test --locked -p rcommander --lib model::chat::document  # 17 passed
+cargo test --locked --workspace                            # 2,486 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core -p rcommander --all-targets -- -D warnings   # clean
+cargo fmt --all --check                                    # clean
+```
+
+Not claimed: a write failure injected *inside* the copy write itself (the tested
+failures are an unavailable destination and an occupied name), any network
+filesystem behaviour, and any Windows metadata behaviour.
+
+## 2026-12-04 — Bounded directory inventory and folder documentation (#58, second slice)
+
+Issue #58 asks for "explicit bounded directory inventory and one overview" as its second
+slice. The previous handoff wrongly recorded this as unapproved; the requirement is real,
+it is now recorded as a versioned workload in
+[ImplementationPlan.md](ImplementationPlan.md), and this entry implements it.
+
+**The measurement is a service, not a prompt.** `rc_core::inventory` walks one explicitly
+chosen root with explicit bounds — depth, entry count, total bytes, elapsed time — plus an
+extension filter and a name/exclusion list, a cancellation predicate and a progress
+callback. It reads metadata only: no inference, no network, no file content. Entries are
+classified as file, directory, link, unsupported or inaccessible; a directory at the depth
+frontier is described and explicitly marked as not expanded, so the tree never appears to
+end where the walk stopped. Traversal cannot leave the root: links are recorded and never
+followed, and `Inventory::absolute` refuses any entry that would resolve outside it.
+Children are visited in one documented order, so two runs over an unchanged tree produce
+the same report.
+
+**The report separates fact from inference.** `Inventory::report` writes the bounds that
+were applied, the counts it observed, whether the walk completed, every exclusion reason
+with its count, every directory that could not be listed, and the entry list. That text is
+the *verified* half of a folder document.
+
+**Only a few files are read.** `model::chat::directory` reads at most twelve candidates
+through the existing guarded `original_text` service, smallest first, and records for each
+one whether it was read, denied, not text, unreadable or left out by the limit. A policy
+refusal stays distinguishable from a missing file. A file that could not be read is never
+counted as "there was no room".
+
+**The request keeps the two kinds apart.** `document_draft::directory_synthesis_request`
+labels the measurement and the verbatim excerpts as different things, tells the model it
+may treat the measurement as fact, must treat an excerpt as evidence, and must never claim
+to have read a file that was not sent. Anything it concludes must be marked as inference.
+The provenance section is written by the application: it names the directory, the files
+read with their byte coverage, the entries not read, the exclusion counts and the files
+that did not fit, and states that paths are recorded so entries can be found again rather
+than as an assertion that they are unchanged.
+
+**Reuse, not a parallel workflow.** The composed folder document goes through the same
+reviewed document workflow as the file-based draft: the same preflight, the same guarded
+directory, the same policy decision for the output path, the same reviewed replacement and
+backup when a destination is occupied. The planned output name is added to the exclusion
+list before the walk, so a generated document never enters its own input.
+
+**UI.** A "Document this folder…" action sits in the same row as the existing document
+action — deliberately, because an earlier attempt at a separate row pushed the primary
+control out of reach on a short surface. It shows the measured-versus-read note in the
+review, and the control is offered only when a folder is being looked at. New strings in
+English, Czech and Arabic.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib inventory                        # 16 passed
+cargo test --locked -p rc-runtime --lib document_draft                # 12 passed
+cargo test --locked -p rcommander --lib model::chat::directory        # 6 passed
+cargo test --locked -p rcommander --lib model::chat::document         # 19 passed
+cargo test --locked --workspace                                       # 2,515 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core -p rc-runtime -p rcommander --all-targets -- -D warnings  # clean
+```
+
+**Not implemented in this slice, and recorded as such in the plan:** per-directory
+documents and child summaries, incremental refresh with source fingerprints, any output
+format other than the verified text/Markdown path, and any automatic indexing. The walk
+runs on the calling thread for this slice — bounded, but a later slice should move it to a
+worker with the progress callback the service already provides. No live provider ran; the
+document tests use the existing synthetic provider.
+
+## 2026-12-04 — Capability-aware destinations, honest durability, and a written proposal
+
+Priority C. No destination guard was relaxed; the change is that a destination is now
+described by what it *can* do rather than by one refusal.
+
+`rc_core::staged_output::capabilities` reports the separated capabilities — inspection,
+creation without replacement, reviewed replacement, a copy beside the original, a copy in
+the profile store, atomic publication, and durability of the directory entry — together
+with the refusal as a value. `a_shared_folder_stays_readable_while_writing_is_refused`
+pins the split that matters: a group-writable folder is still readable and analysable, and
+only placement is refused. A future change cannot quietly collapse "cannot write" into
+"cannot be used".
+
+Placement now also flushes the **directory entry** after the atomic rename. Before this,
+the file's bytes were synced but the new name was not, so a crash could leave the data
+without the name. `sync_directory` reports whether the flush succeeded and
+`durable_placement` carries that fact instead of a claim; on a network mount the flush
+means the server accepted it, which is stated rather than dressed up.
+
+**A correction to this branch's own earlier reasoning, recorded rather than quietly
+fixed:** the previous destination document proposed accepting group-writable directories
+guarded by the sticky bit, by analogy with `/tmp`. That is wrong and is withdrawn. The
+sticky bit restricts rename and unlink of entries you do not own; it does not stop another
+writer from modifying the *contents* of the file the review fingerprinted, and it does not
+constrain the directory's owner. Sticky is not a content-safety property.
+
+The proposal that replaces it is in
+[Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+three options, with `RENAME_EXCHANGE` (Linux) and `ReplaceFileW` (Windows) as the only
+mechanisms that make comparison and replacement one indivisible act, the tests a future
+implementation would need, and the explicit statement that Windows behaviour cannot be
+claimed from a cross-compile. **Owner decision requested; nothing was relaxed.**
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib staged_output    # 8 passed
+cargo test --locked --workspace                        # green
+```
+
+## 2026-12-04 — Recoverable workload state: journal before, journal after (Priority E, first slice)
+
+The requirement is that recoverable state is persisted before and after every execution
+step, by the application rather than by the model, because a model may stop for quota,
+context, provider failure, cancellation or hardware reasons with no final message. This
+slice reconciles that with what already exists instead of adding a second engine:
+
+- the **record pattern** is the one `model::checkpoint` already uses — a versioned record,
+  written through a temporary file, renamed atomically, then read back and compared before
+  it is trusted;
+- the **directory-entry flush** is the same `staged_output::sync_directory` the reviewed
+  replacement now uses;
+- the **vocabulary** keeps the application's existing names for equivalent states and adds
+  only the ones that were missing.
+
+`rc_core::workload` is headless and has no window-system or provider dependency.
+
+**Lifecycle.** `Pending → Prepared → Running → Verifying → Completed`, with `Interrupted`,
+`Failed` and `Blocked` for the other endings. A step cannot be prepared without an
+acceptance criterion, cannot be prepared while a dependency is unfinished, and cannot be
+completed without evidence.
+
+**Both checkpoints are enforced, not advisory.** A transition is applied in memory *and*
+persisted, or neither: `Session::transact` restores the previous state when the journal
+cannot be written, so a step can never exist in memory in a state the journal never saw.
+`a_step_cannot_start_without_a_durable_pre_record` drives this against a journal whose
+directory cannot be created and asserts the in-memory step list is unchanged.
+
+**Interruption is classified, never replayed.** `Workload::recover` reports, for each
+started-but-unfinished step, `Unknown` (started, no evidence), `ExecutedUnverified`
+(evidence present but no recorded end) or `NotExecuted` (still `Prepared`), and
+`Recovery::needs_human` marks the two the application must not resolve by itself.
+`Session::interrupt` then moves the unfinished steps to `Interrupted` so a later transition
+cannot treat an abandoned step as running.
+
+**Provider independence.** A workload records a provider *label*, never a credential.
+`resume_with` re-points prepared and interrupted steps at another provider and refuses an
+empty one; the test reads the record back and asserts it contains none of `api_key`,
+`apikey`, `token`, `password`, `secret` or `bearer`. The caller still owns re-evaluating
+privacy, capabilities and authorization — this layer does not decide them.
+
+**Efficient persistence.** One compact JSON record per workload, rewritten atomically;
+artifacts are *references* with an optional fingerprint and an optional pointer to recovery
+material, and `ChangedArtifact` says in its own documentation that a reference is not a
+backup. No repository copies, no per-step snapshots.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib workload      # 12 passed
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+```
+
+**Not implemented in this slice:** an executor that drives a real multi-step workload
+through the journal, reconciliation against live filesystem or service state, resource
+monitoring (quota, memory, disk, budget) — none of which is invented here — retention and
+bounding of accumulated records, and any UI surface. The `Session` API is the seam an
+executor would use.
+
+### Windows cross-compilation defect found and corrected
+
+The first Windows cross-check of this session failed to compile: `file_index()` and
+`volume_serial_number()` on `MetadataExt` require the unstable `windows_by_handle` feature.
+Windows now reports no file identity instead of using an unstable API, with the reasoning in
+[Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+a composite of timestamps and size is not an identity, and a false "different file" would
+refuse a legitimate replacement. Content equality still applies on Windows; only the
+identity check is skipped. The cross-check and cross test link both pass afterwards, which
+is compile-and-link evidence only.
+
+## 2026-12-04 — Integration verification for the extended assignment
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 2,528 passed, 0 failed, 10 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,505 passed, 0 failed, 10 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Optimized build | `cargo build --locked --workspace --release` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-runtime` | linked, exit 0 |
+
+The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP cases. Not
+run and therefore not claimed: any native Windows or macOS execution, the opt-in Vulkan
+snapshot render, the real loopback SFTP round trip, any live paid provider, and the hosted
+CI gates.
+
+Disk: 206 GB free at the end (8% of 224 GB used), from 207 GB at the start of this
+assignment. `target/` grew by about 2 GB, entirely under the standard `target/` layout; no
+duplicate target directory was created this session and no `cargo clean` was run.
+
+## 2026-12-04 — Workload journal: every transition transactional, identity collision-free (Priority A)
+
+An independent inspection of `rc-core/src/workload.rs` found seven defects in the slice
+committed earlier the same day. All seven were reproduced with a failing test before any
+production code changed, and are now covered by 35 tests in the module.
+
+**A1 — transitions outside the transaction.** Only `add()` used `Session::transact`;
+`prepare`, `begin`, `verifying`, `complete`, `fail`, `interrupt` and `resume_with` mutated
+the workload and then called `persist()`, so a failed write left the new state in memory.
+Every transition now runs inside `transact`, and the mutation of `interrupt` moved inside it
+too — it had been changing the steps *before* the snapshot was taken, which made its rollback
+restore the interrupted state. `a_failed_pre_checkpoint_prevents_execution`,
+`a_failed_post_checkpoint_leaves_the_step_unfinished_and_blocks_dependents` and
+`a_failed_begin_verifying_fail_interrupt_and_resume_all_roll_back` assert that memory *and*
+the on-disk record are both unchanged, that a dependent step does not become ready, and that
+a refused `begin` leaves nothing to begin from.
+
+**A2 — durability.** The temporary file is now flushed (`sync_all`) **before** the rename, so
+a crash cannot publish a name whose content was never written; the temporary name is unique
+per writer; and the flush verdict is a value (`Durability::EntryFlushed` / `ContentOnly` /
+`Failed`). A `Failed` verdict is surfaced as `WorkloadError::DurabilityUnconfirmed`: the
+in-memory state follows the disk because the publication really happened, but every further
+transition is refused until `Session::reconcile` re-reads the record. This is the distinction
+the assignment asked for between a confirmed rollback and an unknown persistence outcome.
+Two documented test seams (`failing_writes`, `failing_durability`) make both shapes
+deterministic, because a real `ENOSPC` cannot be arranged portably and a privileged process
+can write into a directory with no permission bits.
+
+**A3 — identity.** `safe_id` replaced unsafe characters, so `a/b` and `a_b` shared a file and
+one workload could silently overwrite another. The record name is now a readable hint plus a
+16-hex-character SHA-256 prefix of the full identifier, `load` refuses a record whose `id`
+differs from the one requested (`IdentityMismatch`), `save` refuses to overwrite a record
+belonging to another identifier, and `ids()` reads identifiers from the records rather than
+from file names. Cases differing only in case, only in separators, or sharing a long prefix
+are all covered.
+
+**A4 — concurrency.** A single-writer claim (`<key>.lock`) refuses a second live writer and
+takes over a claim older than `LOCK_TTL_SECONDS`, reporting whose claim it displaced.
+Revision monotonicity refuses a stale in-memory copy (`StaleRevision`), so atomic rename is
+not mistaken for lost-update protection. A truncated record is `Unreadable` and a save over
+it is refused, keeping the damage visible rather than papering over it.
+
+**A5 — recovery classification.** `interrupt()` recorded no origin, and `recover()` only
+looked at `Running`/`Verifying`, so interrupting a step made it disappear from recovery.
+`interrupted_from` is now recorded, `recover()` classifies interrupted steps from it, and
+`Recovery` distinguishes `NotExecuted`, `PartiallyExecuted` (with operation counts),
+`ExecutedUnverified`, `VerifiedNotRecorded` and `Unknown`. Reconciliation is an explicit
+typed transition (`Resolution::{NotExecuted, Completed, Failed, NeedsHuman}`), and
+`reconcile_step(.., Completed, ..)` is refused unless the criteria are answered.
+
+**A6 — acceptance evidence.** A nonempty string was treated as proof. Evidence is now typed
+(`ToolResult`, `IndependentTest`, `HumanAcceptance`, `ArtifactFingerprint`, `ModelClaim`) and
+tied to the criterion it answers; `complete` is refused while any criterion is unanswered,
+and a `ModelClaim` never satisfies one. A version 1 record still loads, with its bare-string
+evidence read as a model claim, so an old record cannot claim a completion its evidence never
+supported.
+
+**A7 — secrets.** Free-form text is scrubbed before serialization
+(`api_key`/`token`/`password`/`authorization`/`bearer` assignments and `sk-`/`ghp_`/`xoxb-`
+tokens), reusing the audit layer's `***` marker; a provider label that looks like a credential
+is refused outright (`SecretInLabel`). The test reads the record back and asserts the raw
+token is absent.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib workload      # 35 passed, 0 failed
+cargo test --locked --workspace                    # 2,551 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                            # clean
+```
+
+Not claimed: a genuine `ENOSPC` or failing `fsync` (the seams synthesize the failure before
+the write and the verdict after it), any Windows durability behaviour beyond
+`Durability::ContentOnly` being reported honestly, and cross-process locking beyond the
+claim file's existence and age.
+
+## 2026-12-04 — Provider-supplied reasoning, shown only when the provider sends it (Priority B, slice)
+
+Issue #62 asks for optional collapsible reasoning "only when the provider actually supplies a
+separate reasoning field or event". The OpenAI-compatible decoder read `content` and
+`tool_calls` and dropped `reasoning_content`/`reasoning` entirely, so a provider that sent
+reasoning had it discarded.
+
+- `StreamEvent::Reasoning` and `ChatReply::reasoning` are new and are filled **only** from a
+  distinct reasoning field on the wire. `None` means the provider supplied none, which the
+  documentation states is not the same as "the model did not think".
+- `openai_chat::Completion` accumulates it separately from the answer text, so a model that
+  writes "Thinking: …" into its content is answered text and is not reclassified.
+  `reasoning_inside_the_answer_text_is_not_treated_as_reasoning` pins that.
+- The chat panel shows it behind **Show reasoning**, collapsed by default, bounded at 32 KiB,
+  and reset at the start of every turn and by New conversation, so a previous turn's
+  reasoning can never appear under a later answer.
+- It never reaches the answer or the copy: reasoning lives in its own session field, not in
+  any transcript line, so `response_fragments` (complete-response copy) and the outgoing
+  history (which is built from `line.text`) cannot contain it. That is a structural
+  guarantee, and `provider_reasoning_is_kept_separate_from_the_answer_and_the_copy` proves
+  it end to end.
+- During a progressive analysis pass the reasoning is counted as activity instead of being
+  displayed, because a per-range trace is noise about a range rather than about the answer.
+
+Already present and verified rather than rebuilt: the bottom status row already shows the
+selected model, the routed model and the separately marked actual answering model, with
+token counts, rate and wait state; accepted Send/Continue already collapses the analysis
+details; per-message and fenced-code copy already exist.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-llm --lib            # 38 passed, including three reasoning decoder tests
+cargo test --locked -p rcommander --lib model::chat   # 121 passed
+cargo test --locked --workspace                # 2,556 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+```
+
+Not claimed: that any particular live provider sends a separate reasoning field. The
+Ollama NDJSON adapter reports `None` because its stream carries no such field; a live Strata
+session with a reasoning model would be needed to see one, and no provider was contacted.
+
+## 2026-12-04 — Journal leases: ownership, not elapsed time (Priority 1)
+
+Eight edge cases were inspected, reproduced with a failing test, and corrected. The theme is
+that the previous claim file proved nothing: it could be displaced while its writer was alive,
+two racers could both take it over, `save` never looked at it, and releasing it deleted
+whatever was there.
+
+**A live writer is never displaced.** Takeover now requires the claimed process to be
+provably gone (`/proc/<pid>` on Linux; an unknown answer is treated as "alive") *and* the
+lease to have expired. A claim held by the current process is refused too — one writer per
+workload. `a_live_writer_is_never_displaced_even_after_the_lease_age_passes` advances the
+clock ten TTLs past a live claim and asserts the second writer is still refused.
+
+**The lease clock is the claim's own timestamp.** Reading the file's modification time was
+wrong: a freshly written claim looked stale whenever the caller's clock was ahead of the
+filesystem's, which is exactly how the first re-run of the race test let both writers win.
+The claim states when it was taken, and that value decides expiry.
+
+**Two racers cannot both win.** A rename is not conditional on content, so the takeover
+reads the moved file back: if it is not the stale claim that was observed, another racer had
+already replaced it and this writer has just moved a *live* claim. That claim is put back and
+the writer gives up. `two_writers_racing_a_stale_lease_produce_exactly_one_owner` asserts
+exactly one winner.
+
+**Ownership is enforced on every save.** `Journal::save` takes the guard and checks it before
+writing the temporary file and again immediately before the rename, so a writer whose lease
+was taken over cannot publish over the new owner's record:
+`a_save_is_refused_when_the_writer_no_longer_holds_the_lease` also asserts that nothing was
+published.
+
+**Release verifies ownership.** `Drop` removes the claim only if it still names this writer.
+`releasing_a_lease_we_no_longer_hold_leaves_the_new_owners_lock` proves a displaced writer
+cannot delete the new owner's lease.
+
+**Long-running work renews instead of racing the TTL.** `Session::renew` re-writes the claim
+after verifying ownership, and every transition renews automatically once the lease is past
+half its life. Renewal by a writer that lost the lease is refused with `LeaseLost`.
+
+**`ContentOnly` is not confirmed crash durability.** `Durability::entry_confirmed` is now
+true only for `EntryFlushed`; `content_confirmed` covers `ContentOnly`. Treating the two as
+the same was the conflation the previous report flagged.
+
+**Reconciliation re-attempts the flush.** `reconcile` re-reads the record *and* re-flushes
+the directory, and only clears the doubt when the flush succeeds. A journal that still cannot
+flush keeps the refusal rather than papering over it.
+
+**A restart does not assume durability.** The verdict is persisted in the record
+(`last_durability`). Because the verdict is only known *after* publishing, an unconfirmed one
+costs one small re-publication that carries it. `Session::open` starts such a record
+`Unreconciled`, so a new process must reconcile before it may build on it.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib workload      # 45 passed, 0 failed
+cargo test --locked --workspace                    # 2,566 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                            # clean
+```
+
+Not claimed: liveness detection on non-Linux platforms (`pid_alive` returns "unknown", so a
+non-Linux claim is displaced on lease age alone), and any test that kills a real process —
+the dead pid is found by scanning for an unused one.
+
+## 2026-12-04 — Headless workload executor (Priority 2)
+
+`rc-core::executor` drives a journaled workload through one lifecycle, independent of any
+model or provider. A [`Planner`] says what a step intends; the executor decides whether it
+may run, records the intent, performs it through a registered [`Tool`], verifies with typed
+evidence, and only then records completion.
+
+The order is the contract and is enforced, not documented:
+dependencies → capability → authorization → resources → approval → **pre-execution
+checkpoint** → operations → verification → **post-execution checkpoint** → dependent
+release. A refusal in any of the first five leaves the step `Pending` and nothing ran; a
+failure after the pre-checkpoint is recorded rather than assumed away.
+
+**No operation with an unknown effect is ever replayed.** A tool that reports `Unknown`
+records the doubt, blocks the step and stops the run; the recovery scan does not report a
+blocked step, and a second run does not execute it again
+(`an_unknown_effect_stops_the_step_and_is_never_replayed` asserts the tool is not called
+twice and that the run ends `Deadlocked`).
+
+**Three modes, one lifecycle.** `Automatic`, `SemiAutomatic` and `StepByStep` differ only in
+when a human is asked: never, only before an externally visible operation, or before every
+step. `the_three_modes_share_one_lifecycle_and_differ_only_in_when_they_ask` counts the
+questions (0, 1, 2) and asserts that a deferral leaves the step untouched.
+
+**Evidence is what completes a step.** A tool that succeeds without answering a criterion
+produces `StepOutcome::Failed` and a `Failed` step, never a completed one
+(`a_step_whose_criteria_are_not_answered_never_completes`).
+
+**Recovery is a decision, not a replay.** `reconcile_after_interruption` returns a prepared
+step to `Pending` — it certainly did not run — and blocks anything that had started, because
+only a human or a reconciling read of the real world can say what a started operation did.
+
+**Resources are never invented.** A *known* shortage refuses the step; an unknown balance is
+recorded as the limitation `executor.resource_unknown` instead of being guessed.
+
+**Deterministic tools only in this slice.** `synthetic.answer` and `synthetic.echo` are test
+tools; a real capability is added by implementing `Tool` over an existing execution broker,
+never by reaching outside one. No live inference was involved.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib executor     # 12 passed, 0 failed
+cargo test --locked --workspace                   # 2,578 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                           # clean
+```
+
+Not implemented in this slice: a planner backed by a model, retry policy for definitively
+failed (not unknown) operations, per-model step sizing, and the provider-switch demonstration
+of Priority 5.
+
+## 2026-12-04 — Persistent knowledge and deterministic context (Priorities 3 and 4)
+
+**`rc-core::knowledge`** is the durable side of the model's working memory: one JSON record per
+piece of knowledge, with a stable identity (a digest of kind and title, so `a/b` and `a_b`
+cannot collide), provenance, source revision, applicability, verification status, freshness,
+privacy classification and references to the original evidence.
+
+Two rules are enforced rather than documented:
+
+- **A model suggestion cannot be stored as verified knowledge.** `KnowledgeKind::may_be_verified`
+  is false for `ModelSuggestion`, and `put` refuses `Verification::Verified` on such a kind
+  with `SuggestionCannotBeVerified`. Retrieved documentation and implementation knowledge are
+  separate kinds; nothing promotes one to the other implicitly.
+- **Stale is not current.** `invalidate` keeps the record — an outdated architecture
+  description is evidence of what was believed — but marks it, and `Filter::current` excludes
+  it. `invalidate_changed_revision` does this automatically when the source a record was
+  written against moves.
+
+A body over 16 KiB is bounded and the artifact is referenced instead, so the store never
+becomes a second copy of the project. There is no vector database and no new dependency:
+retrieval is a deterministic filter plus a stable order.
+
+**`rc-core::context`** assembles a model's working context from a request, the knowledge
+store and the live workload. Mandatory material — security rules, owner contracts, the
+objective, the acceptance criteria, the verified execution state and the unresolved risks —
+is either present or the assembly is refused with `ContextRefusal::MandatoryTooLarge`. That
+refusal is the mechanism by which a caller learns to divide work into smaller steps; dropping
+a security rule or an acceptance criterion to make room is not offered.
+
+Optional knowledge is selected by kind, then verification, then recency, and is filtered by
+privacy and currency. Anything that does not fit is reported in `omitted` with its reason,
+never deleted. Token counting uses a provider counter when the caller has one and a
+conservative four-characters-per-token estimate otherwise — over-estimating wastes space,
+under-estimating overflows, and only one of those fails safely.
+
+`capacities_from_eight_to_two_hundred_and_fifty_six_thousand_keep_the_mandatory_material`
+runs the same request at 8K, 16K, 32K, 64K, 128K and 256K and asserts that every mandatory
+item survives at each capacity, that nothing overflows, and that a larger window never
+selects less.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib knowledge    # 10 passed
+cargo test --locked -p rc-core --lib context      # 10 passed
+cargo test --locked --workspace                   # 2,597 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                           # clean
+```
+
+Not implemented: retrieval by semantic similarity (deliberately — deterministic only for
+now), a UI surface for the store, retention limits, and wiring the assembler into the chat
+path.
+
+## 2026-12-04 — Model replacement demonstration (Priority 5)
+
+`crates/rc-core/tests/provider_replacement.rs` is the end-to-end acceptance scenario the
+roadmap asks for, headless and against deterministic tools. A provider here is a context
+capacity, a privacy level, a reachability flag and a capability list — no paid inference, and
+"same model name" is deliberately not treated as "same capability".
+
+**`a_workload_finishes_under_a_second_provider_without_repeating_verified_work`** runs the
+ten ordered steps: provider A (8K) completes and verifies two steps; A becomes unavailable;
+the executor detects it and stops with `Refused`; the journal — not a conversation — reports
+`inventory: completed, design: completed, implement: pending` and says `implement` is next;
+reconciliation records that nothing started; provider B (64K) is evaluated for privacy and
+capability, a fresh context is assembled from durable state (and is shown to contain
+`design: completed`, so B knows what is already done), the workload is re-pointed with
+`resume_with`, and B finishes. The performed-operations log is asserted exactly as
+`[a/inventory, a/design, b/implement, b/verify]` and each step is asserted to have run once.
+
+**`an_unknown_external_effect_needs_a_human_and_is_never_repeated`** has the provider vanish
+between intent and effect. The tool reports `Unknown`, the executor blocks the step and stops
+with `UnknownEffect`, the dependent step is not released, a second run does not touch the
+operation, and only an explicit `Resolution::Completed` carrying `HumanAcceptance` evidence
+releases the dependent step. This found a real gap: `Session::reconcile_step` refused a
+`Blocked` step, which left an unknown outcome unresolvable — `Blocked` is now an accepted
+starting state, because that is precisely the state a human must resolve.
+
+**`a_provider_that_cannot_hold_the_context_refuses_the_step_rather_than_shrinking_it`**: a
+step whose mandatory material exceeds 400 tokens is refused by A with
+`context.mandatory_too_large`, nothing runs and the step stays `Pending`; the same step
+completes under B's 64K window with the full mandatory material, not a reduced version of it.
+
+**`a_provider_without_the_capability_is_refused_even_when_it_has_the_capacity`** and
+**`private_knowledge_is_not_carried_to_a_more_open_replacement_provider`** cover the other two
+failure shapes: capacity is not capability, and a `Private` record stays out of a `Public`
+request while remaining available to a local one.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --test provider_replacement   # 5 passed, 0 failed
+cargo test --locked --workspace                              # 2,602 passed, 0 failed, 10 ignored
+cargo test --locked --workspace --all-targets                # 2,579 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                                      # clean
+```
+
+Not claimed: any real provider, real routing decision, quota or price. Provider selection in
+this scenario is explicit and its criteria are the small evaluated facts above, not the
+resource-aware routing of Priority 6, which is not implemented.
+
+## 2026-12-04 — Provider fit evaluation and corrected destination capabilities (Priority 6)
+
+**`rc-core::provider_fit`** is additive, not a router: an evaluation the existing router, the
+executor and the interface can each ask before choosing a model. It reads facts from types
+that already exist (`ModelProfile::effective_capabilities`, `price_class`, `context_tokens`,
+`local`, `enabled`) plus a quota balance and a reachability observation the caller supplies.
+
+Its whole purpose is the three-way answer:
+
+- **refused** from a known fact — disabled, wrong privacy, missing capability, unreachable,
+  known capacity or balance too small, known price above budget;
+- **suitable** when every relevant fact is known;
+- **suitable with unknowns**, naming them, when something that mattered was never measured.
+
+`Unknown::{Context, Quota, Price, Reachability}` keeps "nobody configured this" out of both
+the acceptable and the unacceptable bucket. `facts_from_a_profile_carry_only_what_the_catalogue_holds`
+asserts that a fresh catalogue entry yields three unknowns rather than three passes.
+
+The ordering is deterministic and states the owner's priorities: usable first, local first,
+known price before unknown then cheapest, known capacity before unknown then largest, then the
+catalogue id so iteration order never decides.
+
+**Destination capabilities were corrected, not relaxed.** The previous report flagged two
+fields as overconfident and both are now honest:
+
+- `durable_placement` changed from `bool` to `Option<bool>` and is `None` until a flush has
+  actually been attempted here. It had been computed from a platform predicate, which said
+  nothing about the filesystem in use. `capabilities_measured` now performs a real directory
+  flush and reports its outcome.
+- `backup_in_store` remains `true` but its documentation now says exactly what that means: a
+  statement about the profile store's independence from this destination, not a probe that
+  the store exists or is writable. A caller that needs that must try it.
+
+No placement guard was changed and no security boundary was relaxed.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib provider_fit    # 12 passed
+cargo test --locked -p rc-core --lib staged_output   # 9 passed
+cargo test --locked --workspace                      # green, 0 failed
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                              # clean
+```
+
+Not implemented: consulting `provider_fit` from the live router (it is available, not wired),
+credit balances, cached-input prices and cache affinity — none of which exist as configured
+facts yet, and inventing them is exactly what this module refuses to do.
+
+## 2026-12-04 — Provisional analysis streaming (Priority 7)
+
+The chat already streamed ordinary answers incrementally, but during a progressive analysis
+every streamed chunk was reduced to a character count and discarded: the owner saw nothing
+until a whole range committed. Issue #62 asks for genuinely incremental display, and warns
+specifically against duplicating content when a range finishes.
+
+The streamed text now lands in a **provisional buffer that is not the transcript**. It is
+displayed above the status row with the label "Being read now — not yet verified", and a
+committed range clears it in the same step that records the report, so the same words can
+never appear twice with one copy looking like evidence.
+
+The buffer is display state and nothing else: it is not a transcript line, so it cannot reach
+the copied response or the outgoing history; it is not counted as coverage; it is bounded at
+8 KiB; and it is cleared at the start of every turn and by New conversation.
+`provisional_analysis_text_never_becomes_evidence_or_a_copied_answer` asserts that the
+copyable fragments do not contain it and that a commit clears it.
+
+Provider reasoning arriving during an analysis pass still contributes nothing but activity:
+a per-range reasoning trace is noise about a range, not about the answer.
+
+Evidence:
+
+```bash
+cargo test --locked -p rcommander --lib model::chat   # 123 passed
+cargo test --locked -p rcommander --test i18n_keys    # 5 passed, both packs
+cargo test --locked --workspace                       # 2,617 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                               # clean
+```
+
+Not verified: the visual result in a real window on a small or RTL layout — the labels are
+translated and the surface is a bounded scroll area, but no screenshot or native run was made.
+The remaining #62 items not done in this assignment are listed in the handoff.
+
+## 2026-12-04 — Integration verification for assignment IV
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 2,617 passed, 0 failed, 10 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,594 passed, 0 failed, 10 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Optimized build | `cargo build --locked --workspace --release` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core` | linked, exit 0 |
+
+The ten ignored tests remain the pre-existing opt-in live-provider and live-SFTP cases. Not
+run and not claimed: any native Windows or macOS execution, the opt-in Vulkan snapshot, the
+real loopback SFTP round trip, any live paid provider, and the hosted CI gates.
+
+Disk: 206 GB free at the end, unchanged from the start of this assignment. `target/` stayed
+under 18 GB in the standard layout; no duplicate target directory was created and no
+`cargo clean` was run.
+
+## 2026-12-04 — Executor hardened before real tool integration (Priority 1)
+
+Five defects found by independent inspection, each reproduced with a failing test first.
+
+**Resources were never evaluated.** `run_step` passed `Needs::default()` to the check, so a
+step with no budget left ran anyway. `PlannedOperation` now declares `needs`, the step's total
+is the sum of what is known, and the sum is `None` if any part is unknown — a total that
+silently ignored an unknown term would be a number nobody measured. A known shortage refuses
+before the pre-checkpoint; an unknown one is recorded as `executor.resource_unknown`. The
+budget then shrinks as the step proceeds, and `ToolResult::Done` may report a *measured*
+`spent`, so an optimistic estimate that turns out to be wrong stops the remaining operations.
+
+**Persistence results were discarded.** Five call sites used `let _ =`. Every outcome is now
+checked; a failure to record what an operation did stops the step with
+`StepOutcome::Uncertain` and a `StopReason::Uncertain`, and `a_failed_outcome_checkpoint_stops_the_next_operation`
+uses a journal that fails from the fourth write onward to place the failure *after* a real
+effect and asserts the second operation never runs.
+
+**A cancellation is not one thing.** `CancelEffect::{Nothing, Partial, Completed, Unknown}`
+replaces a single "cancelled" answer. `Nothing` leaves the operation as an `Intent` and does
+not mark it done; `Partial` and `Unknown` record the doubt and block the step; only
+`Completed` may record the tool's observations.
+
+**A registered tool is not an authorization.** A `Authorizer` seam is consulted for every
+operation before any of them runs, so a refusal cannot leave a half-executed step.
+`AuthDecision::NeedsApproval` is deliberately *not* treated as approval — an approval
+requirement is not an approval. `GrantAll` and `DenyAll` are named so a caller states which
+it is; nothing constructs `GrantAll` implicitly.
+
+**A tool's own claim is not verification.** The `ToolResult::done(detail, criteria)`
+constructor fabricated `ToolResult` evidence for every criterion passed to it and has been
+removed. A `Verifier` seam now judges the observations: `VerifyNothing` (no independent
+check) makes a step fail, and `AcceptObservations` forwards only evidence that names a real
+criterion.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib executor          # 20 passed
+cargo test --locked -p rc-core --test provider_replacement  # 5 passed
+cargo test --locked --workspace                        # 2,625 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+```
+
+Not claimed: any real execution broker, policy engine or wallet behind `Authorizer` — the
+seam exists and is enforced, but the production implementation of it is Priority 2.
+
+## 2026-12-04 — The executor drives real authorized capabilities (Priority 2)
+
+`rc-core::runtime_tools` is where the executor stops being synthetic. Four capabilities, each
+built on a service the application already owns and given nothing it was not already granted:
+
+| Capability | Service | What it does |
+| --- | --- | --- |
+| `runtime.system` | `system_info::inventory` | Reports what exists on the search path; executes nothing |
+| `runtime.inventory` | `inventory::inventory` | Measures one directory within explicit bounds |
+| `runtime.inspect` | `original_text::TextTarget` | Reads one file through the guarded reader, and keeps the excerpt out of the evidence when the inspection is private |
+| `runtime.artifact` | `artifacts::create_in` | Places one reviewed artifact with no-replace semantics |
+
+**Authorization is the application's own.** `PolicyAuthorizer` asks `crate::policy` — the engine
+that already decides every file operation — and maps its verdict faithfully through
+`auth_decision`: `Deny` is a refusal, `NeedsApproval` stays a requirement and never becomes
+permission. A capability that needs a target and names none is refused rather than being
+treated as an unrestricted read. `a_denied_read_never_reaches_the_reader` and
+`a_create_outside_the_granted_root_is_refused_before_anything_is_written` assert that a
+refused operation produces no side effect and leaves the step `Pending`.
+
+**A real workload produces a reviewed artifact.** `crates/rc-core/tests/runtime_workload.rs`
+runs a three-step workload — measure the host and the directory, read the file under review,
+place the document — and demonstrates the three properties that matter:
+
+- progress is inspectable: the first run stops after two steps at the caller's limit and the
+  journal states `measure: completed, inspect: completed, document: pending`;
+- it resumes without repeating verified work: the second run performs exactly one operation,
+  and the policy authorizer records exactly one decision for it;
+- the artifact is reviewed and never replaces: a second attempt at the same name fails with
+  the existing file intact, and the inputs are byte-for-byte unchanged.
+
+Every step carries its own typed evidence, and the run's verifier accepts a criterion only
+when evidence names it.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib runtime_tools        # 10 passed
+cargo test --locked -p rc-core --test runtime_workload    # 3 passed
+cargo test --locked --workspace                           # 2,637 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                                   # clean
+```
+
+Not implemented: any UI surface for the workload (progress is inspectable through
+`executor::progress` and the journal, not yet through a window), a model-backed planner, and
+the wallet and scoped-approval contracts beyond what the policy engine already applies.
+
+## 2026-12-04 — Integration verification for assignment V
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 2,637 passed, 0 failed, 10 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,615 passed, 0 failed, 10 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Optimized build | `cargo build --locked --workspace --release` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core` | linked, exit 0 |
+
+The ten ignored tests remain the pre-existing opt-in live-provider and live-SFTP cases. Not
+run and not claimed: any native Windows or macOS execution, the opt-in Vulkan snapshot, the
+real loopback SFTP round trip, any live or paid provider, and the hosted CI gates.
+
+Disk: 206 GB free at the end, unchanged. `target/` stayed under 18 GB in the standard layout;
+no duplicate target directory was created and no `cargo clean` was run.

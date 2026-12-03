@@ -1,4 +1,4 @@
-use super::{Metadata, Path, PathBuf, io};
+use super::{Metadata, Path, PathBuf, PlacementProblem, io};
 
 pub(super) struct Guard;
 
@@ -10,8 +10,8 @@ fn unsupported() -> io::Error {
 }
 
 impl Guard {
-    pub(super) fn open(_path: &Path) -> io::Result<Self> {
-        Err(unsupported())
+    pub(super) fn open(_path: &Path) -> Result<Self, PlacementProblem> {
+        Err(PlacementProblem::Unsupported)
     }
     pub(super) fn recheck(&self, _path: &Path) -> io::Result<()> {
         Err(unsupported())

@@ -1250,6 +1250,7 @@ mod tests {
             prompt_tokens: Some(10),
             answer_tokens: Some(5),
             tool_calls: vec![ToolCall::new(name, json!({"text": "hello"}))],
+            reasoning: None,
         }
     }
 
@@ -1261,6 +1262,7 @@ mod tests {
             prompt_tokens: Some(10),
             answer_tokens: Some(5),
             tool_calls: Vec::new(),
+            reasoning: None,
         }
     }
 

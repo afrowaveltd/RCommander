@@ -57,6 +57,7 @@ impl Provider for ReportingProvider {
             prompt_tokens: Some(50),
             answer_tokens: Some(30),
             tool_calls: Vec::new(),
+            reasoning: None,
         })
     }
 }
@@ -110,6 +111,7 @@ impl Provider for Advisor {
             prompt_tokens: None,
             answer_tokens: None,
             tool_calls: Vec::new(),
+            reasoning: None,
         })
     }
 }

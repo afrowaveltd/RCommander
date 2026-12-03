@@ -11,7 +11,7 @@ can ask about what you are looking at without switching windows. Open it from
 - Follow-up questions can recall earlier eligible messages. When a configured
   model has a known context limit, RCommander fits relevant history around the
   current turn and may quote excerpts of earlier exchanges. The transcript
-  stays intact. Private panel and original-file content stays local.
+  stays intact. Private panel and original-file content stays local by default.
 - *New conversation* clears the transcript and starts from scratch.
 - `Enter` sends, `Shift+Enter` adds a line — so multi-line questions work.
 
@@ -111,7 +111,7 @@ confirmed byte. You can navigate elsewhere while it runs. The source stays
 pinned and continuation keeps the current chat draft. A changed, replaced,
 deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
-session. The original stays read-only and the analysis stays local.
+session. The original stays read-only, and regular Send uses local analysis.
 
 Marks take precedence over the highlighted file. When you select a new source
 and send another question, the chat shows the exact paths for **Add** or
@@ -120,6 +120,17 @@ while the question is open. **Keep existing** remembers the reviewed
 selection. Removing a source from Analysis details removes it from future
 requests and document composition. You can still continue the other sources
 from their confirmed byte positions.
+
+For an explicitly reviewed remote analysis, enable remote models in Agent
+settings, configure an HTTPS provider and model, and select **Analyze with
+a remote model** in the analysis controls. Review the provider, endpoint,
+model, question and file paths before choosing **Send to this provider**.
+The provider receives the question, selected file excerpts, their names and
+the reports from earlier excerpts in that analysis. The grant covers one
+question and its continuations for up to 30 minutes and has a request and
+response budget. After changing the question, source set, selected model or
+endpoint, request a new review. **Stop** cancels the running pass. **Revoke
+remote analysis access** closes the grant and stops further transmissions.
 
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source
@@ -131,8 +142,22 @@ To make a document from reviewed sources, type the objective and choose
 **Create a document**. Check the draft, exact destination and source coverage
 before creating it. Continuing the analysis does not change the coverage of
 a draft already in review. Use a destination within an authorized write root.
-On Linux, the output folder must belong to you and exclude group and other
-writes. The folder must be a regular local directory without linked ancestors.
+On Linux, the output folder must belong to you and exclude other writes. A
+group-writable folder is refused as well, because another member could replace
+the file while it is being written. The folder must be a regular local
+directory without symbolic links in its path. If a folder is refused,
+RCommander names the obstacle and the next step: use a folder you own that
+nobody else can write to, or — on Windows — map a network share to a drive
+letter instead of choosing a `\\server\share` path directly.
+
+If something is already at the destination, the review offers four answers:
+**Overwrite (keeps a backup)**, **Rename automatically**, **Do not overwrite**,
+or a name you type in the destination field. Overwriting replaces only the file
+the review recorded: RCommander writes a verified copy beside it as
+`name.backup` (or `name_1.backup`, and so on, if a backup already exists there),
+reads the copy back to prove it, and replaces the file atomically. An existing
+backup is never replaced. If the destination changed or disappeared after the
+review, nothing is overwritten and the review asks again.
 
 ## Models
 

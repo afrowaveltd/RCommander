@@ -33,8 +33,9 @@ pub mod grant;
 pub use address::{AddressClass, AddressRefusal, Zone};
 pub use broker::{
     AuthorizedEgress, CallerScope, CallerSession, DenialReason, DownloadEffect, EgressAccess,
-    EgressBroker, EgressDenial, EgressError, EgressRequest, EgressResponse, Remedy, exact_origin,
-    max_origins, supported_schemes,
+    EgressBroker, EgressDenial, EgressError, EgressRequest, EgressResponse,
+    INFERENCE_EXCHANGE_SECONDS, INFERENCE_GRANT_BYTES, INFERENCE_GRANT_SECONDS, InferenceAccess,
+    Remedy, exact_origin, max_origins, supported_schemes,
 };
 pub use destination::{
     DestinationError, Host, LogicalDestination, OriginScope, Scheme, parse_host,
@@ -56,6 +57,8 @@ pub enum WebOperation {
     Probe,
     /// Exchange JSON-RPC with one configured MCP endpoint.
     Mcp,
+    /// Send reviewed input to one inference endpoint.
+    Inference,
 }
 
 impl WebOperation {
@@ -67,6 +70,7 @@ impl WebOperation {
             WebOperation::Download => "web.download",
             WebOperation::Probe => "web.probe",
             WebOperation::Mcp => "mcp.http",
+            WebOperation::Inference => "inference.publish",
         }
     }
 
@@ -78,6 +82,9 @@ impl WebOperation {
             WebOperation::Download => "download a file from a remote server".to_string(),
             WebOperation::Probe => "verify connectivity to an authorized destination".to_string(),
             WebOperation::Mcp => "exchange JSON-RPC with the configured MCP endpoint".to_string(),
+            WebOperation::Inference => {
+                "send reviewed input to the selected inference endpoint".to_string()
+            }
         }
     }
 
@@ -93,7 +100,7 @@ impl WebOperation {
             | WebOperation::Download
             | WebOperation::Probe
             | WebOperation::Mcp => Operation::Network,
-            WebOperation::Search => Operation::Publish,
+            WebOperation::Search | WebOperation::Inference => Operation::Publish,
         }
     }
 
@@ -104,6 +111,7 @@ impl WebOperation {
             WebOperation::Download => "download an authorized artifact",
             WebOperation::Probe => "verify connectivity",
             WebOperation::Mcp => "exchange MCP messages",
+            WebOperation::Inference => "analyze approved originals",
         }
     }
 }

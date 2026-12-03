@@ -131,6 +131,7 @@ fn run_with_answer(
                 done_reason: None,
                 prompt_tokens: None,
                 answer_tokens: None,
+                reasoning: None,
                 tool_calls: if std::mem::replace(&mut asked, true) {
                     Vec::new()
                 } else {
