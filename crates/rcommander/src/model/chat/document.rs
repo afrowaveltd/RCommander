@@ -10,7 +10,7 @@ use super::Model;
 use crate::model::CommandOutcome;
 use rc_core::artifacts::{self, CollisionChoice};
 use rc_llm::ChatRequest;
-use rc_runtime::document_draft::{DocumentDraft, DraftSource, provenance, suggested_name};
+use rc_runtime::document_draft::{DocumentDraft, DraftSource, suggested_name};
 use std::path::{Path, PathBuf};
 
 /// Where one document draft stands.
@@ -35,6 +35,7 @@ pub struct DocumentState {
     pub name: String,
     /// The composed body, without the application's provenance section.
     pub body: String,
+    provenance: String,
     pub stage: DocumentStage,
     /// True when the analysis behind the draft was partial.
     pub partial: bool,
@@ -229,22 +230,25 @@ impl Model {
             rc_runtime::document_draft::DraftError::ContextTooSmall => DraftRefusal::Context,
         })?;
         let partial = request.partial;
+        let provenance = request.provenance;
         let model = self.settings.agent.model.clone();
         let control = rc_llm::StreamControl::default();
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker_control = control.clone();
-        let request_model = model.clone();
         std::thread::spawn(move || {
             if worker_control.is_cancelled() {
                 return;
             }
-            let answer = provider.chat(&ChatRequest::new(model, request.messages));
+            let answer = provider.chat_stream_controlled(
+                &ChatRequest::new(model, request.messages),
+                &worker_control,
+                &mut |_| {},
+            );
             let _ = sender.send(match answer {
                 Ok(reply) if !reply.content.trim().is_empty() => Ok(reply.content),
                 Ok(_) => Err("document.compose.empty".to_string()),
                 Err(error) => Err(error.to_string()),
             });
-            let _ = request_model;
         });
         self.chat_session.document = Some(DocumentState {
             objective,
@@ -254,6 +258,7 @@ impl Model {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| name.to_string()),
             body: String::new(),
+            provenance,
             stage: DocumentStage::Composing,
             partial,
             problem: None,
@@ -371,7 +376,7 @@ impl Model {
         }
     }
 
-    /// Cancel a running compose, keeping the draft and the sources.
+    /// Cancel composition and close the document preview.
     pub fn chat_document_cancel(&mut self) {
         if let Some(job) = self.chat_session.document_job.take() {
             job.control.cancel();
@@ -394,17 +399,7 @@ impl Model {
         if document.body.trim().is_empty() {
             return CommandOutcome::None;
         }
-        // The document is the body the model wrote plus the application's own provenance:
-        // the model never states its own coverage.
-        let draft = match self.document_draft(&document.objective, &document.destination()) {
-            Ok(draft) => draft,
-            Err(refusal) => {
-                let message = self.draft_refusal_message(&refusal);
-                self.report_error(&message);
-                return CommandOutcome::Failed(message);
-            }
-        };
-        let contents = format!("{}\n{}", document.body.trim_end(), provenance(&draft));
+        let contents = format!("{}\n{}", document.body.trim_end(), document.provenance);
         let destination = document.destination();
         // Re-check the destination immediately before creating: the answer was given for
         // the target as it was then.
@@ -575,6 +570,44 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("alpha.log")).unwrap(),
             "ALPHA-PAYLOAD\n"
+        );
+    }
+
+    #[test]
+    fn the_saved_document_keeps_the_coverage_from_its_composition_request() {
+        let body = "ALPHA-ROW\n".repeat(9000);
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", &body)]);
+        model.chat().input = "Review the large log".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        let before = model.chat_analysis_sources()[0].covered;
+        assert!(before > 0 && before < body.len() as u64);
+        assert_eq!(
+            model.chat_document_begin(dir.path(), "report.md", "Write a report"),
+            CommandOutcome::Ok
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !model.poll_document() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(model.chat_document().unwrap().stage, DocumentStage::Review);
+
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        let after = model.chat_analysis_sources()[0].covered;
+        assert!(after > before);
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Skip),
+            CommandOutcome::Ok
+        );
+        let document = std::fs::read_to_string(dir.path().join("report.md")).unwrap();
+        assert!(
+            document.contains(&format!("{before} of {} bytes analysed", body.len())),
+            "{document}"
+        );
+        assert!(
+            !document.contains(&format!("{after} of {} bytes analysed", body.len())),
+            "{document}"
         );
     }
 

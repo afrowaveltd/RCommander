@@ -6381,3 +6381,18 @@ requests for the unaffected source, and incomplete set coverage. The full
 application chat suite passed 77 tests with no failures or ignores, using an
 isolated Linux profile. Logs are `change-red.log` and `change-green.log` in
 `target/evening-2026-12-03/`.
+
+## 2026-12-03 — Bounded document synthesis and frozen provenance (#58)
+
+The saved document carries the coverage used for the composition request. A
+later Continue can improve the chat's coverage without changing the report
+already under review. The headless request accounts for the first report,
+framing and omission notice, and labels context omissions or shortened
+reports. Composition uses the provider's cancellable chat call.
+
+Two headless regressions first reproduced an over-budget first report and an
+unlabelled omission. The application regression first reproduced a saved
+document claiming coverage added after composition. After correction, six
+headless synthesis tests and six application/model/UI tests passed without
+failures or skips with isolated Linux profiles. See `document-*.log` and
+`document-budget-*.log` in `target/evening-2026-12-03/`.
