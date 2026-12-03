@@ -4223,7 +4223,7 @@ activation gates. Reuse Phase 16/18/27; no new numbered phase.
 
 ### Provider connector ecosystem, Inspiration and onboarding (owner decision, 2026-12-03)
 
-**Planned follow-up, scope version 1.** Stable work item IDs PCX.1–PCX.8
+**Planned follow-up, scope version 2.** Stable work item IDs PCX.1–PCX.9
 extend 16.2/16.12/18/27 (provider ecosystem), Phase 8 (MCP), 26 (external
 agents), Phase 3 (localization), and existing office/scheduler contracts.
 This is the next provider-focused development assignment **after the current
@@ -4294,27 +4294,52 @@ separate owner consent.
 #### PCX.2 — Provider onboarding and official links
 
 Keep verified provider-specific links in RC extension metadata, separate
-from unchanged upstream definitions: optional homepage, documentation,
-API-key acquisition, billing/credit, pricing and status URLs. For a provider
-requiring an API key, show a localized **Get an API key** action when a
-verified official acquisition page is available. Open the user's normal
-browser only after an explicit click. Prefer the actual key-management
-page over a generic homepage; hide unavailable actions, never invent URLs.
-Review imported destinations, accept appropriate HTTPS URLs without embedded
+from unchanged upstream definitions. Use an optional, ordered **array of
+typed links**, not a fixed pair of URL fields and not a one-URL-per-purpose
+limit. A provider may expose multiple official key-management pages, price
+lists, plans, regional offers or documentation pages. Suggested link record:
+stable ID, purpose/type (e.g. `api_keys`, `pricing`, `homepage`,
+`documentation`, `billing`, `status`, extensible other types), URL, and
+optional localized label/description keys and region/plan applicability.
+Use shared locale keys for standard purposes, with custom localized labels
+in RC resources. Preserve order and do not silently discard repeated
+purposes with distinct IDs. Validate IDs, URLs and metadata; handle absent
+or unknown optional types safely. No arbitrary executable actions in links.
+
+For a provider requiring API credentials, prioritize a localized
+**Get an API key** action when a verified official acquisition page is
+available. Also prioritize **View pricing** for paid or subscription
+providers, including during provider selection before a key has been
+entered, so users can compare affordability before committing to a service.
+Both actions are independent, with additional relevant links in the same
+provider detail or a compact menu; support multiple links of either type
+with clear labels. Prefer actual key-management and pricing pages over
+generic homepages. Include both verified links for applicable providers
+where available; hide missing actions and record coverage gaps instead of
+inventing URLs. Free/local providers need not have pricing or key links.
+
+Open the user's normal browser only after an explicit click. Review
+imported destinations, accept appropriate HTTPS URLs without embedded
 credentials, reject executable schemes; never send secret values or personal
 data in links. No account creation, payment or external navigation on import.
+No automated pricing retrieval or offline price database is required for
+this onboarding slice; that is the deferred PCX.9 follow-up.
 
-Ordinary onboarding: choose/discover provider, obtain key if necessary,
-enter it in the existing secure secret field, test the connection, list or
-choose models, review and enable. Keep advanced endpoint, headers, proxy
-and context options accessible but unobtrusive. Test Model uses the actual
-chat protocol/authentication/transport contracts, without a hidden paid call.
-Use shared EN/CS/AR localization and accessible RTL/small-window layout.
+Ordinary onboarding: compare providers and official prices, choose/discover
+provider, obtain key if necessary, enter it in the existing secure secret
+field, test the connection, list or choose models, review and enable. Keep
+advanced endpoint, headers, proxy and context options accessible but
+unobtrusive. Test Model uses the actual chat protocol/authentication/transport
+contracts, without a hidden paid call. Use shared EN/CS/AR localization
+and accessible RTL/small-window layout.
 
-**DoD:** mocked browser opener and connection tests; correct action for
-the selected provider; missing/malicious URL handling; no navigation before
-a click; no leaked credentials; same auth/proxy behavior as chat; existing
-settings preserved; useful localized diagnostics.
+**DoD:** mocked browser opener and connection tests; correct independent
+key and pricing actions before authentication; empty, one-link and multi-link
+arrays including multiple links of the same type; stable order and localized
+labels; missing/malicious URL handling; no navigation before a click;
+no leaked credentials; same auth/proxy behavior as chat; existing settings
+preserved; useful localized diagnostics. Price retrieval, normalization and
+offline snapshots are not prerequisites for completion.
 
 #### PCX.3 — Safe local service autodetection
 
@@ -4493,6 +4518,55 @@ existing schema.
 logic; missing locale and changed-key detection; incremental translation
 preserves unrelated keys and manual edits; parse/placeholder/RTL checks,
 fallback without a provider, no automatic inference or egress.
+
+#### PCX.9 — Deferred offline price catalogue and reviewed refresh
+
+**Later optional follow-up; not a prerequisite for PCX.1–PCX.8 or
+ordinary provider onboarding.** Start only after the connector/link
+contract and the relevant existing provider accounting contracts are stable
+and this slice is scheduled. Allow the user to compare available providers
+and models without needing a live visit to every price page. Reuse PCX.2
+official pricing links and PCX.5 billing facts, not a second router or
+accounting store.
+
+Keep versioned, locally readable price snapshots separate from unchanged
+Goose definitions and personal account data. Record provider/model identity
+and applicable endpoint/plan/region, source URL and provenance, retrieval
+timestamp, published/effective date where known, currency, billing units,
+input/cached-input/output prices and other relevant charges or conditions
+where supported. Support credit-based, subscription/allowance and other
+billing schemes without assuming they are equivalent. Unknown, incomplete,
+unverified, expired and conflicting values remain distinguishable; do not
+infer a zero charge from absent data. Display source, last checked date
+and stale/estimated status even when offline. An old price is historical
+evidence, not a current quote. Account-specific balances, private discounts
+and secrets must not be included in distributable public catalogue data.
+
+Provide an explicit refresh workflow using deterministic retrieval/parsing
+where possible and optional agent-assisted extraction when appropriate.
+Use existing research, network authorization, scheduling and evidence
+services; restrict retrieval to reviewed public sources, respect access and
+reuse conditions, never bypass authentication or paywalls. No automatic
+paid inference, sign-in or purchase. Treat web content and model extraction
+as untrusted evidence. Validate units, currency, model/version mapping,
+conditions and provenance; show changes for review before replacing
+accepted price records. Preserve last-known-good snapshots and allow
+manual correction/rollback. A later optional authorized scheduled refresh
+may use the same service; no background requests by default.
+
+Offer an offline comparison view, with links to the official current
+prices for user confirmation. Estimated costs and real billed usage remain
+distinct; catalogue refresh alone never changes spending authorization,
+enables a provider, or permits automatic paid fallback. If required pricing
+is uncertain, preserve the existing admission and budget safeguards.
+
+**DoD (when scheduled):** deterministic fixtures for multiple plans, model
+versions, regions, units, currencies, cached-input rates, missing values
+and price changes; source/time traceability, offline comparison with stale
+labels, rejected malformed or misleading extraction, failed refresh
+preserving the last accepted snapshot, manual review/rollback, no unintended
+egress or spending, and integration with existing provider-fit/accounting
+without claiming that published rates are guaranteed charges.
 
 ### Desktop-first platform scope
 
