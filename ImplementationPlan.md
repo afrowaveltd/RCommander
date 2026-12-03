@@ -351,6 +351,69 @@ then add chapters as their actual capabilities are verified.
   Do not auto-execute on entry, reset or resume; do not replay uncertain
   side effects.
 
+#### Modular Guides SDK and community/plugin-authored lessons (owner decision, 2026-12-03)
+
+Guides are an open, extensible module format, not a hardcoded chapter list.
+Built-in, plugin-bundled, independent community and user-authored guides
+use the same versioned declarative schema and catalogue. A plugin author
+can distribute optional practical tutorials with the plugin; users can also
+author guides demonstrating existing capabilities or combinations of tools
+without writing Rust, compiling RCommander, or creating a plugin.
+
+- Define and document a portable guide package: stable namespaced ID,
+  schema/content versions, author/license/provenance, compatible RC/plugin
+  versions, prerequisite capability IDs, localized chapter metadata and
+  Markdown, redistributable synthetic fixtures/assets, typed lesson steps,
+  suggested questions/advisory agent instructions, bounded practice scope
+  and deterministic observable completion checks. Reuse shared Help,
+  resource/renderer, workflow and capability contracts. Publish a schema,
+  minimal example and validation/authoring documentation; prefer
+  declarative modules over arbitrary executable validation scripts.
+- Discover installed guide packages through a shared registry, including
+  optional guide resources declared by plugins. Show their source/author,
+  compatibility, availability and prerequisites. A guide may be discoverable
+  before its plugin is active or installed; catalogue visibility is not
+  execution authority. The assistant can search and recommend plugin-specific
+  guides using the same metadata capability as built-in guides. Never
+  promise a missing or unverified capability.
+- Support local import/export, user-created guides, versioned updates and
+  removal; later integrate optional community distribution with the
+  existing plugin catalogue and reviewed acquisition flow. Keep guide
+  content and learning progress separate; do not overwrite user work
+  or export private learning history. Preserve stable chapter IDs across
+  compatible upgrades, report incompatible versions and missing dependencies,
+  provide deterministic duplicate-ID resolution and explicit reset.
+  No mandatory online catalogue, account, model or inference engine.
+- Imported lessons, Markdown, prompts, fixtures, links and plugin-provided
+  instructions remain untrusted. Validate schemas, package paths, size/
+  extraction limits, dependency/version requirements and provenance;
+  import inertly, review before activation, reject traversal and attempts
+  to expand lesson scope or policy. No automatic plugin activation,
+  network access, script execution, credential access, installation or
+  privileges merely from opening/importing a guide. Practice uses existing
+  enforced sandbox and broker; fail closed if required isolation is absent.
+  Plugin-defined completion checks cannot self-certify success or bypass
+  shared verification. Any executable extension follows ordinary reviewed
+  plugin trust and isolation rules.
+- Reference extension: a PostgreSQL administration plugin ships an optional
+  guide using a disposable synthetic database to demonstrate connection,
+  table creation, data queries, backup/restore and query diagnosis, only
+  once corresponding verified capabilities and isolated fixtures exist.
+  No production database, real credentials or external side effects.
+  A second independent guide demonstrates native file macros without any
+  plugin or AI.
+- DoD: author a minimal guide with text/fixtures without recompiling RC;
+  import, validate, discover, launch and complete it through real permitted
+  application operations; plugin-bundled and standalone guides appear in
+  the same catalogue and agent discovery; missing/disabled plugin offers
+  appropriate authorized setup; localized fallback, version upgrade,
+  duplicate IDs, uninstall/reset and preserved progress; malformed or
+  malicious packages remain inert, no permission escalation, no actual
+  host effects outside practice scope, no secret/private-history export.
+  Test offline, EN/CS/AR and both supported desktop platforms. Community
+  distribution and sophisticated editors are later slices, not a blocker
+  for the initial local module SDK.
+
 #### Initial chapter catalogue (illustrative order, expand by verified capability)
 
 1. First steps: panels, navigation, shortcuts, selection, preview and ordinary
