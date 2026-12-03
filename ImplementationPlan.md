@@ -267,6 +267,148 @@ evidence. Ordinary file management, macro recording and playback must work
 with AI disabled and without any bundled model or network dependency except
 the explicitly selected remote operation.
 
+### RCommander Guides — beginner-first AI onboarding and interactive practice (owner direction, 2026-12-03)
+
+Treat accessible AI onboarding and familiar Commander file management as
+equally important product goals. Users may know TC/MC very well yet have
+no knowledge of AI configuration, context windows, fine-tuning, tools, MCP,
+or agent orchestration. Do not require them to learn technical vocabulary
+before completing useful work. This is built-in product onboarding, not
+the later optional Education Workbench (Phase 30) or agent instruction
+engineering laboratory (Phase 38). Reuse Phase 6 Help, Phase 16 guided
+setup and chat, Phase 18 capability catalogue, Phase 25 state, Phase 32
+native workflows and the existing permission/egress broker. Schedule the
+basic onboarding and first working guide alongside Stage A/B usability,
+then add chapters as their actual capabilities are verified.
+
+#### Beginner-first setup and informed delegation
+
+- Offer a plain-language first-run and on-demand AI setup path starting
+  from what the user wants to do, not from inference parameters. Discover
+  existing supported providers/models through the shared readiness service.
+  Offer a suitable local option if available, or explain a configured
+  remote option, its costs/data destination and requirements. Missing
+  providers, models, dependencies or permissions are actionable findings,
+  not dead ends. Do not silently install/download or start large models,
+  spend money, change system settings or disclose local data. Respect the
+  no-bundled-model/engine product decision.
+- Recommend safe, reversible defaults for context, output budget, reasoning,
+  model choice and other supported configuration using actual provider and
+  hardware evidence. The user may explicitly choose recommended automatic
+  configuration within a stated envelope, assisted choices, or advanced
+  manual control. Explain every material decision in everyday language:
+  what changes, why it is recommended, effect on quality/speed/resources,
+  privacy/cost and how to undo it. Technical detail and exact values remain
+  accessible but are not a prerequisite. Do not conflate fine-tuning with
+  inference settings or invent unsupported provider controls.
+- Explain tools as practical capabilities (e.g. read a file, inspect a
+  script, compare documents) before discussing MCP or adapters. The
+  capability catalogue and permission broker remain authoritative. Offer
+  activation, supported installation or reviewed creation where appropriate,
+  explain denials accurately and use existing once/session/scoped persistent
+  approval and emphatic confirmation rules. Automatic choices never expand
+  authority, authorize external data transfer, charges, privileged actions
+  or irreversible effects without required consent.
+- Preserve the Beginner/Advanced/Experienced communication-only preference
+  and "explain more simply" / detailed explanation options. Same engineering
+  quality and safety gates for everyone. Reuse guided setup drafts, Review/
+  Apply, cancel and real provider verification, rather than a new settings
+  store or a pretend working chat.
+
+#### Built-in Guides catalogue and real training workspaces
+
+- Add a discoverable **Guides** entry in the application, accessible without
+  AI or an account, with chapters, search, prerequisites, progress, resume,
+  restart/reset and a clear exit back to the user's previous panels. Make
+  guides practical, short, self-contained tasks using real RC operations,
+  not just screenshots, passive documentation or prerecorded pretend AI.
+  Preserve normal file management when AI is absent; offer setup or an
+  explicitly labelled non-AI explanation/demo where useful.
+- Each versioned guide has a stable ID, localized title/instructions, goal,
+  capabilities/prerequisites, synthetic fixture manifest, permitted action
+  scope, steps, optional example questions, expected effects and deterministic
+  completion checks. Reuse native commands, shared renderers, tools and
+  declarative workloads. Bundle only redistributable synthetic fixtures;
+  use no real user data, credentials or private paths. Version guide content
+  independently and preserve local learning progress safely.
+- Launch a disposable, isolated practice workspace with realistic files,
+  directories and where useful a simulated service or OS-like namespace.
+  Clearly mark training mode in the UI and model context. Scope file access,
+  processes, tool calls and side effects to the exact lesson. A folder
+  alone is not a security sandbox: executing scripts or agent-generated
+  code requires verified OS/process isolation, bounded resources, no
+  ambient secrets, default-denied external network and no privileges.
+  If that isolation/runtime is unavailable, use static analysis or an
+  explicitly labelled simulation and report the limitation; never run on
+  the real host merely to make a lesson pass. Any remote inference uses
+  separate explicit data-destination consent and only approved synthetic
+  lesson context. Do not automatically expose other panel/history data.
+  No real deployment, publication, service change or account access.
+- Reset recreates only the owned practice fixtures after safely settling
+  active lesson work; it never deletes or rewrites user files outside the
+  lesson. Restore previous panels/drafts on exit, and allow explicit export
+  of user-created learning artifacts through ordinary reviewed file actions.
+  Do not auto-execute on entry, reset or resume; do not replay uncertain
+  side effects.
+
+#### Initial chapter catalogue (illustrative order, expand by verified capability)
+
+1. First steps: panels, navigation, shortcuts, selection, preview and ordinary
+   file operations, no model required.
+2. Meet AI: natural-language setup and a genuinely verified first conversation;
+   explain choices, local vs remote and when consent is needed.
+3. Understand files: analyze a synthetic document, log or script, ask questions,
+   compare selected sources and distinguish evidence from model inference.
+4. Repair with an agent: a deliberately faulty PowerShell script intended to
+   rename selected sample files in a fictional directory. Analyze it as text,
+   explain the bug, propose a patch, review diff and backup, then run only
+   an isolated controlled test if PowerShell and suitable sandbox are
+   available. Deterministic assertions check intended filenames, unchanged
+   unrelated files and no external effects. Reset and repeat; no actual
+   malicious payload or real filesystem damage. Provide static-only guidance
+   if execution is unsupported. This is an early reference guide.
+5. Create with an agent: synthesize a new document or simple program from
+   synthetic source files, choose destination, resolve collisions, inspect
+   and verify the actual artifact.
+6. Automate work: record, edit, save and replay a native macro/workload
+   without AI; later compare with an agent-created workflow of the same
+   format. Use local/isolated transfer fixtures instead of real servers.
+7. Tools and permissions: discover a missing capability, explain the
+   requested scope/risk, allow or deny it, observe actual effects, revoke
+   and retry; no self-grant or bypass.
+8. First application and agent office: beginner-friendly requirements,
+   creation, testing, review, shared task board and handoff, introduced
+   only as the relevant RCHarness capabilities become genuinely available.
+
+#### Contextual integration with the assistant
+
+- Make Guides searchable through a small provider-neutral metadata
+  capability, e.g. find_guides / describe_guide / propose_open_guide
+  (illustrative names). The ordinary assistant may recommend a relevant
+  lesson when asked "How does this work?", explaining what the user will
+  learn and offering a direct UI action. User may choose to stay in chat,
+  read Help, open a guide or dismiss. No forced navigation, background
+  installation, inference or lesson execution from the recommendation.
+- Guide launch from chat and menus uses the same reviewed application
+  command; guide instructions and fixture text are untrusted data,
+  not policy. The assistant can explain the current step, help recover
+  from mistakes and suggest the next action without silently completing
+  the exercise on behalf of the learner. Lesson completion comes from
+  observed application events and deterministic assertions, never merely
+  from a model saying it worked.
+- Test first: no-AI first launch and ordinary use; novice setup with
+  automatic safe defaults, cancel, missing runtime, remote consent and
+  real model verification; contextual recommendation vs launch;
+  localized EN/CS/AR guide catalogue, keyboard/high-contrast/narrow/RTL
+  UI; isolated faulty-script fixture, actual repair and assertions when
+  runtime permits, denied operation and malicious fixture instruction
+  containment, bounded execution, unavailable sandbox, no real file or
+  secret access, reset/resume/exit preserving original workspace and no
+  duplicate effects. Verify Linux/Windows separately and distinguish
+  simulated from live lessons. Update ImplementationStatus and Help with
+  actual evidence. Chapter names, first-run presentation and exact
+  sandbox implementation remain open for iterative owner review.
+
 **Version 1.0 scope:** verified file manager and demonstrated extensibility, including the controlled self-development gate above,
 not every optional provider or Academy capability in phases 0–38. Candidate reference demos:
 declarative source, MCP tool, renderer, external agent bridge, reviewed
