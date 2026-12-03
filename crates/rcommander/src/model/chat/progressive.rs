@@ -77,6 +77,16 @@ impl ProgressiveSession {
     pub fn pending(&self) -> bool {
         self.sources.iter().any(ProgressiveSource::pending)
     }
+
+    pub fn remove(&mut self, id: SourceId) {
+        self.sources.retain(|source| source.id != id);
+        let count = self.sources.len();
+        for (index, source) in self.sources.iter_mut().enumerate() {
+            source.index = index + 1;
+            source.count = count;
+        }
+        self.cursor = 0;
+    }
 }
 
 pub(super) struct ProgressivePass {

@@ -604,7 +604,7 @@ impl ChatAnalysisSource {
 pub enum SourceConsent {
     /// Add the new paths to the existing set.
     Add,
-    /// Replace the whole set with the live selection.
+    /// Replace the whole set with the selection shown for review.
     Replace,
     /// Keep the existing set and do not add anything.
     Keep,
@@ -618,6 +618,7 @@ pub struct PendingConsent {
     pub added: Vec<std::path::PathBuf>,
     pub kept: Vec<std::path::PathBuf>,
     pub dropped: Vec<std::path::PathBuf>,
+    selection: Vec<std::path::PathBuf>,
     /// The question exactly as the owner typed it. It is not sent until they choose.
     pub input: String,
     pub placement: Option<Side>,
@@ -871,7 +872,7 @@ impl Model {
         if input.is_empty() {
             return CommandOutcome::None;
         }
-        self.chat_send_request(placement, input, None)
+        self.chat_send_request(placement, input, None, false)
     }
 
     pub fn chat_continue_original(&mut self) -> CommandOutcome {
@@ -885,7 +886,12 @@ impl Model {
         else {
             return CommandOutcome::None;
         };
-        self.chat_send_request(None, progressive.objective.clone(), Some(progressive))
+        self.chat_send_request(
+            None,
+            progressive.objective.clone(),
+            Some(progressive),
+            false,
+        )
     }
 
     /// The question held back by a changed selection, if any.
@@ -899,12 +905,7 @@ impl Model {
         let names = |paths: &[std::path::PathBuf]| {
             paths
                 .iter()
-                .map(|path| {
-                    path.file_name().map_or_else(
-                        || path.display().to_string(),
-                        |name| name.to_string_lossy().into_owned(),
-                    )
-                })
+                .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -945,6 +946,7 @@ impl Model {
                 added,
                 kept,
                 dropped,
+                selection: live,
                 input,
                 placement,
             }),
@@ -953,61 +955,51 @@ impl Model {
 
     /// Answer the selection question: add, replace, keep, or cancel.
     ///
-    /// Cancel and Replace both leave the question unsent; only Add and Replace change
-    /// the set, and all four end the question so it is asked once.
+    /// The answer applies to the paths shown when the question was held.
     pub fn chat_source_consent_choice(&mut self, choice: SourceConsent) -> CommandOutcome {
+        if self.chat_is_running() || self.verification_gate.is_busy() {
+            return CommandOutcome::None;
+        }
         let Some(pending) = self.chat_session.pending_consent.take() else {
             return CommandOutcome::None;
         };
+        if choice == SourceConsent::Cancel || self.chat_session.input.trim() != pending.input {
+            self.report(self.t("ai.chat.sources_cancelled"));
+            return CommandOutcome::Ok;
+        }
         let now = chrono::Utc::now().timestamp();
-        let mut refused: Vec<String> = Vec::new();
-        let capture = |paths: &[std::path::PathBuf], refused: &mut Vec<String>| {
-            let mut targets = Vec::new();
-            for path in paths {
-                match rc_core::original_text::TextTarget::capture_with_encoding(
-                    path,
-                    &self.policy,
-                    now,
-                    &self.chat_session.original_encoding,
-                ) {
-                    Ok(target) => targets.push(target),
-                    Err(message) => refused.push(format!("{}: {message}", path.display())),
+        let paths = match choice {
+            SourceConsent::Add => pending.added.as_slice(),
+            SourceConsent::Replace => pending.selection.as_slice(),
+            SourceConsent::Keep | SourceConsent::Cancel => &[],
+        };
+        let mut targets = Vec::new();
+        for path in paths {
+            match rc_core::original_text::TextTarget::capture_with_encoding(
+                path,
+                &self.policy,
+                now,
+                &self.chat_session.original_encoding,
+            ) {
+                Ok(target) => targets.push(target),
+                Err(problem) => {
+                    let reason = format!("{}: {problem}", path.display());
+                    let message = self.tf("ai.chat.source_refused", &[("reason", &reason)]);
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
                 }
             }
-            targets
-        };
-        match choice {
-            SourceConsent::Cancel => {
-                self.report(self.t("ai.chat.sources_cancelled"));
-                return CommandOutcome::Ok;
-            }
-            SourceConsent::Keep => {
-                // Keep existing sources: record the live selection as seen so the same
-                // paths do not ask again, and dispatch exactly as before.
-                let live = self.selected_original_paths(pending.placement);
-                self.chat_session.sources.keep(&live);
-            }
-            SourceConsent::Add => {
-                let targets = capture(&pending.added, &mut refused);
-                self.chat_session.sources.add(targets);
-            }
-            SourceConsent::Replace => {
-                let live = self.selected_original_paths(pending.placement);
-                let targets = capture(&live, &mut refused);
-                self.chat_session.sources.replace(targets);
-            }
         }
-        for problem in refused {
-            let message = self.tf("ai.chat.source_refused", &[("reason", &problem)]);
-            self.report_error(&message);
+        if choice == SourceConsent::Replace {
+            self.chat_document_cancel();
+            self.chat_session.progressive = None;
+            self.chat_session.sources.replace(targets);
+        } else {
+            self.chat_session.sources.add(targets);
         }
-        if self.chat_session.sources.is_empty() {
-            let message = self.t("workspace.read_select");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
-        }
+        self.chat_session.sources.keep(&pending.selection);
         // The question was held back intact; send it against the set the owner chose.
-        self.chat_send_request(pending.placement, pending.input, None)
+        self.chat_send_request(pending.placement, pending.input, None, true)
     }
 
     /// The original chosen when the user explicitly opened analysis.
@@ -1082,6 +1074,8 @@ impl Model {
             return CommandOutcome::Failed(message);
         }
         self.chat_session.original_encoding = label.to_string();
+        self.chat_session.pending_consent = None;
+        self.chat_document_cancel();
         // Never reuse coverage or its summary under a different decoder: every approved
         // source is re-captured with the new label and its pinned handle replaced, so the
         // next read starts from byte zero with the chosen encoding.
@@ -1113,7 +1107,7 @@ impl Model {
                 }
             }
             let kept = targets.len();
-            self.chat_session.sources.replace(targets);
+            self.chat_session.sources.restart(targets);
             if kept == 0 {
                 self.exit_original_analysis();
                 let message = self.t("workspace.read_select");
@@ -1178,6 +1172,11 @@ impl Model {
             return CommandOutcome::None;
         };
         self.chat_session.sources.remove(id);
+        self.chat_session.pending_consent = None;
+        self.chat_document_cancel();
+        if let Some(progressive) = &mut self.chat_session.progressive {
+            progressive.remove(id);
+        }
         if self.chat_session.sources.is_empty() {
             self.exit_original_analysis();
         }
@@ -1214,6 +1213,7 @@ impl Model {
         self.chat_session.original_encoding.clear();
         self.chat_session.progressive = None;
         self.chat_session.pending_consent = None;
+        self.chat_document_cancel();
     }
 
     fn chat_send_request(
@@ -1221,6 +1221,7 @@ impl Model {
         placement: Option<Side>,
         input: String,
         continuation: Option<ProgressiveSession>,
+        selection_reviewed: bool,
     ) -> CommandOutcome {
         if self.chat_is_running() || self.verification_gate.is_busy() {
             let message = self.t("ai.chat.busy");
@@ -1237,12 +1238,16 @@ impl Model {
         // frozen snapshot rather than the live selection.
         if !clipboard_turn
             && !continuing
+            && !selection_reviewed
             && !self.chat_session.sources.is_empty()
             && let Some(consent) = self.pending_source_consent(input.clone(), placement)
         {
             // The draft stays exactly as the owner typed it until they choose.
             self.chat_session.pending_consent = Some(consent);
             return CommandOutcome::Ok;
+        }
+        if !continuing {
+            self.chat_session.pending_consent = None;
         }
         // A clipboard draft takes precedence over both analysis modes: its data
         // stays local and no reader is offered. An unfinished analysis keeps its
@@ -1303,7 +1308,7 @@ impl Model {
             }
             // Replace in set order with the fresh handles; this drops any coverage from the
             // previous question, exactly as a new analysis turn starts from byte zero.
-            self.chat_session.sources.replace(targets);
+            self.chat_session.sources.restart(targets);
             // The pinned handles were opened by the explicit action that approved these
             // sources; freeze them for this turn so a later selection change cannot
             // rebind it.
@@ -4944,6 +4949,137 @@ mod tests {
             !after.contains("alpha.log"),
             "nor may its name reappear in the context"
         );
+    }
+
+    #[test]
+    fn replacing_sources_uses_the_selection_shown_in_the_question() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[
+                ("alpha.log", "ALPHA"),
+                ("beta.log", "BETA"),
+                ("gamma.log", "GAMMA"),
+            ],
+        );
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.left.selection.clear();
+        model.left.selection.toggle("beta.log");
+        model.chat().input = "Review the next file".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        assert_eq!(
+            model.chat_source_consent().unwrap().added,
+            [profile.path().join("beta.log")]
+        );
+
+        model.left.selection.clear();
+        model.left.selection.toggle("gamma.log");
+        assert_eq!(
+            model.chat_source_consent_choice(SourceConsent::Replace),
+            CommandOutcome::Ok
+        );
+        settle(&mut model);
+        {
+            let requests = seen.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].messages.last().unwrap().content, "BETA");
+        }
+        assert_eq!(
+            model.analysis_original_path(),
+            Some(profile.path().join("beta.log").as_path())
+        );
+        model.chat().input = "Review the changed selection".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        assert_eq!(
+            model.chat_source_consent().unwrap().added,
+            [profile.path().join("gamma.log")]
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn keeping_sources_remembers_the_reviewed_selection_on_the_next_question() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[("alpha.log", "ALPHA"), ("beta.log", "BETA")],
+        );
+        model.left.selection.clear();
+        model.left.selection.toggle("alpha.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.left.selection.clear();
+        model.left.selection.toggle("beta.log");
+        model.chat().input = "Review the original".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        assert!(model.chat_source_consent().is_some());
+        assert_eq!(
+            model.chat_source_consent_choice(SourceConsent::Keep),
+            CommandOutcome::Ok
+        );
+        settle(&mut model);
+        model.chat().input = "Follow up on the original".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        assert!(model.chat_source_consent().is_none());
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.messages.last().unwrap().content == "ALPHA")
+        );
+    }
+
+    #[test]
+    fn removing_an_unfinished_source_revokes_it_from_continue() {
+        let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
+        let alpha = "ALPHA-ROW\n".repeat(9000);
+        let beta = "BETA-ROW\n".repeat(9000);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[("alpha.log", &alpha), ("beta.log", &beta)],
+        );
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Compare the two files".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let sources = model.chat_analysis_sources();
+        assert!(
+            sources
+                .iter()
+                .all(|source| source.covered > 0 && source.covered < source.total)
+        );
+        let before = seen.lock().unwrap().len();
+        assert_eq!(
+            model.chat_remove_analysis_source(&sources[0].path),
+            CommandOutcome::Ok
+        );
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+        let requests = seen.lock().unwrap();
+        assert!(requests.len() > before);
+        for request in &requests[before..] {
+            assert!(
+                request
+                    .messages
+                    .last()
+                    .unwrap()
+                    .content
+                    .contains("BETA-ROW")
+            );
+            assert!(
+                !request
+                    .messages
+                    .iter()
+                    .any(|message| message.content.contains("ALPHA-ROW"))
+            );
+        }
+        assert!(model.chat_analysis_sources()[0].covered > sources[1].covered);
     }
 
     #[test]

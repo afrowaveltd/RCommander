@@ -6348,3 +6348,19 @@ Both full suites passed with loopback available. Local logs are in
 `target/main-merge-evidence/`. GitHub Actions records hosted checks against the
 merge revision. The live provider and UI snapshot acceptance listed above
 remain open.
+
+## 2026-12-03 — Original-analysis source review and revocation (#30, #57)
+
+The changed-selection review now names the exact paths and applies its answer
+to the displayed selection. Navigation during review affects the following
+question. A failed capture preserves the prior source set and draft. Keeping
+the set preserves the selection acknowledgement across new questions. Removing
+a source revokes its continuation handle and reports, and closes any dependent
+document draft. The other sources keep their confirmed offsets.
+
+Test first on Linux x86_64, Rust/Cargo 1.97.1, with isolated profiles. Three
+application regressions reproduced sending an unreviewed path, repeated review
+and reading a removed file. A fourth, in `rc-runtime`, reproduced an implicit
+path missing from the review. After the fixes, the runtime source suite passed
+13 tests and the application chat and shared chat-surface suites passed 86,
+with no failures or ignores. Logs are in `target/evening-2026-12-03/`.
