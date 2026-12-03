@@ -12,6 +12,7 @@
 //! below, stated once and tested once.
 
 use crate::error::{CoreError, CoreResult};
+use crate::staged_output::{Directory, StagedFile};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -229,61 +230,83 @@ fn problem_error(problem: &DestinationProblem) -> CoreError {
 }
 
 /// Create `path` with `bytes`, never replacing a file that already exists.
-///
-/// The create is an atomic no-replace open (`O_CREAT|O_EXCL`, `CREATE_NEW`), so a file
-/// that appears between the name being chosen and the bytes being written is a reported
-/// collision rather than a silent overwrite. `AutoRename` retries a bounded number of
-/// times; `Overwrite` is deliberately *not* handled here — replacing an existing document
-/// is a separate, explicitly authorized operation.
 pub fn create_new(path: &Path, bytes: &[u8], choice: &CollisionChoice) -> CoreResult<PathBuf> {
-    let mut target = path.to_path_buf();
-    let mut attempts = 0;
-    loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
-            Ok(mut file) => {
-                file.write_all(bytes)
+    let absolute = std::path::absolute(path).map_err(|error| CoreError::io(path, error))?;
+    let (parent, name) = parent_and_name(&absolute)?;
+    let directory = Directory::open(parent).map_err(|error| CoreError::io(parent, error))?;
+    let created = create_in(&directory, name, bytes, choice, |_| Ok(()))?;
+    Ok(path.with_file_name(created.file_name().unwrap_or_default()))
+}
+
+fn parent_and_name(path: &Path) -> CoreResult<(&Path, &str)> {
+    path.parent()
+        .zip(path.file_name().and_then(|name| name.to_str()))
+        .ok_or_else(|| CoreError::Invalid("artifact.destination.no_name".into()))
+}
+
+/// Stage a complete document and publish it atomically in the reviewed directory.
+/// The caller checks permission for the exact target before staging or retrying any new name.
+pub fn create_in(
+    directory: &Directory,
+    name: &str,
+    bytes: &[u8],
+    choice: &CollisionChoice,
+    mut authorize: impl FnMut(&Path) -> CoreResult<()>,
+) -> CoreResult<PathBuf> {
+    let path = destination_for(directory.path(), name)?;
+    let (_, name) = parent_and_name(&path)?;
+    let mut stage: Option<StagedFile> = None;
+    for attempt in 0..=MAX_RENAME_ATTEMPTS {
+        directory
+            .recheck()
+            .map_err(|error| CoreError::io(directory.path(), error))?;
+        let candidate = if attempt == 0 {
+            name.to_string()
+        } else {
+            numbered(name, attempt)
+        };
+        let target = directory.path().join(&candidate);
+        if !is_occupied(&target) {
+            authorize(&target)?;
+            if stage.is_none() {
+                let mut file = directory
+                    .stage()
                     .map_err(|error| CoreError::io(&target, error))?;
-                file.sync_all()
+                file.file()
+                    .write_all(bytes)
+                    .and_then(|()| file.file().sync_all())
                     .map_err(|error| CoreError::io(&target, error))?;
-                return Ok(target);
+                stage = Some(file);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match choice {
-                CollisionChoice::AutoRename => {
-                    attempts += 1;
-                    if attempts > MAX_RENAME_ATTEMPTS {
-                        return Err(CoreError::Invalid(format!(
-                            "{}: no free numbered name",
-                            path.display()
-                        )));
-                    }
-                    target = numbered_name(path);
+            if let Some(file) = &mut stage {
+                match directory.commit(file, &candidate, false) {
+                    Ok(()) => return Ok(target),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::AlreadyExists
+                            || is_occupied(&target) => {}
+                    Err(error) => return Err(CoreError::io(&target, error)),
                 }
-                CollisionChoice::Skip => {
-                    return Err(CoreError::Invalid(format!(
-                        "{}: artifact.collision.occupied",
-                        target.display()
-                    )));
-                }
-                CollisionChoice::Name(_) => {
-                    return Err(CoreError::Invalid(format!(
-                        "{}: artifact.collision.occupied",
-                        target.display()
-                    )));
-                }
-                CollisionChoice::Overwrite => {
-                    return Err(CoreError::Invalid(
-                        "replacing an existing document is a separate authorized operation"
-                            .to_string(),
-                    ));
-                }
-            },
-            Err(error) => return Err(CoreError::io(&target, error)),
+            }
+        }
+        match choice {
+            CollisionChoice::AutoRename => {}
+            CollisionChoice::Skip | CollisionChoice::Name(_) => {
+                return Err(CoreError::Invalid(format!(
+                    "{}: artifact.collision.occupied",
+                    target.display()
+                )));
+            }
+            CollisionChoice::Overwrite => {
+                return Err(CoreError::Invalid(
+                    "replacing an existing document is a separate authorized operation".to_string(),
+                ));
+            }
         }
     }
+    Err(CoreError::Invalid(format!(
+        "{}: no free numbered name",
+        path.display()
+    )))
 }
 
 /// Resolve `name` inside `directory` to a path that is safe to create.
@@ -296,25 +319,31 @@ pub fn destination_for(directory: &Path, name: &str) -> CoreResult<PathBuf> {
         return Err(CoreError::Invalid("artifact.destination.no_name".into()));
     }
     let candidate = Path::new(trimmed);
-    if candidate.is_absolute()
-        || candidate.components().count() != 1
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.contains(MAIN_SEPARATOR)
-    {
+    if candidate.file_name() != Some(candidate.as_os_str()) {
+        return Err(CoreError::Invalid("artifact.destination.no_name".into()));
+    }
+    #[cfg(windows)]
+    if trimmed.contains([':', '/', '\\']) || trimmed.ends_with('.') {
         return Err(CoreError::Invalid("artifact.destination.no_name".into()));
     }
     Ok(directory.join(trimmed))
 }
 
-#[cfg(unix)]
-const MAIN_SEPARATOR: char = '/';
-#[cfg(not(unix))]
-const MAIN_SEPARATOR: char = '\\';
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn private_dir() -> tempfile::TempDir {
+        let builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::PermissionsExt;
+            let mut builder = builder;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+            builder
+        };
+        builder.tempdir().unwrap()
+    }
 
     fn touch(path: &Path) {
         std::fs::write(path, b"existing").unwrap();
@@ -383,7 +412,7 @@ mod tests {
 
     #[test]
     fn creating_never_replaces_an_existing_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let target = dir.path().join("Notes.md");
         std::fs::write(&target, b"the owner's file").unwrap();
         // AutoRename writes beside it and leaves the original untouched.
@@ -401,8 +430,47 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_linked_parent_cannot_redirect_artifact_placement() {
+        let fixture = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let linked = fixture.path().join("output");
+        std::os::unix::fs::symlink(elsewhere.path(), &linked).unwrap();
+        assert!(create_new(&linked.join("report.md"), b"draft", &CollisionChoice::Skip).is_err());
+        assert!(!elsewhere.path().join("report.md").exists());
+    }
+
+    #[test]
+    fn a_concurrent_create_is_preserved_and_the_new_name_is_authorized() {
+        let parent = private_dir();
+        let directory = Directory::open(parent.path()).unwrap();
+        let target = parent.path().join("report.md");
+        let next = parent.path().join("report_1.md");
+        let mut reviewed = Vec::new();
+        let created = create_in(
+            &directory,
+            "report.md",
+            b"draft",
+            &CollisionChoice::AutoRename,
+            |candidate| {
+                reviewed.push(candidate.to_path_buf());
+                if candidate == target {
+                    touch(candidate);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(reviewed, [target.clone(), next.clone()]);
+        assert_eq!(created, next);
+        assert_eq!(std::fs::read(target).unwrap(), b"existing");
+        assert_eq!(std::fs::read(created).unwrap(), b"draft");
+        assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn an_empty_directory_takes_the_plain_name() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let target = dir.path().join("Context.md");
         let written = create_new(&target, b"body", &CollisionChoice::Skip).unwrap();
         assert_eq!(written, target);

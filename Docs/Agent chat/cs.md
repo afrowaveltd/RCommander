@@ -109,11 +109,25 @@ nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
 analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
 je dostupné v aktuálním chatu. Originál se pouze čte a analýza zůstává místní.
 
+Označené soubory mají přednost před souborem pod kurzorem. Pokud vyberete nový
+zdroj a odešlete další otázku, chat zobrazí přesné cesty pro volby **Přidat**
+a **Nahradit**. Volba platí pro zobrazené cesty i tehdy, když mezitím přejdete
+jinam. Volba **Ponechat stávající** si posouzený výběr zapamatuje. Odebraný
+zdroj se už nepoužije v dalších požadavcích ani při tvorbě dokumentu. V
+analýze ostatních zdrojů můžete pokračovat od potvrzené pozice v bajtech.
+
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy
 úryvků. Návrat ukončí možnost pokračovat v rozpracované analýze. Pro novou
 otázku vyžadující průchod souborem nebo pro jeho novější verzi spusťte novou
 analýzu.
+
+Chcete-li z prověřených zdrojů vytvořit dokument, napište zadání a zvolte
+**Vytvořit dokument**. Před vytvořením zkontrolujte návrh, přesnou cílovou
+cestu a pokrytí zdrojů. Pokračování analýzy nemění pokrytí v již připraveném
+návrhu. Zvolte složku v oblasti s povoleným zápisem. V Linuxu vám musí cílová
+složka patřit a skupina ani ostatní do ní nesmějí mít právo zápisu. Složka
+musí být běžný místní adresář bez odkazů v cestě.
 
 ## Modely
 

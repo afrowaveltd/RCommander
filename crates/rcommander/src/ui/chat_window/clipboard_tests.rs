@@ -119,7 +119,15 @@ fn fixture(
     embedded: bool,
     snapshots: Vec<ClipboardSnapshot>,
 ) -> (Harness<'static, (Model, ChatUi)>, Arc<Mutex<usize>>) {
-    let dir = tempfile::tempdir().unwrap();
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+        builder
+    };
+    let dir = builder.tempdir().unwrap();
     let mut settings = Settings::default();
     settings.agent.profile = "sandbox".into();
     settings.agent.deny_paths.push("printf".into());

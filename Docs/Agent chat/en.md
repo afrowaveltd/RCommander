@@ -113,11 +113,26 @@ deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
 session. The original stays read-only and the analysis stays local.
 
+Marks take precedence over the highlighted file. When you select a new source
+and send another question, the chat shows the exact paths for **Add** or
+**Replace**. Your choice applies to those paths even if you navigate again
+while the question is open. **Keep existing** remembers the reviewed
+selection. Removing a source from Analysis details removes it from future
+requests and document composition. You can still continue the other sources
+from their confirmed byte positions.
+
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source
 path and excerpt spans. Returning closes the continuation for that analysis.
 Start a new analysis when you need coverage for a new question or a newer
 version of the file.
+
+To make a document from reviewed sources, type the objective and choose
+**Create a document**. Check the draft, exact destination and source coverage
+before creating it. Continuing the analysis does not change the coverage of
+a draft already in review. Use a destination within an authorized write root.
+On Linux, the output folder must belong to you and exclude group and other
+writes. The folder must be a regular local directory without linked ancestors.
 
 ## Models
 

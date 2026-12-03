@@ -55,6 +55,7 @@ pub mod selection;
 pub mod sessions;
 pub mod sorting;
 pub mod split;
+pub mod staged_output;
 pub mod syntax;
 pub mod system_info;
 pub mod tabs;

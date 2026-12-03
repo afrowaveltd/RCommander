@@ -405,6 +405,13 @@ impl AnalysisSourceSet {
         self.add(targets)
     }
 
+    /// Start a new question with fresh handles for the same approved set.
+    /// Prior selection answers still apply even though each source starts at byte zero.
+    pub fn restart(&mut self, targets: Vec<TextTarget>) {
+        self.sources.clear();
+        self.add(targets);
+    }
+
     /// Keep the current set and record the live selection as seen.
     ///
     /// Paths already seen stay seen: answering "Keep existing sources" for one selection
@@ -474,10 +481,10 @@ impl AnalysisSourceSet {
         let owned: Vec<&PathBuf> = self.sources.iter().map(|source| &source.path).collect();
         let added: Vec<PathBuf> = live
             .iter()
-            .filter(|path| !owned.contains(path) && !self.acknowledged.contains(path))
+            .filter(|path| !owned.contains(path))
             .cloned()
             .collect();
-        if added.is_empty() {
+        if added.iter().all(|path| self.acknowledged.contains(path)) {
             return Reconcile::Unchanged;
         }
         let kept = live
@@ -864,6 +871,29 @@ mod tests {
 
     fn new_target_path(fixture: &Fixture, name: &str) -> PathBuf {
         fixture.dir.path().join(name)
+    }
+
+    #[test]
+    fn a_new_selection_lists_previously_kept_unapproved_paths_for_review() {
+        let fixture = Fixture::new();
+        let (_, original) = fixture.target("a.txt", "a body\n");
+        let previously_seen = new_target_path(&fixture, "b.txt");
+        let newly_selected = new_target_path(&fixture, "c.txt");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        set.add(vec![original]);
+        set.keep(std::slice::from_ref(&previously_seen));
+        assert_eq!(
+            set.reconcile(std::slice::from_ref(&previously_seen)),
+            Reconcile::Unchanged
+        );
+        let live = [previously_seen, newly_selected];
+        let Reconcile::NeedsConsent { added, .. } = set.reconcile(&live) else {
+            panic!("a new selection needs review");
+        };
+        assert_eq!(
+            added, live,
+            "every unapproved path must be shown before it can be included"
+        );
     }
 
     #[test]

@@ -1,5 +1,84 @@
 # RCommander development handoff
 
+## 2026-12-03 evening review
+
+Starting revision `6388d60095c24cdbb5b7c2031b85d076b82c54ad` on `main`.
+The focused branch is `review/evening-2026-12-03`. The implementation is for
+review before integration into `main`.
+
+| Commit | Delivered behavior |
+| --- | --- |
+| `0f236d6` | An Add or Replace answer uses the displayed paths. Keep survives a new question, and removal revokes future reads and reports from the removed source. |
+| `3ae7f49` | A changed source loses its checkpoint while the other files keep progressing. |
+| `b900c6e` | A document's saved provenance matches its composition request. The input budget handles an oversized first report and records omitted reports. |
+| `5db9f23` | New documents share the guarded staging and atomic no-replace placement used for research downloads. Create policy is checked against the actual output path. |
+| `7d86bad` | Private composition checks locality before probing model metadata. Stop revokes composition and preserves confirmed analysis coverage. |
+
+Live Linux acceptance used the existing Ollama service on `127.0.0.1:11434`,
+its local text-only `gemma:latest`, two synthetic logs and an isolated
+RCommander profile. After two passes, coverage was 25,803/25,803 and 31/31
+original bytes. The transcript contained the three fixture identifiers and
+the source files were byte-for-byte unchanged. `strace -f -e trace=connect`
+observed only loopback connections in the RCommander test process. This
+measurement does not cover the separate Ollama daemon. Live evidence and
+focused test logs are under `target/evening-2026-12-03/`; the build and test
+record is in [ImplementationStatus.md](ImplementationStatus.md).
+
+The final Linux workspace and all-target suites passed 2,439 and 2,416 tests
+with zero failures and ten opt-in skips each. The commands in the Linux UI
+regression workflow ran locally with 421 passes, zero failures and seven
+opt-in skips. Strict Clippy, formatting and the optimized build passed. The
+Linux release executable is `target/release/rcommander`. The Windows GNU
+workspace and test cross-target check passed with existing warnings in
+`rc-network` and `rc-agent` test fixtures. The manual Vulkan snapshot test and
+the real loopback OpenSSH SFTP test each passed separately.
+
+### Owner acceptance
+
+1. Use a disposable local folder with two small text files and one longer
+   log. On Linux, choose an output folder you own without group or other
+   writes. Include the output folder in your agent profile's permitted
+   write roots. Use a configured local Ollama model.
+2. Highlight one file without marks and choose **Analyze with agent**. Send
+   a question, then mark the other files and send a new question. Check the
+   listed paths. Navigate while the review is open and choose **Replace**.
+   The answer should use the paths previously displayed. The next question
+   should detect the newer selection.
+3. During analysis of a large selection, stop, remove one source in the
+   details and continue. Compare per-file coverage and confirm that the removed
+   file stays out of the resumed requests. Use the same procedure with the
+   detached chat window.
+4. Ask for a document and choose **Create a document**. Review the output
+   and destination. Occupy the target with a disposable existing file, choose
+   automatic renaming and check that the existing file is intact. Check the
+   saved sources section against the coverage shown before composition.
+5. For a Windows portable ZIP, use the existing **Windows portable test
+   build** workflow on an approved revision. That workflow also publishes an
+   unsigned public prerelease. It requires separate owner authorization for
+   publication. The assignment's Windows cross-target check is compile-only.
+
+### Remaining work in dependency order
+
+- Explicit remote original analysis needs a reviewed binding between the
+  selected source snapshot, one provider/model, and one revocable publication
+  decision. Ordinary provider construction currently uses the shared HTTP
+  client, while the egress broker has no provider-inference operation. Extend
+  that broker path and paging/retry fixtures before enabling a remote send.
+- #58 directory inventory and one overview still need a separately approved
+  scope and guarded traversal. The remaining collision and edit work includes
+  reviewed overwrite, named alternative selection, and #30 versioned backups,
+  alternate destination and restore. Ordinary file management keeps its
+  existing paths.
+- The provider-wide review remains open for external authentication and Test
+  Model parity, provider-supplied reasoning display, and post-routing context
+  capacity. Use controlled fixtures and separately authorized live tests.
+- Continue agent-office and plugin slices after stabilizing the earlier
+  workflows. No new office, plugin or public community capability was added.
+
+---
+
+## Historical transport and research handoff
+
 ## Revisions and evidence
 
 This handoff continues from the PR #21 transport slice. Everything below is on

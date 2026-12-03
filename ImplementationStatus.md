@@ -6348,3 +6348,122 @@ Both full suites passed with loopback available. Local logs are in
 `target/main-merge-evidence/`. GitHub Actions records hosted checks against the
 merge revision. The live provider and UI snapshot acceptance listed above
 remain open.
+
+## 2026-12-03 — Original-analysis source review and revocation (#30, #57)
+
+The changed-selection review now names the exact paths and applies its answer
+to the displayed selection. Navigation during review affects the following
+question. A failed capture preserves the prior source set and draft. Keeping
+the set preserves the selection acknowledgement across new questions. Removing
+a source revokes its continuation handle and reports, and closes any dependent
+document draft. The other sources keep their confirmed offsets.
+
+Test first on Linux x86_64, Rust/Cargo 1.97.1, with isolated profiles. Three
+application regressions reproduced sending an unreviewed path, repeated review
+and reading a removed file. A fourth, in `rc-runtime`, reproduced an implicit
+path missing from the review. After the fixes, the runtime source suite passed
+13 tests and the application chat and shared chat-surface suites passed 86,
+with no failures or ignores. Logs are in `target/evening-2026-12-03/`.
+
+## 2026-12-03 — Changed originals during multi-file inference (#57)
+
+A guarded source that changes or loses read access during inference is marked
+unavailable. The worker discards that source's checkpoint and reports, and
+continues the other readable sources. The panel reflects the same coverage
+and an open document draft is closed when its source evidence is invalidated.
+The earlier transcript remains private and visible. If every source fails,
+the analysis reports the failure and closes the invalid continuation.
+
+The test holds the second provider request, changes its source and releases
+the response. It initially found the changed source still listed as pending.
+After the fix it checks zero coverage for the changed source, further
+requests for the unaffected source, and incomplete set coverage. The full
+application chat suite passed 77 tests with no failures or ignores, using an
+isolated Linux profile. Logs are `change-red.log` and `change-green.log` in
+`target/evening-2026-12-03/`.
+
+## 2026-12-03 — Local composition admission and cancellation (#58)
+
+Private document composition verifies a loopback connection before asking
+for model metadata. It still requires evidence of local model weights. Stop
+cancels a running composition and preserves confirmed analysis coverage.
+Two tests reproduced the remote metadata probe and the ineffective Stop.
+The focused chat, document and shared surface run passed 95 tests, with no
+failures or skips. See `document-admission-*.log`.
+
+## 2026-12-03 — Bounded document synthesis and frozen provenance (#58)
+
+The saved document carries the coverage used for the composition request. A
+later Continue can improve the chat's coverage without changing the report
+already under review. The headless request accounts for the first report,
+framing and omission notice, and labels context omissions or shortened
+reports. Composition uses the provider's cancellable chat call.
+
+Two headless regressions first reproduced an over-budget first report and an
+unlabelled omission. The application regression first reproduced a saved
+document claiming coverage added after composition. After correction, six
+headless synthesis tests and six application/model/UI tests passed without
+failures or skips with isolated Linux profiles. See `document-*.log` and
+`document-budget-*.log` in `target/evening-2026-12-03/`.
+
+## 2026-12-03 — Authorized atomic placement for new documents (#58)
+
+Document creation and research downloads reuse the same pinned directory and
+staged commit implementation, now in `rc-core::staged_output`. Composition
+preflights the directory and the Create policy. Review commits a complete
+staged file with no-replace semantics and checks current policy for each
+actual filename, including a numbered candidate after a collision. A
+numbered candidate requiring separate approval is shown before any write.
+On Linux the guard requires an owner-controlled directory without group or
+other writes. On Windows it pins a local drive directory chain and excludes
+reparse points. Overwrite of an existing document is still a separate open
+edit operation.
+
+Test first reproduced a linked parent redirecting output and a document
+being created after the target was denied. Focused Linux tests passed after
+the fixes: 11 artifact tests, 7 document/model/UI tests and 22 existing
+research download tests, without failures or ignores. A controlled late
+collision verifies that the competing file survives, a numbered name gets
+its own policy check and no partial file remains. See `place-*.log`,
+`document-policy-*.log` and `download-green.log` under
+`target/evening-2026-12-03/`.
+
+## 2026-12-03 — Evening review checkpoint
+
+Code revision `7d86bad21ee9165ecc81949d4742bac46bb7eda9` on
+`review/evening-2026-12-03`, based on `6388d60`. Linux x86_64, Rust/Cargo
+1.97.1, separate temporary configuration directories for test runs.
+
+| Command or fixture | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff 6388d60 HEAD --check` | Exit 0 |
+| `cargo test --locked --workspace` | 2,439 passed, 0 failed, 10 ignored |
+| `cargo test --locked --workspace --all-targets` | 2,416 passed, 0 failed, 10 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0, `target/release/rcommander --version` prints `rcommander 0.1.0` |
+| `cargo check --locked --target x86_64-pc-windows-gnu --workspace --all-targets` | Exit 0, existing `rc-network` and `rc-agent` warnings |
+| `cargo test` commands from `.github/workflows/linux-ui-regressions.yml` | 421 passed, 0 failed, 7 ignored across the selected invocations |
+| `ui_smoke --ignored --exact render_snapshots` with Vulkan in a temporary directory | 1 passed, five PNGs |
+| `python3 .github/scripts/test-local-sftp.py` | Real loopback OpenSSH, 1 passed, clean disposable destination |
+
+The standard suites skipped seven live Strata tests, the live GitHub test,
+real SFTP, and snapshots. SFTP and snapshots ran separately above. The
+loopback SSH fixture printed a non-fatal PAM MOTD permission message. During
+test-first development an intermediate all-target run also reproduced the two
+document-admission failures before their fixes. Both final test suites ran
+clean. Source review and local test execution used one agent.
+
+The development build's live Ollama text-only test covered two selected
+originals in two passes, found all three synthetic identifiers and preserved
+both files. Coverage was 25,803/25,803 and 31/31 original bytes. The process
+trace recorded 54 IP connections, all to 127.0.0.1. The first repeat against
+the release build reached the driver's 100-second per-pass deadline. It
+recorded 27 loopback connections before stopping. The acceptance driver and
+JSON-free result summaries are in `target/evening-2026-12-03/`. The provider
+daemon is outside the scope of the connection trace. No paid inference ran.
+
+Open acceptance includes explicitly authorized remote analysis, bounded
+directory documentation, reviewed overwrite, versioned edit backups and the
+Windows live-provider desktop session. See [DevelopmentHandoff.md](DevelopmentHandoff.md)
+for the owner test procedure and dependencies. GitHub Actions records hosted
+checks against the review revision.

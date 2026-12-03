@@ -59,6 +59,18 @@ impl ProgressiveSource {
             name: &self.name,
         }
     }
+
+    fn invalidate(&mut self, emit: &mut dyn FnMut(ChatEvent)) {
+        self.checkpoint.invalidate();
+        self.reports.clear();
+        self.completed = false;
+        self.failed = Some(AnalysisError::SourceChanged);
+        emit(ChatEvent::AnalysisSourceFailed {
+            source: self.id,
+            name: self.name.clone(),
+            error: AnalysisError::SourceChanged,
+        });
+    }
 }
 
 #[derive(Clone)]
@@ -76,6 +88,16 @@ pub(super) struct ProgressiveSession {
 impl ProgressiveSession {
     pub fn pending(&self) -> bool {
         self.sources.iter().any(ProgressiveSource::pending)
+    }
+
+    pub fn remove(&mut self, id: SourceId) {
+        self.sources.retain(|source| source.id != id);
+        let count = self.sources.len();
+        for (index, source) in self.sources.iter_mut().enumerate() {
+            source.index = index + 1;
+            source.count = count;
+        }
+        self.cursor = 0;
     }
 }
 
@@ -187,15 +209,23 @@ impl ProgressivePass {
                         continue;
                     }
                 };
-                let range = round
-                    .read_original_range(
-                        &source.target,
-                        source.checkpoint.next_offset(),
-                        input.maximum_bytes,
-                        self.connection.as_deref(),
-                        control,
-                    )
-                    .map_err(RoundError::Message)?;
+                let validate = |target: &TextTarget| {
+                    target.validate(&round.policy, chrono::Utc::now().timestamp())
+                };
+                let range = match round.read_original_range(
+                    &source.target,
+                    source.checkpoint.next_offset(),
+                    input.maximum_bytes,
+                    self.connection.as_deref(),
+                    control,
+                ) {
+                    Ok(range) => range,
+                    Err(_) if validate(&source.target).is_err() => {
+                        source.invalidate(emit);
+                        break;
+                    }
+                    Err(error) => return Err(RoundError::Message(error)),
+                };
                 let start = input.start_with_overlap;
                 let messages = input.with_range(&range);
                 round
@@ -205,10 +235,10 @@ impl ProgressivePass {
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
-                source
-                    .target
-                    .validate(&round.policy, chrono::Utc::now().timestamp())
-                    .map_err(RoundError::Message)?;
+                if validate(&source.target).is_err() {
+                    source.invalidate(emit);
+                    break;
+                }
                 let length_limited = matches!(
                     reply.done_reason.as_deref(),
                     Some("length" | "max_tokens" | "max_output_tokens")
@@ -280,7 +310,16 @@ impl ProgressivePass {
                 break;
             }
         }
-        last_reply.ok_or_else(|| RoundError::Message("No original-file range was analyzed.".into()))
+        if self
+            .session
+            .sources
+            .iter()
+            .all(|source| source.failed.is_some())
+        {
+            emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
+            return Err(RoundError::Reported);
+        }
+        last_reply.ok_or(RoundError::Reported)
     }
 
     /// Re-read what every checkpoint covers and refuse to continue if a file changed.
@@ -295,11 +334,8 @@ impl ProgressivePass {
         control: &StreamControl,
         emit: &mut dyn FnMut(ChatEvent),
     ) -> Result<(), RoundError> {
-        let mut changed: Option<String> = None;
-        let mut remaining = 0usize;
         for source in &mut self.session.sources {
             if !source.checkpoint.has_coverage() {
-                remaining += usize::from(source.pending() && source.failed.is_none());
                 continue;
             }
             round
@@ -311,7 +347,6 @@ impl ProgressivePass {
                 chrono::Utc::now().timestamp(),
             ) {
                 Ok(coverage) => {
-                    remaining += usize::from(source.pending());
                     emit(ChatEvent::AnalysisVerified {
                         source: source.id,
                         path: source.path.clone(),
@@ -320,31 +355,16 @@ impl ProgressivePass {
                         complete: coverage.is_complete(),
                     });
                 }
-                Err(message) => {
+                Err(_) => {
                     // This source's carried summary describes bytes it no longer holds, so
                     // its checkpoint is discarded rather than reused. Any other source keeps
                     // its own progress: one changed file must not silently discard the
                     // reports already committed for the rest.
-                    source.checkpoint.invalidate();
-                    source.failed = Some(AnalysisError::SourceChanged);
-                    emit(ChatEvent::AnalysisSourceFailed {
-                        source: source.id,
-                        name: source.name.clone(),
-                        error: AnalysisError::SourceChanged,
-                    });
-                    changed.get_or_insert(message);
+                    source.invalidate(emit);
                 }
             }
         }
-        match changed {
-            // Nothing readable is left: this is the whole turn failing, not one source.
-            Some(message) if remaining == 0 => {
-                emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
-                Err(RoundError::Message(message))
-            }
-            Some(_) => Ok(()),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 

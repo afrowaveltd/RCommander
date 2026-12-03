@@ -3,11 +3,9 @@
 //! Download a bounded inert artifact into a separately authorized workspace.
 //! Scope checks bracket a network exchange and an atomic local placement.
 
-pub(crate) mod destination;
-
 use crate::contracts::{CacheState, ResearchError, ResearchLimits, SourceReference};
 use crate::service::{ResearchService, transport_error};
-use destination::{Directory, StagedFile};
+use rc_core::staged_output::{self as destination, Directory, StagedFile};
 use rc_network::egress::{
     DownloadEffect, EgressAccess, EgressDenial, EgressError, EgressRequest, WebOperation,
 };

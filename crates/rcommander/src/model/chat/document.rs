@@ -9,9 +9,13 @@
 use super::Model;
 use crate::model::CommandOutcome;
 use rc_core::artifacts::{self, CollisionChoice};
+use rc_core::error::CoreError;
+use rc_core::policy::{Decision, Operation, Request};
+use rc_core::staged_output::Directory;
 use rc_llm::ChatRequest;
-use rc_runtime::document_draft::{DocumentDraft, DraftSource, provenance, suggested_name};
+use rc_runtime::document_draft::{DocumentDraft, DraftSource, suggested_name};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Where one document draft stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,14 +31,15 @@ pub enum DocumentStage {
 }
 
 /// A new document being composed, reviewed and created.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct DocumentState {
     pub objective: String,
-    pub directory: PathBuf,
+    directory: Arc<Directory>,
     /// The name as the owner will see it. Editable until the file is created.
     pub name: String,
     /// The composed body, without the application's provenance section.
     pub body: String,
+    provenance: String,
     pub stage: DocumentStage,
     /// True when the analysis behind the draft was partial.
     pub partial: bool,
@@ -45,7 +50,7 @@ pub struct DocumentState {
 impl DocumentState {
     /// The destination this draft would create.
     pub fn destination(&self) -> PathBuf {
-        self.directory.join(&self.name)
+        self.directory.path().join(&self.name)
     }
 }
 
@@ -135,7 +140,7 @@ impl Model {
         else {
             return CommandOutcome::None;
         };
-        match artifacts::destination_for(&directory, name) {
+        match artifacts::destination_for(directory.path(), name) {
             Ok(path) => {
                 if let Some(document) = &mut self.chat_session.document {
                     document.name = path
@@ -206,14 +211,21 @@ impl Model {
         let preference = self.settings.agent.artifact_collision;
         artifacts::preflight(&destination, preference)
             .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
+        let directory = Directory::open(directory)
+            .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
+        if let Decision::Deny(denial) = self.decide(&document_create_request(&destination)) {
+            return Err(DraftRefusal::Destination(denial.message));
+        }
         // Private evidence stays local: the composing provider must have local weights.
         let provider = self
             .ai_provider()
             .ok_or_else(|| DraftRefusal::NoProvider(self.t("ai.provider.unknown")))?;
         if self.chat_is_private()
-            && !provider
-                .model_details(&self.settings.agent.model)
-                .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+            && !(rc_core::providers::ProviderConnection::new("document", provider.base_url())
+                .looks_local()
+                && provider
+                    .model_details(&self.settings.agent.model)
+                    .is_ok_and(|details| details.is_some_and(|details| details.local_weights)))
         {
             return Err(DraftRefusal::NotLocal(self.t("ai.privacy.local_only")));
         }
@@ -229,31 +241,35 @@ impl Model {
             rc_runtime::document_draft::DraftError::ContextTooSmall => DraftRefusal::Context,
         })?;
         let partial = request.partial;
+        let provenance = request.provenance;
         let model = self.settings.agent.model.clone();
         let control = rc_llm::StreamControl::default();
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker_control = control.clone();
-        let request_model = model.clone();
         std::thread::spawn(move || {
             if worker_control.is_cancelled() {
                 return;
             }
-            let answer = provider.chat(&ChatRequest::new(model, request.messages));
+            let answer = provider.chat_stream_controlled(
+                &ChatRequest::new(model, request.messages),
+                &worker_control,
+                &mut |_| {},
+            );
             let _ = sender.send(match answer {
                 Ok(reply) if !reply.content.trim().is_empty() => Ok(reply.content),
                 Ok(_) => Err("document.compose.empty".to_string()),
                 Err(error) => Err(error.to_string()),
             });
-            let _ = request_model;
         });
         self.chat_session.document = Some(DocumentState {
             objective,
-            directory: directory.to_path_buf(),
+            directory: Arc::new(directory),
             name: destination
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| name.to_string()),
             body: String::new(),
+            provenance,
             stage: DocumentStage::Composing,
             partial,
             problem: None,
@@ -371,7 +387,7 @@ impl Model {
         }
     }
 
-    /// Cancel a running compose, keeping the draft and the sources.
+    /// Cancel composition and close the document preview.
     pub fn chat_document_cancel(&mut self) {
         if let Some(job) = self.chat_session.document_job.take() {
             job.control.cancel();
@@ -394,17 +410,7 @@ impl Model {
         if document.body.trim().is_empty() {
             return CommandOutcome::None;
         }
-        // The document is the body the model wrote plus the application's own provenance:
-        // the model never states its own coverage.
-        let draft = match self.document_draft(&document.objective, &document.destination()) {
-            Ok(draft) => draft,
-            Err(refusal) => {
-                let message = self.draft_refusal_message(&refusal);
-                self.report_error(&message);
-                return CommandOutcome::Failed(message);
-            }
-        };
-        let contents = format!("{}\n{}", document.body.trim_end(), provenance(&draft));
+        let contents = format!("{}\n{}", document.body.trim_end(), document.provenance);
         let destination = document.destination();
         // Re-check the destination immediately before creating: the answer was given for
         // the target as it was then.
@@ -426,7 +432,7 @@ impl Model {
                 CollisionChoice::Skip
             }
             CollisionChoice::Name(name) => {
-                match artifacts::destination_for(&document.directory, &name) {
+                match artifacts::destination_for(document.directory.path(), &name) {
                     Ok(path) => {
                         let chosen = path
                             .file_name()
@@ -455,12 +461,22 @@ impl Model {
                 .document
                 .as_ref()
                 .map(DocumentState::destination),
-            _ => Some(destination),
+            _ => Some(destination.clone()),
         };
         let Some(target) = target else {
             return CommandOutcome::None;
         };
-        match artifacts::create_new(&target, contents.as_bytes(), &effective) {
+        let target_name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        match artifacts::create_in(
+            &document.directory,
+            target_name,
+            contents.as_bytes(),
+            &effective,
+            |candidate| self.authorize_document_create(candidate, &destination),
+        ) {
             Ok(created) => {
                 let message = self.tf(
                     "ai.document.created",
@@ -486,7 +502,7 @@ impl Model {
                     &[("reason", &error.to_string())],
                 );
                 if let Some(document) = &mut self.chat_session.document {
-                    document.stage = if artifacts::is_occupied(&target) {
+                    document.stage = if artifacts::is_occupied(&document.destination()) {
                         DocumentStage::Collision
                     } else {
                         DocumentStage::Review
@@ -498,6 +514,47 @@ impl Model {
             }
         }
     }
+
+    fn authorize_document_create(
+        &mut self,
+        candidate: &Path,
+        reviewed: &Path,
+    ) -> Result<(), CoreError> {
+        let request = document_create_request(candidate);
+        if let Decision::NeedsApproval { .. } = self.decide(&request) {
+            // Clicking Create approves the exact path shown in review. A numbered
+            // candidate requiring approval must be shown before anything is written.
+            if candidate != reviewed {
+                if let Some(document) = &mut self.chat_session.document {
+                    document.name = candidate
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                }
+                return Err(CoreError::Invalid(self.t("ai.document.review")));
+            }
+            self.audit().record(
+                &request.origin,
+                "create",
+                &candidate.display().to_string(),
+                "",
+                rc_core::audit::Verdict::Approved,
+                "approved once in document review",
+            );
+            return Ok(());
+        }
+        self.evaluate(&request).map_err(CoreError::Invalid)
+    }
+}
+
+fn document_create_request(path: &Path) -> Request {
+    Request {
+        operation: Operation::Create,
+        resource: Some(path.to_path_buf()),
+        destination: None,
+        origin: "chat document".into(),
+    }
 }
 
 #[cfg(test)]
@@ -508,6 +565,39 @@ mod tests {
     use rc_llm::ChatRequest;
     use std::sync::{Arc, Mutex};
 
+    fn output_directory(path: &std::path::Path) {
+        let builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        builder.create(path).unwrap();
+    }
+
+    #[derive(Debug)]
+    struct RemoteProbe;
+
+    impl rc_llm::Provider for RemoteProbe {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "https://example.invalid"
+        }
+        fn list_models(&self) -> Result<Vec<rc_llm::Model>, rc_llm::LlmError> {
+            panic!("a private document must not list remote models");
+        }
+        fn model_details(&self, _: &str) -> Result<Option<rc_llm::ModelDetails>, rc_llm::LlmError> {
+            panic!("a private document must not probe remote model metadata");
+        }
+        fn chat(&self, _: &ChatRequest) -> Result<rc_llm::ChatReply, rc_llm::LlmError> {
+            panic!("a private document must not contact a remote provider");
+        }
+    }
+
     fn model_with_sources(
         files: &[(&str, &str)],
     ) -> (
@@ -517,7 +607,15 @@ mod tests {
         Arc<Mutex<Vec<ChatRequest>>>,
     ) {
         let (profile, mut model, seen) = super::super::tests::local_tool_model(vec!["reviewed"]);
-        let dir = tempfile::tempdir().unwrap();
+        let builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::PermissionsExt;
+            let mut builder = builder;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+            builder
+        };
+        let dir = builder.tempdir().unwrap();
         for (name, body) in files {
             std::fs::write(dir.path().join(name), body).unwrap();
         }
@@ -527,6 +625,7 @@ mod tests {
         }
         model.focus = Side::Left;
         model.settings.agent.profile = "user".into();
+        model.settings.agent.sandbox_roots = vec![dir.path().to_string_lossy().into_owned()];
         model.refresh_policy();
         assert_eq!(model.analyze_original(), CommandOutcome::Ok);
         (profile, dir, model, seen)
@@ -543,7 +642,7 @@ mod tests {
         super::super::tests::settle(&mut model);
 
         let out = dir.path().join("out");
-        std::fs::create_dir(&out).unwrap();
+        output_directory(&out);
         let existing = out.join("report.md");
         std::fs::write(&existing, b"the owner's file").unwrap();
 
@@ -579,6 +678,104 @@ mod tests {
     }
 
     #[test]
+    fn the_saved_document_keeps_the_coverage_from_its_composition_request() {
+        let body = "ALPHA-ROW\n".repeat(9000);
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", &body)]);
+        model.chat().input = "Review the large log".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        let before = model.chat_analysis_sources()[0].covered;
+        assert!(before > 0 && before < body.len() as u64);
+        assert_eq!(
+            model.chat_document_begin(dir.path(), "report.md", "Write a report"),
+            CommandOutcome::Ok
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !model.poll_document() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(model.chat_document().unwrap().stage, DocumentStage::Review);
+
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        let after = model.chat_analysis_sources()[0].covered;
+        assert!(after > before);
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Skip),
+            CommandOutcome::Ok
+        );
+        let document = std::fs::read_to_string(dir.path().join("report.md")).unwrap();
+        assert!(
+            document.contains(&format!("{before} of {} bytes analysed", body.len())),
+            "{document}"
+        );
+        assert!(
+            !document.contains(&format!("{after} of {} bytes analysed", body.len())),
+            "{document}"
+        );
+    }
+
+    #[test]
+    fn a_new_document_cannot_appear_in_a_destination_denied_after_review() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Review the log".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        assert_eq!(
+            model.chat_document_begin(dir.path(), "report.md", "Write a report"),
+            CommandOutcome::Ok
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !model.poll_document() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(model.chat_document().unwrap().stage, DocumentStage::Review);
+
+        let target = dir.path().join("report.md");
+        model.policy.deny_paths.push(target.clone());
+        assert!(matches!(
+            model.chat_document_create(CollisionChoice::Skip),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(!target.exists());
+        assert_eq!(model.chat_document().unwrap().body, "reviewed");
+    }
+
+    #[test]
+    fn composing_a_private_document_refuses_a_remote_provider_before_any_probe() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Review the log".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        model.set_ai_provider(Some(Arc::new(RemoteProbe)));
+        assert!(matches!(
+            model.chat_document_begin(dir.path(), "report.md", "Write a report"),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(model.chat_document().is_none());
+        assert!(!dir.path().join("report.md").exists());
+    }
+
+    #[test]
+    fn stopping_chat_revokes_an_in_progress_document_composition() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Review the log".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        assert_eq!(
+            model.chat_document_begin(dir.path(), "report.md", "Write a report"),
+            CommandOutcome::Ok
+        );
+        assert!(model.chat_document_is_composing());
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        assert!(!model.chat_document_is_composing());
+        assert!(!model.poll_document());
+        assert!(model.chat_document().is_none());
+        assert!(!dir.path().join("report.md").exists());
+        assert!(model.chat_analysis_coverage().unwrap().complete);
+    }
+
+    #[test]
     fn a_known_destination_problem_stops_before_any_inference() {
         let (_profile, dir, mut model, seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
         model.chat().input = "Write a report".into();
@@ -605,7 +802,7 @@ mod tests {
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         super::super::tests::settle(&mut model);
         let out = dir.path().join("out");
-        std::fs::create_dir(&out).unwrap();
+        output_directory(&out);
         let existing = out.join("report.md");
         std::fs::write(&existing, b"keep me").unwrap();
         assert_eq!(
