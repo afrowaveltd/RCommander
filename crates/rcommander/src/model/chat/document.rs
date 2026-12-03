@@ -81,6 +81,8 @@ pub enum DraftRefusal {
     NoReports,
     /// The destination cannot be written, with a localized reason.
     Destination(String),
+    /// The folder cannot host guarded placement, with the platform's own reason.
+    Folder(rc_core::staged_output::PlacementProblem),
     /// The owner's request for the document is empty.
     NoObjective,
     /// The request cannot fit the window.
@@ -233,8 +235,7 @@ impl Model {
         let preference = self.settings.agent.artifact_collision;
         artifacts::preflight(&destination, preference)
             .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
-        let directory = Directory::open(directory)
-            .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
+        let directory = Directory::open_diagnosed(directory).map_err(DraftRefusal::Folder)?;
         if let Decision::Deny(denial) = self.decide(&document_create_request(&destination)) {
             return Err(DraftRefusal::Destination(denial.message));
         }
@@ -368,6 +369,10 @@ impl Model {
             DraftRefusal::Destination(reason) => {
                 self.tf("artifact.destination.unusable", &[("reason", reason)])
             }
+            DraftRefusal::Folder(problem) => match problem.detail() {
+                Some(reason) => self.tf(problem.key(), &[("reason", reason)]),
+                None => self.t(problem.key()),
+            },
             DraftRefusal::NoObjective => self.t("ai.document.no_objective"),
             DraftRefusal::Context => self.t("workspace.read_context"),
             DraftRefusal::Busy => self.t("ai.document.busy"),
@@ -1069,6 +1074,23 @@ mod tests {
         assert_eq!(
             std::fs::read(out.join("report.md_1.backup")).unwrap(),
             second
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_others_can_write_names_the_problem_and_the_next_step() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o770)).unwrap();
+        let outcome = model.chat_document_begin(&out, "report.md", "Write one report");
+        assert!(matches!(outcome, CommandOutcome::Failed(_)), "{outcome:?}");
+        assert!(model.chat_document().is_none(), "nothing was composed");
+        let message = model.last_error.clone().unwrap_or_default();
+        // The refusal is the localized key the surface resolves, not a platform sentence.
+        assert!(
+            message.contains("artifact.placement.group_writable"),
+            "message: {message}"
         );
     }
 

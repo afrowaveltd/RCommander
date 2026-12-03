@@ -6643,3 +6643,49 @@ Not covered yet: an overwrite refused because the *backup* cannot be written
 copy that is short because the volume filled up. Both keep the original, which
 `write_backup` guarantees by writing before the publish, but no test drives a
 real write failure.
+
+## 2026-12-04 — Destination restrictions: named obstacle and next step
+
+The staged-output guard refused a folder with a platform sentence from
+`io::Error` ("the download directory must belong to the current user and
+exclude other writers", "invalid download root"), wrapped in a generic
+message, so an owner with a group-writable project folder was told nothing
+they could act on.
+
+`rc_core::staged_output::PlacementProblem` now carries the refusal as a value
+— `NotAbsolute`, `NotDirectory`, `NotOwned`, `WorldWritable`,
+`GroupWritable`, `Linked`, `UncPath`, `Unsupported`, `Refused(String)` — and
+each platform guard returns it, so the decision the guard makes and the
+explanation the interface shows have one source. `Directory::open_diagnosed`
+exposes it; `Directory::open` keeps its `io::Result` signature. Group and
+world writes are reported separately rather than merged, because they are the
+two different answers a future policy decision would need.
+
+Each `artifact.placement.*` string in English, Czech and Arabic names the
+obstacle and the corrective action. A UNC destination now says to map the share
+to a drive letter, which the Windows guard already accepts.
+
+**No security check was removed or relaxed.** The investigation is
+[Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+it records what each check protects, why the ownership and group-write rules
+are not redundant with the guarded pin, and three decisions that need the
+owner before any relaxation is written — sticky-bit group-writable
+directories on Linux, network mounts whose filesystem may not support
+`RENAME_NOREPLACE`, and a native handle-based implementation for direct UNC
+paths, which cannot be claimed from a cross-compile.
+
+Evidence, same environment:
+
+```bash
+cargo test --locked -p rc-core --lib staged_output   # 5 passed
+cargo test --locked -p rcommander --lib model::chat::document  # 13 passed
+cargo test --locked --workspace                      # green, 0 failed
+cargo clippy --locked --workspace --all-targets -- -D warnings  # clean
+cargo fmt --all --check                              # clean
+cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu   # exit 0
+cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-network  # linked, exit 0
+```
+
+The Windows results are compile-and-link only; no Windows test executed and no
+Windows runtime behaviour is claimed. The pre-existing `rc-agent` test-fixture
+`unused_mut` warnings on that target are unchanged and unrelated.

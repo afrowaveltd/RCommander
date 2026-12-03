@@ -136,8 +136,13 @@ Chcete-li z prověřených zdrojů vytvořit dokument, napište zadání a zvolt
 **Vytvořit dokument**. Před vytvořením zkontrolujte návrh, přesnou cílovou
 cestu a pokrytí zdrojů. Pokračování analýzy nemění pokrytí v již připraveném
 návrhu. Zvolte složku v oblasti s povoleným zápisem. V Linuxu vám musí cílová
-složka patřit a skupina ani ostatní do ní nesmějí mít právo zápisu. Složka
-musí být běžný místní adresář bez odkazů v cestě.
+složka patřit a ostatní do ní nesmějí mít právo zápisu. Složka s právem zápisu
+pro skupinu je také odmítnuta, protože jiný člen by mohl soubor během zápisu
+nahradit. Složka musí být běžný místní adresář bez symbolických odkazů v cestě.
+Je-li složka odmítnuta, RCommander pojmenuje překážku i další krok: použijte
+složku, kterou vlastníte a do které nikdo jiný nemůže zapisovat, nebo ve
+Windows namapujte síťové sdílení na písmeno jednotky místo přímé cesty
+`\\server\share`.
 
 Je-li v cíli už nějaký soubor, nabídne kontrola čtyři odpovědi:
 **Přepsat (zachovat zálohu)**, **Přejmenovat automaticky**, **Nepřepisovat**

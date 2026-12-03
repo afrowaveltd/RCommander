@@ -1397,3 +1397,13 @@ authors = ["RCommander contributors"]
 "ai.document.replace_changed" = "The destination changed after the review, so nothing was replaced. Check the file and answer again."
 "ai.document.backup_failed" = "A verified backup could not be created, so the original was left unchanged."
 "ai.document.replace_not_a_file" = "The destination is not a regular file, so it was not replaced."
+
+"artifact.placement.not_absolute" = "Choose an absolute local folder without links or upward steps."
+"artifact.placement.not_directory" = "The destination is not a folder. Choose a folder."
+"artifact.placement.not_owned" = "This folder belongs to another user. Choose a folder you own, or ask its owner to create one for you."
+"artifact.placement.world_writable" = "Anyone can write in this folder, so a file placed there could be swapped. Choose a folder only you can write to."
+"artifact.placement.group_writable" = "The folder's group can write in it, so another member could replace the file. Choose a folder only you can write to."
+"artifact.placement.linked" = "Part of this path is a symbolic link or a reparse point. Choose the real folder instead."
+"artifact.placement.unc" = "A direct network path such as \\\\server\\share cannot be used here. Map it to a drive letter and choose that drive."
+"artifact.placement.unsupported" = "Guarded file placement is not available on this system. Choose a folder on a supported local filesystem."
+"artifact.placement.refused" = "The folder could not be used: {reason}"

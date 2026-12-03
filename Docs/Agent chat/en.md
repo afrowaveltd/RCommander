@@ -142,8 +142,13 @@ To make a document from reviewed sources, type the objective and choose
 **Create a document**. Check the draft, exact destination and source coverage
 before creating it. Continuing the analysis does not change the coverage of
 a draft already in review. Use a destination within an authorized write root.
-On Linux, the output folder must belong to you and exclude group and other
-writes. The folder must be a regular local directory without linked ancestors.
+On Linux, the output folder must belong to you and exclude other writes. A
+group-writable folder is refused as well, because another member could replace
+the file while it is being written. The folder must be a regular local
+directory without symbolic links in its path. If a folder is refused,
+RCommander names the obstacle and the next step: use a folder you own that
+nobody else can write to, or — on Windows — map a network share to a drive
+letter instead of choosing a `\\server\share` path directly.
 
 If something is already at the destination, the review offers four answers:
 **Overwrite (keeps a backup)**, **Rename automatically**, **Do not overwrite**,

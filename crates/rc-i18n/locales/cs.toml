@@ -1393,3 +1393,13 @@ authors = ["RCommander contributors"]
 "ai.document.replace_changed" = "Cíl se po kontrole změnil, proto se nic nenahradilo. Zkontrolujte soubor a odpovězte znovu."
 "ai.document.backup_failed" = "Ověřenou zálohu nešlo vytvořit, proto původní soubor zůstal nezměněn."
 "ai.document.replace_not_a_file" = "Cíl není běžný soubor, proto nebyl nahrazen."
+
+"artifact.placement.not_absolute" = "Zvolte absolutní místní složku bez odkazů a bez přechodu nahoru."
+"artifact.placement.not_directory" = "Cíl není složka. Zvolte složku."
+"artifact.placement.not_owned" = "Tato složka patří jinému uživateli. Zvolte složku, kterou vlastníte, nebo požádejte jejího vlastníka o vytvoření nové."
+"artifact.placement.world_writable" = "Do této složky může zapisovat kdokoli, takže soubor v ní může někdo vyměnit. Zvolte složku, do které můžete zapisovat jen vy."
+"artifact.placement.group_writable" = "Do složky může zapisovat skupina, takže jiný člen může soubor nahradit. Zvolte složku, do které můžete zapisovat jen vy."
+"artifact.placement.linked" = "Část cesty je symbolický odkaz nebo reparse point. Zvolte skutečnou složku."
+"artifact.placement.unc" = "Přímou síťovou cestu, například \\\\server\\share, zde použít nelze. Namapujte ji na písmeno jednotky a zvolte tuto jednotku."
+"artifact.placement.unsupported" = "Hlídané umístění souborů není na tomto systému dostupné. Zvolte složku na podporovaném místním souborovém systému."
+"artifact.placement.refused" = "Složku nešlo použít: {reason}"

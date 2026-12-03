@@ -1340,3 +1340,13 @@ authors = ["RCommander contributors"]
 "ai.document.replace_changed" = "تغيّر الملف في الوجهة بعد المراجعة، لذا لم يُستبدل شيء. تحقق من الملف وأجب مرة أخرى."
 "ai.document.backup_failed" = "لم يمكن إنشاء نسخة احتياطية مُتحقَّق منها، لذا بقي الملف الأصلي دون تغيير."
 "ai.document.replace_not_a_file" = "الوجهة ليست ملفًا عاديًا، لذا لم تُستبدل."
+
+"artifact.placement.not_absolute" = "اختر مجلدًا محليًا بمسار مطلق بدون روابط أو خطوات صاعدة."
+"artifact.placement.not_directory" = "الوجهة ليست مجلدًا. اختر مجلدًا."
+"artifact.placement.not_owned" = "هذا المجلد يملكه مستخدم آخر. اختر مجلدًا تملكه، أو اطلب من مالكه إنشاء واحد لك."
+"artifact.placement.world_writable" = "يمكن لأي شخص الكتابة في هذا المجلد، فقد يستبدل أحدهم الملف. اختر مجلدًا لا تكتب فيه إلا أنت."
+"artifact.placement.group_writable" = "يمكن لمجموعة المجلد الكتابة فيه، فقد يستبدل عضو آخر الملف. اختر مجلدًا لا تكتب فيه إلا أنت."
+"artifact.placement.linked" = "جزء من هذا المسار رابط رمزي أو نقطة إعادة تحليل. اختر المجلد الحقيقي بدلًا من ذلك."
+"artifact.placement.unc" = "لا يمكن استخدام مسار شبكة مباشر مثل \\\\server\\share هنا. اربطه بحرف قرص واختر ذلك القرص."
+"artifact.placement.unsupported" = "الوضع المحمي للملفات غير متاح على هذا النظام. اختر مجلدًا على نظام ملفات محلي مدعوم."
+"artifact.placement.refused" = "لم يمكن استخدام المجلد: {reason}"
