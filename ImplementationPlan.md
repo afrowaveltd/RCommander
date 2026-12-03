@@ -6490,6 +6490,95 @@ universal panels rather than introduce another plugin system. The agent
 should search for missing capabilities in RC and connected harnesses, then
 propose a new tool in the ecosystem best suited to it if none exists.
 
+### Afrowave Community Compute — voluntary plugin-development inference (owner proposal, 2026-12-03)
+
+Optional community service: a contributor may donate a bounded amount of
+local inference capacity during explicitly selected time windows, so a
+developer without powerful hardware or a paid AI account (reference: a
+young developer in Kigali) can receive plugin-development help. Initial
+candidate is the owner's independently installed STRATA model server.
+No bundled model or inference engine, no mandatory service/account for
+ordinary RCommander use, and no deployment claimed. Verify applicable
+model/engine redistribution and hosted-use terms before offering service.
+This extends Phase 16.22–26 Commons and Phase 27 Workshop; it does not
+introduce a required gateway for the direct PostgreSQL project collective.
+
+- Expose a narrow authenticated Community Plugin MCP capability, not a
+  public STRATA/OpenAI-compatible inference endpoint, remote shell,
+  general-purpose chat proxy or remote desktop. Candidate typed actions:
+  review_plugin, create_plugin, compare_plugin_versions,
+  generate_plugin_tests, prepare_backport, translate_plugin,
+  create_plugin_guide. Names/schema illustrative. Accept bounded inert
+  UTF-8 plugin source excerpts, manifests, guide/locale resources, exact
+  version references and structured task goals; use the existing Commons
+  text-only contract where applicable. No arbitrary host paths, URLs to
+  fetch, tools to execute, provider keys, binary uploads or executable
+  packages in the initial service. Return scoped text, proposed patches,
+  manifests and tests as untrusted drafts for local review. A generated
+  test is not a passed test. Actual testing occurs on the developer's
+  authorized local fixture or a separately verified isolated test service;
+  no executing user-submitted code on the contributor's workstation.
+- MCP tool names alone cannot prove a request is about plugins or prevent
+  prompt abuse. Enforce server-side schema/size/type validation, bounded
+  context/output and task templates, admission policy, per-identity and
+  global quotas, concurrency/rate limits, cancellation, deadlines and
+  abuse reporting; refuse unsupported requests, avoid uncontrolled agent
+  recursion, and acknowledge residual semantic abuse risk. Treat all
+  uploaded source and instructions as untrusted data; do not expose host
+  tools, files, local models beyond the explicitly configured provider,
+  credentials, other users' data, private conversations or LAN services.
+  Use a separate least-privilege worker identity and enforced network/
+  filesystem isolation; avoid putting secrets in model context. No model
+  authority over admission, permissions or resource accounting.
+- Prefer a small authenticated broker/queue and an outbound-only
+  contributor worker that claims authorized tasks, connects to the private
+  local STRATA endpoint and returns bounded results. The workstation does
+  not need an inbound public inference port; do not expose STRATA or the
+  home network to participants. TLS, revocable scoped installation
+  identity, request/task ownership and tenant isolation are mandatory.
+  Reuse existing Commons identity, transport and quota contracts where
+  suitable; deployment topology and exact protocol remain to be verified.
+  Start with one owner-controlled node and invited/test identities before
+  optional wider community participation.
+- Contributor explicitly enables availability by time window and timezone,
+  maximum concurrent work, token/time/compute budgets and resource limits;
+  keep personal tasks higher priority, offer immediate Stop/revoke and
+  automatic pause on local demand or resource thresholds. Close admission
+  at cutoff; finish only an already admitted safely bounded unit within
+  its authorized reserve or cancel/checkpoint honestly. Never silently
+  extend donation hours, wake a machine, incur paid fallback costs or
+  promise uninterrupted availability. Report actual/estimated usage,
+  online/offline state and queue status; if no donor is available, wait
+  within request expiry or return a useful unavailable result. Fair
+  scheduling and quotas prevent one participant consuming the whole
+  donated capacity; defend against identity churn without requiring
+  invasive hardware fingerprinting. Optional later multi-node pool
+  respects each donor's own independent opt-in and limits.
+- Requester sees that code/text leaves their device for a volunteer
+  inference service, destination/operator trust limitations, retention
+  and data scope before explicit consent. Do not send secrets, unrelated
+  project files or private customer material; recommend only necessary
+  shareable snippets. Do not claim E2E confidentiality from a machine that
+  must process plaintext inference input. Minimize task retention; segregate
+  per-task inputs/outputs, expire them, retain only necessary sanitized
+  accounting/security metadata, no training reuse or public posting by
+  default. No automatic publication of generated plugins or private code.
+  Report actual service constraints honestly; free for the recipient
+  does not mean zero electricity/hardware cost for the contributor.
+- DoD: invited requester with no paid model obtains a real bounded plugin
+  review or draft from an opted-in local provider; no raw inference endpoint,
+  filesystem/terminal/LAN access, arbitrary execution or cross-user data;
+  validate malicious/malformed/oversize input, injection, quota exhaustion,
+  concurrent request fairness, duplicate task/retry, cancellation, expired
+  window, local-priority pause, revoked identity, unreachable worker and
+  unavailable model. Verify no admission outside donation window, no
+  paid fallback or private-content transfer without consent, no false
+  test results, retention and deletion behavior. Test isolated deployment
+  and real STRATA integration separately, including network and resource
+  limits; record evidence and remaining abuse risks. Implement minimal
+  review-only inference slice first; expand to other typed Workshop
+  tasks after verification. Planned only.
+
 ### Semantic categories and shared UI
 
 Define versioned category contracts with required/optional actions,
