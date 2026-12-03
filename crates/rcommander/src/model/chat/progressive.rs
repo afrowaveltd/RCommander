@@ -75,6 +75,7 @@ impl ProgressiveSource {
 
 #[derive(Clone)]
 pub(super) struct ProgressiveSession {
+    pub remote: Option<Arc<super::remote::RemoteRun>>,
     /// Frozen at the explicit action that started this turn. A later selection change
     /// never rebinds it, which is why a running turn cannot start reading a new file.
     pub sources: Vec<ProgressiveSource>,

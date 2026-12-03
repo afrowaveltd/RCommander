@@ -271,6 +271,7 @@ fn body(
     // Document creation is a primary action, so it is not hidden inside the collapsible
     // details panel where a long source list could scroll it out of reach.
     if model.chat_session.read_original {
+        analysis::remote(ui, model, palette, running);
         analysis::document(ui, model, palette, running);
     }
     if ui_state.analysis_details_open {

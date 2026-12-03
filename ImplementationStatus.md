@@ -6481,3 +6481,25 @@ already implement. The controlled fixtures verify the Strata POST path, a
 wrong model with zero connections, cancellation, revocation and exhaustion
 despite another grant. The focused run passed the 56 egress checks and the
 Strata fixture without failures or ignores.
+
+## 2026-12-03 — Reviewed original analysis in chat
+
+Regular Send preserves local inference as the default. The shared attached
+and detached analysis controls offer a separately reviewed send to a selected
+HTTPS binding. Review displays the actual endpoint, connection, model,
+question and source paths. An immutable source snapshot and its existing
+checkpoints back the same progressive worker. It sends system instructions
+specific to this operation, the current question, source-relative excerpts
+and their rolling reports. Existing history, panel context, custom system
+text and external tools stay out of the request. Routed analysis keeps the
+dispatcher and quota ledger and restricts the route to the reviewed model.
+Scope changes prevent another send. Stop cancels the exchange and revocation
+ends access while leaving confirmed coverage in the conversation.
+
+Controlled wire tests ran both direct and routed multi-pass Ollama requests,
+rejected a stale endpoint and a changed routed model before sending again,
+and checked cancel, explicit revoke, no private history and unchanged
+originals. The focused run recorded 94 app passes, 14 runtime source/egress
+passes, 56 broker/egress passes and one Strata adapter pass. A final targeted
+rerun of two application wire/scope tests passed. No live paid provider ran.
+Logs are in `target/remote-original-evidence/`.

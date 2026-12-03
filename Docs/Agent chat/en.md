@@ -11,7 +11,7 @@ can ask about what you are looking at without switching windows. Open it from
 - Follow-up questions can recall earlier eligible messages. When a configured
   model has a known context limit, RCommander fits relevant history around the
   current turn and may quote excerpts of earlier exchanges. The transcript
-  stays intact. Private panel and original-file content stays local.
+  stays intact. Private panel and original-file content stays local by default.
 - *New conversation* clears the transcript and starts from scratch.
 - `Enter` sends, `Shift+Enter` adds a line — so multi-line questions work.
 
@@ -111,7 +111,7 @@ confirmed byte. You can navigate elsewhere while it runs. The source stays
 pinned and continuation keeps the current chat draft. A changed, replaced,
 deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
-session. The original stays read-only and the analysis stays local.
+session. The original stays read-only, and regular Send uses local analysis.
 
 Marks take precedence over the highlighted file. When you select a new source
 and send another question, the chat shows the exact paths for **Add** or
@@ -120,6 +120,17 @@ while the question is open. **Keep existing** remembers the reviewed
 selection. Removing a source from Analysis details removes it from future
 requests and document composition. You can still continue the other sources
 from their confirmed byte positions.
+
+For an explicitly reviewed remote analysis, enable remote models in Agent
+settings, configure an HTTPS provider and model, and select **Analyze with
+a remote model** in the analysis controls. Review the provider, endpoint,
+model, question and file paths before choosing **Send to this provider**.
+The provider receives the question, selected file excerpts, their names and
+the reports from earlier excerpts in that analysis. The grant covers one
+question and its continuations for up to 30 minutes and has a request and
+response budget. After changing the question, source set, selected model or
+endpoint, request a new review. **Stop** cancels the running pass. **Revoke
+remote analysis access** closes the grant and stops further transmissions.
 
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source

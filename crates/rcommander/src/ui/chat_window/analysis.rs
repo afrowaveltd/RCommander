@@ -12,12 +12,20 @@ pub(super) fn controls(
     palette: &Palette,
     running: bool,
 ) -> bool {
-    ui.label(
-        RichText::new(model.t("ai.chat.analysis_local"))
-            .strong()
-            .color(palette.warning),
-    )
-    .on_hover_text(privacy_hint(model));
+    if let Some(target) = model.chat_remote_destination() {
+        ui.label(
+            RichText::new(model.tf("ai.remote.active", &[("target", &target)]))
+                .strong()
+                .color(palette.warning),
+        );
+    } else {
+        ui.label(
+            RichText::new(model.t("ai.chat.analysis_local"))
+                .strong()
+                .color(palette.warning),
+        )
+        .on_hover_text(privacy_hint(model));
+    }
     let details_key = if state.analysis_details_open {
         "ai.chat.details.hide"
     } else {
@@ -57,6 +65,46 @@ pub(super) fn controls(
                 egui::Button::new(model.t("workspace.read_continue")).small(),
             )
             .clicked()
+}
+
+pub(super) fn remote(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
+    if let Some(message) = model.chat_remote_review() {
+        ui.add(egui::Label::new(RichText::new(message).color(palette.warning)).wrap());
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!running, egui::Button::new(model.t("ai.remote.send")))
+                .clicked()
+            {
+                model.chat_confirm_remote_review();
+            }
+            if ui.button(model.t("dialog.cancel")).clicked() {
+                model.chat_cancel_remote_review();
+            }
+        });
+        return;
+    }
+    if model.chat_remote_destination().is_some()
+        && ui.small_button(model.t("ai.remote.revoke")).clicked()
+    {
+        model.chat_revoke_remote();
+    }
+    if running
+        || model.chat_session.input.trim().is_empty()
+        || model.chat_session.has_clipboard_draft()
+    {
+        return;
+    }
+    let targets = model.chat_remote_targets();
+    if !targets.is_empty() {
+        ui.menu_button(model.t("ai.remote.choose"), |ui| {
+            for (id, label) in targets {
+                if ui.button(label).clicked() {
+                    model.chat_begin_remote_review(id.as_deref());
+                    ui.close();
+                }
+            }
+        });
+    }
 }
 
 pub(super) fn details(

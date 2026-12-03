@@ -1321,3 +1321,10 @@ authors = ["RCommander contributors"]
 "artifact.collision.skip" = "عدم الاستبدال"
 "artifact.collision.preference" = "عندما يكون المستند الجديد موجودًا"
 "artifact.collision.ask" = "اسأل في كل مرة"
+
+"ai.remote.choose" = "التحليل باستخدام نموذج بعيد…"
+"ai.remote.send" = "إرسال إلى هذا المزود"
+"ai.remote.revoke" = "إلغاء إذن التحليل البعيد"
+"ai.remote.active" = "التحليل البعيد المعتمد · {target}"
+"ai.remote.review" = "هل تريد إرسال السؤال ومقتطفات من هذه الملفات إلى {target}؟ قد يحتفظ المزود بالبيانات أو يفرض رسومًا على الاستدلال. يسري الإذن على هذا السؤال ومتابعاته لمدة تصل إلى 30 دقيقة.\n\nالسؤال: {question}\n\nالملفات:\n{sources}"
+"ai.remote.scope_changed" = "تغير السؤال أو الملفات المحددة أو المزود، أو لم تعد متاحة. راجع التحديد الحالي واطلب التحليل البعيد مرة أخرى."

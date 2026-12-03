@@ -1,0 +1,252 @@
+//! Reviewed disclosure for one original-analysis objective and its continuations.
+
+use super::{CommandOutcome, Model};
+use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url, resolve};
+use rc_llm::{ChatReply, ChatRequest, LlmError, Provider, StreamControl, StreamEvent};
+use rc_network::egress::{InferenceAccess, LogicalDestination};
+use rc_runtime::analysis_sources::SourceId;
+use std::sync::Arc;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Target {
+    pub connection: ProviderConnection,
+    pub model: String,
+    pub resolved: Option<ResolvedModel>,
+    pub destination: LogicalDestination,
+}
+
+impl Target {
+    fn label(&self) -> String {
+        format!(
+            "{} ({}) · {} · {}",
+            self.connection.kind,
+            self.connection.id,
+            self.model,
+            self.destination.normalized()
+        )
+    }
+}
+
+pub(super) struct Review {
+    target: Target,
+    sources: Vec<SourceId>,
+    input: String,
+}
+
+pub(super) struct RemoteRun {
+    pub target: Target,
+    pub access: InferenceAccess,
+}
+
+/// Keeps the existing routed dispatcher and quota ledger on the reviewed binding.
+pub(super) struct ReviewedBackend {
+    pub run: Arc<RemoteRun>,
+    pub provider: Arc<dyn Provider>,
+}
+
+impl rc_runtime::Backend for ReviewedBackend {
+    fn chat(&self, resolved: &ResolvedModel, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+        self.chat_stream(resolved, request, &StreamControl::default(), &mut |_| {})
+    }
+
+    fn chat_stream(
+        &self,
+        resolved: &ResolvedModel,
+        request: &ChatRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        if self.run.target.resolved.as_ref() != Some(resolved) {
+            return Err(LlmError::new(
+                "routed model differs from reviewed inference scope",
+            ));
+        }
+        self.provider
+            .chat_reviewed(&self.run.access, request, control, on_event)
+    }
+}
+
+impl Model {
+    pub(super) fn remote_target(&self, id: Option<&str>) -> Option<Target> {
+        let settings = &self.settings.agent;
+        if !settings.allow_remote_models || self.routing_enabled() != id.is_some() {
+            return None;
+        }
+        let (mut connection, model, resolved) = if let Some(id) = id {
+            let catalogue = rc_core::ai_configuration::effective_chat_catalogue(
+                settings,
+                &settings.model_catalog,
+            );
+            let mut resolved = resolve(&catalogue, id).ok()?;
+            resolved.local = false;
+            let connection = catalogue
+                .connections
+                .iter()
+                .find(|item| item.id == resolved.connection_id)?
+                .clone();
+            (connection, resolved.provider_model.clone(), Some(resolved))
+        } else {
+            let mut connection = ProviderConnection::new("default", &settings.provider_url);
+            connection.kind = rc_core::providers::ProviderKind::parse(&settings.provider_kind)?;
+            (connection, settings.model.clone(), None)
+        };
+        connection.base_url = normalize_base_url(&connection.base_url).ok()?;
+        if model.trim().is_empty() || (connection.looks_local() && !cfg!(test)) {
+            return None;
+        }
+        let destination =
+            rc_llm::inference_destination(connection.kind, &connection.base_url).ok()?;
+        if !destination.is_tls() && !(cfg!(test) && destination.host().is_localhost()) {
+            return None;
+        }
+        Some(Target {
+            connection,
+            model,
+            resolved,
+            destination,
+        })
+    }
+
+    pub(crate) fn chat_remote_targets(&self) -> Vec<(Option<String>, String)> {
+        let ids = if self.routing_enabled() {
+            self.settings
+                .agent
+                .model_catalog
+                .models
+                .iter()
+                .map(|model| Some(model.id.clone()))
+                .collect()
+        } else {
+            vec![None]
+        };
+        ids.into_iter()
+            .filter_map(|id| {
+                let target = self.remote_target(id.as_deref())?;
+                Some((id, target.label()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn chat_begin_remote_review(&mut self, id: Option<&str>) -> CommandOutcome {
+        if self.chat_is_running()
+            || !self.chat_session.read_original
+            || self.chat_session.has_clipboard_draft()
+        {
+            return CommandOutcome::None;
+        }
+        let input = self.chat_session.input.trim().to_owned();
+        let sources = self.chat_session.sources.active_ids();
+        if input.is_empty()
+            || sources.is_empty()
+            || sources.len() != self.chat_session.sources.len()
+        {
+            return self.remote_scope_error();
+        }
+        let Some(target) = self.remote_target(id) else {
+            return self.remote_scope_error();
+        };
+        self.chat_session.pending_consent = None;
+        self.chat_session.pending_remote = Some(Review {
+            target,
+            sources,
+            input,
+        });
+        CommandOutcome::Ok
+    }
+
+    pub(crate) fn chat_remote_review(&self) -> Option<String> {
+        let review = self.chat_session.pending_remote.as_ref()?;
+        let sources = self
+            .chat_session
+            .sources
+            .sources()
+            .iter()
+            .filter(|source| review.sources.contains(&source.id()))
+            .map(|source| source.path().display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(self.tf(
+            "ai.remote.review",
+            &[
+                ("target", &review.target.label()),
+                ("sources", &sources),
+                ("question", &review.input),
+            ],
+        ))
+    }
+
+    pub(crate) fn chat_cancel_remote_review(&mut self) {
+        self.chat_session.pending_remote = None;
+    }
+
+    pub(crate) fn chat_confirm_remote_review(&mut self) -> CommandOutcome {
+        let Some(review) = self.chat_session.pending_remote.take() else {
+            return CommandOutcome::None;
+        };
+        if self.chat_is_running()
+            || self.chat_session.has_clipboard_draft()
+            || self.chat_session.input.trim() != review.input
+            || self.chat_session.sources.active_ids() != review.sources
+            || self.chat_session.sources.len() != review.sources.len()
+            || !self.remote_target_current(&review.target)
+        {
+            return self.remote_scope_error();
+        }
+        let access = match self.egress_broker().approve_inference(
+            review.target.destination.clone(),
+            &review.target.model,
+            128,
+        ) {
+            Ok(access) => access,
+            Err(error) => {
+                let message = error.to_string();
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        self.chat_send_request(
+            None,
+            review.input,
+            None,
+            true,
+            Some(Arc::new(RemoteRun {
+                target: review.target,
+                access,
+            })),
+        )
+    }
+
+    pub(super) fn remote_target_current(&self, target: &Target) -> bool {
+        let id = target.resolved.as_ref().map(|item| item.model_id.as_str());
+        self.remote_target(id).as_ref() == Some(target)
+    }
+
+    pub(super) fn remote_scope_error(&mut self) -> CommandOutcome {
+        let message = self.t("ai.remote.scope_changed");
+        self.report_error(&message);
+        CommandOutcome::Failed(message)
+    }
+
+    pub(crate) fn chat_remote_destination(&self) -> Option<String> {
+        self.chat_session
+            .progressive
+            .as_ref()?
+            .remote
+            .as_ref()
+            .map(|run| run.target.label())
+    }
+
+    pub(crate) fn chat_revoke_remote(&mut self) {
+        self.chat_cancel_remote_review();
+        if let Some(remote) = self
+            .chat_session
+            .progressive
+            .as_ref()
+            .and_then(|pass| pass.remote.as_ref())
+        {
+            remote.access.revoke();
+            self.chat_stop();
+            self.chat_session.progressive = None;
+        }
+    }
+}

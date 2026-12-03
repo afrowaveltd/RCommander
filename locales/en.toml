@@ -1378,3 +1378,10 @@ authors = ["RCommander contributors"]
 "artifact.collision.skip" = "Do not overwrite"
 "artifact.collision.preference" = "When a new document already exists"
 "artifact.collision.ask" = "Ask every time"
+
+"ai.remote.choose" = "Analyze with a remote model…"
+"ai.remote.send" = "Send to this provider"
+"ai.remote.revoke" = "Revoke remote analysis access"
+"ai.remote.active" = "Approved remote analysis · {target}"
+"ai.remote.review" = "Send the question and excerpts from these files to {target}? The provider may retain the data or charge for inference. This permission covers this question and its continuations for up to 30 minutes.\n\nQuestion: {question}\n\nFiles:\n{sources}"
+"ai.remote.scope_changed" = "The question, selected files or provider changed or are unavailable. Review the current selection and request remote analysis again."

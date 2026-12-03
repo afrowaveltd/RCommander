@@ -107,7 +107,7 @@ Po dávce nebo po zastavení použijte **Pokračovat v analýze**. Při navigaci
 zůstává zdroj připnutý a rozepsaný text se při pokračování zachová. Změna,
 nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
 analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
-je dostupné v aktuálním chatu. Originál se pouze čte a analýza zůstává místní.
+je dostupné v aktuálním chatu. Originál se pouze čte a běžné odeslání používá místní analýzu.
 
 Označené soubory mají přednost před souborem pod kurzorem. Pokud vyberete nový
 zdroj a odešlete další otázku, chat zobrazí přesné cesty pro volby **Přidat**
@@ -115,6 +115,16 @@ a **Nahradit**. Volba platí pro zobrazené cesty i tehdy, když mezitím přejd
 jinam. Volba **Ponechat stávající** si posouzený výběr zapamatuje. Odebraný
 zdroj se už nepoužije v dalších požadavcích ani při tvorbě dokumentu. V
 analýze ostatních zdrojů můžete pokračovat od potvrzené pozice v bajtech.
+
+Pro výslovně schválenou vzdálenou analýzu povolte vzdálené modely v nastavení
+agenta, nastavte poskytovatele s adresou HTTPS a vyberte **Analyzovat vzdáleným
+modelem**. Před odesláním zkontrolujte poskytovatele, cílovou adresu, model,
+otázku a cesty k souborům. Poskytovatel obdrží otázku, úryvky z vybraných
+souborů, jejich názvy a výsledky z předchozích úryvků stejné analýzy. Souhlas
+platí pro jednu otázku a její pokračování nejvýše 30 minut a má přenosové
+limity. Po změně otázky, zdrojů, modelu nebo adresy požádejte o nový souhlas.
+**Zastavit** ukončí aktuální průchod. Volba **Odebrat oprávnění ke vzdálené
+analýze** zruší souhlas a zastaví další přenosy.
 
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy

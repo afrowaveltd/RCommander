@@ -1374,3 +1374,10 @@ authors = ["RCommander contributors"]
 "artifact.collision.skip" = "Nepřepisovat"
 "artifact.collision.preference" = "Když nový dokument už existuje"
 "artifact.collision.ask" = "Vždy se zeptat"
+
+"ai.remote.choose" = "Analyzovat vzdáleným modelem…"
+"ai.remote.send" = "Odeslat tomuto poskytovateli"
+"ai.remote.revoke" = "Odebrat oprávnění ke vzdálené analýze"
+"ai.remote.active" = "Schválená vzdálená analýza · {target}"
+"ai.remote.review" = "Odeslat otázku a úryvky z uvedených souborů poskytovateli {target}? Poskytovatel může data uchovat nebo účtovat poplatek za analýzu. Souhlas platí pro tuto otázku a její pokračování až 30 minut.\n\nOtázka: {question}\n\nSoubory:\n{sources}"
+"ai.remote.scope_changed" = "Otázka, vybrané soubory nebo poskytovatel se změnili nebo nejsou dostupní. Zkontrolujte výběr a znovu požádejte o vzdálenou analýzu."
