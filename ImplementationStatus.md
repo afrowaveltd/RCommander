@@ -7190,3 +7190,55 @@ cargo fmt --all --check                            # clean
 Not claimed: liveness detection on non-Linux platforms (`pid_alive` returns "unknown", so a
 non-Linux claim is displaced on lease age alone), and any test that kills a real process —
 the dead pid is found by scanning for an unused one.
+
+## 2026-12-04 — Headless workload executor (Priority 2)
+
+`rc-core::executor` drives a journaled workload through one lifecycle, independent of any
+model or provider. A [`Planner`] says what a step intends; the executor decides whether it
+may run, records the intent, performs it through a registered [`Tool`], verifies with typed
+evidence, and only then records completion.
+
+The order is the contract and is enforced, not documented:
+dependencies → capability → authorization → resources → approval → **pre-execution
+checkpoint** → operations → verification → **post-execution checkpoint** → dependent
+release. A refusal in any of the first five leaves the step `Pending` and nothing ran; a
+failure after the pre-checkpoint is recorded rather than assumed away.
+
+**No operation with an unknown effect is ever replayed.** A tool that reports `Unknown`
+records the doubt, blocks the step and stops the run; the recovery scan does not report a
+blocked step, and a second run does not execute it again
+(`an_unknown_effect_stops_the_step_and_is_never_replayed` asserts the tool is not called
+twice and that the run ends `Deadlocked`).
+
+**Three modes, one lifecycle.** `Automatic`, `SemiAutomatic` and `StepByStep` differ only in
+when a human is asked: never, only before an externally visible operation, or before every
+step. `the_three_modes_share_one_lifecycle_and_differ_only_in_when_they_ask` counts the
+questions (0, 1, 2) and asserts that a deferral leaves the step untouched.
+
+**Evidence is what completes a step.** A tool that succeeds without answering a criterion
+produces `StepOutcome::Failed` and a `Failed` step, never a completed one
+(`a_step_whose_criteria_are_not_answered_never_completes`).
+
+**Recovery is a decision, not a replay.** `reconcile_after_interruption` returns a prepared
+step to `Pending` — it certainly did not run — and blocks anything that had started, because
+only a human or a reconciling read of the real world can say what a started operation did.
+
+**Resources are never invented.** A *known* shortage refuses the step; an unknown balance is
+recorded as the limitation `executor.resource_unknown` instead of being guessed.
+
+**Deterministic tools only in this slice.** `synthetic.answer` and `synthetic.echo` are test
+tools; a real capability is added by implementing `Tool` over an existing execution broker,
+never by reaching outside one. No live inference was involved.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib executor     # 12 passed, 0 failed
+cargo test --locked --workspace                   # 2,578 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                           # clean
+```
+
+Not implemented in this slice: a planner backed by a model, retry policy for definitively
+failed (not unknown) operations, per-model step sizing, and the provider-switch demonstration
+of Priority 5.

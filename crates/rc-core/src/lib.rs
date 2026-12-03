@@ -29,6 +29,7 @@ pub mod dupes;
 pub mod encode;
 pub mod entry;
 pub mod error;
+pub mod executor;
 pub mod font;
 pub mod format;
 pub mod generation;
