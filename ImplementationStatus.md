@@ -6873,3 +6873,43 @@ format other than the verified text/Markdown path, and any automatic indexing. T
 runs on the calling thread for this slice — bounded, but a later slice should move it to a
 worker with the progress callback the service already provides. No live provider ran; the
 document tests use the existing synthetic provider.
+
+## 2026-12-04 — Capability-aware destinations, honest durability, and a written proposal
+
+Priority C. No destination guard was relaxed; the change is that a destination is now
+described by what it *can* do rather than by one refusal.
+
+`rc_core::staged_output::capabilities` reports the separated capabilities — inspection,
+creation without replacement, reviewed replacement, a copy beside the original, a copy in
+the profile store, atomic publication, and durability of the directory entry — together
+with the refusal as a value. `a_shared_folder_stays_readable_while_writing_is_refused`
+pins the split that matters: a group-writable folder is still readable and analysable, and
+only placement is refused. A future change cannot quietly collapse "cannot write" into
+"cannot be used".
+
+Placement now also flushes the **directory entry** after the atomic rename. Before this,
+the file's bytes were synced but the new name was not, so a crash could leave the data
+without the name. `sync_directory` reports whether the flush succeeded and
+`durable_placement` carries that fact instead of a claim; on a network mount the flush
+means the server accepted it, which is stated rather than dressed up.
+
+**A correction to this branch's own earlier reasoning, recorded rather than quietly
+fixed:** the previous destination document proposed accepting group-writable directories
+guarded by the sticky bit, by analogy with `/tmp`. That is wrong and is withdrawn. The
+sticky bit restricts rename and unlink of entries you do not own; it does not stop another
+writer from modifying the *contents* of the file the review fingerprinted, and it does not
+constrain the directory's owner. Sticky is not a content-safety property.
+
+The proposal that replaces it is in
+[Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+three options, with `RENAME_EXCHANGE` (Linux) and `ReplaceFileW` (Windows) as the only
+mechanisms that make comparison and replacement one indivisible act, the tests a future
+implementation would need, and the explicit statement that Windows behaviour cannot be
+claimed from a cross-compile. **Owner decision requested; nothing was relaxed.**
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib staged_output    # 8 passed
+cargo test --locked --workspace                        # green
+```

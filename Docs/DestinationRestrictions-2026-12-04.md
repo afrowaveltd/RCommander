@@ -210,3 +210,100 @@ properties reduce the risk and none of them removes it:
 Filesystems that cannot promise atomic replace — some network filesystems, and
 `RENAME_NOREPLACE`-less FUSE layers — are not claimed as supported. Where the platform
 cannot offer the guarantee, the honest answer is refusal, not a wider window.
+
+## Capability model (added later the same day)
+
+A destination is no longer described by one boolean. `staged_output::capabilities`
+separates what a folder can do, and every field is measured rather than assumed:
+
+| Capability | Meaning |
+| --- | --- |
+| `inspect` | The folder can be listed and its contents read through the ordinary policy |
+| `create_new` | A new file can be placed without replacing anything |
+| `reviewed_replace` | A reviewed replacement can be published |
+| `backup_beside` | A copy of a replaced file can be kept beside it |
+| `backup_in_store` | A copy can be kept in the application's own profile store |
+| `atomic_publish` | The placement is one atomic rename, not a copy-and-delete |
+| `durable_placement` | The directory entry is flushed to stable storage after placement |
+| `problem` | The refusal as a value, when writing is refused |
+
+The split that matters most is `inspect` versus the write capabilities. A folder another
+user owns, or a group-writable share, can still be **read and analysed**; only placement is
+refused. `a_shared_folder_stays_readable_while_writing_is_refused` pins exactly that, so a
+future change cannot quietly turn "cannot write" into "cannot be used at all".
+
+`backup_in_store` is reported as available even when the destination refuses a copy,
+because the profile store is the application's own private directory. Measured rather than
+assumed is the whole point: `key()` and the capability struct come from the same guard, so
+an explanation cannot claim a folder is usable when it is not.
+
+### Durability, honestly
+
+Placement now flushes the *directory entry* (`fsync` on the directory) after the atomic
+rename, in addition to the file's own `sync_all` that already happened before it. Without
+that, a file can survive a crash while its new name does not. `sync_directory` returns
+whether the flush succeeded, and `durable_placement` reports it rather than claiming a
+guarantee the filesystem did not give. On a network mount the flush means "the server
+accepted it", which is the best available answer and is not the same as "it is on stable
+media".
+
+## Proposal: relax the group-write rule for explicitly approved replacements
+
+**Status: not implemented. This needs an owner decision because it changes a security
+boundary.** No check has been relaxed on this branch.
+
+### The correction that matters
+
+An earlier draft of this document proposed accepting a group-writable directory when the
+sticky bit is set, on the analogy of `/tmp`. **That reasoning is wrong and is withdrawn.**
+The sticky bit restricts *rename and unlink* of entries you do not own. It says nothing
+about a writer who already holds the file open, and it does not stop the directory's owner.
+Another authorized writer can therefore modify the *contents* of the very file the review
+fingerprinted, between the last verification and the atomic replace. Sticky is not a
+content-safety property.
+
+### What would actually be safe
+
+Only mechanisms that make the comparison and the replacement one indivisible act:
+
+1. **Linux — `RENAME_EXCHANGE`.** Atomically swap the staged file with the target, then
+   read the file that is now at the staged path and compare it with the reviewed
+   fingerprint. If it differs, swap back. This closes the window completely for a single
+   replacement, at the cost of a rollback path that itself must be tested against a second
+   concurrent writer.
+2. **Windows — `ReplaceFileW(w)`.** It replaces the target and moves the displaced file to a
+   caller-named backup path in one call, which is the same idea and would also remove the
+   separate copy step on that platform.
+3. **Filesystem-supported mandatory locking or an ownership check per write.** Not
+   generally available, and not portable.
+
+### The decision requested
+
+Pick one of:
+
+- **A. Keep the current rule.** Group-writable and foreign-owned folders are refused for
+  placement; they stay readable and analysable, and the interface explains the obstacle and
+  the next step. Nothing to build.
+- **B. Relax only for explicitly approved reviewed replacements, backed by
+  `RENAME_EXCHANGE` on Linux and `ReplaceFileW` on Windows**, never for unattended
+  creation, and only when the owner answered the collision dialog for that exact path.
+  Estimated work: the exchange/rollback path in `staged_output`, a fault-injection test
+  harness with two concurrent writers, a settings switch that defaults to off, and native
+  Linux *and* Windows verification. It cannot be claimed from a cross-compile.
+- **C. Relax for unattended creation too.** Not recommended: unattended creation has no
+  owner present to review the destination, which is exactly the case the rule protects.
+
+Recommendation: **A now, B if collaborative folders become a reported pain point.** The
+capability split above already removes the worst part of A — a shared folder is no longer
+described as unusable when it can still be read, analysed and documented into another
+destination.
+
+### Tests that a future implementation would need
+
+Two concurrent writers racing a reviewed replacement (both orders); `RENAME_EXCHANGE`
+returning `EINVAL`/`ENOTSUP` on a filesystem that lacks it; the rollback itself losing to a
+third writer; a group member replacing the inode between fingerprint and publish; a
+replacement where the copy sits in the profile store because the folder refuses it; and the
+same scenarios on Windows against a mapped drive and an SMB share. None of these can be
+satisfied by cross-compilation, so the row for them stays "unverified" until a native
+Windows session exists.

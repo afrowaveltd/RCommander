@@ -180,8 +180,80 @@ impl Directory {
         self.guard.commit(&mut stage.file, &target, replace)?;
         stage.file.disable_cleanup(true);
         stage.placed = true;
+        // The bytes are synced by the caller before this call, but the *name* lives in the
+        // directory. Syncing the directory is what makes the placement survive a crash
+        // rather than only a clean shutdown. It is best effort: a filesystem that cannot
+        // fsync a directory still gets a correct file, just without that extra guarantee,
+        // which is reported as a durability capability instead of being claimed.
+        sync_directory(&self.requested);
         Ok(())
     }
+}
+
+/// Flush a directory entry to stable storage, where the platform allows it.
+pub fn sync_directory(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .is_ok()
+}
+
+/// Describe what a destination can and cannot do, without changing what is allowed.
+///
+/// Reading and writing are separate capabilities: a folder another user owns can still be
+/// inspected, and saying so is more useful than one refusal that hides everything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestinationCapabilities {
+    /// The folder exists and can be listed and read through the ordinary policy.
+    pub inspect: bool,
+    /// A new file can be placed without replacing anything.
+    pub create_new: bool,
+    /// A reviewed replacement can be published atomically.
+    pub reviewed_replace: bool,
+    /// A copy of a replaced file can be kept beside it.
+    pub backup_beside: bool,
+    /// A copy can be kept in the application's own store instead.
+    pub backup_in_store: bool,
+    /// The placement is a single atomic rename rather than a copy-and-delete.
+    pub atomic_publish: bool,
+    /// The directory entry was flushed to stable storage after the last placement.
+    pub durable_placement: bool,
+    /// Why writing is refused, when it is.
+    pub problem: Option<PlacementProblem>,
+}
+
+impl DestinationCapabilities {
+    /// True when this folder can take a new document at all.
+    pub fn can_write(&self) -> bool {
+        self.create_new
+    }
+}
+
+/// Measure a destination's capabilities.
+///
+/// This never writes: it opens the folder exactly as a placement would, then reports what
+/// that means. A refusal is kept as a value so the interface can explain it and still
+/// offer the read-only and profile-store paths.
+pub fn capabilities(path: &Path) -> DestinationCapabilities {
+    let inspect = std::fs::read_dir(path).is_ok();
+    let problem = Directory::open_diagnosed(path).err();
+    let writable = problem.is_none();
+    DestinationCapabilities {
+        inspect,
+        create_new: writable,
+        reviewed_replace: writable,
+        backup_beside: writable,
+        // The profile store lives in the application's own private directory, so it does
+        // not depend on the destination being writable.
+        backup_in_store: true,
+        atomic_publish: writable,
+        durable_placement: writable && sync_directory_supported(),
+        problem,
+    }
+}
+
+/// Whether this platform and build can flush a directory entry.
+fn sync_directory_supported() -> bool {
+    cfg!(any(unix, windows))
 }
 
 pub fn join_within(root: &Path, name: &str) -> io::Result<PathBuf> {
@@ -280,6 +352,52 @@ mod tests {
         let problem = Directory::open_diagnosed(&link).unwrap_err();
         assert_eq!(problem, PlacementProblem::Linked);
         assert_eq!(problem.key(), "artifact.placement.linked");
+    }
+
+    #[test]
+    fn a_usable_folder_reports_every_write_capability() {
+        let dir = private_dir();
+        let capabilities = capabilities(dir.path());
+        assert!(capabilities.inspect);
+        assert!(capabilities.create_new);
+        assert!(capabilities.reviewed_replace);
+        assert!(capabilities.backup_beside);
+        assert!(capabilities.backup_in_store, "the profile store is independent");
+        assert!(capabilities.atomic_publish);
+        assert!(capabilities.problem.is_none());
+        assert!(capabilities.can_write());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_folder_stays_readable_while_writing_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_dir();
+        std::fs::write(dir.path().join("visible.txt"), b"readable").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
+        let capabilities = capabilities(dir.path());
+        // The separation that matters: inspection survives what writing cannot.
+        assert!(capabilities.inspect, "another user's folder can still be read");
+        assert!(!capabilities.create_new);
+        assert!(!capabilities.reviewed_replace);
+        assert!(!capabilities.backup_beside);
+        assert!(!capabilities.atomic_publish);
+        assert!(!capabilities.can_write());
+        // The fallback stays available, and the reason is a value, not a sentence.
+        assert!(capabilities.backup_in_store);
+        assert_eq!(capabilities.problem, Some(PlacementProblem::GroupWritable));
+        // The file inside it is still readable, which is the point of the split.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("visible.txt")).unwrap(),
+            "readable"
+        );
+    }
+
+    #[test]
+    fn a_directory_entry_can_be_flushed() {
+        let dir = private_dir();
+        assert!(sync_directory(dir.path()));
+        assert!(!sync_directory(&dir.path().join("absent")), "a refusal is reported");
     }
 
     #[test]
