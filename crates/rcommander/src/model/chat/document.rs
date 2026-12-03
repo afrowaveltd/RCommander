@@ -41,6 +41,11 @@ pub struct DocumentState {
     pub body: String,
     provenance: String,
     pub stage: DocumentStage,
+    /// The identity of the file that was already at the destination when it was reviewed.
+    ///
+    /// An overwrite replaces only these bytes: it is captured when the target is shown and
+    /// compared again immediately before the replacement.
+    collision: Option<artifacts::OriginalSnapshot>,
     /// True when the analysis behind the draft was partial.
     pub partial: bool,
     /// The problem that stopped creation, already localized.
@@ -132,6 +137,22 @@ impl Model {
         suggested_name(objective, "md")
     }
 
+    /// Record the state of whatever is already at the reviewed destination.
+    ///
+    /// The overwrite path compares against this, so "the destination exists" is answered
+    /// about the bytes the owner was shown rather than about whatever is there later.
+    fn remember_collision(&mut self) {
+        let Some(document) = &mut self.chat_session.document else {
+            return;
+        };
+        let destination = document.destination();
+        document.collision = if artifacts::is_occupied(&destination) {
+            artifacts::OriginalSnapshot::capture(&destination).ok()
+        } else {
+            None
+        };
+    }
+
     /// Replace the destination name before anything is created.
     pub fn chat_document_set_name(&mut self, name: &str) -> CommandOutcome {
         let Some(directory) = self
@@ -153,6 +174,7 @@ impl Model {
                         document.stage = DocumentStage::Review;
                     }
                 }
+                self.remember_collision();
                 CommandOutcome::Ok
             }
             Err(error) => {
@@ -271,6 +293,7 @@ impl Model {
             body: String::new(),
             provenance,
             stage: DocumentStage::Composing,
+            collision: None,
             partial,
             problem: None,
         });
@@ -370,6 +393,9 @@ impl Model {
                     document.partial = partial;
                     document.stage = DocumentStage::Review;
                 }
+                // The review is the moment the target is shown, so this is where the
+                // bytes an overwrite would replace are recorded.
+                self.remember_collision();
                 true
             }
             Err(error) => {
@@ -415,12 +441,9 @@ impl Model {
         // Re-check the destination immediately before creating: the answer was given for
         // the target as it was then.
         let effective = match choice {
-            CollisionChoice::Overwrite => {
-                // Overwriting an existing document is a separate authorized operation.
-                let message = self.t("ai.document.overwrite_separate");
-                self.report_error(&message);
-                return CommandOutcome::Failed(message);
-            }
+            // Answering the collision is the approval for the replacement itself; the
+            // write is still authorized per path below, and the previous bytes are kept.
+            CollisionChoice::Overwrite => CollisionChoice::Overwrite,
             CollisionChoice::Skip => {
                 if artifacts::is_occupied(&destination) {
                     let message = self.t("ai.document.skipped");
@@ -441,6 +464,7 @@ impl Model {
                         if let Some(document) = &mut self.chat_session.document {
                             document.name = chosen;
                         }
+                        self.remember_collision();
                         CollisionChoice::Name(name)
                     }
                     Err(error) => {
@@ -470,6 +494,9 @@ impl Model {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
+        if effective == CollisionChoice::Overwrite {
+            return self.overwrite_document(&document, target_name, &contents, &destination);
+        }
         match artifacts::create_in(
             &document.directory,
             target_name,
@@ -513,6 +540,121 @@ impl Model {
                 CommandOutcome::Failed(message)
             }
         }
+    }
+
+    /// Replace the reviewed destination, keeping a verified copy of what was there.
+    ///
+    /// The snapshot the review recorded is the only thing this will destroy, the write is
+    /// authorized for the exact path, and `replace_with_backup` proves the copy before it
+    /// publishes. Any refusal leaves the original where it is.
+    fn overwrite_document(
+        &mut self,
+        document: &DocumentState,
+        name: &str,
+        contents: &str,
+        reviewed: &Path,
+    ) -> CommandOutcome {
+        let Some(expected) = document.collision.clone() else {
+            let message = self.t("ai.document.overwrite_unavailable");
+            if let Some(document) = &mut self.chat_session.document {
+                document.problem = Some(message.clone());
+                document.stage = DocumentStage::Collision;
+            }
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        };
+        let replaced = artifacts::replace_with_backup(
+            &document.directory,
+            name,
+            contents.as_bytes(),
+            &expected,
+            |candidate| {
+                let request = Request {
+                    operation: Operation::Write,
+                    resource: Some(candidate.to_path_buf()),
+                    destination: None,
+                    origin: "chat document".into(),
+                };
+                if let Decision::NeedsApproval { .. } = self.decide(&request) {
+                    // The overwrite answer names this exact path, so it is the approval —
+                    // and any other path still has to be shown first.
+                    if candidate != reviewed {
+                        return Err(CoreError::Invalid(self.t("ai.document.review")));
+                    }
+                    self.audit().record(
+                        &request.origin,
+                        "write",
+                        &candidate.display().to_string(),
+                        "",
+                        rc_core::audit::Verdict::Approved,
+                        "approved by the overwrite answer in document review",
+                    );
+                    return Ok(());
+                }
+                self.evaluate(&request).map_err(CoreError::Invalid)
+            },
+        );
+        match replaced {
+            Ok(replacement) => {
+                let message = self.tf(
+                    "ai.document.replaced",
+                    &[
+                        ("path", &replacement.path.display().to_string()),
+                        ("backup", &replacement.backup.display().to_string()),
+                    ],
+                );
+                if let Some(document) = &mut self.chat_session.document {
+                    document.stage = DocumentStage::Created(replacement.path.clone());
+                    document.name = replacement
+                        .path
+                        .file_name()
+                        .map(|file| file.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    document.problem = None;
+                    document.collision = None;
+                }
+                self.chat_session
+                    .push(super::Speaker::System, message.clone());
+                self.report(message);
+                CommandOutcome::Ok
+            }
+            Err(error) => {
+                let reason = self.replace_problem(&error);
+                let message = self.tf("ai.document.create_failed", &[("reason", &reason)]);
+                if let Some(document) = &mut self.chat_session.document {
+                    let destination = document.destination();
+                    document.stage = if artifacts::is_occupied(&destination) {
+                        DocumentStage::Collision
+                    } else {
+                        DocumentStage::Review
+                    };
+                    document.problem = Some(message.clone());
+                }
+                self.report_error(&message);
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    /// The owner's language for a refused replacement.
+    fn replace_problem(&self, error: &CoreError) -> String {
+        let text = error.to_string();
+        for (key, message) in [
+            ("artifact.replace.changed", "ai.document.replace_changed"),
+            (
+                "artifact.replace.backup_mismatch",
+                "ai.document.backup_failed",
+            ),
+            (
+                "artifact.replace.not_a_file",
+                "ai.document.replace_not_a_file",
+            ),
+        ] {
+            if text.contains(key) {
+                return self.t(message);
+            }
+        }
+        text
     }
 
     fn authorize_document_create(
@@ -795,37 +937,139 @@ mod tests {
         assert!(model.chat_document().is_none());
     }
 
-    #[test]
-    fn skipping_and_overwriting_never_touch_the_existing_file() {
-        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+    /// Compose a reviewed draft in `out`, with `existing` already occupying the target.
+    fn reviewed_draft_over(model: &mut Model, out: &std::path::Path, existing: &std::path::Path) {
+        std::fs::write(existing, b"keep me").unwrap();
+        assert_eq!(
+            model.chat_document_begin(out, "report.md", "Write one report"),
+            CommandOutcome::Ok
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !model.poll_document() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            matches!(
+                model.chat_document().map(|draft| draft.stage.clone()),
+                Some(DocumentStage::Review)
+            ),
+            "the draft must reach review"
+        );
+    }
+
+    fn analysis_then_draft() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        Model,
+        std::path::PathBuf,
+    ) {
+        let (profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
         model.chat().input = "Write a report".into();
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         super::super::tests::settle(&mut model);
         let out = dir.path().join("out");
         output_directory(&out);
+        (profile, dir, model, out)
+    }
+
+    #[test]
+    fn skipping_never_touches_the_existing_file() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
         let existing = out.join("report.md");
-        std::fs::write(&existing, b"keep me").unwrap();
-        assert_eq!(
-            model.chat_document_begin(&out, "report.md", "Write one report"),
-            CommandOutcome::Ok
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while model.poll_document().eq(&false) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        // Overwrite is not offered by this slice and must be refused, not performed.
-        assert!(matches!(
-            model.chat_document_create(CollisionChoice::Overwrite),
-            CommandOutcome::Failed(_)
-        ));
-        assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
-        // Skip keeps the file and the draft.
+        reviewed_draft_over(&mut model, &out, &existing);
         assert_eq!(
             model.chat_document_create(CollisionChoice::Skip),
             CommandOutcome::Ok
         );
         assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
         assert!(model.chat_document().is_some(), "the draft is kept");
+        assert!(!out.join("report.md.backup").exists());
+    }
+
+    #[test]
+    fn a_reviewed_overwrite_replaces_the_document_and_keeps_a_verified_backup() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Ok
+        );
+        // The reviewed file is gone from the destination and preserved beside it.
+        assert_ne!(std::fs::read(&existing).unwrap(), b"keep me");
+        let backup = out.join("report.md.backup");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"keep me");
+        assert!(matches!(
+            model.chat_document().map(|draft| draft.stage.clone()),
+            Some(DocumentStage::Created(_))
+        ));
+        assert!(model.last_error.is_none(), "{:?}", model.last_error);
+    }
+
+    #[test]
+    fn an_overwrite_is_refused_when_the_destination_changed_after_the_review() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        // A same-length rewrite is what a metadata-only check would miss.
+        std::fs::write(&existing, b"KEEP ME").unwrap();
+        assert!(matches!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Failed(_)
+        ));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"KEEP ME");
+        assert!(
+            !out.join("report.md.backup").exists(),
+            "a refused replacement writes no backup"
+        );
+    }
+
+    #[test]
+    fn an_overwrite_is_refused_when_the_destination_became_a_directory() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        std::fs::remove_file(&existing).unwrap();
+        std::fs::create_dir(&existing).unwrap();
+        assert!(matches!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(existing.is_dir(), "the directory survives");
+        assert!(!out.join("report.md.backup").exists());
+    }
+
+    #[test]
+    fn a_second_reviewed_overwrite_never_loses_an_earlier_backup() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Ok
+        );
+        let first = std::fs::read(out.join("report.md.backup")).unwrap();
+        // A second draft over the now-existing document keeps the first backup intact.
+        let replacement = out.join("report.md");
+        let second = std::fs::read(&replacement).unwrap();
+        model.chat_document_cancel();
+        assert_eq!(
+            model.chat_document_begin(&out, "report.md", "Write it again"),
+            CommandOutcome::Ok
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !model.poll_document() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Ok
+        );
+        assert_eq!(std::fs::read(out.join("report.md.backup")).unwrap(), first);
+        assert_eq!(
+            std::fs::read(out.join("report.md_1.backup")).unwrap(),
+            second
+        );
     }
 
     #[test]

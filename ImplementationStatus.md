@@ -6590,3 +6590,56 @@ cargo test --locked -p rcommander --test i18n_keys    # 5 passed
 cargo clippy --locked --workspace --all-targets -- -D warnings  # clean
 cargo fmt --all --check                               # clean
 ```
+
+## 2026-12-04 — Reviewed overwrite with a verified backup beside the original
+
+Priority B's remaining gap was the overwrite answer: the review offered
+**Overwrite** but `artifacts::create_in` refused it, so the owner had to rename
+or skip. `rc_core::artifacts` now owns the replacement instead of a second
+file-operation path:
+
+- `OriginalSnapshot` fingerprints the bytes at the destination when the review
+  shows it. A comparison over content, not metadata, so a same-length rewrite
+  with a restored modification time is caught.
+- `backup_beside` answers `name.backup`, then `name_1.backup` and so on. An
+  existing backup is never a candidate, so earlier evidence cannot be lost.
+- `replace_with_backup` is the ordered contract: prove the target is still the
+  reviewed bytes, read it once (that read becomes both the backup and the second
+  check), write the copy with a no-replace open, read the copy back and compare,
+  check the target again, and only then publish the staged file over the
+  original with the already-guarded atomic replace (`renameat_with` on Linux,
+  `FileRenameInfoEx` with `REPLACE_IF_EXISTS` on Windows). Every rejection
+  before the publish leaves the original untouched.
+
+`chat_document_create(Overwrite)` now authorizes `Operation::Write` for the
+exact reviewed path — the overwrite answer is that path's approval, and any
+other path is refused instead of being written — records the audit event, and
+reports the backup path. A destination that changed, vanished or stopped being
+a regular file after the review is refused with a localized explanation and the
+review asks again. The four collision answers (overwrite, automatic rename, a
+typed name, skip) stay on the same surface, and the overwrite label now says a
+backup is kept. New strings exist in English, Czech and Arabic, and
+`ai.document.overwrite_separate` — the string that described the old refusal —
+was removed from every pack rather than left as a lie.
+
+The translation guard now also reads `src/model/chat/document.rs`, so the
+document strings are checked in both packs for the first time.
+
+Evidence, same environment:
+
+```bash
+cargo test --locked -p rc-core --lib artifacts          # 18 passed
+cargo test --locked -p rcommander --lib model::chat::document  # 12 passed
+cargo test --locked --workspace                         # green, 0 failed
+cargo clippy --locked --workspace --all-targets -- -D warnings  # clean
+cargo fmt --all --check                                 # clean
+```
+
+Mutation check: disabling the `OriginalSnapshot` comparison makes
+`a_changed_original_stops_the_replacement_and_keeps_its_bytes` fail.
+
+Not covered yet: an overwrite refused because the *backup* cannot be written
+(the copy is only exercised for success, mismatch and refusal paths) and a
+copy that is short because the volume filled up. Both keep the original, which
+`write_backup` guarantees by writing before the publish, but no test drives a
+real write failure.

@@ -145,6 +145,15 @@ a draft already in review. Use a destination within an authorized write root.
 On Linux, the output folder must belong to you and exclude group and other
 writes. The folder must be a regular local directory without linked ancestors.
 
+If something is already at the destination, the review offers four answers:
+**Overwrite (keeps a backup)**, **Rename automatically**, **Do not overwrite**,
+or a name you type in the destination field. Overwriting replaces only the file
+the review recorded: RCommander writes a verified copy beside it as
+`name.backup` (or `name_1.backup`, and so on, if a backup already exists there),
+reads the copy back to prove it, and replaces the file atomically. An existing
+backup is never replaced. If the destination changed or disappeared after the
+review, nothing is overwritten and the review asks again.
+
 ## Models
 
 The status row underneath the draft shows the selected or routed model,

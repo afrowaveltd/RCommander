@@ -329,6 +329,173 @@ pub fn destination_for(directory: &Path, name: &str) -> CoreResult<PathBuf> {
     Ok(directory.join(trimmed))
 }
 
+/// The identity and content of a file a review showed.
+///
+/// A replacement is only allowed to destroy bytes the owner actually saw. This records
+/// what was there when the destination was reviewed so the create can prove nothing
+/// changed in between; a same-size rewrite with a restored modification time is caught
+/// because the comparison is over content, not metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginalSnapshot {
+    length: u64,
+    digest: String,
+}
+
+impl OriginalSnapshot {
+    /// Fingerprint the file that is there now.
+    pub fn capture(path: &Path) -> CoreResult<Self> {
+        let bytes = std::fs::read(path).map_err(|error| CoreError::io(path, error))?;
+        Ok(Self::of(&bytes))
+    }
+
+    fn of(bytes: &[u8]) -> Self {
+        Self {
+            length: bytes.len() as u64,
+            digest: crate::checksum::hash_bytes(bytes, crate::checksum::Algorithm::Sha256),
+        }
+    }
+
+    /// Bytes this snapshot describes.
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+
+    /// True when `path` still holds exactly these bytes.
+    pub fn matches(&self, path: &Path) -> bool {
+        Self::capture(path).is_ok_and(|current| current == *self)
+    }
+}
+
+/// A path replaced in place, with the copy that preserves what was there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    /// The file that now holds the new bytes.
+    pub path: PathBuf,
+    /// The verified copy of the previous bytes, beside the original.
+    pub backup: PathBuf,
+}
+
+/// The first free backup path beside `path`.
+///
+/// An existing backup is never replaced: it is the owner's earlier evidence, not ours to
+/// discard. `Context.md` becomes `Context.md.backup`, then `Context.md_1.backup`, and so
+/// on, using the same bounded attempt count as the numbered-name rule.
+pub fn backup_beside(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let candidate = |suffix: &str| match parent {
+        Some(parent) => parent.join(format!("{name}{suffix}")),
+        None => PathBuf::from(format!("{name}{suffix}")),
+    };
+    let plain = candidate(".backup");
+    if !is_occupied(&plain) {
+        return plain;
+    }
+    for number in 1..=MAX_RENAME_ATTEMPTS {
+        let next = candidate(&format!("_{number}.backup"));
+        if !is_occupied(&next) {
+            return next;
+        }
+    }
+    candidate(&format!("_{MAX_RENAME_ATTEMPTS}.backup"))
+}
+
+/// Replace `name` in `directory` with `bytes`, keeping a verified backup beside it.
+///
+/// The order is the contract, and every step but the last is reversible:
+///
+/// 1. the target must still be the bytes the review showed ([`OriginalSnapshot`]);
+/// 2. the current bytes are read once and become both the backup and the second check;
+/// 3. the copy is written with a no-replace open, so an existing backup cannot be lost;
+/// 4. the copy is read back and compared, so a short or damaged backup stops the work;
+/// 5. the target is checked again, so a change during the backup window stops the work;
+/// 6. only then is the staged file published over the original atomically.
+///
+/// A failure at any of steps 1–5 leaves the original untouched and, from step 3 on, an
+/// extra backup copy that is safe to keep. `authorize` is asked for the exact target
+/// before anything is written.
+pub fn replace_with_backup(
+    directory: &Directory,
+    name: &str,
+    bytes: &[u8],
+    reviewed: &OriginalSnapshot,
+    mut authorize: impl FnMut(&Path) -> CoreResult<()>,
+) -> CoreResult<Replacement> {
+    directory
+        .recheck()
+        .map_err(|error| CoreError::io(directory.path(), error))?;
+    let target = destination_for(directory.path(), name)?;
+    let metadata =
+        std::fs::symlink_metadata(&target).map_err(|error| CoreError::io(&target, error))?;
+    if !metadata.is_file() {
+        return Err(CoreError::Invalid(format!(
+            "{}: artifact.replace.not_a_file",
+            target.display()
+        )));
+    }
+    let current = std::fs::read(&target).map_err(|error| CoreError::io(&target, error))?;
+    if OriginalSnapshot::of(&current) != *reviewed {
+        return Err(CoreError::Invalid(format!(
+            "{}: artifact.replace.changed",
+            target.display()
+        )));
+    }
+    authorize(&target)?;
+    let backup = backup_beside(&target);
+    write_backup(&backup, &current)?;
+    // The target could have moved while the copy was being made. The bytes that are about
+    // to be destroyed must be the bytes already preserved.
+    let again = std::fs::read(&target).map_err(|error| CoreError::io(&target, error))?;
+    if again != current {
+        return Err(CoreError::Invalid(format!(
+            "{}: artifact.replace.changed",
+            target.display()
+        )));
+    }
+    let (_, file_name) = parent_and_name(&target)?;
+    let mut stage = directory
+        .stage()
+        .map_err(|error| CoreError::io(&target, error))?;
+    stage
+        .file()
+        .write_all(bytes)
+        .and_then(|()| stage.file().sync_all())
+        .map_err(|error| CoreError::io(&target, error))?;
+    directory
+        .commit(&mut stage, file_name, true)
+        .map_err(|error| CoreError::io(&target, error))?;
+    Ok(Replacement {
+        path: target,
+        backup,
+    })
+}
+
+/// Write the backup with a no-replace open and prove the copy before returning.
+fn write_backup(path: &Path, bytes: &[u8]) -> CoreResult<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| CoreError::io(path, error))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| CoreError::io(path, error))?;
+    drop(file);
+    let copied = std::fs::read(path).map_err(|error| CoreError::io(path, error))?;
+    if copied != bytes {
+        return Err(CoreError::Invalid(format!(
+            "{}: artifact.replace.backup_mismatch",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +633,181 @@ mod tests {
         assert_eq!(std::fs::read(target).unwrap(), b"existing");
         assert_eq!(std::fs::read(created).unwrap(), b"draft");
         assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 2);
+    }
+
+    fn directory(path: &Path) -> Directory {
+        Directory::open(path).unwrap()
+    }
+
+    #[test]
+    fn a_replacement_keeps_a_verified_copy_beside_the_original() {
+        let dir = private_dir();
+        let target = dir.path().join("Context.md");
+        std::fs::write(&target, b"the reviewed original").unwrap();
+        let reviewed = OriginalSnapshot::capture(&target).unwrap();
+        let directory = directory(dir.path());
+        let mut authorized = Vec::new();
+        let replaced = replace_with_backup(
+            &directory,
+            "Context.md",
+            b"the new document",
+            &reviewed,
+            |candidate| {
+                authorized.push(candidate.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(replaced.path, target);
+        assert_eq!(replaced.backup, dir.path().join("Context.md.backup"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"the new document");
+        // The copy is the previous content, and it is what the review fingerprinted.
+        assert_eq!(
+            std::fs::read(&replaced.backup).unwrap(),
+            b"the reviewed original"
+        );
+        assert_eq!(authorized, [target.as_path()]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn an_existing_backup_is_never_replaced() {
+        let dir = private_dir();
+        let target = dir.path().join("Context.md");
+        std::fs::write(&target, b"v1").unwrap();
+        std::fs::write(dir.path().join("Context.md.backup"), b"older evidence").unwrap();
+        std::fs::write(dir.path().join("Context.md_1.backup"), b"even older").unwrap();
+        let reviewed = OriginalSnapshot::capture(&target).unwrap();
+        let replaced = replace_with_backup(
+            &directory(dir.path()),
+            "Context.md",
+            b"v2",
+            &reviewed,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(replaced.backup, dir.path().join("Context.md_2.backup"));
+        assert_eq!(std::fs::read(&replaced.backup).unwrap(), b"v1");
+        assert_eq!(
+            std::fs::read(dir.path().join("Context.md.backup")).unwrap(),
+            b"older evidence"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("Context.md_1.backup")).unwrap(),
+            b"even older"
+        );
+    }
+
+    #[test]
+    fn a_changed_original_stops_the_replacement_and_keeps_its_bytes() {
+        let dir = private_dir();
+        let target = dir.path().join("Context.md");
+        std::fs::write(&target, b"reviewed body").unwrap();
+        let reviewed = OriginalSnapshot::capture(&target).unwrap();
+        // A same-length rewrite is what a metadata check would miss.
+        std::fs::write(&target, b"REVIEWED BODY").unwrap();
+        let mut authorized = false;
+        let error = replace_with_backup(
+            &directory(dir.path()),
+            "Context.md",
+            b"new",
+            &reviewed,
+            |_| {
+                authorized = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("artifact.replace.changed"),
+            "{error}"
+        );
+        assert!(
+            !authorized,
+            "a refused replacement must not ask for permission"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"REVIEWED BODY");
+        assert!(!dir.path().join("Context.md.backup").exists());
+    }
+
+    #[test]
+    fn a_refused_authorization_preserves_the_original_and_writes_no_backup() {
+        let dir = private_dir();
+        let target = dir.path().join("Context.md");
+        std::fs::write(&target, b"kept").unwrap();
+        let reviewed = OriginalSnapshot::capture(&target).unwrap();
+        let error = replace_with_backup(
+            &directory(dir.path()),
+            "Context.md",
+            b"new",
+            &reviewed,
+            |_| Err(CoreError::Invalid("artifact.replace.denied".into())),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("artifact.replace.denied"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+        assert!(!dir.path().join("Context.md.backup").exists());
+    }
+
+    #[test]
+    fn a_destination_that_is_not_a_regular_file_is_never_replaced() {
+        let dir = private_dir();
+        let target = dir.path().join("Context.md");
+        std::fs::write(&target, b"kept").unwrap();
+        let reviewed = OriginalSnapshot::capture(&target).unwrap();
+        let directory = directory(dir.path());
+        // The reviewed file was swapped for a directory of the same name.
+        std::fs::remove_file(&target).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let error = replace_with_backup(&directory, "Context.md", b"new", &reviewed, |_| Ok(()))
+            .unwrap_err();
+        assert!(error.to_string().contains("artifact.replace"), "{error}");
+        assert!(target.is_dir(), "the directory must survive untouched");
+        assert!(!dir.path().join("Context.md.backup").exists());
+    }
+
+    #[test]
+    fn a_vanished_original_is_reported_instead_of_recreated() {
+        let dir = private_dir();
+        let target = dir.path().join("Context.md");
+        std::fs::write(&target, b"kept").unwrap();
+        let reviewed = OriginalSnapshot::capture(&target).unwrap();
+        let directory = directory(dir.path());
+        std::fs::remove_file(&target).unwrap();
+        let error = replace_with_backup(&directory, "Context.md", b"new", &reviewed, |_| Ok(()))
+            .unwrap_err();
+        assert!(error.to_string().contains("Context.md"), "{error}");
+        assert!(!target.exists() && !dir.path().join("Context.md.backup").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_destination_is_refused_rather_than_followed() {
+        let dir = private_dir();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), b"outside").unwrap();
+        let target = dir.path().join("Context.md");
+        std::os::unix::fs::symlink(outside.path().join("secret"), &target).unwrap();
+        let reviewed = OriginalSnapshot {
+            length: 7,
+            digest: crate::checksum::hash_bytes(b"outside", crate::checksum::Algorithm::Sha256),
+        };
+        let error = replace_with_backup(
+            &directory(dir.path()),
+            "Context.md",
+            b"new",
+            &reviewed,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("artifact.replace"), "{error}");
+        assert_eq!(
+            std::fs::read(outside.path().join("secret")).unwrap(),
+            b"outside"
+        );
     }
 
     #[test]

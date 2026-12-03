@@ -139,6 +139,14 @@ návrhu. Zvolte složku v oblasti s povoleným zápisem. V Linuxu vám musí cí
 složka patřit a skupina ani ostatní do ní nesmějí mít právo zápisu. Složka
 musí být běžný místní adresář bez odkazů v cestě.
 
+Je-li v cíli už nějaký soubor, nabídne kontrola čtyři odpovědi:
+**Přepsat (zachovat zálohu)**, **Přejmenovat automaticky**, **Nepřepisovat**
+nebo název, který zadáte do pole cíle. Přepsání nahradí jen soubor zaznamenaný
+při kontrole: RCommander zapíše ověřenou kopii vedle jako `name.backup`
+(pokud tam záloha už je, tak `name_1.backup` a dále), kopii znovu přečte
+a nahradí soubor atomicky. Existující záloha se nikdy nepřepisuje. Změnil-li
+se nebo zmizel cíl po kontrole, nic se nepřepíše a kontrola se zeptá znovu.
+
 ## Modely
 
 Stavový řádek pod konceptem ukazuje přímo vybraný nebo směrovaný model,
