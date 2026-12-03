@@ -4904,6 +4904,74 @@ hidden behind a feature flag that restores known unsafe behavior.
   preserve original package/provenance, existing settings and active task.
   EN/CS/AR UI and separate Linux/Windows verification. Planned only.
 
+#### 2e. RC plugin compatibility versioning and security backports (owner decision, 2026-12-03)
+
+Define the recommended RC plugin version contract as three numeric components
+X.Y.Z. This is an RC-specific semantic convention, not the conventional
+meaning of SemVer major/minor/patch; retain numeric component ordering and
+explicitly identify the versioning scheme in extension metadata. Do not
+reinterpret third-party version numbers as RC compatibility guarantees.
+This decision supersedes conflicting assumptions about version component
+semantics in 18.7.2a–d; application/Cargo versioning remains independent.
+
+- X: functionality generation. Adding new functionality increments X
+  (e.g. 1.2.20 -> 2.0.0). New features retain optional/compatibility
+  profiles under 18.7.2d. An X increase is not by itself permission to
+  break existing behavior or discard an older compatibility line.
+- Y: substantial implementation revision without new functionality,
+  e.g. a rewritten internal engine or major optimization (1.1.20 ->
+  1.2.1 is the owner's illustrative example). Verify compatibility and
+  performance before recommending migration; do not infer identical
+  characteristics across distinct X.Y lines.
+- Z: maintenance revision in the same X.Y line. Functional compatibility
+  across every release sharing X.Y is a requirement, not merely advice:
+  1.1.1 and 1.1.20 expose the same functional contract, supported interfaces,
+  feature availability and compatible project/workload/configuration/data
+  semantics. Permit defect fixes, security patches and small optimizations
+  without introducing new functionality. Correct erroneous or unsafe
+  behavior rather than preserving a vulnerability for nominal parity;
+  explicitly document unavoidable security-related behavior changes.
+  Do not hide breaking changes under a maintenance number.
+- Security fixes are NOT optional features. Where feasible maintain and
+  backport fixes to older supported X.Y lines independently of current
+  functionality development, using the next Z in that line. Do not require
+  users to adopt new functionality just to receive an available security
+  correction. Track line maintenance/support status, advisory scope,
+  affected/fixed versions and actual backport evidence. No claim that all
+  historical versions are maintained indefinitely or that an unavailable
+  backport exists; warn about known vulnerable/unsupported choices and
+  enforce existing policy. A legacy feature profile never re-enables a
+  known vulnerability. Keep release observations and tests per line.
+- Version selection UI distinguishes exact version pin, compatible X.Y
+  maintenance-line selection (proposed additional mode), and automatic
+  latest eligible release. For a line selection resolve the greatest
+  eligible Z in the selected X.Y; preserve existing exact-pin semantics
+  and offer relevant maintenance/security updates even when a higher X
+  or Y has previously been declined. An acknowledged newest global
+  version cannot suppress a later backport in the selected line.
+  Security advisory status is independent of ordinary update dismissal.
+  No silent replacement of an exact pin, mid-task swap, unreviewed code
+  activation or expansion of authority. Make supported safe defaults
+  and tradeoffs clear; use existing reviewed update/rollback paths.
+- Extend AI Plugin Check and deterministic release validation to compare
+  public capabilities, schema, feature contract, data migration and
+  regression fixtures across an X.Y line, check the declared version
+  increment against actual changes, and verify independent backports.
+  Reject or flag mislabeled releases according to applicable publication
+  policy; no model assertion substitutes for tested compatibility.
+  For third-party plugins using a different/unknown scheme, show actual
+  compatibility evidence and do not assume same X.Y implies equivalence.
+- DoD: 1.1.1 and 1.1.20 compatible fixtures; reject new feature hidden
+  in Z or Y; distinct substantial implementation revision and feature
+  generation; security fix backported to older X.Y after newer X exists,
+  correct line-local update notification despite higher acknowledged
+  release, exact-pin vs line-selection behavior, unavailable/unsupported
+  fix, legacy configuration migration, version/digest conflict, concurrent
+  tasks and no unauthorized activation. Record evidence and limitations
+  in release observations and ImplementationStatus. Exact manifest fields,
+  starting Z value for a new Y line and line-support policy remain open
+  implementation decisions; preserve owner's examples. Planned only.
+
 #### 3. Plugins as an agent capability
 
 The request is the interesting one: an agent should be able to reach a plugin *if the user allows it*,
