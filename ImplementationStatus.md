@@ -6427,3 +6427,43 @@ collision verifies that the competing file survives, a numbered name gets
 its own policy check and no partial file remains. See `place-*.log`,
 `document-policy-*.log` and `download-green.log` under
 `target/evening-2026-12-03/`.
+
+## 2026-12-03 — Evening review checkpoint
+
+Code revision `7d86bad21ee9165ecc81949d4742bac46bb7eda9` on
+`review/evening-2026-12-03`, based on `6388d60`. Linux x86_64, Rust/Cargo
+1.97.1, separate temporary configuration directories for test runs.
+
+| Command or fixture | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff 6388d60 HEAD --check` | Exit 0 |
+| `cargo test --locked --workspace` | 2,439 passed, 0 failed, 10 ignored |
+| `cargo test --locked --workspace --all-targets` | 2,416 passed, 0 failed, 10 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0, `target/release/rcommander --version` prints `rcommander 0.1.0` |
+| `cargo check --locked --target x86_64-pc-windows-gnu --workspace --all-targets` | Exit 0, existing `rc-network` and `rc-agent` warnings |
+| `cargo test` commands from `.github/workflows/linux-ui-regressions.yml` | 421 passed, 0 failed, 7 ignored across the selected invocations |
+| `ui_smoke --ignored --exact render_snapshots` with Vulkan in a temporary directory | 1 passed, five PNGs |
+| `python3 .github/scripts/test-local-sftp.py` | Real loopback OpenSSH, 1 passed, clean disposable destination |
+
+The standard suites skipped seven live Strata tests, the live GitHub test,
+real SFTP, and snapshots. SFTP and snapshots ran separately above. The
+loopback SSH fixture printed a non-fatal PAM MOTD permission message. During
+test-first development an intermediate all-target run also reproduced the two
+document-admission failures before their fixes. Both final test suites ran
+clean. Source review and local test execution used one agent.
+
+The development build's live Ollama text-only test covered two selected
+originals in two passes, found all three synthetic identifiers and preserved
+both files. Coverage was 25,803/25,803 and 31/31 original bytes. The process
+trace recorded 54 IP connections, all to 127.0.0.1. The first repeat against
+the release build reached the driver's 100-second per-pass deadline. It
+recorded 27 loopback connections before stopping. The acceptance driver and
+JSON-free result summaries are in `target/evening-2026-12-03/`. The provider
+daemon is outside the scope of the connection trace. No paid inference ran.
+
+Open acceptance includes explicitly authorized remote analysis, bounded
+directory documentation, reviewed overwrite, versioned edit backups and the
+Windows live-provider desktop session. See [DevelopmentHandoff.md](DevelopmentHandoff.md)
+for the owner test procedure and dependencies. GitHub Actions records hosted
+checks against the review revision.
