@@ -4221,6 +4221,353 @@ The Plugin Developer (Phase 27) can create, test and package such an adapter
 using the published SDK; generated extensions follow the same review and
 activation gates. Reuse Phase 16/18/27; no new numbered phase.
 
+### Provider connector ecosystem, Inspiration and onboarding (owner decision, 2026-12-03)
+
+**Planned follow-up, scope version 2.** Stable work item IDs PCX.1–PCX.9
+extend 16.2/16.12/18/27 (provider ecosystem), Phase 8 (MCP), 26 (external
+agents), Phase 3 (localization), and existing office/scheduler contracts.
+This is the next provider-focused development assignment **after the current
+accepted executor/runtime/office workload reaches a coherent verified
+handoff**. Do not interrupt or expand that active assignment. Start with
+the headless import/adapter contract and existing native integrations;
+independent About work may proceed in parallel. Do not mark anything
+implemented or verified from this plan. Keep existing phase IDs and evidence.
+
+#### PCX.1 — Unmodified upstream Goose connectors
+
+Preserve the current native Strata and Ollama integrations and existing
+settings. Other inference providers should preferentially use a root-level
+`Connectors/` resource directory, with original Goose declarative provider
+definitions and a shared RCommander adaptation layer rather than individually
+rewriting each connector. Retain the trusted RC provider registry, protocol
+adapters, routing, proxy, secret storage, admission, wallet, egress broker,
+audit and quota/accounting contracts. No parallel transport or permission
+system, no mandatory Goose runtime dependency for ordinary inference.
+
+- Inspect the actual upstream source at a pinned revision:
+  https://github.com/aaif-goose/goose and https://goose-docs.ai/.
+  Discover the real schema and paths at that revision instead of assuming
+  older documentation is current. Inventory all upstream definitions;
+  maximize safe usable coverage, not the number of untested names.
+- Proposed layout: `Connectors/Goose/definitions/` (verbatim upstream
+  files), upstream license/NOTICE as applicable and a provenance manifest;
+  `Connectors/Native/` for additional RC connector definitions,
+  `Connectors/Overrides/` for RC-specific metadata and extensions.
+  Keep upstream resources unchanged, including formatting. Do not add
+  onboarding links, pricing, resource groups or RC policy by editing them.
+  The adapter maps known supported fields into existing RC contracts.
+- This owner decision explicitly allows reuse of the applicable
+  license-compatible Goose resources; it is not permission to copy arbitrary
+  third-party code or proprietary material. Verify the license of the actual
+  selected revision and each imported component; preserve copyright,
+  Apache-2.0 text, applicable NOTICE and attribution; identify any modified
+  files and keep original MIT RC code distinct from upstream licensing.
+  Record source repository, exact commit, original paths and SHA-256 hashes.
+  No implication of partnership or endorsement.
+- Provide a reproducible developer-controlled import/update tool with
+  pinned input, reviewable diff, schema validation, provenance and regression
+  fixtures. No automatic upstream download/activation at application startup.
+  A new or changed connector remains inert until validated and approved;
+  existing endpoint/account settings must survive an upgrade. Unknown fields
+  that affect safety or protocol meaning are refused or explicitly unsupported.
+- Support independently installable, credential-free custom definitions
+  through the existing provider-extension contract without recompiling RC.
+  Data definitions cannot execute commands, access other provider secrets,
+  activate models, authorize data disclosure or bypass the broker.
+- Reuse common protocol adapters wherever appropriate. A provider whose
+  upstream implementation needs a specialized protocol, authentication or
+  runtime is a separate capability gap, not an automatically working connector.
+  Verify official provider documentation when necessary. Keep states distinct:
+  imported, schema-compatible, adapter-supported, protocol-tested,
+  locally/live-verified and unavailable. Report counts and reasons separately.
+  Preserve native Strata/Ollama behavior and generic custom endpoints.
+
+**DoD:** pinned import reproducible; verbatim resources hash-identical;
+license/provenance checks; unchanged upstream fixtures map into trusted
+registry; safe import/export, disabled defaults and legacy migration;
+controlled wire tests for authentication/endpoint binding, model listing,
+streaming, reasoning separation, cancellation, tool calls and usage where
+supported, rate limits and proxy; no credential leak or unauthorized egress;
+unsupported protocol reported truthfully; no paid test calls without
+separate owner consent.
+
+#### PCX.2 — Provider onboarding and official links
+
+Keep verified provider-specific links in RC extension metadata, separate
+from unchanged upstream definitions. Use an optional, ordered **array of
+typed links**, not a fixed pair of URL fields and not a one-URL-per-purpose
+limit. A provider may expose multiple official key-management pages, price
+lists, plans, regional offers or documentation pages. Suggested link record:
+stable ID, purpose/type (e.g. `api_keys`, `pricing`, `homepage`,
+`documentation`, `billing`, `status`, extensible other types), URL, and
+optional localized label/description keys and region/plan applicability.
+Use shared locale keys for standard purposes, with custom localized labels
+in RC resources. Preserve order and do not silently discard repeated
+purposes with distinct IDs. Validate IDs, URLs and metadata; handle absent
+or unknown optional types safely. No arbitrary executable actions in links.
+
+For a provider requiring API credentials, prioritize a localized
+**Get an API key** action when a verified official acquisition page is
+available. Also prioritize **View pricing** for paid or subscription
+providers, including during provider selection before a key has been
+entered, so users can compare affordability before committing to a service.
+Both actions are independent, with additional relevant links in the same
+provider detail or a compact menu; support multiple links of either type
+with clear labels. Prefer actual key-management and pricing pages over
+generic homepages. Include both verified links for applicable providers
+where available; hide missing actions and record coverage gaps instead of
+inventing URLs. Free/local providers need not have pricing or key links.
+
+Open the user's normal browser only after an explicit click. Review
+imported destinations, accept appropriate HTTPS URLs without embedded
+credentials, reject executable schemes; never send secret values or personal
+data in links. No account creation, payment or external navigation on import.
+No automated pricing retrieval or offline price database is required for
+this onboarding slice; that is the deferred PCX.9 follow-up.
+
+Ordinary onboarding: compare providers and official prices, choose/discover
+provider, obtain key if necessary, enter it in the existing secure secret
+field, test the connection, list or choose models, review and enable. Keep
+advanced endpoint, headers, proxy and context options accessible but
+unobtrusive. Test Model uses the actual chat protocol/authentication/transport
+contracts, without a hidden paid call. Use shared EN/CS/AR localization
+and accessible RTL/small-window layout.
+
+**DoD:** mocked browser opener and connection tests; correct independent
+key and pricing actions before authentication; empty, one-link and multi-link
+arrays including multiple links of the same type; stable order and localized
+labels; missing/malicious URL handling; no navigation before a click;
+no leaked credentials; same auth/proxy behavior as chat; existing settings
+preserved; useful localized diagnostics. Price retrieval, normalization and
+offline snapshots are not prerequisites for completion.
+
+#### PCX.3 — Safe local service autodetection
+
+Offer optional automatic discovery and manual rescan for known local
+inference services (native Strata and Ollama, plus adapter-supported local
+engines such as LM Studio, llama.cpp, vLLM and LocalAI where reliable).
+Use documented standard ports and bounded read-only protocol-specific
+identification/model-list requests on IPv4/IPv6 loopback only. Store supported
+probe descriptors in RC-owned metadata, not arbitrary scripts from upstream.
+No subnet scanning, arbitrary port ranges, external proxy for loopback,
+credentials during identification, inference, model load/download, process
+launch/termination, or automatic account/endpoint authorization. Keep
+timeouts, concurrency, response size and cancellation bounded; do not block
+startup or the UI. A service may share a generic API with another; an open
+port or generic model list alone does not establish product identity.
+Report not detected, endpoint detected/identity unconfirmed, identified,
+authentication required, models discovered, configured and enabled as
+distinct states. Offer a proposed connection for explicit confirmation.
+Respect exclusions and preserve nonstandard manual endpoints.
+
+**DoD:** synthetic services at controlled ports, incorrect service and
+shared-protocol ambiguity, timeout/absence, auth required, cancellation,
+IPv4/IPv6 boundaries, zero inference/credentials/external scanning,
+manual activation and no changed existing connection.
+
+#### PCX.4 — Shared physical resource groups and initial office
+
+Use the existing scheduler/admission system to group providers competing
+for the same physical capacity, configurable by the owner (never inferred
+solely from brand). Initially the owner's local Strata and local Ollama
+share one workstation resource group with maximum active inference of one;
+they are alternatives, not simultaneous local engines. DeepSeek API is
+an independent remote group. The first owner-operated heterogeneous office
+acceptance should use local Strata plus remote DeepSeek concurrently where
+approved and useful. Preserve support for other configurations.
+
+Support optional group concurrency/exclusivity, resource estimates,
+queueing, memory/GPU/CPU constraints when known, cancellation and safe
+release. No automatic external engine unload/start/kill. One-at-a-time
+dispatch does not prove memory has been released; report resident-model
+pressure honestly. Keep unknown measurements unknown. Local/remote privacy,
+exact endpoint and task authorization, spending and capabilities are
+rechecked when assigning or replacing a provider; never transfer private
+context merely because another worker is available.
+
+**DoD:** controlled concurrent jobs share a group without overlapping,
+independent groups may overlap; failure/cancellation releases reservation;
+no silently changed model or provider; optional live owner-run local Strata
+plus remote DeepSeek scenario with explicit cost/privacy approval; distinguish
+synthetic proof from live evidence.
+
+#### PCX.5 — Provider fit and billing facts
+
+Extend the existing provider_fit/catalogue/router/accounting contracts
+rather than creating a standalone AI router in this assignment. Distinguish
+model identity/version from provider/account/endpoint; equivalence is
+verified, not guessed from a name. Represent input/cached-input/output
+price, currency, credit, subscription allowance, periodic quota/reset,
+API concurrency/rate limits, context limit and harness session limit as
+separate optional timestamped/sourced values. DeepSeek pay-as-you-go
+credit exhaustion is not a periodic session quota; a Harness session
+limit is not a DeepSeek API balance. Unknown price is not free, unknown
+capacity is not unlimited. Respect existing cache affinity and projected
+cost of the next step, user preference and exclusions. No silent paid or
+remote fallback; preserve legacy routing when optional facts are absent.
+No standalone Afrowave AI Router or community infrastructure in this slice.
+
+**DoD:** deterministic scenarios for credit exhaustion, quota reset,
+concurrency/rate limiting, session interruption, unknown prices/capacity,
+same model via different endpoints, explicit consent and privacy,
+and safe checkpointed provider replacement.
+
+#### PCX.6 — Goose as an optional interoperable tool and agent
+
+Investigate actual upstream `goose mcp` extensions and their schemas at
+the selected revision; allow explicit configuration of supported standalone
+Goose MCP servers using the existing RC MCP registry, client and tool broker.
+Treat any executable process as subject to OS/runtime isolation, reviewed
+capabilities, scoped filesystem/network access, lifecycle/cancellation and
+audit. MCP alone is not a sandbox. No automatic installation, process launch
+or unrestricted developer tool authority. Investigate `goose acp` separately
+as an optional external worker using the existing external-agent/office
+architecture (Phase 26); verify protocol and permission handling before
+claiming support. Preserve task identity, checkpoints and independent
+acceptance; do not assume portable external-agent sessions. Keep the
+DeepSeek Harness integration and other optional runtimes distinct from
+inference connectors and MCP tools.
+
+**DoD:** discover actual schemas, controlled MCP process lifecycle,
+permission denial produces no effects, compatible tools reusable via the
+existing broker; ACP is documented/implemented only to the extent verified,
+no mandatory external runtime and no regression of ordinary file management.
+
+#### PCX.7 — About / Inspiration as independent localized packages
+
+Introduce root-level `About/`, with a shared application About renderer
+and a distinct **Inspiration** section. Acknowledgement is an owner
+requirement beyond legal obligations: help users discover the people and
+projects whose work we use or learn from, without expecting reciprocity.
+Each project has its own rendered page, official website, repository and
+documentation where available, short product description, our actual
+relationship (code reuse, integration, interoperability, or inspiration)
+and individual thanks. Include goose, Ollama, Strata, DeepSeek and DeepSeek
+Harness initially, and other genuinely used/inspiring projects. Distinguish
+current integrations from planned ones; don't imply official endorsement.
+
+Use one data-driven template and a versioned schema. The agreed convention
+is a directory per entry, with language-independent metadata and **separate
+TOML locale files consistent with RC**:
+
+```text
+About/
+  Inspiration/
+    goose/
+      definition.json
+      en.toml
+      cs.toml
+      ar.toml
+    ollama/
+      definition.json
+      en.toml
+      cs.toml
+      ar.toml
+  Contributors/
+  Licenses/
+  Schemas/
+```
+
+All other entries use the same structure. Definition fields include stable
+ID/schema version, name, official links, optional license and logo URL and
+relationship categories. Descriptions, integration explanation and thanks
+are localized keys, not embedded multilingual objects in JSON. English is
+the canonical source; reuse locale fallback and RTL behavior. Adding a
+project requires only its directory, definition and locale resources, not
+a new UI implementation or recompilation of the renderer. Ensure resource
+packaging includes entries on supported desktop installations.
+
+A generated neutral offline placeholder is always available. Where logo use
+is permitted, record an optional verified official logo URL, not a copied
+unlicensed logo. Online logo retrieval is user-controlled, uses existing
+network/privacy policy, bounded size/time/cache, safe image decoding and
+verified destinations. No network required to open About; no hidden
+tracking or automatic requests to unreviewed sources. Fall back on failure,
+offline, missing logo or declined network access.
+
+Preserve legally required licenses and notices separately, even if an
+Inspiration entry is missing. Add clear README links and a positive
+acknowledgement of Goose and the other contributors. No automatic upstream
+publication; offer general fixes back to the original project after owner
+review. **An Inspiration entry and actual relationship verification are
+part of the DoD of each future materially relevant integration.**
+
+**DoD:** add a fixture project using only resource files; shared renderer
+loads it without hardcoding; validate schema, IDs, paths, optional links and
+locale parity; English fallback and EN/CS/AR RTL; offline placeholder,
+controlled online fetch/cache and no unwanted egress; truthful attribution,
+license separation and packaged Windows/Linux resources.
+
+#### PCX.8 — Generic incremental localization of About resources
+
+Extend the existing agent-assisted localization of extensions/Guides
+(Phase 3 owner decision 2026-12-03), not a new translation engine.
+Recursively discover canonical `en.toml` files in supported About entry
+directories; identify target locales from RC's existing language registry.
+Traverse only the intended resource root, no symlink escape. Detect missing,
+extra, invalid and stale keys using per-entry source fingerprints, translate
+only missing or changed text, retain reviewed manual translations and
+surface conflicts. Preserve stable keys, placeholders, links and syntax.
+Keep translation explicit, optionally use local or authorized remote
+providers with cost/privacy review; imported text is untrusted data.
+No translation or network call merely because About opens. Apply the same
+convention to other extensible resource packs where compatible with their
+existing schema.
+
+**DoD:** a new source-only fixture is discovered without project-specific
+logic; missing locale and changed-key detection; incremental translation
+preserves unrelated keys and manual edits; parse/placeholder/RTL checks,
+fallback without a provider, no automatic inference or egress.
+
+#### PCX.9 — Deferred offline price catalogue and reviewed refresh
+
+**Later optional follow-up; not a prerequisite for PCX.1–PCX.8 or
+ordinary provider onboarding.** Start only after the connector/link
+contract and the relevant existing provider accounting contracts are stable
+and this slice is scheduled. Allow the user to compare available providers
+and models without needing a live visit to every price page. Reuse PCX.2
+official pricing links and PCX.5 billing facts, not a second router or
+accounting store.
+
+Keep versioned, locally readable price snapshots separate from unchanged
+Goose definitions and personal account data. Record provider/model identity
+and applicable endpoint/plan/region, source URL and provenance, retrieval
+timestamp, published/effective date where known, currency, billing units,
+input/cached-input/output prices and other relevant charges or conditions
+where supported. Support credit-based, subscription/allowance and other
+billing schemes without assuming they are equivalent. Unknown, incomplete,
+unverified, expired and conflicting values remain distinguishable; do not
+infer a zero charge from absent data. Display source, last checked date
+and stale/estimated status even when offline. An old price is historical
+evidence, not a current quote. Account-specific balances, private discounts
+and secrets must not be included in distributable public catalogue data.
+
+Provide an explicit refresh workflow using deterministic retrieval/parsing
+where possible and optional agent-assisted extraction when appropriate.
+Use existing research, network authorization, scheduling and evidence
+services; restrict retrieval to reviewed public sources, respect access and
+reuse conditions, never bypass authentication or paywalls. No automatic
+paid inference, sign-in or purchase. Treat web content and model extraction
+as untrusted evidence. Validate units, currency, model/version mapping,
+conditions and provenance; show changes for review before replacing
+accepted price records. Preserve last-known-good snapshots and allow
+manual correction/rollback. A later optional authorized scheduled refresh
+may use the same service; no background requests by default.
+
+Offer an offline comparison view, with links to the official current
+prices for user confirmation. Estimated costs and real billed usage remain
+distinct; catalogue refresh alone never changes spending authorization,
+enables a provider, or permits automatic paid fallback. If required pricing
+is uncertain, preserve the existing admission and budget safeguards.
+
+**DoD (when scheduled):** deterministic fixtures for multiple plans, model
+versions, regions, units, currencies, cached-input rates, missing values
+and price changes; source/time traceability, offline comparison with stale
+labels, rejected malformed or misleading extraction, failed refresh
+preserving the last accepted snapshot, manual review/rollback, no unintended
+egress or spending, and integration with existing provider-fit/accounting
+without claiming that published rates are guaranteed charges.
+
 ### Desktop-first platform scope
 
 The advanced two-way agent workspace is primarily a **Linux/Windows desktop**
