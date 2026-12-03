@@ -4754,6 +4754,84 @@ The selected older version may avoid a defect in 1.4 that 1.5 later fixes.
   activation, download, model call, config write or permission expansion.
   EN/CS/AR UI and Windows/Linux acceptance. Planned only.
 
+#### 2c. AI Plugin Check and evidence-backed release observations (owner direction, 2026-12-03)
+
+Add an optional developer-facing **AI Plugin Check** workload, linked from
+Plugin Workshop and the plugin manager. Example request: "I have a new plugin;
+test it, compare it with the previous version and find incompatibilities and
+problems." Reuse Phases 27.3–4, 36.4–6, 32, the independent-review and
+acceptance contracts, and the static inspection from 18.7.2a. A model helps
+identify risks, propose test cases and explain results; deterministic tools
+collect evidence and enforce required release checks. No new independent
+test/runtime/permission system and no mandatory AI for a normal build.
+
+- Select exact candidate and baseline plugin ID/version/digest and source
+  revision; default baseline is the preceding applicable release, allow
+  explicit alternatives (including a version pinned by a project).
+  Compare manifests, source changes where available, public interfaces,
+  tool/action schemas, inputs/outputs, configuration and saved state,
+  dependency/license inventory, capabilities, permissions, platform
+  requirements, Guides/locales, security findings and migration behavior.
+  Check existing projects/workload contracts using approved fixtures, not
+  unapproved real user data. Distinguish static findings, plausible risks,
+  reproducible failures, verified behavior and unknowns.
+- Run existing acceptance/regression tests, propose new tests for changed
+  behavior and execute reviewed cases in verified isolated environments.
+  Never execute untrusted packages on the ordinary host to discover what
+  they do. Use separate clean fixtures and dependencies for each version;
+  verify sandbox, resource/time limits and network policy before running.
+  Missing runner/source/sandbox/platform leaves a documented coverage gap.
+  No implicit modifications to candidate, baseline, tests or release gates;
+  changes require the ordinary developer task scope and independent review.
+- Benchmark comparable workloads under recorded equivalent hardware/OS,
+  toolchain, inputs, configuration, warmup/cache and resource limits.
+  Record units, repetitions, variability and relevant elapsed time,
+  throughput, peak memory/CPU/resource metrics and failures. Distinguish
+  optional feature enabled/disabled, default settings vs like-for-like
+  operations; do not attribute slowdown to a feature without evidence.
+  Calculate relative changes with deterministic arithmetic, distinguish
+  throughput decreases from latency increases and report unavailable or
+  inconclusive results rather than invent numbers. A slower new release
+  may be an intentional feature tradeoff, not necessarily a failure.
+- Produce a versioned **release_observation.md** (recommended release
+  artifact, separate from changelog) with human-readable comparison:
+  changes, new benefits, compatibility and migration notes, measured
+  performance/resource deltas, known problems, test/evidence coverage,
+  limitations and practical recommendations for use cases. Keep an
+  associated machine-readable evidence record or structured references
+  to test/benchmark receipts, exact compared identities and test conditions;
+  do not rely on an agent's prose as a test result. Exact companion schema
+  is an implementation choice. Example (illustrative only): new feature
+  XYZ reduces measured throughput from 120 to 80 files/s, i.e. 33.3%;
+  if XYZ is not needed, the earlier compatible reviewed version is
+  preferable for that benchmarked workload. Do not recommend unsupported
+  or insecure versions merely for speed. Label observations as generated,
+  reviewed, incomplete or stale against the relevant package digest.
+- Include reviewed observations in the plugin's release resources/catalogue
+  and make them accessible in the manager and the manual-pin/new-version
+  notification (18.7.2b). The agent can explain whether a new release is
+  suitable for a particular project, including user-stated reasons for a
+  previous pin, without silently changing that pin or guaranteeing a fix.
+  Reuse locale overlays to translate reviewed narrative while preserving
+  measurements, units and evidence references. Imported observations are
+  untrusted claims, not permission or independent proof; show provenance.
+  Ordinary deterministic reports and manual review remain usable without
+  an agent. Separate authorization for sending source to a remote model,
+  external test resources, spending, publication or signing; no automatic
+  release or privileged execution based on a positive AI assessment.
+
+DoD: compare two fixture versions with intentional compatible additions,
+an incompatible schema change and a measured performance regression;
+verify results and percentage arithmetic, optional feature configurations,
+unchanged baseline and isolated tests, incomplete/inconclusive results
+and missing sandbox; known failure cannot become green through narrative;
+report matches evidence and exact digests, updates invalidate stale
+observations, no unauthorized egress or release; user sees observation
+when a new version appears for a pinned project, decline preserves pin;
+non-AI report path, localized explanation, Windows/Linux independently
+verified. Add actual implementation and evidence to ImplementationStatus,
+not assumed completion. Planned only.
+
 #### 3. Plugins as an agent capability
 
 The request is the interesting one: an agent should be able to reach a plugin *if the user allows it*,
