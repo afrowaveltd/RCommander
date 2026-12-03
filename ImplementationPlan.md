@@ -4972,6 +4972,68 @@ semantics in 18.7.2a–d; application/Cargo versioning remains independent.
   starting Z value for a new Y line and line-support policy remain open
   implementation decisions; preserve owner's examples. Planned only.
 
+#### 2f. Smart Backport — developer-assisted maintenance of older plugin lines (owner direction, 2026-12-03)
+
+Make security backports practical through the built-in Plugin Workshop and
+AI Plugin Check (18.7.2c/2e, Phases 27 and 36). When comparing a new release
+against earlier maintained versions, an agent may identify a security defect
+in an earlier line that the newer version fixes and propose a maintenance
+release. Reference user journey: version 2.0.0 fixes a defect also present
+in 1.0.0; ask the developer whether to create 1.0.1 containing the correction
+while preserving the original 1.0 functional contract. This is a developer
+workload, not automatic modification of installed third-party plugins.
+
+- Establish exact candidate/baseline source revisions, package digests,
+  affected lines, and evidence for the defect and correction. Distinguish
+  suspected defects from verified findings; do not infer that every older
+  version is affected or that the new release fixes it without evidence.
+  Offer a concise understandable proposal, affected versions, compatibility
+  constraints, expected effort, and review of required permissions.
+- Upon explicit developer approval, use a separate maintenance branch or
+  isolated worktree based on the exact older source revision (or latest
+  applicable maintenance release of its X.Y line). Allocate the next
+  unused Z according to the existing RC version contract. Preserve newer
+  development, tags and released artifacts. Reuse normal developer
+  task scopes, repository/worktree isolation, backups and independent
+  review. Identify the minimal appropriate correction, adapting it to
+  the older architecture rather than blindly cherry-picking the complete
+  new release or unrelated features/dependencies.
+- Verify with a deterministic regression case that demonstrates the
+  original defect and the correction in controlled fixtures, then run
+  original-line compatibility, interface, data/configuration, feature
+  profile and workload regression checks. Preserve intended behavior
+  other than the defect/security correction; document unavoidable safe
+  behavior changes. Compare resource effects where relevant. Require
+  independent review and existing release gates before calling the
+  maintenance artifact verified. If an isolated correction is impossible,
+  evidence incomplete, source/license unavailable or compatibility fails,
+  report the blocker and options instead of claiming a safe backport.
+- Produce reviewable patch, tests, exact source/build provenance, advisory
+  affected/fixed ranges, changelog and release_observation.md with coverage
+  and remaining limitations. Keep sensitive security details appropriately
+  scoped and use coordinated disclosure where relevant. No automatic public
+  disclosure, Git push, signing, distribution or activation; those require
+  their ordinary separate owner authorization. The existing update resolver
+  offers verified older-line releases to affected users even if they have
+  declined a newer functionality generation. Respect exact pins and security
+  policy; no change to a running task's resolved version.
+- Support multiple maintained X.Y lines via the same reviewed workload,
+  independent per-line tests and receipts, explicit support policy and
+  bounded task/cost budgets. A model may suggest candidates and corrections,
+  but deterministic tooling owns evidence and release eligibility. No agent
+  required to apply a manually authored maintenance patch through normal
+  developer tooling.
+
+DoD: controlled two-generation fixture where 2.0.0 fixes a defect present
+in 1.0.0 and adds unrelated functionality. Propose only a maintenance patch;
+approved isolated 1.0.1 removes the defect without new functionality,
+original regression suite passes, 2.0.0 and original artifacts remain
+unchanged, independent reviewer verifies evidence. Test rejection/decline,
+unavailable source, already-fixed line, next-Z collision, incompatible
+backport and failed regression, no false verified release, no unauthorized
+writes/egress/publication, line-local update visibility and existing
+version-pin behavior. Planned only.
+
 #### 3. Plugins as an agent capability
 
 The request is the interesting one: an agent should be able to reach a plugin *if the user allows it*,
