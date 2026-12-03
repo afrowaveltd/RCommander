@@ -5034,6 +5034,72 @@ backport and failed regression, no false verified release, no unauthorized
 writes/egress/publication, line-local update visibility and existing
 version-pin behavior. Planned only.
 
+#### 2g. External application/API compatibility limits (owner direction, 2026-12-03)
+
+Plugin compatibility also depends on the application, service, protocol or
+API it operates against, independently of its own RC X.Y.Z functional
+version. Add an optional declarative compatibility_limits section to plugin
+metadata. Owner example: MailCraft <= 0.19.0; illustrative TOML:
+[compatibility_limits] with MailCraft = "<=0.19.0". Exact schema remains
+an implementation choice. An absent/empty section means no declared known
+restriction, not verified compatibility with all future versions.
+
+- Identify targets by stable product/protocol/API identity rather than a
+  display name alone; support inclusive/exclusive upper/lower bounds,
+  exact versions and combined ranges, with documented comparison semantics
+  for the target's actual version scheme. Distinguish application version
+  from negotiated API/protocol version when both exist. Support multiple
+  dependencies and validate the required intersection. Unknown, unparsable
+  or unavailable versions are explicit unknowns, not automatic matches.
+  Keep separate verified compatibility evidence, declared constraints and
+  observed capability availability.
+- Resolve the newest eligible installed plugin for the actual target
+  connection/instance, honoring project/workload exact pins, maintenance
+  line preferences, effective features, security policy and review status.
+  Different projects or connections can use different plugin versions
+  against different server/API versions concurrently; no global switch
+  or silent substitution for an incompatible explicit pin. Record exact
+  plugin digest, target identity, observed target/API version, evidence
+  freshness and selected compatibility result with task admission.
+  Recheck on reconnect, material target change or upgrade; settle existing
+  work safely before changing resolution. Missing/incompatible/unknown
+  target yields useful diagnosis and a deliberate resolution path, never
+  blindly execute a potentially incompatible write.
+- Obtain target version/capabilities through existing authorized bounded
+  discovery/handshake or user-confirmed configuration; no invented
+  versions, unsolicited network access, credential disclosure or automatic
+  server upgrade. Discovery itself does not grant tool execution.
+  Explain why a newer plugin is unsuitable and offer compatible installed
+  versions, reviewed acquisition, or a supported adapter update. Local
+  inventory and ordinary resolution work without AI.
+- Known compatibility restrictions may be discovered after a plugin was
+  released. Support versioned, provenance-bound compatibility observations
+  or reviewed catalogue metadata associated with exact plugin identities
+  and digests, without mutating signed/immutable packages. Such information
+  may narrow eligibility or trigger review; untrusted metadata cannot
+  broaden permissions or silently certify support. Show evidence and source
+  of restrictions, distinguish declared/tested/unknown compatibility, and
+  handle conflicting evidence conservatively. No mandatory external
+  catalogue or startup model call.
+- Extend AI Plugin Check/Smart Backport and the release observation report
+  with target-version/API contract fixtures, capability negotiation,
+  compatibility matrices and migration tests. An adapter changed solely
+  to support a changed external API is not automatically a new user-facing
+  functionality generation; evaluate the RC version contract and actual
+  compatibility before choosing a maintenance or implementation revision.
+  Preserve older target support through separate retained lines or optional
+  compatible adapters when feasible. No fabricated test coverage or
+  promise of support for untested future versions.
+- DoD: fixtures for MailCraft <=0.19.0, 0.20.0–0.24.0 and >=0.25.0;
+  numeric bound inclusivity, missing/empty limits, unknown API versions,
+  conflicting dependency ranges, target upgrade, two simultaneous target
+  connections selecting different versions, incompatible pin, newly
+  discovered restriction against immutable installed package, offline
+  operation, revoked authorization and no unapproved network/AI calls
+  or external mutations. Verify deterministic resolution and tested
+  compatibility separately; localized explanations and Windows/Linux
+  acceptance. Planned only.
+
 #### 3. Plugins as an agent capability
 
 The request is the interesting one: an agent should be able to reach a plugin *if the user allows it*,
