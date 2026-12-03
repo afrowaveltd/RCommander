@@ -1732,6 +1732,9 @@ impl<'a> Session<'a> {
                     | StepState::Running
                     | StepState::Verifying
                     | StepState::Prepared
+                    // A blocked step is exactly one whose outcome a human must resolve:
+                    // an unknown effect, a missing capability or a resource shortage.
+                    | StepState::Blocked
             ) {
                 return Err(WorkloadError::WrongState {
                     step: id.to_string(),

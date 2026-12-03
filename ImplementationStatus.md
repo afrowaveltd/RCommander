@@ -7296,3 +7296,52 @@ cargo fmt --all --check                           # clean
 Not implemented: retrieval by semantic similarity (deliberately — deterministic only for
 now), a UI surface for the store, retention limits, and wiring the assembler into the chat
 path.
+
+## 2026-12-04 — Model replacement demonstration (Priority 5)
+
+`crates/rc-core/tests/provider_replacement.rs` is the end-to-end acceptance scenario the
+roadmap asks for, headless and against deterministic tools. A provider here is a context
+capacity, a privacy level, a reachability flag and a capability list — no paid inference, and
+"same model name" is deliberately not treated as "same capability".
+
+**`a_workload_finishes_under_a_second_provider_without_repeating_verified_work`** runs the
+ten ordered steps: provider A (8K) completes and verifies two steps; A becomes unavailable;
+the executor detects it and stops with `Refused`; the journal — not a conversation — reports
+`inventory: completed, design: completed, implement: pending` and says `implement` is next;
+reconciliation records that nothing started; provider B (64K) is evaluated for privacy and
+capability, a fresh context is assembled from durable state (and is shown to contain
+`design: completed`, so B knows what is already done), the workload is re-pointed with
+`resume_with`, and B finishes. The performed-operations log is asserted exactly as
+`[a/inventory, a/design, b/implement, b/verify]` and each step is asserted to have run once.
+
+**`an_unknown_external_effect_needs_a_human_and_is_never_repeated`** has the provider vanish
+between intent and effect. The tool reports `Unknown`, the executor blocks the step and stops
+with `UnknownEffect`, the dependent step is not released, a second run does not touch the
+operation, and only an explicit `Resolution::Completed` carrying `HumanAcceptance` evidence
+releases the dependent step. This found a real gap: `Session::reconcile_step` refused a
+`Blocked` step, which left an unknown outcome unresolvable — `Blocked` is now an accepted
+starting state, because that is precisely the state a human must resolve.
+
+**`a_provider_that_cannot_hold_the_context_refuses_the_step_rather_than_shrinking_it`**: a
+step whose mandatory material exceeds 400 tokens is refused by A with
+`context.mandatory_too_large`, nothing runs and the step stays `Pending`; the same step
+completes under B's 64K window with the full mandatory material, not a reduced version of it.
+
+**`a_provider_without_the_capability_is_refused_even_when_it_has_the_capacity`** and
+**`private_knowledge_is_not_carried_to_a_more_open_replacement_provider`** cover the other two
+failure shapes: capacity is not capability, and a `Private` record stays out of a `Public`
+request while remaining available to a local one.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --test provider_replacement   # 5 passed, 0 failed
+cargo test --locked --workspace                              # 2,602 passed, 0 failed, 10 ignored
+cargo test --locked --workspace --all-targets                # 2,579 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                                      # clean
+```
+
+Not claimed: any real provider, real routing decision, quota or price. Provider selection in
+this scenario is explicit and its criteria are the small evaluated facts above, not the
+resource-aware routing of Priority 6, which is not implemented.

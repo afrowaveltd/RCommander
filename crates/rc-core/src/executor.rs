@@ -569,10 +569,22 @@ pub fn reconcile_after_interruption(
     let recoveries = session.workload().recover();
     let mut resolutions = Vec::new();
     for recovery in recoveries {
-        let resolution = if matches!(recovery, crate::workload::Recovery::NotExecuted { .. }) {
-            Resolution::NotExecuted
-        } else {
-            Resolution::NeedsHuman
+        let state = session
+            .workload()
+            .step(recovery.step())
+            .map(|step| step.state);
+        // `recovery` is inspected by reference: the step id is needed afterwards.
+        let unexpected_yet_started =
+            !matches!(&recovery, crate::workload::Recovery::NotExecuted { .. });
+        let resolution = match (unexpected_yet_started, state) {
+            // A step that never left `Pending` needs no reconciliation: nothing was recorded
+            // for it and there is nothing to undo.
+            (_, Some(StepState::Pending)) => continue,
+            // A prepared step certainly did not run, so it goes back to the queue.
+            (false, Some(StepState::Prepared)) => Resolution::NotExecuted,
+            // Anything else started: only a human, or a reconciling read of the real world,
+            // can say what it did.
+            _ => Resolution::NeedsHuman,
         };
         session.reconcile_step(recovery.step(), resolution, Vec::new(), note, now)?;
         resolutions.push(resolution);
