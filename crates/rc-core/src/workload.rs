@@ -851,6 +851,11 @@ pub struct Journal {
     owner: String,
     /// A synthesized write failure, for tests. See [`Journal::failing_writes`].
     fail_writes: bool,
+    /// Fail only from the (n+1)-th write onward, so a test can break the journal *after* a
+    /// pre-checkpoint but before a post-checkpoint.
+    fail_writes_after: Option<u32>,
+    /// How many writes this journal has served.
+    writes: std::cell::Cell<u32>,
     /// A synthesized unconfirmed durability, for tests.
     fail_durability: bool,
 }
@@ -862,6 +867,8 @@ impl Journal {
             directory: config_directory.join("workloads"),
             owner: format!("pid-{}", std::process::id()),
             fail_writes: false,
+            fail_writes_after: None,
+            writes: std::cell::Cell::new(0),
             fail_durability: false,
         }
     }
@@ -872,6 +879,8 @@ impl Journal {
             directory,
             owner: format!("pid-{}", std::process::id()),
             fail_writes: false,
+            fail_writes_after: None,
+            writes: std::cell::Cell::new(0),
             fail_durability: false,
         }
     }
@@ -899,6 +908,14 @@ impl Journal {
     ///
     /// The write really happens; only the verdict is synthesized, which is exactly the
     /// ambiguous case a caller must handle by reconciling against the disk.
+    /// Fail every write after the first `n`, so a test can place the failure between a
+    /// pre-checkpoint and the post-checkpoint that follows a real effect.
+    #[doc(hidden)]
+    pub fn failing_writes_after(mut self, n: u32) -> Self {
+        self.fail_writes_after = Some(n);
+        self
+    }
+
     #[doc(hidden)]
     pub fn failing_durability(mut self) -> Self {
         self.fail_durability = true;
@@ -1114,7 +1131,9 @@ impl Journal {
             }
             Err(error) => return Err(WorkloadError::Unreadable(error.to_string())),
         }
-        if self.fail_writes {
+        let writes = self.writes.get() + 1;
+        self.writes.set(writes);
+        if self.fail_writes || self.fail_writes_after.is_some_and(|limit| writes > limit) {
             return Err(WorkloadError::NotPersisted(
                 "workload.simulated_write_failure".into(),
             ));

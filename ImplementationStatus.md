@@ -7452,3 +7452,50 @@ real loopback SFTP round trip, any live paid provider, and the hosted CI gates.
 Disk: 206 GB free at the end, unchanged from the start of this assignment. `target/` stayed
 under 18 GB in the standard layout; no duplicate target directory was created and no
 `cargo clean` was run.
+
+## 2026-12-04 — Executor hardened before real tool integration (Priority 1)
+
+Five defects found by independent inspection, each reproduced with a failing test first.
+
+**Resources were never evaluated.** `run_step` passed `Needs::default()` to the check, so a
+step with no budget left ran anyway. `PlannedOperation` now declares `needs`, the step's total
+is the sum of what is known, and the sum is `None` if any part is unknown — a total that
+silently ignored an unknown term would be a number nobody measured. A known shortage refuses
+before the pre-checkpoint; an unknown one is recorded as `executor.resource_unknown`. The
+budget then shrinks as the step proceeds, and `ToolResult::Done` may report a *measured*
+`spent`, so an optimistic estimate that turns out to be wrong stops the remaining operations.
+
+**Persistence results were discarded.** Five call sites used `let _ =`. Every outcome is now
+checked; a failure to record what an operation did stops the step with
+`StepOutcome::Uncertain` and a `StopReason::Uncertain`, and `a_failed_outcome_checkpoint_stops_the_next_operation`
+uses a journal that fails from the fourth write onward to place the failure *after* a real
+effect and asserts the second operation never runs.
+
+**A cancellation is not one thing.** `CancelEffect::{Nothing, Partial, Completed, Unknown}`
+replaces a single "cancelled" answer. `Nothing` leaves the operation as an `Intent` and does
+not mark it done; `Partial` and `Unknown` record the doubt and block the step; only
+`Completed` may record the tool's observations.
+
+**A registered tool is not an authorization.** A `Authorizer` seam is consulted for every
+operation before any of them runs, so a refusal cannot leave a half-executed step.
+`AuthDecision::NeedsApproval` is deliberately *not* treated as approval — an approval
+requirement is not an approval. `GrantAll` and `DenyAll` are named so a caller states which
+it is; nothing constructs `GrantAll` implicitly.
+
+**A tool's own claim is not verification.** The `ToolResult::done(detail, criteria)`
+constructor fabricated `ToolResult` evidence for every criterion passed to it and has been
+removed. A `Verifier` seam now judges the observations: `VerifyNothing` (no independent
+check) makes a step fail, and `AcceptObservations` forwards only evidence that names a real
+criterion.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib executor          # 20 passed
+cargo test --locked -p rc-core --test provider_replacement  # 5 passed
+cargo test --locked --workspace                        # 2,625 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+```
+
+Not claimed: any real execution broker, policy engine or wallet behind `Authorizer` — the
+seam exists and is enforced, but the production implementation of it is Priority 2.

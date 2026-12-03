@@ -19,7 +19,8 @@
 
 use rc_core::context::{self, ContextRefusal, EstimatedCounter, Request};
 use rc_core::executor::{
-    self, Approval, Mode, PlannedOperation, Planner, StopReason, Tool, ToolResult,
+    self, AcceptObservations, Approval, GrantAll, Mode, PlannedOperation, Planner, StopReason,
+    Tool, ToolResult,
 };
 use rc_core::knowledge::{
     Applicability, KnowledgeKind, KnowledgeStore, Privacy, Record, Verification,
@@ -105,6 +106,7 @@ impl Tool for WorkingTool {
                 .collect(),
             changed: Vec::new(),
             limitations: Vec::new(),
+            spent: None,
         }
     }
 }
@@ -249,6 +251,8 @@ fn a_workload_finishes_under_a_second_provider_without_repeating_verified_work()
         &mut session,
         &mut tools,
         &mut a_planner,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         a.label,
@@ -279,6 +283,8 @@ fn a_workload_finishes_under_a_second_provider_without_repeating_verified_work()
         &mut session,
         &mut tools,
         &mut a_planner,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         a.label,
@@ -373,6 +379,8 @@ fn a_workload_finishes_under_a_second_provider_without_repeating_verified_work()
         &mut session,
         &mut tools,
         &mut b_planner,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         b.label,
@@ -472,6 +480,8 @@ fn an_unknown_external_effect_needs_a_human_and_is_never_repeated() {
         &mut session,
         &mut tools,
         &mut go_dark,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         "provider:a",
@@ -512,6 +522,8 @@ fn an_unknown_external_effect_needs_a_human_and_is_never_repeated() {
         &mut session,
         &mut tools,
         &mut go_dark,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         "provider:a",
@@ -592,6 +604,8 @@ fn a_provider_that_cannot_hold_the_context_refuses_the_step_rather_than_shrinkin
         &mut session,
         &mut tools,
         &mut small_planner,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         small.label,
@@ -644,6 +658,8 @@ fn a_provider_that_cannot_hold_the_context_refuses_the_step_rather_than_shrinkin
         &mut session,
         &mut tools,
         &mut large_planner,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         large.label,
@@ -697,6 +713,8 @@ fn a_provider_without_the_capability_is_refused_even_when_it_has_the_capacity() 
         &mut session,
         &mut tools,
         &mut planner,
+        &mut GrantAll,
+        &mut AcceptObservations,
         Mode::Automatic,
         Default::default(),
         "provider:text-only",
