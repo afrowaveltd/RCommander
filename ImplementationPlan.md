@@ -4515,6 +4515,73 @@ it runs. The first time a command may run is after activation and the applicable
 That is strictly better than the restart the request allowed for, and it also makes switching a
 plugin off instantaneous.
 
+#### 1a. Smart Directories — watched local extension inboxes (owner proposal, 2026-12-03)
+
+Add optional configurable, user-controlled watched inbox directories, starting
+with **User Plugins**. The user can drop a supported plugin package into the
+folder and RCommander discovers and installs it automatically when automatic
+import for that inbox has been enabled. Reuse the Phase 18.7 transactional
+installer, validation, provenance, backup, catalogue and separate activation
+contracts. A watched directory is an import source, not a trusted execution
+location. No new installer, authority mechanism or inference requirement.
+
+- Discover existing packages on startup and subsequent filesystem changes;
+  combine platform file notifications with bounded reconciliation for missed
+  events, overflow and unavailable watches. Debounce/coalesce notifications,
+  wait for a stable completed file, take a bounded verified staging snapshot
+  and detect concurrent changes; never install a partially copied archive.
+  Ignore temporary files, unrelated formats, internal staging/backup outputs
+  and directory traversal/symlink escapes. Avoid unbounded recursive scanning,
+  polling or UI blocking. Serialize operations per package identity and keep
+  import receipts across restarts so events do not cause duplicate imports.
+- Validate supported format, manifest, stable ID, version, package digest,
+  provenance, compatibility, dependencies, license and existing trust rules
+  before installation. Use the existing staging/atomic promotion and verified
+  backup path. Identical ID/version/digest already installed is a no-op;
+  same ID/version with different content is an explicit conflict, not a
+  silent replacement. New compatible valid packages may install inertly
+  under the enabled inbox preference. Offer newer versions as updates,
+  older versions as explicit rollback candidates; never silently downgrade
+  or replace active code. Unrecognized or invalid packages get a useful
+  diagnostic without execution. Preserve the source package by default;
+  no deletion, movement or cleanup of user files without authorization.
+- Installation remains distinct from activation, credential access, granted
+  capabilities, execution, dependency acquisition and network disclosure.
+  New third-party/executable plugins are inactive pending ordinary required
+  review and activation. A watched package cannot self-grant, silently
+  install its dependencies, run an installation hook or inherit an older
+  version's expanded privileges. Apply existing safe update/drain and
+  independent review rules to active plugins. Do not monitor uncontrolled
+  shared/download/network directories by default; owner explicitly chooses
+  and enables inboxes, with an off switch and visible status. Inert automatic
+  installation is a proposed convenience setting, not automatic trust.
+- Surface concise import results and problems in the existing UI, with
+  history, retry, inspect and manager actions. Avoid repeated notifications
+  for unchanged rejected or duplicate packages. Register validated bundled
+  Guides in the shared metadata catalogue without activating code or
+  executing lessons; detect missing locales and offer the existing optional
+  translation workflow, never initiate inference simply because a file
+  appeared.
+- Design the common inbox discovery/reconciliation service for subsequent
+  User Guides, User Themes, User Workloads, User Locales and User Prompts
+  directories. Names, paths and per-type automatic import are configurable.
+  Each resource uses its own existing typed importer, validation, versioning,
+  collision policy and trust boundary. Do not create or start every watcher
+  until needed. Imported workloads/prompts/guides are inert data and cannot
+  change policy, schedule work or call tools automatically. Ordinary file
+  management and imports work without AI or internet.
+- DoD: test startup discovery, hot drop of complete and slowly copied
+  packages, repeated/duplicate events and restart, exact duplicate no-op,
+  same-version digest conflict, new install, update/downgrade review,
+  corrupt/malicious archive and path escape, incompatible dependency,
+  atomic failed installation and rollback, watcher off/path change,
+  bounded processing, preserve source files, no code/tool/inference/network
+  execution or unauthorized grants from import, localized status and
+  optional Guide/locale discovery. Verify Windows/Linux watcher behavior
+  separately; distinguish fixture evidence from real platform tests.
+  Implement the plugin inbox first, then extend to other resource types.
+  Record actual verification in ImplementationStatus.md.
+
 #### 2. The manager
 
 A new page in the options dialog, because that is where the rest of the per-user state lives:
