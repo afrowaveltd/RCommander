@@ -66,6 +66,207 @@ using fixtures from earlier configuration formats.
   regressions, EN/CS/AR, Linux and Windows evidence. Update status/help after
   verified implementation. Keep this narrowly scoped; no provider/runtime rewrite.
 
+### Everyday file-manager usability and recorded workloads (owner decision, 2026-12-03)
+
+**Priority:** Stage A basic file-manager usability, before optional advanced AI
+features; recorded native workloads use Stage D/Phase 32 shared execution
+contracts, without requiring AI. These are additive owner requirements and
+corrections to existing behavior, not a second file manager or workflow engine.
+Reconcile with actual implementation and existing tests before changing code;
+do not redo already verified features. In particular, the revised volume
+visibility rule below supersedes the older restrictive Linux shortlist in
+10.11.1. Preserve existing stable step IDs and record verification in
+ImplementationStatus.md, not as assumed completion here.
+
+#### A. Activate and reveal either file panel (2.10 / 9.1 / 9.5 / 14.9)
+
+- Default shortcuts **Alt+F1** = activate/reveal left file panel,
+  **Alt+F2** = activate/reveal right file panel. These are pane activation
+  commands, not drive selectors or AI commands. Use physical left/right as
+  requested, including RTL; maintain configurable keymap and conflict detection.
+- If the requested pane currently hosts embedded AI chat or another tool
+  surface, restore its file list and focus it. Keep chat alive in the background,
+  including transcript, draft, source snapshot, pending approvals and ongoing
+  generation; do not cancel, resend, discard or start inference on switching.
+  Keep a discoverable return-to-chat action. Other surfaces with unsaved state
+  must likewise not be silently destroyed. Detached chat remains independent.
+- If both panes already show files, switching focus must not change directories,
+  tabs, marks, selection or history. If a hidden/replaced file panel is revealed,
+  initially navigate it to the location of the other currently visible active
+  file panel, using the existing location/provider abstraction. Local paths,
+  archives and authorized remote locations should work where supported; never
+  copy raw credentials or silently reconnect to an unauthorized remote endpoint.
+  If that location is unavailable, fall back to the user's home directory with
+  a useful notice. Normal new panels default to the user's home directory.
+- DoD: headless and UI tests for both keys, both sides, active/hidden/embedded/
+  detached chat, live reply and draft preservation, restored location vs normal
+  focus switch, inaccessible source and keymap overrides. Native desktop
+  shortcut conflicts (e.g. Linux window-manager bindings) documented and
+  configurable, not falsely claimed as app bugs fixed by a mock test.
+
+#### B. Restore the last usable panel state (2.8–2.9 / 9.1 / 25.1–25.2)
+
+- Add a setting **Remember last location and panel state**, enabled by default.
+  Persist both panel locations, tabs, active pane and relevant view state using
+  the existing versioned settings/session store. On launch restore the last
+  valid state; when disabled use the user's home directory. Store state
+  atomically on normal close; use existing safe checkpoints where applicable.
+- Validate each restored location independently. A disconnected disk, removed
+  mount, missing directory or unavailable saved remote connection falls back
+  to the user's home directory for the affected pane, without resetting the
+  still-valid other pane. No blocking startup retries, automatic mount,
+  credential prompts or replayed transfers merely because a path was saved.
+  Preserve saved connection definitions; report the fallback honestly.
+  Restore the actual location identity rather than accidentally using an empty
+  mountpoint after its original device disappears. No saved plaintext secrets.
+- DoD: first run, both paths retained after restart, opt-out, legacy config,
+  invalid/corrupt state, one missing mount/device and one valid location,
+  unavailable remote and clean shutdown tests; Windows/Linux native smoke.
+
+#### C. Familiar operating-system file shortcuts (2.7 / 2.10 / 9.5 / 10.2 / 14.9)
+
+- **Delete** deletes marked files/folders (or cursor entry when none are marked);
+  use OS trash/recycle bin by default where supported. **Shift+Delete** means
+  permanent deletion with explicit confirmation of the exact selection.
+  If a provider cannot recycle, explain and require deliberate permanent-delete
+  consent; never silently downgrade Delete to irreversible removal.
+- **Ctrl+C / Ctrl+X / Ctrl+V** implement standard file copy/cut/paste with
+  native desktop clipboard interoperability where supported. Cut records move
+  intent; data is not removed before a successful authorized destination
+  transfer. Reuse shared file operations, collision handling, progress,
+  cancellation and cross-device safety. Respect exact source selection and
+  destination; remote/virtual capabilities have explicit limitations.
+- Scope all shortcuts to the focused surface: normal text editing, chat,
+  terminal and other input widgets retain ordinary text clipboard/Delete
+  behavior. Parent navigation entry is never a file-operation target.
+  Keep configurable bindings, menu parity and accessibility; do not add a
+  separate transfer implementation.
+- DoD: multiple marks, cursor fallback, native clipboard copy/move with another
+  file manager where available, cut/cancel/failure/overwrite, recycle vs
+  confirmed permanent deletion, no destructive text-widget collision,
+  inaccessible paths and parent-row exclusion; Windows/Linux separately.
+
+#### D. Native macros and saved workloads without AI (16.18–16.19 / 25 / 32.1–32.3)
+
+- A user can create, name, edit, save and replay a deterministic macro/workload
+  without configuring a model or consuming tokens. Provide explicit Start
+  recording / Stop recording, a visible recording indicator, cancel/discard,
+  review/edit and save. Capture semantic successful RCommander commands and
+  their typed parameters through the existing command/operation layer, not
+  global keyboard hooks, raw keystrokes or screen-coordinate automation.
+- Reference workload **Update data on server**: start recording, select a saved
+  FTP connection, connect, navigate to the desired remote directory, select
+  the local source directory, mark all files, copy to the remote destination,
+  disconnect, stop and save. On replay resolve the same connection and locations,
+  enumerate current files according to the saved selection rule (e.g. all
+  files now, not a stale recorded list), and execute the reviewed transfer
+  steps. Store an explicit selection mode, direction, collision policy and
+  connection reference, not passwords or session secrets. Do not silently add
+  mirroring/deletions that were never recorded.
+- Reuse the versioned declarative workload/workflow graph and native runtime,
+  shared permission broker, wallet, transport, progress and cancellation.
+  Recording an action does not confer permanent permission to replay it.
+  Preview targets/effects and validate dependencies/permissions before run;
+  handle missing paths, stale connections, revoked grants, changed selections
+  and failed/partial transfers honestly. Keep destructive/external actions
+  separately governed, use safe checkpoints, no blind replay of uncertain
+  external effects. Record only RC operations; no recording of credential
+  dialogs, password input, arbitrary desktop activity or private clipboard text.
+- Later, AI may create or modify the same declarative workload from a natural
+  language description; user reviews the proposed steps and activates it.
+  No separate AI-only macro format, no inference requirement for replay.
+- DoD: record the reference FTP workload using an isolated fixture, save/reload
+  and replay offline from AI providers, changed source contents picked up,
+  correct source/destination and overwrite behavior, cancel/disconnect,
+  permission denial, credential exclusion, failed step/partial transfer
+  recovery, editable versioned round trip. Test real supported remote
+  transport independently from fixtures. No schedule implied by recording.
+
+#### E. Directory tree panel (9.1 / 10.2 / 10 / 18 panel contracts)
+
+- Add selectable tree view in either file panel (menu/toolbar and configurable
+  keyboard action), with expandable directory hierarchy, current location,
+  keyboard navigation and a clear return to ordinary list mode. Tree uses
+  the same location and navigation model; selecting/opening a directory
+  updates the intended panel, not an unrelated pane. Preserve tabs and view
+  state when switching. Lazy-load bounded branches; do not traverse entire
+  disks, follow symlink loops, or make unauthorized remote requests merely
+  to render a tree. Report unsupported virtual providers honestly.
+- DoD: expand/collapse, select/navigate, keyboard focus, both panels,
+  switching views, permission/missing-directory errors, bounded traversal,
+  symlinks, refresh and supported remote/provider behavior; accessible
+  EN/CS/AR controls.
+
+#### F. Inclusive, configurable volume picker and hotplug (2.11 / 10.11.1)
+
+**High-priority regression/field correction:** on Linux the owner currently
+sees an external disk but not internal disks mounted via /etc/fstab. Discover
+actual mounted filesystems and usable storage from authoritative platform
+inventory, not removable-device-only enumeration. Include internal mounted
+data volumes, including fstab-managed mounts, automatically. Preserve full
+inventory separately from visible drive shortcuts.
+
+- Default to a less restrictive labelled-volume list: ordinary friendly
+  names such as PROGRAMMING and VM_SSD_240GB appear automatically, whether
+  internal or external. Hide Snap/system pseudo-filesystems and path-only
+  display names beginning with '/' by default where they are merely system
+  mounts (e.g. /dev); the owner wants labelled storage rather than clutter.
+  Apply the name rule to the **display name**, not to the underlying mount
+  path (every normal Linux absolute mountpoint starts with '/'). Derive a
+  useful name from filesystem label or meaningful mountpoint basename when
+  available; do not exclude an ordinary usable data disk solely because its
+  device source is /dev/..., its mount path is absolute or its removable
+  flag is false. Keep root/home reachable. Avoid duplicates/ambiguous labels
+  with stable device/mount identity and path details. Unusual filesystems
+  stay inspectable in full inventory.
+- Provide a volume-list settings editor listing detected devices/mounts,
+  with show/hide overrides and restore defaults. Allow users to expose a
+  detected volume hidden by defaults, or hide an unwanted ordinary volume.
+  Persist choices using stable identity rather than array index or label alone;
+  apply consistently to both selectors. Visibility is not authorization,
+  mounting, unmounting or filesystem modification.
+- Refresh on attach/mount/unmount/removal/media insertion on Windows and
+  Linux, with bounded periodic/explicit refresh fallback where needed.
+  Newly usable optical/CD/DVD and removable drives appear automatically by
+  default; unavailable media is represented honestly. Respect deliberate
+  user overrides, remove stale entries, never block UI or auto-mount media
+  solely to make the picker populate. Windows drive-letter semantics remain
+  intact. Do not guess root location of a removed disk.
+- DoD: fixtures covering fstab/internal SATA/NVMe, external USB, named
+  mountpoints, /dev sources, Snap/pseudo mounts, duplicates, empty labels,
+  show/hide persistence and refresh, optical insertion/removal, both
+  selectors and removed active location. Native Linux fstab-mounted data
+  volume and Windows removable/optical acceptance when available;
+  distinguish real hardware evidence from simulated events.
+
+#### G. Parent directory as the first navigable entry (2.6 / 9.1 / 10.2)
+
+- Ensure the first row of the directory list, whenever a parent exists,
+  is the conventional **up-arrow / [..]** navigation entry (Total Commander
+  style). It stays above every real file and folder regardless of sorting,
+  filters, hidden-file settings or view mode. Enter/double-click navigates
+  to the parent using the existing model; normal keyboard cursor can reach
+  it. At Linux '/' or a Windows drive root there is no parent row.
+  For virtual/archive/remote boundaries use the provider's existing explicit
+  parent semantics, never escape a restricted root.
+- Treat the row as navigation only: no marks, file copy, move, deletion,
+  rename, analysis or metadata export as though it were a real file.
+  Keep accessible name/tooltip. Once the list-row action works reliably
+  across relevant views, remove the redundant above-panel Up button;
+  keep existing other parent shortcuts/menu actions. Verify the already
+  implemented parent-navigation work rather than duplicating it.
+- DoD: first-row positioning in all sort/filter combinations, both panels,
+  Enter and mouse, roots and provider boundaries, preserved keyboard focus
+  and cursor on return, excluded from operations; no regression when removing
+  the separate Up button.
+
+All slices: test first, reuse current services, update English/Czech Help and
+EN/CS/AR strings, run relevant regression suites, full workspace integration,
+strict Clippy and release checks. Record platform-specific limitations and
+evidence. Ordinary file management, macro recording and playback must work
+with AI disabled and without any bundled model or network dependency except
+the explicitly selected remote operation.
+
 **Version 1.0 scope:** verified file manager and demonstrated extensibility, including the controlled self-development gate above,
 not every optional provider or Academy capability in phases 0–38. Candidate reference demos:
 declarative source, MCP tool, renderer, external agent bridge, reviewed
