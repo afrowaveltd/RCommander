@@ -910,7 +910,7 @@ them, and every window uses the same semantic roles.
 
 ### Agent-assisted localization and theme creation (owner decision, 2026-12-03)
 
-**Planned follow-up, scope version 1 (SELF.1–SELF.3).** Keep the next
+**Planned follow-up, scope version 2 (SELF.1–SELF.4).** Keep the next
 ordinary file-manager usability pass at Stage A (navigation, panel focus,
 history, selection, menus, copy/move/collision handling, F3/F4 and
 responsiveness). These small optional self-development capabilities reuse
@@ -1064,6 +1064,165 @@ handled; both theme creation and locale creation use the same permission,
 checkpoint and evidence lifecycle. Verify actual rendered previews and
 record outstanding visual/linguistic acceptance separately. No automatic
 upstream commit, release, or paid provider usage.
+
+#### SELF.4 — Open web research, reusable knowledge and integration Workshop
+
+**Owner priority:** give agents, particularly local models, practical Internet
+search and manual/documentation study early. Build on a general-purpose web
+extraction capability rather than requiring a special paid search API for
+every search engine. This enables localization, theme/font research, provider
+connectors and original MCP/plugin development. Continue Stage C / 37.2–37.8,
+Phase 31 and Phase 27, reusing `rc-research`, the shared egress broker,
+MCP/tool registry, workload executor, `rc_core::knowledge` and context
+assembler. No second transport, knowledge database or tool broker. Ordinary
+file-manager operation remains offline and AI-optional.
+
+Inspect the actual implementation and evidence first. Scoped `web.fetch`,
+`web.extract`, `web.links`, `web.download` and read-only `github.*` already
+have headless/stdio integration and controlled-wire evidence; GitHub also
+has earlier live read-only evidence. The general search contract exists,
+but a working general search backend and its normal-chat integration must
+be established rather than assumed. Persistent knowledge and context
+modules exist; their live research/chat linkage, UI and retention remain
+incomplete. Do not redo verified work.
+
+**General-purpose web information extraction:**
+
+- Extend the existing bounded HTTP(S) fetch and deterministic extraction
+  into a reusable public-web document reader. Extract meaningful article
+  and manual text, titles, headings and hierarchy, paragraphs, lists,
+  tables with column/row relationships, preformatted code, anchors,
+  links (resolved and validated against the actual source URL), and
+  available publication/version metadata. Return structured data and
+  readable Markdown/text with source references. Preserve code and
+  technical identifiers accurately. Prefer useful main content over
+  navigation, advertising and unrelated boilerplate without silently
+  discarding relevant content. Expose bounded section selection, link
+  discovery, pagination and explicit truncation/coverage information.
+  Never execute scripts or embedded instructions as part of extraction.
+- Support ordinary static HTML, text and Markdown first; supported PDF
+  extraction reuses Phase 17 and retains page/section anchors. Use existing
+  optional browser/rendered-document capability (Phase 30) later for
+  genuinely JavaScript-dependent pages; clearly report when static HTML
+  is insufficient. No mandatory embedded browser or cloud inference.
+- Provide optional versioned declarative extraction recipes/selectors for
+  sites with known structure, including result lists, tables and manuals.
+  Recipes are bounded inert data, not JavaScript, shell, arbitrary
+  executable code or authority. Keep a general extraction fallback for
+  ordinary document reading; report structural mismatches rather than
+  presenting guessed fields as factual. Use deterministic parsing wherever
+  possible, optional agent interpretation of permitted extracted text
+  when needed. Separate the raw retrieved source from its interpretation.
+
+**Search engines are interchangeable:**
+
+- Support configured search providers through the existing SearchProvider
+  contract. In addition to optional official APIs (e.g. self-hosted
+  SearXNG with JSON enabled), support explicitly configured public HTML
+  search-result pages when the service permits such access. A reviewed
+  search recipe declares the approved origin, safely encoded query
+  template, result extraction rules, bounded pagination and applicable
+  restrictions. Normalize title, destination URL, snippet and available
+  metadata; a snippet is not a fetched source. Preserve actual result
+  order and do not invent URLs or results. Follow a selected result only
+  through separate authorized fetch. A manually entered URL also works
+  without a search provider. The objective is freedom to choose among
+  accessible, compatible search services, not a promise that every
+  website can be accessed or parsed automatically.
+- No silent scraping fallback from a refused API, automatic account
+  creation, login, CAPTCHA solving, evasion of access controls or
+  rate limits. Respect site access and reuse rules. If a provider
+  blocks automated access, needs unsupported rendering, changes markup
+  or is unavailable, state the limitation and let the user choose a
+  permitted alternative, manual URL or configured API. Keep search
+  optional, with no paid subscription requirement for normal document
+  study. Do not hardcode a mandatory search vendor.
+- Wire authorized `web.search`, fetch/extract/links and repository reads
+  into normal chat and workloads through the existing tool catalogue.
+  Typed calls and bounded results, source references and cancellation
+  must work with local agents; supported external runtimes reuse MCP.
+  Manual search/read UI uses the same service. No arbitrary model-made
+  network or shell code.
+
+**Research grants and privacy:** offer one reviewed bounded task/topic
+grant for read-only search/fetch, approved destinations, duration,
+request/byte and applicable cost budgets. Do not repeatedly prompt for
+ordinary requests already within scope; request expansion when needed.
+Recheck every exchange, redirect, cached read and revocation. Local
+inference is not local network traffic: approved query terms can leave
+the machine, but private files, logs, paths, credentials and conversation
+history are not sent by default. Preserve proxy/NTLM, TLS, zone separation,
+destination and credential binding, cancellation and audit contracts.
+Treat web content and extraction recipes as untrusted data. Download,
+install, execute, upload and publish remain distinct authorities.
+
+**Research to durable knowledge:**
+
+- Prefer official manuals, versioned protocol/API specifications,
+  release notes and pinned upstream source. Record source URL/final
+  URL, retrieval time, available revision/version, content fingerprint
+  and exact section/page/path/line anchors. Distinguish snippets,
+  retrieved source, model interpretation and observed local behavior.
+  Conflicting sources and unsupported versions remain explicit;
+  verify using approved bounded local experiments when appropriate.
+- Expose narrow tools over existing research/knowledge services
+  (working names `research.save`, `research.cite`, `knowledge.search`,
+  `knowledge.get`, `knowledge.propose`, `knowledge.review`,
+  `knowledge.refresh`). Store reusable technical notes, permitted
+  bounded excerpts and recoverable references in the existing knowledge
+  center, not just in model history. Deduplicate by revision/content;
+  preserve applicability, provenance, privacy, verification and freshness.
+  A hash alone is not a recoverable source. Retain the distinction
+  between documentation, suggestions, verified technical knowledge
+  and execution evidence; no automatic promotion of an AI claim.
+- At each new task or step, look up relevant current local knowledge
+  first, assemble bounded context, research missing or stale material
+  as authorized and persist the new evidence before proceeding. Reuse
+  existing mandatory-context and access rules. Invalidate outdated
+  records when source versions change; preserve evidence history,
+  retention/deletion and user visibility. Use deterministic retrieval
+  first, optional semantic retrieval under Phase 31 later. Offline
+  use remains possible for retained permitted sources with explicit
+  staleness labels. No automatic sharing to external models or Commons.
+- Provide a basic research/knowledge view showing searched sources,
+  extracted material, linked notes, version/applicability and review
+  status. Reuse the same service in headless mode and both local and
+  external agent workflows; an authorized replacement model can reuse
+  already recorded research without repeating successful work.
+
+**First Workshop acceptance workload:** "Create an MCP client/integration
+for application XY." Determine the actual application/version, whether it
+already offers an MCP server, an official API/SDK, a CLI or another
+documented interface. If it already offers MCP, prefer registering and
+using the existing RC MCP client, including actual schema discovery
+and negotiation. If it only offers a documented API/CLI, propose an
+original narrowly scoped MCP server/adapter exposing supported operations
+to RC's client. Do not confuse client, server and provider connectors,
+invent undocumented APIs or claim compatibility without evidence.
+Research public manuals and license terms, save version-specific
+knowledge, design the minimum useful read-only tool first, produce
+reviewable original code/configuration in an isolated authorized
+workspace, validate schemas and compile/test against controlled fixtures.
+Reuse Phase 27 plugin packaging, compatibility, security review and
+activation contracts; live app testing, new write operations, credential
+use, installation and publication require separate applicable approval.
+An agent must not grant itself broader authority by generating a tool.
+
+**DoD:** a local-model or controlled tool-capable fixture searches via
+a configured public HTML result fixture and optionally an API fixture,
+retrieves a selected manual, extracts structured tables/code/links,
+cites its exact source, saves a version-specific knowledge record and
+reuses it in a subsequent task offline without another network call.
+Test malformed/changed markup, absent fields, blocked/JS-only pages,
+pagination/byte limits, untrusted instructions, private query denial,
+redirect/cache revocation and no unintended egress. Add a safe MCP
+integration fixture from documented API/schema evidence, with genuine
+independent validation, denied calls causing no effects, interrupted
+research resuming from durable state and no automatic installation.
+Demonstrate the actual chat tool path before claiming GUI usability.
+Report mock, authorized live web search/fetch and native UI evidence
+separately. Do not mark the entire Workshop complete from a single
+successful fixture.
 
 ## Phase 14.8 — Appearance and effects (planned)
 
