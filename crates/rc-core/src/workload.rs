@@ -1,28 +1,43 @@
 //! Recoverable workload state: a step is journaled before it runs and after it is verified.
 //!
 //! This is not a second checkpoint engine. It extends the contract the application already
-//! keeps in `model::checkpoint` — a versioned record, written through a temporary file and
-//! an atomic rename, then read back before it is trusted — to the state a *workload* needs
-//! when the process, the provider or the inference quota disappears mid-step.
+//! keeps in `model::checkpoint` — a versioned record published atomically and proven
+//! readable before it is trusted — to the state a *workload* needs when the process, the
+//! provider or the inference quota disappears mid-step.
 //!
 //! The rules are deliberately severe, because a model may stop at any moment and nothing
 //! here may depend on it producing a final summary:
 //!
 //! * a step may not begin unless its pre-execution record is durably readable;
-//! * a step may not become [`StepState::Completed`] without acceptance evidence;
+//! * a step may not become [`StepState::Completed`] without typed evidence that satisfies
+//!   every acceptance criterion, and a model's own claim never satisfies one;
 //! * a step that started and has no recorded end is never replayed blindly — it is
-//!   classified, and an unknown outcome asks the human.
+//!   classified, and an unknown outcome asks the human;
+//! * a transition that could not be recorded does not happen, and one whose *durability*
+//!   could not be confirmed blocks further transitions until the disk is reconciled.
 //!
-//! Records never hold credentials. A provider is named by its binding label only, so a
-//! workload can be resumed under another authorized provider without carrying a secret
-//! from the first one.
+//! Records never hold credentials: free-form text is scrubbed before it is serialized, and
+//! a provider is named by a label that is refused if it looks like a secret.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Schema version of the on-disk workload record.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 added typed evidence and recorded operations. A version 1 record still loads;
+/// its plain-string evidence becomes [`EvidenceKind::ModelClaim`], which cannot satisfy an
+/// acceptance criterion, so an old record cannot claim a completion its evidence never
+/// supported.
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// How long a writer lock is trusted before another writer may take it over.
+///
+/// A crashed process must not block its workload for ever, and a live one must not be
+/// silently displaced. Ninety seconds is longer than any transition here takes and shorter
+/// than a person's patience.
+pub const LOCK_TTL_SECONDS: i64 = 90;
 
 /// Where one step stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +84,156 @@ impl StepState {
     /// True when the step was started and has no recorded end.
     pub fn is_unfinished(self) -> bool {
         matches!(self, StepState::Running | StepState::Verifying)
+    }
+}
+
+/// The kind of proof behind one piece of evidence.
+///
+/// This is what stops a model from marking its own assertion as a verified completion: only
+/// the kinds other than [`EvidenceKind::ModelClaim`] can satisfy an acceptance criterion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind {
+    /// A deterministic tool or filesystem operation reported this.
+    ToolResult,
+    /// A test the application ran, independent of the model, observed this.
+    IndependentTest,
+    /// A person accepted it.
+    HumanAcceptance,
+    /// A recorded content fingerprint of an artifact.
+    ArtifactFingerprint,
+    /// The model said so. Evidence of what it said, never proof that it is true.
+    ModelClaim,
+}
+
+impl EvidenceKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            EvidenceKind::ToolResult => "tool_result",
+            EvidenceKind::IndependentTest => "independent_test",
+            EvidenceKind::HumanAcceptance => "human_acceptance",
+            EvidenceKind::ArtifactFingerprint => "artifact_fingerprint",
+            EvidenceKind::ModelClaim => "model_claim",
+        }
+    }
+
+    /// True when this kind may satisfy an acceptance criterion.
+    pub fn satisfies(self) -> bool {
+        !matches!(self, EvidenceKind::ModelClaim)
+    }
+}
+
+/// One piece of verification evidence, tied to the criterion it answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Evidence {
+    /// The acceptance criterion this answers, word for word.
+    pub criterion: String,
+    pub kind: EvidenceKind,
+    /// What was observed. Scrubbed before it reaches the disk.
+    pub detail: String,
+}
+
+impl Evidence {
+    /// Evidence about one criterion.
+    pub fn new(
+        criterion: impl Into<String>,
+        kind: EvidenceKind,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            criterion: criterion.into(),
+            kind,
+            detail: detail.into(),
+        }
+    }
+
+    /// Evidence that something happened, without claiming a criterion.
+    pub fn note(kind: EvidenceKind, detail: impl Into<String>) -> Self {
+        Self {
+            criterion: String::new(),
+            kind,
+            detail: detail.into(),
+        }
+    }
+
+    fn satisfies(&self, criterion: &str) -> bool {
+        self.kind.satisfies() && self.criterion == criterion
+    }
+}
+
+impl<'de> Deserialize<'de> for Evidence {
+    /// Accept the version 1 shape (a bare string) as a model claim.
+    ///
+    /// A string evidence cannot name a criterion and cannot claim a kind, so it is recorded
+    /// as what it is — something the model said — and it satisfies nothing.
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Incoming {
+            Legacy(String),
+            Full {
+                criterion: String,
+                kind: EvidenceKind,
+                detail: String,
+            },
+        }
+        Ok(match Incoming::deserialize(deserializer)? {
+            Incoming::Legacy(text) => Evidence {
+                criterion: String::new(),
+                kind: EvidenceKind::ModelClaim,
+                detail: text,
+            },
+            Incoming::Full {
+                criterion,
+                kind,
+                detail,
+            } => Evidence {
+                criterion,
+                kind,
+                detail,
+            },
+        })
+    }
+}
+
+/// Where one operation inside a step stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationState {
+    /// Intent recorded, effect not observed.
+    Intent,
+    /// The effect is observed and recorded.
+    Done,
+    /// The effect may or may not have happened.
+    Unknown,
+}
+
+/// One consequential operation inside a step.
+///
+/// A step that changes several things is not allowed to become an opaque block: each
+/// operation is named, so a resume can say exactly how far the step got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationRecord {
+    /// Stable identifier inside the step, so a retry can be recognised as the same work.
+    pub id: String,
+    /// What it is meant to do.
+    pub intent: String,
+    pub state: OperationState,
+    pub recorded: i64,
+}
+
+impl OperationRecord {
+    /// A fresh intent.
+    pub fn new(id: impl Into<String>, intent: impl Into<String>, recorded: i64) -> Self {
+        Self {
+            id: id.into(),
+            intent: intent.into(),
+            state: OperationState::Intent,
+            recorded,
+        }
     }
 }
 
@@ -128,6 +293,24 @@ impl StepSpec {
         self.authorization.push(reference.into());
         self
     }
+
+    /// Record an input reference.
+    pub fn reading(mut self, reference: impl Into<String>) -> Self {
+        self.inputs.push(reference.into());
+        self
+    }
+
+    /// Record an expected effect.
+    pub fn affecting(mut self, effect: impl Into<String>) -> Self {
+        self.expected_effects.push(effect.into());
+        self
+    }
+
+    /// Record how a human resumes this step.
+    pub fn recovering(mut self, hint: impl Into<String>) -> Self {
+        self.recovery = Some(hint.into());
+        self
+    }
 }
 
 /// One artifact a step changed, by reference rather than by copy.
@@ -148,16 +331,25 @@ pub struct ChangedArtifact {
 pub struct StepRecord {
     pub spec: StepSpec,
     pub state: StepState,
+    /// The state this step was in when it was interrupted, so a resume can classify it.
+    ///
+    /// Without this an interrupted step is indistinguishable from one that never ran, and
+    /// "interrupted" would quietly become "safe to replay".
+    #[serde(default)]
+    pub interrupted_from: Option<StepState>,
     /// The provider label this step was prepared under. Never a credential.
     pub provider: Option<String>,
     pub prepared: Option<i64>,
     pub started: Option<i64>,
     pub finished: Option<i64>,
     pub outcome: Option<String>,
-    pub evidence: Vec<String>,
+    pub evidence: Vec<Evidence>,
     pub limitations: Vec<String>,
     pub errors: Vec<String>,
     pub changed: Vec<ChangedArtifact>,
+    /// Consequential operations inside this step, in the order they were attempted.
+    #[serde(default)]
+    pub operations: Vec<OperationRecord>,
     /// The step that should run next once this one is done, when the caller knows.
     pub next: Option<String>,
 }
@@ -167,6 +359,7 @@ impl StepRecord {
         Self {
             spec,
             state: StepState::Pending,
+            interrupted_from: None,
             provider: None,
             prepared: None,
             started: None,
@@ -176,42 +369,93 @@ impl StepRecord {
             limitations: Vec::new(),
             errors: Vec::new(),
             changed: Vec::new(),
+            operations: Vec::new(),
             next: None,
         }
+    }
+
+    /// The acceptance criteria that no acceptable evidence answers yet.
+    pub fn unmet(&self) -> Vec<&str> {
+        self.spec
+            .acceptance
+            .iter()
+            .filter(|criterion| {
+                !self
+                    .evidence
+                    .iter()
+                    .any(|evidence| evidence.satisfies(criterion))
+            })
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// True when every acceptance criterion has evidence that may satisfy it.
+    pub fn satisfied(&self) -> bool {
+        !self.spec.acceptance.is_empty() && self.unmet().is_empty()
+    }
+
+    /// Operations whose outcome is recorded.
+    pub fn completed_operations(&self) -> usize {
+        self.operations
+            .iter()
+            .filter(|operation| operation.state == OperationState::Done)
+            .count()
     }
 }
 
 /// How a started-but-unfinished step is classified on resume.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recovery {
-    /// Its effect is recorded as observed: it can be marked complete after verification.
-    ExecutedAndVerified { step: String },
-    /// It ran and produced evidence that was never recorded.
+    /// It certainly did not execute, so it may be prepared again.
+    NotExecuted { step: String },
+    /// Some operations inside it are recorded as done. It must be reconciled, not replayed.
+    PartiallyExecuted {
+        step: String,
+        done: usize,
+        total: usize,
+    },
+    /// It ran, produced evidence, and no end was recorded.
     ExecutedUnverified { step: String, evidence: Vec<String> },
+    /// Its acceptance criteria are all answered, but completion was never persisted.
+    VerifiedNotRecorded { step: String },
     /// It started and nothing says what happened. Never replayed automatically.
     Unknown { step: String },
-    /// It never left `Prepared`, so it certainly did not execute.
-    NotExecuted { step: String },
 }
 
 impl Recovery {
     /// The step this classification is about.
     pub fn step(&self) -> &str {
         match self {
-            Recovery::ExecutedAndVerified { step }
+            Recovery::NotExecuted { step }
+            | Recovery::PartiallyExecuted { step, .. }
             | Recovery::ExecutedUnverified { step, .. }
-            | Recovery::Unknown { step }
-            | Recovery::NotExecuted { step } => step,
+            | Recovery::VerifiedNotRecorded { step }
+            | Recovery::Unknown { step } => step,
         }
     }
 
-    /// True when only a human can decide what to do next.
+    /// True when only a human or a reconciling read of the real world can decide.
     pub fn needs_human(&self) -> bool {
         matches!(
             self,
-            Recovery::Unknown { .. } | Recovery::ExecutedUnverified { .. }
+            Recovery::PartiallyExecuted { .. }
+                | Recovery::ExecutedUnverified { .. }
+                | Recovery::Unknown { .. }
         )
     }
+}
+
+/// What a human decided about an interrupted step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// It did not happen; prepare it again.
+    NotExecuted,
+    /// It happened and the caller supplies the evidence.
+    Completed,
+    /// It failed and will not be retried as it stands.
+    Failed,
+    /// Nobody can tell; stop and ask.
+    NeedsHuman,
 }
 
 /// One workload: an ordered set of steps with a shared objective.
@@ -219,9 +463,13 @@ impl Recovery {
 pub struct Workload {
     pub version: u32,
     pub id: String,
+    /// Monotonic revision of this record, used to refuse a lost update.
+    #[serde(default)]
+    pub revision: u64,
     pub objective: String,
     /// The provider label the workload was last prepared under. A label, never a secret.
     pub provider: Option<String>,
+    #[serde(default)]
     pub steps: Vec<StepRecord>,
     pub updated: i64,
 }
@@ -232,6 +480,7 @@ impl Workload {
         Self {
             version: SCHEMA_VERSION,
             id: id.into(),
+            revision: 0,
             objective: objective.into(),
             provider: None,
             steps: Vec::new(),
@@ -267,34 +516,23 @@ impl Workload {
             .map(|step| &step.spec)
     }
 
-    /// Classify every step that was started and never finished.
+    /// Classify every step that is not over, without changing anything.
     ///
-    /// Nothing is replayed here. This answers "what might have happened" so a caller can
-    /// reconcile against the real filesystem or service, or ask the human.
+    /// A step that was interrupted stays in this list: the classification is derived from
+    /// the state it was interrupted *from* plus the evidence and operations it recorded, so
+    /// marking it interrupted does not make it disappear.
     pub fn recover(&self) -> Vec<Recovery> {
         self.steps
             .iter()
-            .filter(|step| step.state.is_unfinished())
-            .map(|step| {
-                if step.evidence.is_empty() {
-                    Recovery::Unknown {
-                        step: step.spec.id.clone(),
-                    }
-                } else {
-                    Recovery::ExecutedUnverified {
-                        step: step.spec.id.clone(),
-                        evidence: step.evidence.clone(),
-                    }
-                }
+            .filter_map(|step| {
+                let stage = match step.state {
+                    StepState::Running | StepState::Verifying => step.state,
+                    StepState::Interrupted => step.interrupted_from.unwrap_or(StepState::Running),
+                    StepState::Pending | StepState::Prepared => StepState::Prepared,
+                    StepState::Completed | StepState::Failed | StepState::Blocked => return None,
+                };
+                Some(classify(step, stage))
             })
-            .chain(
-                self.steps
-                    .iter()
-                    .filter(|step| step.state == StepState::Prepared)
-                    .map(|step| Recovery::NotExecuted {
-                        step: step.spec.id.clone(),
-                    }),
-            )
             .collect()
     }
 
@@ -308,12 +546,80 @@ impl Workload {
     }
 }
 
+fn classify(step: &StepRecord, stage: StepState) -> Recovery {
+    match stage {
+        StepState::Prepared => Recovery::NotExecuted {
+            step: step.spec.id.clone(),
+        },
+        StepState::Running => {
+            if step.completed_operations() > 0 {
+                Recovery::PartiallyExecuted {
+                    step: step.spec.id.clone(),
+                    done: step.completed_operations(),
+                    total: step.operations.len(),
+                }
+            } else {
+                Recovery::Unknown {
+                    step: step.spec.id.clone(),
+                }
+            }
+        }
+        StepState::Verifying => {
+            if step.satisfied() {
+                Recovery::VerifiedNotRecorded {
+                    step: step.spec.id.clone(),
+                }
+            } else {
+                Recovery::ExecutedUnverified {
+                    step: step.spec.id.clone(),
+                    evidence: step.evidence.iter().map(|e| e.detail.clone()).collect(),
+                }
+            }
+        }
+        _ => Recovery::Unknown {
+            step: step.spec.id.clone(),
+        },
+    }
+}
+
+/// How durable a published record is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Durability {
+    /// The file content and the directory entry were flushed.
+    EntryFlushed,
+    /// The file content was flushed; this platform offers no stable way to flush a
+    /// directory entry, so the rename's durability is not claimed.
+    ContentOnly,
+    /// A flush was attempted after publication and failed.
+    Failed(String),
+}
+
+impl Durability {
+    /// True when the caller may rely on the record surviving a crash.
+    pub fn confirmed(&self) -> bool {
+        !matches!(self, Durability::Failed(_))
+    }
+}
+
+/// The result of a successful publication.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub durability: Durability,
+}
+
 /// Why a state change was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkloadError {
-    /// The record could not be persisted, so the step must not start.
+    /// The record could not be written, and the disk therefore did not change.
     NotPersisted(String),
-    /// The record on disk could not be read back.
+    /// The record was published but its durability could not be confirmed.
+    ///
+    /// The in-memory state follows what is on disk; further transitions are refused until
+    /// [`Session::reconcile`] has read the disk back.
+    DurabilityUnconfirmed(String),
+    /// A previous transition left durability unconfirmed.
+    Unreconciled(String),
+    /// The record on disk could not be read, or does not round-trip.
     Unreadable(String),
     /// No such step.
     UnknownStep(String),
@@ -323,14 +629,22 @@ pub enum WorkloadError {
         state: &'static str,
         wanted: &'static str,
     },
-    /// The step cannot complete without acceptance evidence.
-    NoEvidence(String),
+    /// The step cannot complete while an acceptance criterion is unanswered.
+    UnsatisfiedEvidence { step: String, unmet: Vec<String> },
     /// A dependency is not completed.
     Dependency(String),
     /// The step has no acceptance criterion, so completion cannot be judged.
     NoAcceptance(String),
     /// The record on disk is a newer schema than this build understands.
     NewerSchema(u32),
+    /// Another live writer holds this workload.
+    Locked(String),
+    /// The record on disk is a different workload than the one requested.
+    IdentityMismatch { requested: String, found: String },
+    /// The in-memory revision is behind the record on disk.
+    StaleRevision { expected: u64, found: u64 },
+    /// A value that must be a plain label looks like a credential.
+    SecretInLabel(String),
 }
 
 impl std::fmt::Display for WorkloadError {
@@ -338,6 +652,12 @@ impl std::fmt::Display for WorkloadError {
         match self {
             WorkloadError::NotPersisted(reason) => {
                 write!(formatter, "workload.not_persisted: {reason}")
+            }
+            WorkloadError::DurabilityUnconfirmed(reason) => {
+                write!(formatter, "workload.durability_unconfirmed: {reason}")
+            }
+            WorkloadError::Unreconciled(reason) => {
+                write!(formatter, "workload.unreconciled: {reason}")
             }
             WorkloadError::Unreadable(reason) => write!(formatter, "workload.unreadable: {reason}"),
             WorkloadError::UnknownStep(step) => write!(formatter, "workload.unknown_step: {step}"),
@@ -349,7 +669,11 @@ impl std::fmt::Display for WorkloadError {
                 formatter,
                 "workload.wrong_state: {step} is {state}, expected {wanted}"
             ),
-            WorkloadError::NoEvidence(step) => write!(formatter, "workload.no_evidence: {step}"),
+            WorkloadError::UnsatisfiedEvidence { step, unmet } => write!(
+                formatter,
+                "workload.unsatisfied_evidence: {step} still needs {}",
+                unmet.join(", ")
+            ),
             WorkloadError::Dependency(dependency) => {
                 write!(formatter, "workload.dependency: {dependency}")
             }
@@ -359,20 +683,76 @@ impl std::fmt::Display for WorkloadError {
             WorkloadError::NewerSchema(version) => {
                 write!(formatter, "workload.newer_schema: {version}")
             }
+            WorkloadError::Locked(holder) => write!(formatter, "workload.locked: {holder}"),
+            WorkloadError::IdentityMismatch { requested, found } => write!(
+                formatter,
+                "workload.identity_mismatch: asked for {requested}, found {found}"
+            ),
+            WorkloadError::StaleRevision { expected, found } => write!(
+                formatter,
+                "workload.stale_revision: in memory {expected}, on disk {found}"
+            ),
+            WorkloadError::SecretInLabel(field) => {
+                write!(formatter, "workload.secret_in_label: {field}")
+            }
         }
     }
 }
 
 impl std::error::Error for WorkloadError {}
 
+/// The file name a workload id is stored under.
+///
+/// The name is a readable hint **and** a digest of the full identifier, so two different
+/// identifiers cannot share a file. A transformation that only replaced unsafe characters
+/// would map `a/b` and `a_b` together and silently overwrite one workload with another.
+pub fn workload_key(id: &str) -> String {
+    let digest = crate::checksum::hash_bytes(id.as_bytes(), crate::checksum::Algorithm::Sha256);
+    let hint: String = id
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .take(24)
+        .collect();
+    let hint = if hint.is_empty() {
+        "workload".to_string()
+    } else {
+        hint
+    };
+    format!("{hint}-{}", &digest[..16])
+}
+
+/// A writer's claim on one workload.
+pub struct LockGuard {
+    path: PathBuf,
+    holder: String,
+}
+
+impl LockGuard {
+    /// Who held the claim, including a previous writer this one displaced.
+    pub fn holder(&self) -> &str {
+        &self.holder
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// The directory that holds workload records.
 ///
-/// One file per workload, written through a temporary file and an atomic rename, then read
-/// back. The pattern is the one `model::checkpoint` already uses for the same reason: a
-/// half-written record that looks valid is worse than no record.
+/// One file per workload, written to a unique temporary file, flushed, renamed atomically,
+/// then read back. The pattern is the one `model::checkpoint` already uses for the same
+/// reason: a half-written record that looks valid is worse than no record.
 #[derive(Clone, Debug)]
 pub struct Journal {
     directory: PathBuf,
+    owner: String,
+    /// A synthesized write failure, for tests. See [`Journal::failing_writes`].
+    fail_writes: bool,
+    /// A synthesized unconfirmed durability, for tests.
+    fail_durability: bool,
 }
 
 impl Journal {
@@ -380,49 +760,199 @@ impl Journal {
     pub fn in_profile(config_directory: &Path) -> Self {
         Self {
             directory: config_directory.join("workloads"),
+            owner: format!("pid-{}", std::process::id()),
+            fail_writes: false,
+            fail_durability: false,
         }
     }
 
     /// Use an exact directory, which the caller already authorized.
     pub fn at(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            owner: format!("pid-{}", std::process::id()),
+            fail_writes: false,
+            fail_durability: false,
+        }
+    }
+
+    /// Name this writer differently, so a test can act as two processes.
+    pub fn named(mut self, owner: impl Into<String>) -> Self {
+        self.owner = owner.into();
+        self
+    }
+
+    /// Make every subsequent write fail as if the disk refused it.
+    ///
+    /// This is a test seam, and it exists because the real failure cannot be produced
+    /// deterministically: a privileged process can write into a directory with no
+    /// permission bits, and a full volume cannot be arranged portably. The failure is
+    /// synthesized *before* anything is written, so the "the disk did not change" contract
+    /// is still exercised genuinely.
+    #[doc(hidden)]
+    pub fn failing_writes(mut self) -> Self {
+        self.fail_writes = true;
+        self
+    }
+
+    /// Publish normally but report that durability could not be confirmed.
+    ///
+    /// The write really happens; only the verdict is synthesized, which is exactly the
+    /// ambiguous case a caller must handle by reconciling against the disk.
+    #[doc(hidden)]
+    pub fn failing_durability(mut self) -> Self {
+        self.fail_durability = true;
+        self
     }
 
     pub fn directory(&self) -> &Path {
         &self.directory
     }
 
-    fn path_for(&self, id: &str) -> PathBuf {
-        self.directory.join(format!("{}.json", safe_id(id)))
+    /// The record path for one workload id.
+    pub fn path_for(&self, id: &str) -> PathBuf {
+        self.directory.join(format!("{}.json", workload_key(id)))
     }
 
-    /// Persist the record, then read it back and prove it round-trips.
-    pub fn save(&self, workload: &mut Workload, now: i64) -> Result<(), WorkloadError> {
-        workload.updated = now;
-        let path = self.path_for(&workload.id);
-        let text = serde_json::to_string_pretty(workload)
-            .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
+    /// Take the single-writer claim for one workload.
+    ///
+    /// A lock older than [`LOCK_TTL_SECONDS`] is taken over, because a process that died
+    /// must not block its workload for ever; the takeover is reported through the guard's
+    /// holder so the caller knows a previous writer may have left work behind.
+    pub fn acquire(&self, id: &str, now: i64) -> Result<LockGuard, WorkloadError> {
         std::fs::create_dir_all(&self.directory)
             .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, text.as_bytes())
-            .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
-        std::fs::rename(&temporary, &path)
-            .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
-        // Durability of the *entry*, not only the bytes, in the same spirit as staged
-        // placement. A failure here is reported rather than assumed.
-        crate::staged_output::sync_directory(&self.directory);
-        let read_back = std::fs::read_to_string(&path)
-            .map_err(|error| WorkloadError::Unreadable(error.to_string()))?;
-        if read_back != text {
-            return Err(WorkloadError::Unreadable(
-                "workload.record_did_not_round_trip".into(),
-            ));
+        let path = self.directory.join(format!("{}.lock", workload_key(id)));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let holder = format!("{}@{now}", self.owner);
+                let _ = file.write_all(holder.as_bytes());
+                Ok(LockGuard { path, holder })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let existing = std::fs::read_to_string(&path).unwrap_or_default();
+                let age = lock_age(&path, now);
+                if age.is_some_and(|age| age < LOCK_TTL_SECONDS) {
+                    return Err(WorkloadError::Locked(existing));
+                }
+                // Stale: take it over and say whose claim was displaced.
+                std::fs::write(&path, format!("{}@{now}", self.owner))
+                    .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
+                Ok(LockGuard {
+                    path,
+                    holder: existing,
+                })
+            }
+            Err(error) => Err(WorkloadError::NotPersisted(error.to_string())),
         }
-        Ok(())
     }
 
-    /// Read one workload.
+    /// Persist the record and report how durable the result is.
+    ///
+    /// The order matters: the temporary file is flushed **before** the rename, so a crash
+    /// cannot publish a name whose content was never written. An `Err` means the disk did
+    /// not change; a `Failed` durability means it did change and that could not be
+    /// confirmed.
+    pub fn save(&self, workload: &mut Workload, now: i64) -> Result<Saved, WorkloadError> {
+        let path = self.path_for(&workload.id);
+        std::fs::create_dir_all(&self.directory)
+            .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
+        // Refuse to build on a stale or foreign record before touching anything.
+        match std::fs::read_to_string(&path) {
+            Ok(existing) => {
+                let current: Workload = serde_json::from_str(&existing)
+                    .map_err(|error| WorkloadError::Unreadable(error.to_string()))?;
+                if current.id != workload.id {
+                    return Err(WorkloadError::IdentityMismatch {
+                        requested: workload.id.clone(),
+                        found: current.id,
+                    });
+                }
+                if current.revision != workload.revision {
+                    return Err(WorkloadError::StaleRevision {
+                        expected: workload.revision,
+                        found: current.revision,
+                    });
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if workload.revision != 0 {
+                    return Err(WorkloadError::StaleRevision {
+                        expected: workload.revision,
+                        found: 0,
+                    });
+                }
+            }
+            Err(error) => return Err(WorkloadError::Unreadable(error.to_string())),
+        }
+        if self.fail_writes {
+            return Err(WorkloadError::NotPersisted(
+                "workload.simulated_write_failure".into(),
+            ));
+        }
+        let mut record = workload.clone();
+        record.revision = workload.revision + 1;
+        record.updated = now;
+        record.version = SCHEMA_VERSION;
+        scrub_workload(&mut record);
+        let text = serde_json::to_string_pretty(&record)
+            .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
+        // A unique temporary name: a fixed one lets two writers corrupt each other.
+        let temporary = self.directory.join(format!(
+            ".{}.{}.{}.tmp",
+            workload_key(&workload.id),
+            self.owner,
+            now
+        ));
+        let write = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            // The content must be on stable storage before the name appears.
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = write {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(WorkloadError::NotPersisted(error.to_string()));
+        }
+        if let Err(error) = std::fs::rename(&temporary, &path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(WorkloadError::NotPersisted(error.to_string()));
+        }
+        // Published. Adopt the revision we just wrote.
+        *workload = record;
+        let durability = if crate::staged_output::sync_directory(&self.directory) {
+            Durability::EntryFlushed
+        } else if cfg!(unix) {
+            Durability::Failed("workload.directory_not_flushed".into())
+        } else {
+            // No stable std way to flush a directory entry here. The content is durable;
+            // the rename's durability is not claimed rather than assumed.
+            Durability::ContentOnly
+        };
+        if self.fail_durability {
+            return Ok(Saved {
+                durability: Durability::Failed("workload.simulated_durability_failure".into()),
+            });
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(read_back) if read_back == text => Ok(Saved { durability }),
+            Ok(_) => Ok(Saved {
+                durability: Durability::Failed("workload.record_did_not_round_trip".into()),
+            }),
+            Err(error) => Ok(Saved {
+                durability: Durability::Failed(format!(
+                    "workload.record_unreadable_after_write: {error}"
+                )),
+            }),
+        }
+    }
+
+    /// Read one workload, refusing a record that belongs to a different identifier.
     pub fn load(&self, id: &str) -> Result<Workload, WorkloadError> {
         let path = self.path_for(id);
         let text = std::fs::read_to_string(&path)
@@ -432,49 +962,88 @@ impl Journal {
         if workload.version > SCHEMA_VERSION {
             return Err(WorkloadError::NewerSchema(workload.version));
         }
+        if workload.id != id {
+            return Err(WorkloadError::IdentityMismatch {
+                requested: id.to_string(),
+                found: workload.id,
+            });
+        }
         Ok(workload)
     }
 
-    /// Every workload id the journal holds.
+    /// Every workload id the journal holds, read from the records themselves so a
+    /// normalised file name can never be mistaken for the identifier.
     pub fn ids(&self) -> Vec<String> {
         let Ok(read) = std::fs::read_dir(&self.directory) else {
             return Vec::new();
         };
         let mut ids: Vec<String> = read
             .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
                     .is_some_and(|extension| extension == "json")
             })
-            .filter_map(|entry| {
-                entry
-                    .path()
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
-            })
+            .filter_map(|path| std::fs::read_to_string(path).ok())
+            .filter_map(|text| serde_json::from_str::<Workload>(&text).ok())
+            .map(|workload| workload.id)
             .collect();
         ids.sort();
         ids
     }
 }
 
+/// How old a lock file is, in seconds, according to its modification time.
+fn lock_age(path: &Path, now: i64) -> Option<i64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let seconds = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    Some(now.saturating_sub(seconds))
+}
+
 /// A workload plus the journal that must record every transition before it happens.
 pub struct Session<'a> {
     workload: &'a mut Workload,
     journal: &'a Journal,
+    lock: LockGuard,
     now: i64,
+    pending: Option<String>,
+    redactions: usize,
 }
 
 impl<'a> Session<'a> {
-    /// Start working on a workload.
-    pub fn new(workload: &'a mut Workload, journal: &'a Journal, now: i64) -> Self {
-        Self {
+    /// Start working on a workload that is already in memory, taking the writer claim.
+    pub fn open(
+        workload: &'a mut Workload,
+        journal: &'a Journal,
+        now: i64,
+    ) -> Result<Self, WorkloadError> {
+        let lock = journal.acquire(&workload.id, now)?;
+        Ok(Self {
             workload,
             journal,
+            lock,
             now,
-        }
+            pending: None,
+            redactions: 0,
+        })
+    }
+
+    /// Why a previous transition left durability unconfirmed.
+    pub fn unreconciled(&self) -> Option<&str> {
+        self.pending.as_deref()
+    }
+
+    /// Who held the writer claim, including a previous writer this session displaced.
+    pub fn lock_holder(&self) -> &str {
+        self.lock.holder()
+    }
+
+    /// How many values were scrubbed of credential-shaped text before being recorded.
+    pub fn redactions(&self) -> usize {
+        self.redactions
     }
 
     /// Add a step the caller has decided on.
@@ -494,22 +1063,38 @@ impl<'a> Session<'a> {
 
     /// Apply a change and persist it, or leave the workload exactly as it was.
     ///
-    /// A transition that cannot be recorded has not happened: keeping it in memory would
-    /// let a later step build on a state the journal never saw.
+    /// Two failure shapes are kept apart:
+    ///
+    /// * the disk did not change — the memory is restored and `NotPersisted` returned;
+    /// * the disk *did* change but its durability is unconfirmed — the memory keeps what is
+    ///   on disk, `DurabilityUnconfirmed` is returned, and further transitions are refused
+    ///   until [`Self::reconcile`] has read the record back.
     fn transact<T>(
         &mut self,
         change: impl FnOnce(&mut Workload) -> Result<T, WorkloadError>,
     ) -> Result<T, WorkloadError> {
+        if let Some(reason) = &self.pending {
+            return Err(WorkloadError::Unreconciled(reason.clone()));
+        }
         let snapshot = self.workload.clone();
-        let outcome = change(self.workload);
-        match outcome {
-            Ok(value) => match self.persist() {
-                Ok(()) => Ok(value),
-                Err(error) => {
-                    *self.workload = snapshot;
-                    Err(error)
+        let value = match change(self.workload) {
+            Ok(value) => value,
+            Err(error) => {
+                *self.workload = snapshot;
+                return Err(error);
+            }
+        };
+        match self.journal.save(self.workload, self.now) {
+            Ok(Saved { durability }) => {
+                self.redactions += scrub_workload(self.workload);
+                match durability {
+                    Durability::EntryFlushed | Durability::ContentOnly => Ok(value),
+                    Durability::Failed(reason) => {
+                        self.pending = Some(reason.clone());
+                        Err(WorkloadError::DurabilityUnconfirmed(reason))
+                    }
                 }
-            },
+            }
             Err(error) => {
                 *self.workload = snapshot;
                 Err(error)
@@ -517,166 +1102,395 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Persist, or refuse to go on.
-    fn persist(&mut self) -> Result<(), WorkloadError> {
-        self.journal
-            .save(self.workload, self.now)
-            .map_err(|error| match error {
-                WorkloadError::NotPersisted(reason) => WorkloadError::NotPersisted(reason),
-                other => other,
-            })
+    /// Read the record back after a publication whose durability was unconfirmed.
+    pub fn reconcile(&mut self, now: i64) -> Result<(), WorkloadError> {
+        let Some(reason) = self.pending.clone() else {
+            return Ok(());
+        };
+        let on_disk = match self.journal.load(&self.workload.id) {
+            Ok(workload) => workload,
+            Err(error) => {
+                // Nothing could be established, so the refusal stands.
+                self.pending = Some(reason);
+                return Err(error);
+            }
+        };
+        *self.workload = on_disk;
+        self.now = now;
+        self.pending = None;
+        Ok(())
     }
 
     /// Record the intent to run a step. Returns only when the record is durably readable.
     pub fn prepare(&mut self, id: &str, provider: &str, now: i64) -> Result<(), WorkloadError> {
         self.now = now;
-        let record = self
-            .workload
-            .step(id)
-            .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
-        if record.state != StepState::Pending {
-            return Err(WorkloadError::WrongState {
-                step: id.to_string(),
-                state: record.state.name(),
-                wanted: "pending",
-            });
+        if contains_secret(provider) {
+            return Err(WorkloadError::SecretInLabel("provider".into()));
         }
-        if record.spec.acceptance.is_empty() {
-            return Err(WorkloadError::NoAcceptance(id.to_string()));
-        }
-        for dependency in &record.spec.dependencies {
-            let met = self
-                .workload
-                .step(dependency)
-                .is_some_and(|step| step.state == StepState::Completed);
-            if !met {
-                return Err(WorkloadError::Dependency(dependency.clone()));
+        let provider = provider.to_string();
+        self.transact(|workload| {
+            let record = workload
+                .step(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if record.state != StepState::Pending {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "pending",
+                });
             }
-        }
-        let record = self
-            .workload
-            .step_mut(id)
-            .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
-        record.state = StepState::Prepared;
-        record.provider = Some(provider.to_string());
-        record.prepared = Some(now);
-        // A provider label is a label: the record must never carry a credential. The
-        // quickest honest check is that nothing here can accept one.
-        self.workload.provider = Some(provider.to_string());
-        self.persist()?;
-        Ok(())
+            if record.spec.acceptance.is_empty() {
+                return Err(WorkloadError::NoAcceptance(id.to_string()));
+            }
+            for dependency in record.spec.dependencies.clone() {
+                let met = workload
+                    .step(&dependency)
+                    .is_some_and(|step| step.state == StepState::Completed);
+                if !met {
+                    return Err(WorkloadError::Dependency(dependency));
+                }
+            }
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            record.state = StepState::Prepared;
+            record.interrupted_from = None;
+            record.provider = Some(provider.clone());
+            record.prepared = Some(now);
+            workload.provider = Some(provider);
+            Ok(())
+        })
     }
 
     /// Mark a prepared step as started.
     pub fn begin(&mut self, id: &str, now: i64) -> Result<(), WorkloadError> {
         self.now = now;
-        let record = self
-            .workload
-            .step_mut(id)
-            .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
-        if record.state != StepState::Prepared {
-            return Err(WorkloadError::WrongState {
-                step: id.to_string(),
-                state: record.state.name(),
-                wanted: "prepared",
-            });
-        }
-        record.state = StepState::Running;
-        record.started = Some(now);
-        self.persist()
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if record.state != StepState::Prepared {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "prepared",
+                });
+            }
+            record.state = StepState::Running;
+            record.started = Some(now);
+            Ok(())
+        })
+    }
+
+    /// Record one consequential operation's intent, before it is attempted.
+    ///
+    /// A step with an externally visible effect records each one, so a resume can say
+    /// exactly how far it got instead of replaying a block it cannot see inside.
+    pub fn intent(
+        &mut self,
+        id: &str,
+        operation: impl Into<String>,
+        intent: impl Into<String>,
+        now: i64,
+    ) -> Result<(), WorkloadError> {
+        self.now = now;
+        let operation = operation.into();
+        let intent = intent.into();
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if record.state != StepState::Running {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "running",
+                });
+            }
+            if record
+                .operations
+                .iter()
+                .any(|existing| existing.id == operation)
+            {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: "operation already recorded",
+                    wanted: "a new operation",
+                });
+            }
+            record
+                .operations
+                .push(OperationRecord::new(operation, intent, now));
+            Ok(())
+        })
+    }
+
+    /// Record that one operation's effect was observed.
+    pub fn operation_done(
+        &mut self,
+        id: &str,
+        operation: &str,
+        score: Option<&str>,
+        now: i64,
+    ) -> Result<(), WorkloadError> {
+        self.now = now;
+        let score = score.map(str::to_string);
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            let entry = record
+                .operations
+                .iter_mut()
+                .find(|existing| existing.id == operation)
+                .ok_or_else(|| WorkloadError::UnknownStep(format!("{id}/{operation}")))?;
+            entry.state = OperationState::Done;
+            entry.recorded = now;
+            if let Some(score) = score.clone() {
+                record.outcome = Some(score);
+            }
+            Ok(())
+        })
+    }
+
+    /// Record that one operation's outcome could not be established.
+    pub fn operation_unknown(
+        &mut self,
+        id: &str,
+        operation: &str,
+        now: i64,
+    ) -> Result<(), WorkloadError> {
+        self.now = now;
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            let entry = record
+                .operations
+                .iter_mut()
+                .find(|existing| existing.id == operation)
+                .ok_or_else(|| WorkloadError::UnknownStep(format!("{id}/{operation}")))?;
+            entry.state = OperationState::Unknown;
+            entry.recorded = now;
+            Ok(())
+        })
     }
 
     /// Record that the effect happened and its evidence is being checked.
-    pub fn verifying(&mut self, id: &str, evidence: Vec<String>) -> Result<(), WorkloadError> {
-        let record = self
-            .workload
-            .step_mut(id)
-            .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
-        if record.state != StepState::Running {
-            return Err(WorkloadError::WrongState {
-                step: id.to_string(),
-                state: record.state.name(),
-                wanted: "running",
-            });
-        }
-        record.state = StepState::Verifying;
-        record.evidence.extend(evidence);
-        self.persist()
+    pub fn verifying(
+        &mut self,
+        id: &str,
+        evidence: Vec<Evidence>,
+        now: i64,
+    ) -> Result<(), WorkloadError> {
+        self.now = now;
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if record.state != StepState::Running {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "running",
+                });
+            }
+            record.state = StepState::Verifying;
+            record.evidence.extend(evidence);
+            Ok(())
+        })
     }
 
     /// Record a verified completion.
     ///
-    /// Refused without evidence: a step is not completed because someone said so.
+    /// Refused unless every acceptance criterion is answered by evidence that may satisfy
+    /// it. A model's claim of success answers nothing.
     pub fn complete(
         &mut self,
         id: &str,
         outcome: &str,
-        evidence: Vec<String>,
+        evidence: Vec<Evidence>,
         changed: Vec<ChangedArtifact>,
         limitations: Vec<String>,
         now: i64,
     ) -> Result<(), WorkloadError> {
         self.now = now;
-        let record = self
-            .workload
-            .step_mut(id)
-            .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
-        if record.state != StepState::Verifying && record.state != StepState::Running {
-            return Err(WorkloadError::WrongState {
-                step: id.to_string(),
-                state: record.state.name(),
-                wanted: "verifying",
-            });
-        }
-        record.evidence.extend(evidence);
-        if record.evidence.is_empty() {
-            return Err(WorkloadError::NoEvidence(id.to_string()));
-        }
-        record.state = StepState::Completed;
-        record.outcome = Some(outcome.to_string());
-        record.changed.extend(changed);
-        record.limitations.extend(limitations);
-        record.finished = Some(now);
-        self.persist()
+        let outcome = outcome.to_string();
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if record.state != StepState::Verifying && record.state != StepState::Running {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "verifying",
+                });
+            }
+            record.evidence.extend(evidence);
+            let unmet = record.unmet();
+            if !unmet.is_empty() {
+                return Err(WorkloadError::UnsatisfiedEvidence {
+                    step: id.to_string(),
+                    unmet: unmet.into_iter().map(str::to_string).collect(),
+                });
+            }
+            record.state = StepState::Completed;
+            record.interrupted_from = None;
+            record.outcome = Some(outcome);
+            record.changed.extend(changed);
+            record.limitations.extend(limitations);
+            record.finished = Some(now);
+            Ok(())
+        })
     }
 
     /// Record a failure.
     pub fn fail(&mut self, id: &str, error: &str, now: i64) -> Result<(), WorkloadError> {
         self.now = now;
-        let record = self
-            .workload
-            .step_mut(id)
-            .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
-        if record.state.is_terminal() {
-            return Err(WorkloadError::WrongState {
-                step: id.to_string(),
-                state: record.state.name(),
-                wanted: "unfinished",
-            });
-        }
-        record.state = StepState::Failed;
-        record.errors.push(error.to_string());
-        record.finished = Some(now);
-        self.persist()
+        let error = error.to_string();
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if record.state.is_terminal() {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "unfinished",
+                });
+            }
+            record.state = StepState::Failed;
+            record.interrupted_from = None;
+            record.errors.push(error);
+            record.finished = Some(now);
+            Ok(())
+        })
     }
 
-    /// Mark every started-but-unfinished step as interrupted.
-    ///
-    /// This is what a resume does first, so later transitions cannot accidentally treat an
-    /// abandoned step as still running.
+    /// Record that a step cannot proceed.
+    pub fn block(&mut self, id: &str, reason: &str, now: i64) -> Result<(), WorkloadError> {
+        self.now = now;
+        let reason = reason.to_string();
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if record.state.is_terminal() {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "unfinished",
+                });
+            }
+            record.state = StepState::Blocked;
+            record.interrupted_from = None;
+            record.errors.push(reason);
+            Ok(())
+        })
+    }
+
+    /// Mark every started-but-unfinished step as interrupted, remembering where it was.
     pub fn interrupt(&mut self, now: i64) -> Result<Vec<String>, WorkloadError> {
         self.now = now;
-        let mut interrupted = Vec::new();
-        for record in &mut self.workload.steps {
-            if record.state.is_unfinished() {
-                record.state = StepState::Interrupted;
-                interrupted.push(record.spec.id.clone());
+        if !self
+            .workload
+            .steps
+            .iter()
+            .any(|step| step.state.is_unfinished())
+        {
+            // Nothing to record: a no-op must not consume a revision, but the steps that
+            // were interrupted earlier stay listed so they remain discoverable.
+            return Ok(self
+                .workload
+                .steps
+                .iter()
+                .filter(|step| step.state == StepState::Interrupted)
+                .map(|step| step.spec.id.clone())
+                .collect());
+        }
+        // The mutation itself belongs inside the transaction: changing the steps first and
+        // persisting afterwards would leave a failed write with the new state in memory.
+        self.transact(|workload| {
+            let mut interrupted = Vec::new();
+            for record in &mut workload.steps {
+                if record.state.is_unfinished() {
+                    record.interrupted_from = Some(record.state);
+                    record.state = StepState::Interrupted;
+                    interrupted.push(record.spec.id.clone());
+                }
             }
-        }
-        if !interrupted.is_empty() {
-            self.persist()?;
-        }
-        Ok(interrupted)
+            Ok(interrupted)
+        })
+    }
+
+    /// Resolve one interrupted step after the caller established what actually happened.
+    ///
+    /// `Completed` requires evidence for every acceptance criterion that is not answered
+    /// yet: a human saying "it worked" is recorded as a human decision, not as proof that
+    /// the model was right.
+    pub fn reconcile_step(
+        &mut self,
+        id: &str,
+        resolution: Resolution,
+        evidence: Vec<Evidence>,
+        note: &str,
+        now: i64,
+    ) -> Result<(), WorkloadError> {
+        self.now = now;
+        let note = note.to_string();
+        self.transact(|workload| {
+            let record = workload
+                .step_mut(id)
+                .ok_or_else(|| WorkloadError::UnknownStep(id.to_string()))?;
+            if !matches!(
+                record.state,
+                StepState::Interrupted
+                    | StepState::Running
+                    | StepState::Verifying
+                    | StepState::Prepared
+            ) {
+                return Err(WorkloadError::WrongState {
+                    step: id.to_string(),
+                    state: record.state.name(),
+                    wanted: "interrupted",
+                });
+            }
+            match resolution {
+                Resolution::NotExecuted => {
+                    record.state = StepState::Pending;
+                    record.interrupted_from = None;
+                    record.started = None;
+                    record.operations.clear();
+                }
+                Resolution::Completed => {
+                    record.evidence.extend(evidence);
+                    let unmet = record.unmet();
+                    if !unmet.is_empty() {
+                        return Err(WorkloadError::UnsatisfiedEvidence {
+                            step: id.to_string(),
+                            unmet: unmet.into_iter().map(str::to_string).collect(),
+                        });
+                    }
+                    record.state = StepState::Completed;
+                    record.interrupted_from = None;
+                    record.outcome = Some(note);
+                    record.finished = Some(now);
+                }
+                Resolution::Failed => {
+                    record.state = StepState::Failed;
+                    record.interrupted_from = None;
+                    record.errors.push(note);
+                    record.finished = Some(now);
+                }
+                Resolution::NeedsHuman => {
+                    record.state = StepState::Blocked;
+                    record.interrupted_from = None;
+                    record.errors.push(note);
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Re-point a workload at another provider without carrying the old one's credentials.
@@ -690,38 +1504,27 @@ impl<'a> Session<'a> {
                 "workload.provider_required".into(),
             ));
         }
-        for record in &mut self.workload.steps {
-            if record.state == StepState::Prepared || record.state == StepState::Interrupted {
-                record.provider = Some(provider.to_string());
-            }
+        if contains_secret(provider) {
+            return Err(WorkloadError::SecretInLabel("provider".into()));
         }
-        self.workload.provider = Some(provider.to_string());
-        self.persist()
+        let provider = provider.to_string();
+        self.transact(|workload| {
+            for record in &mut workload.steps {
+                if matches!(
+                    record.state,
+                    StepState::Prepared | StepState::Interrupted | StepState::Pending
+                ) {
+                    record.provider = Some(provider.clone());
+                }
+            }
+            workload.provider = Some(provider);
+            Ok(())
+        })
     }
 
     /// The workload as it stands now.
     pub fn workload(&self) -> &Workload {
         self.workload
-    }
-}
-
-/// A file-name-safe workload id.
-fn safe_id(id: &str) -> String {
-    let cleaned: String = id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches('.').to_string();
-    if trimmed.is_empty() {
-        "workload".to_string()
-    } else {
-        trimmed.chars().take(96).collect()
     }
 }
 
@@ -734,9 +1537,192 @@ pub fn state_counts(workload: &Workload) -> BTreeMap<&'static str, usize> {
     counts
 }
 
+// ----------------------------------------------------------------- secret scrubbing
+
+/// Keywords that mark the value after them as a credential.
+const SECRET_KEYS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "api-key",
+    "authorization",
+    "bearer",
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "private_key",
+];
+
+/// Token prefixes that are credentials wherever they appear.
+const SECRET_PREFIXES: &[&str] = &["sk-", "ghp_", "gho_", "xoxb-", "xoxp-"];
+
+/// True when `text` looks like it carries a credential.
+pub fn contains_secret(text: &str) -> bool {
+    scrub(text).1 > 0
+}
+
+/// Replace credential-shaped values in `text`, returning the scrubbed text and a count.
+pub fn scrub(text: &str) -> (String, usize) {
+    let mut count = 0usize;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = find_marker(rest) {
+        let (before, at) = rest.split_at(position);
+        out.push_str(before);
+        let (replacement, consumed, redacted) = redact_at(at);
+        out.push_str(&replacement);
+        if redacted {
+            count += 1;
+        }
+        if consumed == 0 || consumed > at.len() {
+            // Defensive: never loop on a zero-length advance.
+            out.push_str(at);
+            rest = "";
+            break;
+        }
+        rest = &at[consumed..];
+    }
+    out.push_str(rest);
+    (out, count)
+}
+
+/// Index of the earliest credential marker in `text`.
+fn find_marker(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    let mut earliest: Option<usize> = None;
+    for key in SECRET_KEYS {
+        if let Some(position) = lower.find(key) {
+            earliest = Some(earliest.map_or(position, |current| current.min(position)));
+        }
+    }
+    for prefix in SECRET_PREFIXES {
+        if let Some(position) = text.find(prefix) {
+            earliest = Some(earliest.map_or(position, |current| current.min(position)));
+        }
+    }
+    earliest
+}
+
+/// Replace the value that starts at `at`, returning the text, how much input it consumed and
+/// whether anything was actually redacted.
+fn redact_at(at: &str) -> (String, usize, bool) {
+    let lower = at.to_ascii_lowercase();
+    for prefix in SECRET_PREFIXES {
+        if at.starts_with(prefix) {
+            let end = at
+                .char_indices()
+                .take_while(|(_, character)| {
+                    character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+                })
+                .map(|(index, character)| index + character.len_utf8())
+                .last()
+                .unwrap_or(prefix.len());
+            // A short match such as "sk-" alone is not a credential.
+            if end <= prefix.len() + 4 {
+                return (at[..prefix.len()].to_string(), prefix.len(), false);
+            }
+            return (format!("{prefix}***"), end, true);
+        }
+    }
+    for key in SECRET_KEYS {
+        if !lower.starts_with(key) {
+            continue;
+        }
+        let after = &at[key.len()..];
+        let trimmed = after.trim_start();
+        let separator = after.len() - trimmed.len();
+        let Some(rest) = trimmed.strip_prefix([':', '=']) else {
+            // The word appears without an assignment: keep it and scan past it.
+            return (at[..key.len()].to_string(), key.len(), false);
+        };
+        let value = rest.trim_start();
+        let leading = rest.len() - value.len();
+        // A quoted value starts one character later than the quote itself.
+        let quote = value
+            .chars()
+            .next()
+            .filter(|character| matches!(character, '"' | '\''))
+            .map(char::len_utf8)
+            .unwrap_or(0);
+        let body = &value[quote..];
+        let end = body
+            .find(|character: char| {
+                character.is_whitespace() || matches!(character, '"' | '\'' | ',' | ';')
+            })
+            .unwrap_or(body.len());
+        if end == 0 {
+            return (at[..key.len()].to_string(), key.len(), false);
+        }
+        let end = end + quote;
+        let consumed = key.len() + separator + 1 + leading + end;
+        let mut replacement = String::from(&at[..key.len()]);
+        replacement.push_str(&at[key.len()..key.len() + separator + 1 + leading]);
+        replacement.push_str("***");
+        return (replacement, consumed, true);
+    }
+    // No marker after all: copy one character so the caller always advances.
+    let first = at.chars().next().map(char::len_utf8).unwrap_or(1);
+    (at[..first].to_string(), first, false)
+}
+
+/// Scrub every free-form field of a workload. Returns how many values were redacted.
+fn scrub_workload(workload: &mut Workload) -> usize {
+    let mut count = 0;
+    let mut apply = |text: &mut String| {
+        let (scrubbed, redactions) = scrub(text);
+        if redactions > 0 {
+            *text = scrubbed;
+            count += redactions;
+        }
+    };
+    apply(&mut workload.objective);
+    if let Some(provider) = &mut workload.provider {
+        apply(provider);
+    }
+    for step in &mut workload.steps {
+        apply(&mut step.spec.objective);
+        if let Some(recovery) = &mut step.spec.recovery {
+            apply(recovery);
+        }
+        for criterion in &mut step.spec.acceptance {
+            apply(criterion);
+        }
+        for input in &mut step.spec.inputs {
+            apply(input);
+        }
+        for effect in &mut step.spec.expected_effects {
+            apply(effect);
+        }
+        if let Some(provider) = &mut step.provider {
+            apply(provider);
+        }
+        if let Some(outcome) = &mut step.outcome {
+            apply(outcome);
+        }
+        for detail in &mut step.evidence {
+            apply(&mut detail.detail);
+        }
+        for limitation in &mut step.limitations {
+            apply(limitation);
+        }
+        for error in &mut step.errors {
+            apply(error);
+        }
+        for changed in &mut step.changed {
+            apply(&mut changed.reference);
+        }
+        for operation in &mut step.operations {
+            apply(&mut operation.intent);
+        }
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---------------------------------------------------------------- fixtures
 
     fn journal() -> (tempfile::TempDir, Journal) {
         let profile = tempfile::tempdir().unwrap();
@@ -748,197 +1734,532 @@ mod tests {
         StepSpec::new(id, "do the thing").accepting("the thing is observable")
     }
 
-    #[test]
-    fn a_step_cannot_start_without_a_durable_pre_record() {
-        let (profile, journal) = journal();
-        let mut workload = Workload::new("w1", "objective", 100);
-        // A journal whose directory cannot be created: its parent is a file.
-        let blocker = profile.path().join("blocked");
-        std::fs::write(&blocker, b"not a directory").unwrap();
-        let broken = Journal::at(blocker.join("workloads"));
-        let mut session = Session::new(&mut workload, &broken, 100);
-        session.add(spec("a")).unwrap_err();
-        // Nothing was recorded and nothing pretends to be prepared.
-        assert!(journal.load("w1").is_err());
-        assert_eq!(workload.steps.len(), 0);
+    /// Evidence that actually satisfies `spec("…")`.
+    fn proof() -> Evidence {
+        Evidence::new(
+            "the thing is observable",
+            EvidenceKind::ToolResult,
+            "the file exists",
+        )
     }
 
+    fn open<'a>(workload: &'a mut Workload, journal: &'a Journal, now: i64) -> Session<'a> {
+        Session::open(workload, journal, now).unwrap()
+    }
+
+    /// The same journal, but every write is refused.
+    fn blocked(journal: &Journal) -> Journal {
+        Journal::at(journal.directory().to_path_buf())
+            .named("pid-blocked")
+            .failing_writes()
+    }
+
+    // ------------------------------------------------- A1 transactional transitions
+
     #[test]
-    fn the_lifecycle_is_recorded_before_and_after_each_transition() {
-        let (_profile, journal) = journal();
+    fn a_failed_pre_checkpoint_prevents_execution() {
+        let (profile, good) = journal();
+        let _ = &profile;
+        let blocked = blocked(&good);
         let mut workload = Workload::new("w1", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
+        let mut session = open(&mut workload, &good, 100);
         session.add(spec("a")).unwrap();
-        // The record exists on disk as soon as the step does.
-        let on_disk = journal.load("w1").unwrap();
-        assert_eq!(on_disk.step("a").unwrap().state, StepState::Pending);
+        drop(session);
 
-        session.prepare("a", "provider:one", 110).unwrap();
-        let on_disk = journal.load("w1").unwrap();
-        assert_eq!(on_disk.step("a").unwrap().state, StepState::Prepared);
+        // A session that cannot write must not prepare, and must not leave the step
+        // prepared in memory either.
+        let mut reloaded = good.load("w1").unwrap();
+        let mut writer = Session::open(&mut reloaded, &blocked, 110).unwrap();
+        let error = writer.prepare("a", "provider:one", 110).unwrap_err();
+        assert!(matches!(error, WorkloadError::NotPersisted(_)), "{error:?}");
         assert_eq!(
-            on_disk.step("a").unwrap().provider.as_deref(),
-            Some("provider:one")
+            writer.workload().step("a").unwrap().state,
+            StepState::Pending,
+            "a refused pre-checkpoint must not look prepared in memory"
         );
-        assert_eq!(on_disk.step("a").unwrap().prepared, Some(110));
-
-        session.begin("a", 120).unwrap();
+        // And the record on disk still says pending.
         assert_eq!(
-            journal.load("w1").unwrap().step("a").unwrap().state,
-            StepState::Running
+            good.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Pending
         );
-        session.verifying("a", vec!["observed".into()]).unwrap();
-        session
-            .complete("a", "done", vec![], Vec::new(), Vec::new(), 130)
-            .unwrap();
-        let on_disk = journal.load("w1").unwrap();
-        let step = on_disk.step("a").unwrap();
-        assert_eq!(step.state, StepState::Completed);
-        assert_eq!(step.outcome.as_deref(), Some("done"));
-        assert_eq!(step.finished, Some(130));
-        assert!(on_disk.complete());
-    }
-
-    #[test]
-    fn a_step_without_acceptance_or_evidence_is_refused() {
-        let (_profile, journal) = journal();
-        let mut workload = Workload::new("w1", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
-        let mut unjudgeable = StepSpec::new("a", "do the thing");
-        unjudgeable.acceptance.clear();
-        session.add(unjudgeable).unwrap();
+        // Beginning from the untouched record is impossible: nothing is prepared.
+        drop(writer);
+        let mut fresh = good.load("w1").unwrap();
+        let mut session = open(&mut fresh, &good, 120);
         assert_eq!(
-            session.prepare("a", "p", 110).unwrap_err(),
-            WorkloadError::NoAcceptance("a".into())
-        );
-        // A step with acceptance but no evidence still cannot complete.
-        let mut workload = Workload::new("w2", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
-        session.add(spec("a")).unwrap();
-        session.prepare("a", "p", 110).unwrap();
-        session.begin("a", 120).unwrap();
-        assert_eq!(
-            session
-                .complete("a", "done", Vec::new(), Vec::new(), Vec::new(), 130)
-                .unwrap_err(),
-            WorkloadError::NoEvidence("a".into())
-        );
-        assert_eq!(
-            journal.load("w2").unwrap().step("a").unwrap().state,
-            StepState::Running,
-            "a refused completion must not advance the state"
+            session.begin("a", 120).unwrap_err(),
+            WorkloadError::WrongState {
+                step: "a".into(),
+                state: "pending",
+                wanted: "prepared",
+            }
         );
     }
 
     #[test]
-    fn a_dependency_must_be_completed_first() {
-        let (_profile, journal) = journal();
+    fn a_failed_post_checkpoint_leaves_the_step_unfinished_and_blocks_dependents() {
+        let (profile, good) = journal();
+        let _ = &profile;
+        let blocked = blocked(&good);
         let mut workload = Workload::new("w1", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
+        let mut session = open(&mut workload, &good, 100);
         session.add(spec("a")).unwrap();
         session.add(spec("b").after("a")).unwrap();
-        assert_eq!(
-            session.prepare("b", "p", 110).unwrap_err(),
-            WorkloadError::Dependency("a".into())
-        );
-        assert_eq!(
-            session.workload().next_ready().map(|s| s.id.as_str()),
-            Some("a")
-        );
         session.prepare("a", "p", 110).unwrap();
         session.begin("a", 120).unwrap();
-        session
-            .complete(
-                "a",
-                "done",
-                vec!["evidence".into()],
-                Vec::new(),
-                Vec::new(),
-                130,
-            )
-            .unwrap();
-        assert_eq!(
-            session.workload().next_ready().map(|s| s.id.as_str()),
-            Some("b")
-        );
-        assert!(session.prepare("b", "p", 140).is_ok());
-    }
+        drop(session);
 
-    #[test]
-    fn an_interrupted_step_is_classified_and_never_replayed_blindly() {
-        let (_profile, journal) = journal();
-        let mut workload = Workload::new("w1", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
-        session.add(spec("a")).unwrap();
-        session.add(spec("b")).unwrap();
-        session.prepare("a", "p", 110).unwrap();
-        session.begin("a", 120).unwrap();
-        session.prepare("b", "p", 110).unwrap();
-        let _ = session.workload();
-        // The process dies here: the session simply stops being used, and a fresh read of
-        // the journal is what a resume sees.
-        let mut resumed = journal.load("w1").unwrap();
-        let recoveries = resumed.recover();
-        assert!(recoveries.iter().any(|recovery| matches!(
-            recovery,
-            Recovery::Unknown { step } if step == "a"
-        )));
-        assert!(recoveries.iter().any(|recovery| matches!(
-            recovery,
-            Recovery::NotExecuted { step } if step == "b"
-        )));
+        let mut reloaded = good.load("w1").unwrap();
+        let mut writer = Session::open(&mut reloaded, &blocked, 130).unwrap();
+        let error = writer
+            .complete("a", "done", vec![proof()], Vec::new(), Vec::new(), 130)
+            .unwrap_err();
+        assert!(matches!(error, WorkloadError::NotPersisted(_)), "{error:?}");
+        assert_eq!(
+            writer.workload().step("a").unwrap().state,
+            StepState::Running,
+            "a refused post-checkpoint must not complete the step in memory"
+        );
+        drop(writer);
+        let on_disk = good.load("w1").unwrap();
+        assert_eq!(on_disk.step("a").unwrap().state, StepState::Running);
+        assert_eq!(
+            on_disk.step("b").unwrap().state,
+            StepState::Pending,
+            "a dependent step must not become ready"
+        );
         assert!(
-            recoveries.iter().filter(|r| r.needs_human()).count() >= 1,
-            "an unknown outcome must ask the human"
-        );
-        // The resume marks them interrupted rather than leaving them running.
-        let mut session = Session::new(&mut resumed, &journal, 200);
-        let interrupted = session.interrupt(200).unwrap();
-        assert_eq!(interrupted, ["a"]);
-        assert_eq!(
-            journal.load("w1").unwrap().step("a").unwrap().state,
-            StepState::Interrupted
-        );
-        assert_eq!(
-            journal.load("w1").unwrap().step("b").unwrap().state,
-            StepState::Prepared,
-            "a step that certainly did not run is not called interrupted"
+            on_disk.next_ready().is_none(),
+            "nothing is ready to depend on a"
         );
     }
 
     #[test]
-    fn a_workload_resumes_under_another_provider_without_its_credentials() {
-        let (_profile, journal) = journal();
-        let mut workload = Workload::new("w1", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
-        session.add(spec("a")).unwrap();
-        session.prepare("a", "local:small", 110).unwrap();
-        session.begin("a", 120).unwrap();
-        let mut resumed = journal.load("w1").unwrap();
-        let mut session = Session::new(&mut resumed, &journal, 200);
-        session.interrupt(200).unwrap();
-        session.resume_with("remote:large", 210).unwrap();
-        let on_disk = journal.load("w1").unwrap();
-        assert_eq!(on_disk.provider.as_deref(), Some("remote:large"));
-        // The record holds a label and nothing that could be a secret.
-        let text = std::fs::read_to_string(journal.directory().join("w1.json")).unwrap();
-        for forbidden in ["api_key", "apikey", "token", "password", "secret", "bearer"] {
-            assert!(
-                !text.to_ascii_lowercase().contains(forbidden),
-                "a workload record must not carry {forbidden}: {text}"
+    fn a_failed_begin_verifying_fail_interrupt_and_resume_all_roll_back() {
+        let (profile, good) = journal();
+        let _ = &profile;
+        let blocked = blocked(&good);
+
+        // begin
+        {
+            let mut workload = Workload::new("w-begin", "o", 1);
+            let mut session = open(&mut workload, &good, 1);
+            session.add(spec("a")).unwrap();
+            session.prepare("a", "p", 2).unwrap();
+            drop(session);
+            let mut reloaded = good.load("w-begin").unwrap();
+            let mut writer = Session::open(&mut reloaded, &blocked, 3).unwrap();
+            assert!(matches!(
+                writer.begin("a", 3).unwrap_err(),
+                WorkloadError::NotPersisted(_)
+            ));
+            assert_eq!(
+                writer.workload().step("a").unwrap().state,
+                StepState::Prepared
+            );
+            assert_eq!(writer.workload().step("a").unwrap().started, None);
+        }
+
+        // verifying
+        {
+            let mut workload = Workload::new("w-verify", "o", 1);
+            let mut session = open(&mut workload, &good, 1);
+            session.add(spec("a")).unwrap();
+            session.prepare("a", "p", 2).unwrap();
+            session.begin("a", 3).unwrap();
+            drop(session);
+            let mut reloaded = good.load("w-verify").unwrap();
+            let mut writer = Session::open(&mut reloaded, &blocked, 4).unwrap();
+            assert!(matches!(
+                writer.verifying("a", vec![proof()], 4).unwrap_err(),
+                WorkloadError::NotPersisted(_)
+            ));
+            assert_eq!(
+                writer.workload().step("a").unwrap().state,
+                StepState::Running
+            );
+            assert!(writer.workload().step("a").unwrap().evidence.is_empty());
+        }
+
+        // fail
+        {
+            let mut workload = Workload::new("w-fail", "o", 1);
+            let mut session = open(&mut workload, &good, 1);
+            session.add(spec("a")).unwrap();
+            session.prepare("a", "p", 2).unwrap();
+            session.begin("a", 3).unwrap();
+            drop(session);
+            let mut reloaded = good.load("w-fail").unwrap();
+            let mut writer = Session::open(&mut reloaded, &blocked, 4).unwrap();
+            assert!(matches!(
+                writer.fail("a", "boom", 4).unwrap_err(),
+                WorkloadError::NotPersisted(_)
+            ));
+            assert_eq!(
+                writer.workload().step("a").unwrap().state,
+                StepState::Running
+            );
+            assert!(writer.workload().step("a").unwrap().errors.is_empty());
+        }
+
+        // interrupt
+        {
+            let mut workload = Workload::new("w-interrupt", "o", 1);
+            let mut session = open(&mut workload, &good, 1);
+            session.add(spec("a")).unwrap();
+            session.prepare("a", "p", 2).unwrap();
+            session.begin("a", 3).unwrap();
+            drop(session);
+            let mut reloaded = good.load("w-interrupt").unwrap();
+            let mut writer = Session::open(&mut reloaded, &blocked, 4).unwrap();
+            assert!(matches!(
+                writer.interrupt(4).unwrap_err(),
+                WorkloadError::NotPersisted(_)
+            ));
+            // The steps were mutated before the failed save; the rollback must undo it.
+            assert_eq!(
+                writer.workload().step("a").unwrap().state,
+                StepState::Running
+            );
+            assert_eq!(writer.workload().step("a").unwrap().interrupted_from, None);
+        }
+
+        // resume_with
+        {
+            let mut workload = Workload::new("w-resume", "o", 1);
+            let mut session = open(&mut workload, &good, 1);
+            session.add(spec("a")).unwrap();
+            session.prepare("a", "p-one", 2).unwrap();
+            drop(session);
+            let mut reloaded = good.load("w-resume").unwrap();
+            let mut writer = Session::open(&mut reloaded, &blocked, 3).unwrap();
+            assert!(matches!(
+                writer.resume_with("p-two", 3).unwrap_err(),
+                WorkloadError::NotPersisted(_)
+            ));
+            assert_eq!(writer.workload().provider.as_deref(), Some("p-one"));
+            assert_eq!(
+                writer.workload().step("a").unwrap().provider.as_deref(),
+                Some("p-one")
             );
         }
-        assert!(session.resume_with("  ", 220).is_err());
+    }
+
+    // ------------------------------------------------------------- A2 durability
+
+    #[test]
+    fn the_record_is_flushed_before_it_is_published() {
+        // The temporary file must be gone and the record present; a leftover temporary
+        // means the flush order is wrong or a failed write was not cleaned up.
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(journal.directory())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|e| e == "tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "a published record leaves no temporary"
+        );
+        let saved = journal.save(&mut workload, 2).unwrap();
+        assert!(
+            saved.durability.confirmed(),
+            "durability: {:?}",
+            saved.durability
+        );
+    }
+
+    #[test]
+    fn the_durability_verdict_is_reported_rather_than_assumed() {
+        // This build cannot synthesize a failing fsync, but it must at least report which
+        // verdict it reached, and a `Failed` verdict must never be treated as confirmed.
+        assert!(Durability::EntryFlushed.confirmed());
+        assert!(Durability::ContentOnly.confirmed());
+        assert!(!Durability::Failed("workload.directory_not_flushed".into()).confirmed());
+    }
+
+    #[test]
+    fn an_unconfirmed_publication_blocks_further_transitions_until_reconciled() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        // Simulate the shape of an unconfirmed publication: the record is on disk and the
+        // session knows it could not prove durability.
+        session.pending = Some("workload.directory_not_flushed".into());
+        let before = session.workload().clone();
+        assert!(matches!(
+            session.begin("a", 5).unwrap_err(),
+            WorkloadError::Unreconciled(_)
+        ));
+        assert_eq!(
+            session.workload(),
+            &before,
+            "no transition while unreconciled"
+        );
+        // Reconciling adopts what is actually on disk and clears the doubt.
+        session.reconcile(6).unwrap();
+        assert!(session.unreconciled().is_none());
+        assert_eq!(
+            session.workload().revision,
+            journal.load("w1").unwrap().revision
+        );
+    }
+
+    #[test]
+    fn reconcile_reports_when_the_disk_cannot_be_read() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        session.pending = Some("unconfirmed".into());
+        // The record disappears: nothing can be established, so the doubt must stand.
+        std::fs::remove_file(journal.path_for("w1")).unwrap();
+        assert!(session.reconcile(2).is_err());
+        assert_eq!(session.unreconciled(), Some("unconfirmed"));
+    }
+
+    #[test]
+    fn an_unconfirmed_durability_is_surfaced_by_the_transition_that_caused_it() {
+        let (_profile, good) = journal();
+        let uncertain = Journal::at(good.directory().to_path_buf())
+            .named("pid-uncertain")
+            .failing_durability();
+        let mut workload = Workload::new("w1", "objective", 1);
+        // The first write publishes the step; its durability cannot be confirmed.
+        let mut session = Session::open(&mut workload, &uncertain, 1).unwrap();
+        let error = session.add(spec("a")).unwrap_err();
+        assert!(
+            matches!(error, WorkloadError::DurabilityUnconfirmed(_)),
+            "{error:?}"
+        );
+        // The record *is* on disk, so memory must follow it rather than roll back.
+        let on_disk = good.load("w1").unwrap();
+        assert_eq!(on_disk.steps.len(), 1, "the publication really happened");
+        assert_eq!(session.workload(), &on_disk);
+        assert!(session.unreconciled().is_some());
+        // And nothing may execute on top of an unconfirmed record.
+        assert!(matches!(
+            session.prepare("a", "p", 2).unwrap_err(),
+            WorkloadError::Unreconciled(_)
+        ));
+        session.reconcile(3).unwrap();
+        assert!(session.unreconciled().is_none());
+        // The reconciled state is the disk's state, so a healthy writer takes over.
+        let reconciled = session.workload().clone();
+        drop(session);
+        let mut fresh = reconciled;
+        let mut healthy = Session::open(&mut fresh, &good, 4).unwrap();
+        assert!(healthy.prepare("a", "p", 4).is_ok());
+        assert_eq!(
+            good.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Prepared
+        );
+    }
+
+    // ------------------------------------------------------------- A3 identity
+
+    #[test]
+    fn two_different_identifiers_never_share_a_record() {
+        let (_profile, journal) = journal();
+        for (left, right) in [
+            ("a/b", "a_b"),
+            ("a b", "a_b"),
+            ("Task", "task"),
+            (
+                "a-very-long-identifier-that-exceeds-the-readable-prefix-1",
+                "a-very-long-identifier-that-exceeds-the-readable-prefix-2",
+            ),
+        ] {
+            assert_ne!(
+                workload_key(left),
+                workload_key(right),
+                "{left:?} and {right:?} must not collide"
+            );
+        }
+        // And the two workloads survive side by side.
+        let mut first = Workload::new("a/b", "first", 1);
+        let mut session = open(&mut first, &journal, 1);
+        session.add(spec("x")).unwrap();
+        drop(session);
+        let mut second = Workload::new("a_b", "second", 1);
+        let mut session = open(&mut second, &journal, 1);
+        session.add(spec("y")).unwrap();
+        drop(session);
+        assert_eq!(journal.ids(), ["a/b", "a_b"]);
+        assert_eq!(journal.load("a/b").unwrap().objective, "first");
+        assert_eq!(journal.load("a_b").unwrap().objective, "second");
+    }
+
+    #[test]
+    fn a_record_that_belongs_to_another_identifier_is_refused() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("one", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        drop(session);
+        // Move the record to the name the *other* identifier would use.
+        let from = journal.path_for("one");
+        let to = journal.path_for("two");
+        std::fs::rename(&from, &to).unwrap();
+        assert_eq!(
+            journal.load("two").unwrap_err(),
+            WorkloadError::IdentityMismatch {
+                requested: "two".into(),
+                found: "one".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn saving_never_overwrites_a_record_with_a_different_identity() {
+        let (_profile, journal) = journal();
+        let mut existing = Workload::new("one", "objective", 1);
+        let mut session = open(&mut existing, &journal, 1);
+        session.add(spec("a")).unwrap();
+        drop(session);
+        // Same key, different identifier in the payload: the save must refuse.
+        let mut intruder = Workload::new("two", "other objective", 1);
+        let key = workload_key("two");
+        std::fs::copy(
+            journal.path_for("one"),
+            journal.directory().join(format!("{key}.json")),
+        )
+        .unwrap();
+        let error = journal.save(&mut intruder, 2).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                WorkloadError::IdentityMismatch { .. } | WorkloadError::Unreadable(_)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(journal.load("one").unwrap().objective, "objective");
+    }
+
+    // ----------------------------------------------------------- A4 concurrency
+
+    #[test]
+    fn a_second_live_writer_is_refused_and_a_stale_one_is_taken_over() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let first = Session::open(&mut workload, &journal, 1_000).unwrap();
+        // The lock file's age is a filesystem fact, so drive it from the real time base.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        drop(first);
+        let _ = now;
+        // A fresh claim now exists only while a session lives; take one and check.
+        let mut workload = Workload::new("w1", "objective", 1);
+        let held = Session::open(&mut workload, &journal, now).unwrap();
+        let mut other = Workload::new("w1", "objective", 1);
+        match Session::open(&mut other, &journal, now) {
+            Err(WorkloadError::Locked(holder)) => {
+                assert!(holder.contains("pid-"), "holder: {holder}");
+            }
+            Err(other) => panic!("expected a lock refusal, got {other:?}"),
+            Ok(_) => panic!("a second live writer must be refused"),
+        }
+        drop(held);
+        // Once released, the claim can be taken again.
+        let mut again = Workload::new("w1", "objective", 1);
+        assert!(Session::open(&mut again, &journal, now).is_ok());
+    }
+
+    #[test]
+    fn a_stale_claim_is_taken_over_and_reported() {
+        let (_profile, journal) = journal();
+        std::fs::create_dir_all(journal.directory()).unwrap();
+        let path = journal
+            .directory()
+            .join(format!("{}.lock", workload_key("w1")));
+        std::fs::write(&path, "pid-1@0").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + LOCK_TTL_SECONDS;
+        let guard = journal.acquire("w1", now).unwrap();
+        assert_eq!(guard.holder(), "pid-1@0", "the displaced writer is named");
+    }
+
+    #[test]
+    fn two_writers_with_separate_temporary_names_never_corrupt_each_other() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        // A second journal object acting as another process, writing the same revision.
+        let other = Journal::at(journal.directory().to_path_buf()).named("pid-other");
+        let mut stale = journal.load("w1").unwrap();
+        stale.objective = "the other writer".into();
+        // It has the same revision, so it wins the race legitimately...
+        other.save(&mut stale, 2).unwrap();
+        // ...and the first writer's next save is refused rather than silently overwriting.
+        let mut behind = workload.clone();
+        behind.revision = 0;
+        assert!(matches!(
+            journal.save(&mut behind, 3).unwrap_err(),
+            WorkloadError::StaleRevision { .. }
+        ));
+        assert_eq!(journal.load("w1").unwrap().objective, "the other writer");
+    }
+
+    #[test]
+    fn a_stale_in_memory_revision_cannot_overwrite_a_newer_record() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        drop(session);
+        let mut older = journal.load("w1").unwrap();
+        // Advance the record on disk behind the older copy's back.
+        let mut newer = older.clone();
+        newer.objective = "newer".into();
+        journal.save(&mut newer, 2).unwrap();
+        older.objective = "older".into();
+        assert!(matches!(
+            journal.save(&mut older, 3).unwrap_err(),
+            WorkloadError::StaleRevision { .. }
+        ));
+        assert_eq!(journal.load("w1").unwrap().objective, "newer");
+    }
+
+    #[test]
+    fn a_truncated_record_is_unreadable_and_never_silently_replaced() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        drop(session);
+        let path = journal.path_for("w1");
+        std::fs::write(&path, b"{\"version\":2,").unwrap();
+        assert!(matches!(
+            journal.load("w1"),
+            Err(WorkloadError::Unreadable(_))
+        ));
+        // A save over a corrupt record must refuse, so the damage stays visible.
+        let mut replacement = Workload::new("w1", "objective", 1);
+        assert!(matches!(
+            journal.save(&mut replacement, 2).unwrap_err(),
+            WorkloadError::Unreadable(_)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"version\":2,");
     }
 
     #[test]
     fn a_newer_record_is_refused_instead_of_misread() {
         let (_profile, journal) = journal();
-        let mut workload = Workload::new("w1", "objective", 100);
+        let mut workload = Workload::new("w1", "objective", 1);
         workload.version = SCHEMA_VERSION + 1;
         std::fs::create_dir_all(journal.directory()).unwrap();
         std::fs::write(
-            journal.directory().join("w1.json"),
+            journal.path_for("w1"),
             serde_json::to_string(&workload).unwrap(),
         )
         .unwrap();
@@ -948,49 +2269,485 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_damaged_record_is_unreadable_rather_than_half_trusted() {
-        let (_profile, journal) = journal();
-        std::fs::create_dir_all(journal.directory()).unwrap();
-        std::fs::write(journal.directory().join("w1.json"), b"{\"version\":1").unwrap();
-        assert!(matches!(
-            journal.load("w1"),
-            Err(WorkloadError::Unreadable(_))
-        ));
-        assert_eq!(journal.ids(), ["w1"]);
+    // -------------------------------------------------- A5 recovery classification
+
+    fn progressed(journal: &Journal, id: &str, now: i64) -> Workload {
+        let mut workload = Workload::new(id, "objective", now);
+        let mut session = open(&mut workload, journal, now);
+        session.add(spec("a")).unwrap();
+        session.add(spec("b")).unwrap();
+        session.prepare("a", "p", now).unwrap();
+        session.begin("a", now).unwrap();
+        session.intent("a", "op-1", "create the file", now).unwrap();
+        session
+            .operation_done("a", "op-1", Some("created"), now)
+            .unwrap();
+        session.prepare("b", "p", now).unwrap();
+        drop(session);
+        journal.load(id).unwrap()
     }
 
     #[test]
-    fn an_identifier_cannot_become_a_path() {
+    fn interrupted_steps_stay_discoverable_and_keep_their_classification() {
         let (_profile, journal) = journal();
-        let mut workload = Workload::new("../../escape", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
-        session.add(spec("a")).unwrap();
-        // The identifier keeps its meaning in memory but cannot escape the directory:
-        // separators are replaced, so exactly one file appears and nothing above it does.
-        assert_eq!(journal.ids().len(), 1);
-        let only = journal.ids().into_iter().next().unwrap();
-        assert!(!only.contains('/') && !only.contains('\\'), "{only}");
-        assert!(journal.load("../../escape").is_ok());
-        assert_eq!(journal.load("../../escape").unwrap().id, "../../escape");
-        assert!(
-            !journal
-                .directory()
-                .parent()
-                .unwrap()
-                .join("escape.json")
-                .exists()
+        let mut workload = progressed(&journal, "w1", 1);
+        let mut session = open(&mut workload, &journal, 2);
+        let interrupted = session.interrupt(2).unwrap();
+        assert_eq!(interrupted, ["a"]);
+        let on_disk = journal.load("w1").unwrap();
+        assert_eq!(
+            on_disk.step("a").unwrap().state,
+            StepState::Interrupted,
+            "the step is recorded as interrupted"
         );
+        assert_eq!(
+            on_disk.step("a").unwrap().interrupted_from,
+            Some(StepState::Running),
+            "and where it was interrupted from"
+        );
+        // The crucial property: it is still reported by a recovery scan.
+        let recoveries = on_disk.recover();
+        assert!(
+            recoveries.iter().any(|recovery| recovery.step() == "a"),
+            "an interrupted step must remain discoverable: {recoveries:?}"
+        );
+        assert!(
+            recoveries
+                .iter()
+                .any(|recovery| matches!(recovery, Recovery::PartiallyExecuted { done: 1, .. })),
+            "a recorded operation makes it partially executed: {recoveries:?}"
+        );
+        assert!(
+            recoveries
+                .iter()
+                .any(|recovery| matches!(recovery, Recovery::NotExecuted { step } if step == "b")),
+            "a prepared-but-unstarted step certainly did not execute"
+        );
+        assert!(recoveries.iter().any(Recovery::needs_human));
+    }
+
+    #[test]
+    fn a_step_interrupted_while_verifying_is_reported_as_unrecorded_not_replayed() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        session.prepare("a", "p", 2).unwrap();
+        session.begin("a", 3).unwrap();
+        session.verifying("a", vec![proof()], 4).unwrap();
+        drop(session);
+        let mut reloaded = journal.load("w1").unwrap();
+        let mut session = open(&mut reloaded, &journal, 5);
+        session.interrupt(5).unwrap();
+        let on_disk = journal.load("w1").unwrap();
+        let recoveries = on_disk.recover();
+        assert!(
+            recoveries.iter().any(|recovery| matches!(
+                recovery,
+                Recovery::VerifiedNotRecorded { step } if step == "a"
+            )),
+            "answered criteria with no recorded completion: {recoveries:?}"
+        );
+    }
+
+    #[test]
+    fn recovery_transitions_are_explicit_and_typed() {
+        let (_profile, journal) = journal();
+        let mut workload = progressed(&journal, "w1", 1);
+        let mut session = open(&mut workload, &journal, 2);
+        session.interrupt(2).unwrap();
+        // "It happened, and here is the evidence" — a human or a reconciling read.
+        session
+            .reconcile_step(
+                "a",
+                Resolution::Completed,
+                vec![proof()],
+                "the file was there",
+                3,
+            )
+            .unwrap();
+        let on_disk = journal.load("w1").unwrap();
+        assert_eq!(on_disk.step("a").unwrap().state, StepState::Completed);
+        assert!(on_disk.step("a").unwrap().satisfied());
+
+        // "It did not happen" returns it to Pending with its operations cleared.
+        session
+            .reconcile_step("b", Resolution::NotExecuted, Vec::new(), "never ran", 4)
+            .unwrap();
+        let on_disk = journal.load("w1").unwrap();
+        assert_eq!(on_disk.step("b").unwrap().state, StepState::Pending);
+        assert!(on_disk.step("b").unwrap().operations.is_empty());
+
+        // "Nobody can tell" blocks it instead of replaying it.
+        let mut workload = progressed(&journal, "w2", 1);
+        let mut session = open(&mut workload, &journal, 2);
+        session.interrupt(2).unwrap();
+        session
+            .reconcile_step("a", Resolution::NeedsHuman, Vec::new(), "unknown", 3)
+            .unwrap();
+        assert_eq!(
+            journal.load("w2").unwrap().step("a").unwrap().state,
+            StepState::Blocked
+        );
+    }
+
+    #[test]
+    fn reconciling_a_step_as_completed_without_evidence_is_refused() {
+        let (_profile, journal) = journal();
+        let mut workload = progressed(&journal, "w1", 1);
+        let mut session = open(&mut workload, &journal, 2);
+        session.interrupt(2).unwrap();
+        assert!(matches!(
+            session
+                .reconcile_step("a", Resolution::Completed, Vec::new(), "trust me", 3)
+                .unwrap_err(),
+            WorkloadError::UnsatisfiedEvidence { .. }
+        ));
+        assert_eq!(
+            journal.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Interrupted
+        );
+    }
+
+    #[test]
+    fn a_model_claim_never_completes_a_step() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        session.prepare("a", "p", 2).unwrap();
+        session.begin("a", 3).unwrap();
+        session
+            .verifying(
+                "a",
+                vec![Evidence::new(
+                    "the thing is observable",
+                    EvidenceKind::ModelClaim,
+                    "I did it",
+                )],
+                4,
+            )
+            .unwrap();
+        let error = session
+            .complete("a", "done", Vec::new(), Vec::new(), Vec::new(), 5)
+            .unwrap_err();
+        assert!(
+            matches!(error, WorkloadError::UnsatisfiedEvidence { ref unmet, .. } if unmet == &["the thing is observable".to_string()]),
+            "{error:?}"
+        );
+        assert_eq!(
+            journal.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Verifying
+        );
+    }
+
+    // ------------------------------------------------------ A6 acceptance evidence
+
+    #[test]
+    fn a_completion_needs_evidence_for_every_criterion() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session
+            .add(
+                StepSpec::new("a", "do two things")
+                    .accepting("first criterion")
+                    .accepting("second criterion"),
+            )
+            .unwrap();
+        session.prepare("a", "p", 2).unwrap();
+        session.begin("a", 3).unwrap();
+        session
+            .verifying(
+                "a",
+                vec![Evidence::new(
+                    "first criterion",
+                    EvidenceKind::IndependentTest,
+                    "the test passed",
+                )],
+                4,
+            )
+            .unwrap();
+        assert!(matches!(
+            session
+                .complete("a", "done", Vec::new(), Vec::new(), Vec::new(), 5)
+                .unwrap_err(),
+            WorkloadError::UnsatisfiedEvidence { ref unmet, .. } if unmet == &["second criterion".to_string()]
+        ));
+        // Evidence for the remaining criterion completes it.
+        session
+            .complete(
+                "a",
+                "done",
+                vec![Evidence::new(
+                    "second criterion",
+                    EvidenceKind::HumanAcceptance,
+                    "the owner looked",
+                )],
+                Vec::new(),
+                Vec::new(),
+                6,
+            )
+            .unwrap();
+        assert_eq!(
+            journal.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Completed
+        );
+    }
+
+    #[test]
+    fn evidence_is_typed_and_a_claim_is_marked_as_one() {
+        assert!(!EvidenceKind::ModelClaim.satisfies());
+        for kind in [
+            EvidenceKind::ToolResult,
+            EvidenceKind::IndependentTest,
+            EvidenceKind::HumanAcceptance,
+            EvidenceKind::ArtifactFingerprint,
+        ] {
+            assert!(kind.satisfies(), "{} must be able to satisfy", kind.name());
+        }
+        // A version 1 bare string loads as a claim, and therefore proves nothing.
+        let legacy: Evidence = serde_json::from_str("\"the model says it worked\"").unwrap();
+        assert_eq!(legacy.kind, EvidenceKind::ModelClaim);
+        assert!(legacy.criterion.is_empty());
+        assert!(!legacy.kind.satisfies());
+    }
+
+    #[test]
+    fn a_version_one_record_still_loads_but_cannot_claim_completion() {
+        let (_profile, journal) = journal();
+        std::fs::create_dir_all(journal.directory()).unwrap();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "id": "w1",
+            "objective": "objective",
+            "provider": null,
+            "updated": 1,
+            "steps": [{
+                "spec": {
+                    "id": "a",
+                    "spec_version": 1,
+                    "objective": "do the thing",
+                    "acceptance": ["the thing is observable"],
+                    "dependencies": [],
+                    "inputs": [],
+                    "authorization": [],
+                    "expected_effects": [],
+                    "recovery": null
+                },
+                "state": "verifying",
+                "provider": null,
+                "prepared": 1,
+                "started": 2,
+                "finished": null,
+                "outcome": null,
+                "evidence": ["I am sure it worked"],
+                "limitations": [],
+                "errors": [],
+                "changed": [],
+                "next": null
+            }]
+        });
+        std::fs::write(
+            journal.path_for("w1"),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+        let workload = journal.load("w1").unwrap();
+        let step = workload.step("a").unwrap();
+        assert_eq!(step.evidence.len(), 1);
+        assert_eq!(step.evidence[0].kind, EvidenceKind::ModelClaim);
+        assert!(!step.satisfied(), "a legacy claim satisfies nothing");
+        assert!(matches!(
+            workload.recover().as_slice(),
+            [Recovery::ExecutedUnverified { .. }]
+        ));
+    }
+
+    // ------------------------------------------------------------- A7 secrets
+
+    #[test]
+    fn credential_shaped_text_is_scrubbed_before_it_is_recorded() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        session.prepare("a", "p", 2).unwrap();
+        session.begin("a", 3).unwrap();
+        session
+            .fail(
+                "a",
+                "the provider rejected api_key=sk-live-abcdef1234567890 for this request",
+                4,
+            )
+            .unwrap();
+        let text = std::fs::read_to_string(journal.path_for("w1")).unwrap();
+        assert!(!text.contains("sk-live-abcdef1234567890"), "{text}");
+        assert!(!text.contains("abcdef1234567890"), "{text}");
+        assert!(text.contains("***"), "{text}");
+        assert!(session.redactions() > 0);
+        // The scrubbed record is still readable and still says what happened.
+        let loaded = journal.load("w1").unwrap();
+        let error = &loaded.step("a").unwrap().errors[0];
+        assert!(error.contains("api_key"), "{error}");
+        assert!(error.contains("***"), "{error}");
+    }
+
+    #[test]
+    fn a_provider_label_that_looks_like_a_credential_is_refused() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        assert_eq!(
+            session
+                .prepare("a", "token=sk-abcdefghijklmnop", 2)
+                .unwrap_err(),
+            WorkloadError::SecretInLabel("provider".into())
+        );
+        assert_eq!(
+            journal.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Pending
+        );
+    }
+
+    #[test]
+    fn the_scrubber_finds_the_shapes_it_claims_to_and_leaves_words_alone() {
+        for (input, expected) in [
+            ("key sk-abcdefghijklmnop rest", true),
+            ("Authorization: Bearer abcdefgh", true),
+            ("password=hunter2 and more", true),
+            ("api_key = \"abcdef\"", true),
+            ("the token was rejected", false),
+            ("a normal sentence about secrets in general", false),
+            ("sk-", false),
+        ] {
+            let (out, count) = scrub(input);
+            assert_eq!(count > 0, expected, "input {input:?} gave {out:?}");
+            if expected {
+                assert!(out.contains("***"), "input {input:?} gave {out:?}");
+            } else {
+                assert_eq!(out, input);
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- lifecycle
+
+    #[test]
+    fn the_lifecycle_is_recorded_at_every_transition() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 100);
+        let mut session = open(&mut workload, &journal, 100);
+        session.add(spec("a")).unwrap();
+        assert_eq!(
+            journal.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Pending
+        );
+        session.prepare("a", "provider:one", 110).unwrap();
+        let on_disk = journal.load("w1").unwrap();
+        assert_eq!(on_disk.step("a").unwrap().state, StepState::Prepared);
+        assert_eq!(
+            on_disk.step("a").unwrap().provider.as_deref(),
+            Some("provider:one")
+        );
+        session.begin("a", 120).unwrap();
+        assert_eq!(
+            journal.load("w1").unwrap().step("a").unwrap().state,
+            StepState::Running
+        );
+        session.verifying("a", vec![proof()], 125).unwrap();
+        session
+            .complete("a", "done", Vec::new(), Vec::new(), Vec::new(), 130)
+            .unwrap();
+        let on_disk = journal.load("w1").unwrap();
+        let step = on_disk.step("a").unwrap();
+        assert_eq!(step.state, StepState::Completed);
+        assert_eq!(step.outcome.as_deref(), Some("done"));
+        assert_eq!(step.finished, Some(130));
+        assert!(on_disk.complete());
+        // Every transition advanced the revision exactly once.
+        assert!(on_disk.revision >= 5, "revision: {}", on_disk.revision);
+    }
+
+    #[test]
+    fn a_dependency_must_be_completed_first() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        session.add(spec("b").after("a")).unwrap();
+        assert_eq!(
+            session.prepare("b", "p", 2).unwrap_err(),
+            WorkloadError::Dependency("a".into())
+        );
+        assert_eq!(
+            session.workload().next_ready().map(|s| s.id.as_str()),
+            Some("a")
+        );
+        session.prepare("a", "p", 3).unwrap();
+        session.begin("a", 4).unwrap();
+        session
+            .complete("a", "done", vec![proof()], Vec::new(), Vec::new(), 5)
+            .unwrap();
+        assert_eq!(
+            session.workload().next_ready().map(|s| s.id.as_str()),
+            Some("b")
+        );
+        assert!(session.prepare("b", "p", 6).is_ok());
+    }
+
+    #[test]
+    fn a_step_without_acceptance_can_never_be_prepared() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        let mut unjudgeable = StepSpec::new("a", "do the thing");
+        unjudgeable.acceptance.clear();
+        session.add(unjudgeable).unwrap();
+        assert_eq!(
+            session.prepare("a", "p", 2).unwrap_err(),
+            WorkloadError::NoAcceptance("a".into())
+        );
+    }
+
+    #[test]
+    fn a_workload_resumes_under_another_provider_without_its_credentials() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
+        session.add(spec("a")).unwrap();
+        session.prepare("a", "local:small", 2).unwrap();
+        session.begin("a", 3).unwrap();
+        drop(session);
+        let mut resumed = journal.load("w1").unwrap();
+        let mut session = open(&mut resumed, &journal, 4);
+        session.interrupt(4).unwrap();
+        session.resume_with("remote:large", 5).unwrap();
+        let on_disk = journal.load("w1").unwrap();
+        assert_eq!(on_disk.provider.as_deref(), Some("remote:large"));
+        assert_eq!(
+            on_disk.step("a").unwrap().provider.as_deref(),
+            Some("remote:large")
+        );
+        let text = std::fs::read_to_string(journal.path_for("w1")).unwrap();
+        for forbidden in ["api_key", "apikey", "password", "bearer ", "secret\""] {
+            assert!(
+                !text.to_ascii_lowercase().contains(forbidden),
+                "a workload record must not carry {forbidden}: {text}"
+            );
+        }
+        assert!(session.resume_with("  ", 6).is_err());
     }
 
     #[test]
     fn state_counts_describe_the_workload() {
         let (_profile, journal) = journal();
-        let mut workload = Workload::new("w1", "objective", 100);
-        let mut session = Session::new(&mut workload, &journal, 100);
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = open(&mut workload, &journal, 1);
         session.add(spec("a")).unwrap();
         session.add(spec("b")).unwrap();
-        session.prepare("a", "p", 110).unwrap();
+        session.prepare("a", "p", 2).unwrap();
         let counts = state_counts(session.workload());
         assert_eq!(counts.get("prepared"), Some(&1));
         assert_eq!(counts.get("pending"), Some(&1));

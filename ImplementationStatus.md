@@ -7007,3 +7007,80 @@ CI gates.
 Disk: 206 GB free at the end (8% of 224 GB used), from 207 GB at the start of this
 assignment. `target/` grew by about 2 GB, entirely under the standard `target/` layout; no
 duplicate target directory was created this session and no `cargo clean` was run.
+
+## 2026-12-04 — Workload journal: every transition transactional, identity collision-free (Priority A)
+
+An independent inspection of `rc-core/src/workload.rs` found seven defects in the slice
+committed earlier the same day. All seven were reproduced with a failing test before any
+production code changed, and are now covered by 35 tests in the module.
+
+**A1 — transitions outside the transaction.** Only `add()` used `Session::transact`;
+`prepare`, `begin`, `verifying`, `complete`, `fail`, `interrupt` and `resume_with` mutated
+the workload and then called `persist()`, so a failed write left the new state in memory.
+Every transition now runs inside `transact`, and the mutation of `interrupt` moved inside it
+too — it had been changing the steps *before* the snapshot was taken, which made its rollback
+restore the interrupted state. `a_failed_pre_checkpoint_prevents_execution`,
+`a_failed_post_checkpoint_leaves_the_step_unfinished_and_blocks_dependents` and
+`a_failed_begin_verifying_fail_interrupt_and_resume_all_roll_back` assert that memory *and*
+the on-disk record are both unchanged, that a dependent step does not become ready, and that
+a refused `begin` leaves nothing to begin from.
+
+**A2 — durability.** The temporary file is now flushed (`sync_all`) **before** the rename, so
+a crash cannot publish a name whose content was never written; the temporary name is unique
+per writer; and the flush verdict is a value (`Durability::EntryFlushed` / `ContentOnly` /
+`Failed`). A `Failed` verdict is surfaced as `WorkloadError::DurabilityUnconfirmed`: the
+in-memory state follows the disk because the publication really happened, but every further
+transition is refused until `Session::reconcile` re-reads the record. This is the distinction
+the assignment asked for between a confirmed rollback and an unknown persistence outcome.
+Two documented test seams (`failing_writes`, `failing_durability`) make both shapes
+deterministic, because a real `ENOSPC` cannot be arranged portably and a privileged process
+can write into a directory with no permission bits.
+
+**A3 — identity.** `safe_id` replaced unsafe characters, so `a/b` and `a_b` shared a file and
+one workload could silently overwrite another. The record name is now a readable hint plus a
+16-hex-character SHA-256 prefix of the full identifier, `load` refuses a record whose `id`
+differs from the one requested (`IdentityMismatch`), `save` refuses to overwrite a record
+belonging to another identifier, and `ids()` reads identifiers from the records rather than
+from file names. Cases differing only in case, only in separators, or sharing a long prefix
+are all covered.
+
+**A4 — concurrency.** A single-writer claim (`<key>.lock`) refuses a second live writer and
+takes over a claim older than `LOCK_TTL_SECONDS`, reporting whose claim it displaced.
+Revision monotonicity refuses a stale in-memory copy (`StaleRevision`), so atomic rename is
+not mistaken for lost-update protection. A truncated record is `Unreadable` and a save over
+it is refused, keeping the damage visible rather than papering over it.
+
+**A5 — recovery classification.** `interrupt()` recorded no origin, and `recover()` only
+looked at `Running`/`Verifying`, so interrupting a step made it disappear from recovery.
+`interrupted_from` is now recorded, `recover()` classifies interrupted steps from it, and
+`Recovery` distinguishes `NotExecuted`, `PartiallyExecuted` (with operation counts),
+`ExecutedUnverified`, `VerifiedNotRecorded` and `Unknown`. Reconciliation is an explicit
+typed transition (`Resolution::{NotExecuted, Completed, Failed, NeedsHuman}`), and
+`reconcile_step(.., Completed, ..)` is refused unless the criteria are answered.
+
+**A6 — acceptance evidence.** A nonempty string was treated as proof. Evidence is now typed
+(`ToolResult`, `IndependentTest`, `HumanAcceptance`, `ArtifactFingerprint`, `ModelClaim`) and
+tied to the criterion it answers; `complete` is refused while any criterion is unanswered,
+and a `ModelClaim` never satisfies one. A version 1 record still loads, with its bare-string
+evidence read as a model claim, so an old record cannot claim a completion its evidence never
+supported.
+
+**A7 — secrets.** Free-form text is scrubbed before serialization
+(`api_key`/`token`/`password`/`authorization`/`bearer` assignments and `sk-`/`ghp_`/`xoxb-`
+tokens), reusing the audit layer's `***` marker; a provider label that looks like a credential
+is refused outright (`SecretInLabel`). The test reads the record back and asserts the raw
+token is absent.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib workload      # 35 passed, 0 failed
+cargo test --locked --workspace                    # 2,551 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                            # clean
+```
+
+Not claimed: a genuine `ENOSPC` or failing `fsync` (the seams synthesize the failure before
+the write and the verdict after it), any Windows durability behaviour beyond
+`Durability::ContentOnly` being reported honestly, and cross-process locking beyond the
+claim file's existence and age.
