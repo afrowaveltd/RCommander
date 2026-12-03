@@ -1,5 +1,59 @@
 # RCommander development handoff
 
+## 2026-12-04 extended assignment
+
+Starting revision `3a850dd25abbad4406aa6f653ccd2c257f93502e` on
+`review/remote-original-analysis`, clean tree, equal to `origin`.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `492e5a1` | The replacement's copy is its own authorized creation, indexed in a profile store with fingerprints, identity and metadata; a preserved version can be restored through the same reviewed workflow; file identity is separated from content equality; verification moved after staging; permission bits preserved. |
+| `c0defd9` | A headless bounded directory inventory (depth, entries, bytes, time, filters, exclusions, cancellation, progress, deterministic order, links never followed) and a folder-documentation workflow that reads at most twelve files and keeps measurement, source text and non-coverage distinct. |
+| `80248f8` | Destinations described by capability rather than by one refusal; the directory entry is now flushed after placement and the flush is reported; the earlier sticky-bit proposal withdrawn with its reason and replaced by a three-option proposal. |
+| `8d09565` | A headless workload journal: prepare refuses without acceptance or a durable record, complete refuses without evidence, an unpersisted transition does not happen at all, and interruption is classified instead of replayed. |
+| `14e87e6` | A Windows cross-compilation defect (unstable `windows_by_handle`) corrected by reporting no file identity on Windows, documented as a gap. |
+
+### What was actually verified
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,528 passed, 0 failed,
+10 ignored · `--all-targets` 2,505 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0. No native
+Windows run, no live provider, no hosted CI. Details in
+[ImplementationStatus.md](ImplementationStatus.md).
+
+### Owner decisions requested
+
+1. **Destination relaxation** — three options in
+   [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md).
+   Nothing was relaxed. Recommendation: keep the current rule, because the capability split
+   now describes a shared folder as readable and analysable rather than unusable.
+2. **A correction you should know about:** the previous session's sticky-bit proposal was
+   wrong and is withdrawn in writing. Sticky restricts rename and unlink, not content
+   modification by another authorized writer.
+
+### What is not done
+
+- **Priority D (#62) is not started.** Per-message and fenced-code copy already exist; the
+  remaining work — collapsible technical details, bottom model status, auto-collapse after
+  an accepted send, incremental progressive display, optional provider-supplied reasoning,
+  Test Model parity, configurable context — is a UI and provider slice that should not be
+  half-finished. Nothing in it was changed.
+- **#58 third slice** — per-directory documents, child summaries, incremental refresh with
+  source fingerprints — is recorded in the plan as outside this workload.
+- **Priority E executor** — the journal exists and is tested; nothing drives a real
+  multi-step workload through it yet, reconciliation against live state is not implemented,
+  and resource monitoring is not invented.
+- **Priorities F and G** were not started.
+- **Windows file identity** is recorded as unavailable rather than guessed.
+
+### Next concrete step
+
+Either #62 as one reviewed slice, or the workload executor built on `rc_core::workload`,
+whichever the owner prefers. Both are bounded and have their acceptance criteria written
+down already.
+
+---
+
 ## 2026-12-04 takeover review and continuation
 
 Starting revision `b4d83c26b407c4b1b7154aaaec4e8932cedacaf8` on
