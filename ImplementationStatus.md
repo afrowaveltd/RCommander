@@ -6689,3 +6689,40 @@ cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-net
 The Windows results are compile-and-link only; no Windows test executed and no
 Windows runtime behaviour is claimed. The pre-existing `rc-agent` test-fixture
 `unused_mut` warnings on that target are unchanged and unrelated.
+
+## 2026-12-04 — Integration verification for the takeover branch
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, `cargo` from the pinned stable
+toolchain, isolated `RCOMMANDER_CONFIG_DIR` per run,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
+`CARGO_PROFILE_TEST_DEBUG=0`. The settings were verified effective rather than
+assumed: a forced re-check of `rc-core` emitted
+`-C opt-level=1 -C embed-bitcode=no -C debug-assertions=on` with no
+`-C debuginfo` and no `-C incremental`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 2,466 passed, 0 failed, 10 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,443 passed, 0 failed, 10 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Optimized build | `cargo build --locked --workspace --release` | exit 0, `target/release/rcommander` (39 MB) |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-network` | linked, exit 0 |
+
+The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP
+cases. The Linux UI regression workflow's command list is embodied in these
+suites — every one of its test functions runs inside the all-targets pass — but
+the workflow file was not executed command by command.
+
+Not run, and therefore not claimed: any native Windows or macOS execution, the
+opt-in Vulkan snapshot render, the real loopback OpenSSH SFTP round trip, any
+live paid provider, and the hosted CI gates. Cross-compilation is compile and
+link evidence only.
+
+Disk: 207 GB free at the end of the session (7% of 224 GB used), from 210 GB
+free at the start. The working tree never exceeded a 3 GB `target/debug`; no
+`cargo clean` was run and no pre-existing evidence directory was removed. One
+accidental duplicate cross-target directory created during this session
+(`target/x86_64-pc-windows-gnu-home`, 477 MB) was removed after the standard
+`target/x86_64-pc-windows-gnu` location was used instead.

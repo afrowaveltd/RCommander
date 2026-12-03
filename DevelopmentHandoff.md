@@ -1,5 +1,88 @@
 # RCommander development handoff
 
+## 2026-12-04 takeover review and continuation
+
+Starting revision `b4d83c26b407c4b1b7154aaaec4e8932cedacaf8` on
+`review/remote-original-analysis` (PR #65's head plus two commits). The working
+tree was clean and equal to `origin`, and the review below was made against the
+actual code, not the handover description.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `ff468f7` | Three workspace tests were red on the handover revision. Each asserted that `https` is an unusable provider URL after `e4449c9` made it valid; all three now pin the current contract and keep the refusal on a scheme with no adapter. Four owner-required remote-analysis scenarios gain controlled-wire regressions. |
+| `ff9c3aa` | The review sentence states the exchange budget as well as the time limit, from one constant; a refused remote target carries a locale key so availability and its explanation cannot drift. |
+| `f5d7498` | A reviewed overwrite now replaces the document and keeps a verified backup beside it, refusing when the destination changed after the review. |
+| `51c38d1` | A folder that cannot host guarded placement is named with the obstacle and the next step, in all three languages, without relaxing any check. |
+
+### What was wrong with the handover revision
+
+`b4d83c2` did not pass `cargo test --locked --workspace`. The reported focused
+runs were real but the full workspace gate was not green:
+
+- `rc-core` `model_catalog::tests::a_registered_connection_is_required_once_the_registry_exists`
+- `rc-runtime` `an_authorized_legacy_https_probe_does_not_add_a_catalogue_endpoint`
+- `rcommander` `model::routing::tests::a_connection_is_added_with_a_free_id_and_refused_when_it_collides`
+
+All three encoded the old rule that `https` is rejected, which `e4449c9`
+deliberately changed. No network path was affected: `rc-network`'s transport
+already supported TLS and already had a `cfg`-gated HTTPS test. The defect was a
+stale provider-layer validator, and the missed tests were the evidence that it
+had not been swept.
+
+### What the review confirmed is sound
+
+The reviewed-disclosure design holds up. Authorization is bound to the exact
+destination, provider, model, operation, source set and a counted, time-limited
+grant registered in the single egress broker; ordinary Send keeps local
+inference as the default; a loopback provider is local, not remote; and
+`cfg!(test)` is the only place the shipped rules are relaxed, so the tested
+branching is the shipped branching apart from TLS already being required.
+
+Four scenarios had no application-level evidence and now do: continuation after
+Stop without a second review, source removal withdrawing the grant, a changed
+original refused with zero provider connections, and a changed source set not
+inheriting the permission. The removal test was mutation-checked — deleting the
+`chat_revoke_remote()` call makes it fail.
+
+### What remains open
+
+- **Directory documentation is not approved scope.** Nothing exists for a
+  directory inventory or a `Context.md`-style overview, and no owner decision or
+  plan item authorises it. Building a traversal subsystem now would be exactly
+  the scope expansion the governance rules forbid; it needs a versioned change
+  with a bounded traversal and an explicit selection first.
+- **Chat usability #62 is not started.** Per-message and code-block copying
+  already exist in `ui/chat_window.rs`. The remaining items — compact bottom
+  model status, collapsible technical details, automatic collapse after an
+  accepted send — are a UI rework that should not be half-finished.
+- **Destination relaxations await the owner.** Three decisions are written up in
+  [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+  sticky-bit group-writable directories on Linux, network mounts whose
+  filesystem may not support `RENAME_NOREPLACE`, and a native handle-based
+  implementation for direct UNC paths.
+- **The remote path is only exercised over loopback in tests.** Production
+  requires TLS for a non-loopback endpoint, and no test drives that branch end
+  to end; `rc-network`'s `connect_tls` covers the transport separately.
+- An overwrite refused because the *backup* cannot be written is guaranteed by
+  ordering but not driven by a test with a real write failure.
+
+### Verification performed
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,466 passed,
+0 failed, 10 ignored · `cargo test --locked --workspace --all-targets` 2,443
+passed, 0 failed, 10 ignored · `cargo clippy --locked --workspace --all-targets
+-- -D warnings` clean · `cargo build --locked --workspace --release` exit 0 ·
+Windows GNU cross `check --workspace --all-targets` and cross test link exit 0.
+No native Windows run, no live paid provider, no hosted CI. Details and the
+disk accounting are in [ImplementationStatus.md](ImplementationStatus.md).
+
+### Next concrete step
+
+Owner decisions on the three destination relaxations, then #62 as one reviewed
+slice. For directory documentation, a versioned change request first.
+
+---
+
 ## 2026-12-03 evening review
 
 Starting revision `6388d60095c24cdbb5b7c2031b85d076b82c54ad` on `main`.
