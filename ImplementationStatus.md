@@ -6972,3 +6972,38 @@ through the journal, reconciliation against live filesystem or service state, re
 monitoring (quota, memory, disk, budget) — none of which is invented here — retention and
 bounding of accumulated records, and any UI surface. The `Session` API is the seam an
 executor would use.
+
+### Windows cross-compilation defect found and corrected
+
+The first Windows cross-check of this session failed to compile: `file_index()` and
+`volume_serial_number()` on `MetadataExt` require the unstable `windows_by_handle` feature.
+Windows now reports no file identity instead of using an unstable API, with the reasoning in
+[Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md):
+a composite of timestamps and size is not an identity, and a false "different file" would
+refuse a legitimate replacement. Content equality still applies on Windows; only the
+identity check is skipped. The cross-check and cross test link both pass afterwards, which
+is compile-and-link evidence only.
+
+## 2026-12-04 — Integration verification for the extended assignment
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 2,528 passed, 0 failed, 10 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,505 passed, 0 failed, 10 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Optimized build | `cargo build --locked --workspace --release` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-runtime` | linked, exit 0 |
+
+The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP cases. Not
+run and therefore not claimed: any native Windows or macOS execution, the opt-in Vulkan
+snapshot render, the real loopback SFTP round trip, any live paid provider, and the hosted
+CI gates.
+
+Disk: 206 GB free at the end (8% of 224 GB used), from 207 GB at the start of this
+assignment. `target/` grew by about 2 GB, entirely under the standard `target/` layout; no
+duplicate target directory was created this session and no `cargo clean` was run.

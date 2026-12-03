@@ -353,11 +353,19 @@ impl FileIdentity {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::MetadataExt;
-            Some(Self {
-                primary: u64::from(metadata.volume_serial_number()?),
-                secondary: metadata.file_index()?,
-            })
+            // `MetadataExt::file_index` and `volume_serial_number` are still unstable in
+            // std, and this crate does not depend on unstable library features. Windows
+            // therefore reports *no* identity rather than a guess: `same_file` returns
+            // `None`, the identity check is skipped, and content equality still applies.
+            //
+            // Reporting a weaker composite (timestamps plus size) would be worse than
+            // reporting nothing, because a false "different file" would refuse a
+            // legitimate replacement. Closing this gap needs `GetFileInformationByHandle`
+            // through an explicit binding, and a native Windows session to verify it —
+            // neither of which exists on this branch. See
+            // Docs/DestinationRestrictions-2026-12-04.md.
+            let _ = metadata;
+            None
         }
         #[cfg(not(any(unix, windows)))]
         {

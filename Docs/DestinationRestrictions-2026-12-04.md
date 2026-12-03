@@ -307,3 +307,29 @@ replacement where the copy sits in the profile store because the folder refuses 
 same scenarios on Windows against a mapped drive and an SMB share. None of these can be
 satisfied by cross-compilation, so the row for them stays "unverified" until a native
 Windows session exists.
+
+## Windows file identity: a gap, stated rather than guessed
+
+`OriginalSnapshot` records the platform identity of the file object it describes so a
+replacement can refuse a *different file* that happens to hold identical bytes. On Unix that
+is `st_dev`/`st_ino`. On Windows the natural source is
+`GetFileInformationByHandle`'s volume serial plus file index, which
+`std::os::windows::fs::MetadataExt` exposes as `volume_serial_number()` and
+`file_index()` — **behind the unstable `windows_by_handle` feature**, which this crate does
+not use.
+
+Windows therefore reports **no identity**, `same_file` returns `None`, and the identity
+check is skipped there. Content equality still applies, so a same-length rewrite with a
+restored modification time is still caught; a different file object holding identical bytes
+is not.
+
+The alternative — a composite of size, creation time and modification time — was rejected.
+It is not an identity: a false "different file" would refuse a legitimate replacement, and a
+false "same file" would destroy someone else's write. Reporting nothing is the honest
+option until the real handle information is available.
+
+Closing it needs an explicit `extern "system"` binding for
+`GetFileInformationByHandle` (the same style the guarded placement already uses for
+`FileRenameInfoEx`), which is stable Win32 and needs no new dependency — plus a **native
+Windows session** to verify it. It cannot be claimed from a cross-compile, so it stays open
+and is listed as a known limitation rather than implemented blind.
