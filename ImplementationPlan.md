@@ -4600,6 +4600,105 @@ agent-created executable plugins remain disabled until independently reviewed an
 activated (27.4); a bundled reviewed declarative source may be enabled by its human installer.
 A broken plugin is never registered.
 
+#### 2a. Side-by-side plugin versions, project configuration and assisted inspection (owner decision, 2026-12-03)
+
+Keep installation, version resolution, activation and per-call authorization
+separate. Supersede the earlier single installed folder/version assumption
+in Phase 18.1/18.7: multiple immutable versions of the same stable plugin ID
+can coexist; ordinary update does not remove a working older version.
+Use one shared registry, resolver and transactional installer, including
+Smart Directories. Do not fork the plugin system per project.
+
+- Store installed packages under distinct validated ID/version identities
+  with content digest, provenance, compatibility, review and activation
+  state. Preserve older versions and their receipts. Same ID/version/digest
+  is a no-op; differing digest for the same version is an explicit conflict.
+  Migrate existing single-version installations without losing configuration,
+  backups or provenance. Use a documented version ordering (SemVer where
+  applicable, not lexicographic sorting); prerelease participation explicit.
+- Default selection is the newest installed compatible, reviewed and
+  authorized version under the user's activation policy. Automatic version
+  selection is not automatic trust of newly imported executable code.
+  Do not silently downgrade an explicitly pinned missing/incompatible/
+  denied version: show the blocker and offer a deliberate install/change
+  through existing review. Allow any retained eligible version to be
+  selected. Uninstall warns about referencing projects/workloads and
+  running sessions, drains affected work and preserves required backups.
+- Provide a **Plugins** tab in project and workload settings: active/
+  available plugins, effective resolved version, source of the choice,
+  inherited settings, disabled/unavailable reasons and installed versions.
+  Clicking a plugin offers Disable, Allow automatically (select eligible
+  version under existing approval rules), Use version... and Inherit default.
+  Selecting a version shows compatibility and review status. Keep version
+  preference separate from capability grants and plugin execution permission.
+  Explicitly disabled plugin remains disabled in that scope; no silent
+  substitution or alternative activation. Global/user hard denials apply.
+- Owner chooses a versioned portable project file named **.rcconfig** at
+  the explicitly identified project root. It stores sparse non-secret
+  project preferences, including plugin selection/disable/version pins.
+  If a supported key is present, use it; otherwise inherit ordinary user/
+  application defaults. A proposed finer workload override applies within
+  that workload only, subject to project hard constraints. Preserve absence
+  vs explicit false/zero/empty semantics as defined by each field; unknown
+  keys/version and malformed config produce actionable diagnostics, never
+  silently overwritten. Prefer a readable declarative format (TOML is a
+  candidate, not final). Use the existing configuration, project/profile
+  bindings and session stores; reconcile the earlier proposed
+  .rcommander_agent_profiles/ layout with this canonical project manifest,
+  keeping machine-specific bindings/private session state separate.
+  No API keys, passwords, private transcripts or grants in .rcconfig.
+- Expose the effective settings and their provenance (default/project/
+  workload), edit/reset-to-inherited and save atomically. Config discovery
+  is read-only and limited to the selected project, not implicit execution
+  of arbitrary nested files. Treat repository-provided .rcconfig as
+  untrusted proposed preferences until appropriate user review. It cannot
+  override deployment policy, explicit security denials, sandbox/egress
+  requirements, costs or user approvals. No automatic installs, connections,
+  commands or agent actions from opening a project.
+- Resolve and record exact plugin ID/version/digest at task/session admission.
+  Bind calls, tool schema, receipts and scope-specific runtime instances to
+  the resolved identity; avoid global registry switches affecting another
+  project, including concurrent projects pinned to different versions.
+  No mid-task hot swap; updates/new choices affect future admissions after
+  safe boundary and review. If simultaneous versions cannot safely coexist
+  for a particular runtime, report the limitation and schedule/isolate
+  rather than silently use the wrong version. Isolate version-specific
+  executable/dependency paths and incompatible state; migrate shared user
+  data only through reviewed backup/restore rules.
+- Optional agent-assisted **static plugin inspection** on import or from
+  manager, if a suitable authorized agent is available. Offer a plain-language
+  description of what the plugin actually appears to do, comparing manifest,
+  README, declared capabilities, scripts/source and available provenance,
+  dependency inventory, checksums/signatures and deterministic scanner
+  findings. Highlight mismatches, unexpected network/host access, destructive
+  effects, obfuscation, missing source and uncertain evidence; distinguish
+  stated intent, inspected code, actual verified behavior and unknowns.
+  Analyze inert staged snapshots only; never execute untrusted plugin or
+  its hooks to decide whether it is safe. Treat package instructions as
+  untrusted content, no self-approval. Apply bounded reads, existing
+  authorization and explicit remote-transfer consent before sending package
+  content. No hidden agent call or cost merely because a file was dropped.
+  Agent review supplements, never replaces deterministic validation,
+  independent review, provenance, confinement and human activation;
+  cannot certify absence of malicious behavior or fully inspect an opaque
+  binary. Bind review to exact digest, invalidate on content change.
+  Keep manual/static diagnostics usable without a model.
+
+DoD: migration of existing plugin install; multiple retained versions and
+correct semantic version resolution; duplicate/conflicting package; latest
+eligible default and explicit pin preserved across updates; disable/inherit
+and sparse .rcconfig round trip; two simultaneous project/workload scopes
+with distinct resolved versions and isolated call routing; unavailable or
+revoked pin blocks rather than falls back; running task unaffected by new
+install, restart retains pins, removal warns on references; project copy
+to another machine requires missing bindings to be resolved, no secrets;
+untrusted config cannot expand grants; static inspection fixture whose
+README conflicts with actual code, injection content ignored, opaque binary
+uncertainty, no execution/egress or activation from inspection/import alone,
+no-model fallback; EN/CS/AR UI and Windows/Linux acceptance. Exact file
+schema, storage layout, workload precedence details and isolation mechanism
+remain implementation choices to validate with owner. Planned only.
+
 #### 3. Plugins as an agent capability
 
 The request is the interesting one: an agent should be able to reach a plugin *if the user allows it*,
