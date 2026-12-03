@@ -13,6 +13,3 @@ sha2 = "0.10"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }

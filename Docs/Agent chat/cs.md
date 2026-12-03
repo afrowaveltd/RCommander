@@ -122,6 +122,13 @@ otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsah
 otázku vyžadující průchod souborem nebo pro jeho novější verzi spusťte novou
 analýzu.
 
+Chcete-li z prověřených zdrojů vytvořit dokument, napište zadání a zvolte
+**Vytvořit dokument**. Před vytvořením zkontrolujte návrh, přesnou cílovou
+cestu a pokrytí zdrojů. Pokračování analýzy nemění pokrytí v již připraveném
+návrhu. Zvolte složku v oblasti s povoleným zápisem. V Linuxu vám musí cílová
+složka patřit a skupina ani ostatní do ní nesmějí mít právo zápisu. Složka
+musí být běžný místní adresář bez odkazů v cestě.
+
 ## Modely
 
 Stavový řádek pod konceptem ukazuje přímo vybraný nebo směrovaný model,

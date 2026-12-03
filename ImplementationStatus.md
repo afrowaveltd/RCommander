@@ -6396,3 +6396,25 @@ document claiming coverage added after composition. After correction, six
 headless synthesis tests and six application/model/UI tests passed without
 failures or skips with isolated Linux profiles. See `document-*.log` and
 `document-budget-*.log` in `target/evening-2026-12-03/`.
+
+## 2026-12-03 — Authorized atomic placement for new documents (#58)
+
+Document creation and research downloads reuse the same pinned directory and
+staged commit implementation, now in `rc-core::staged_output`. Composition
+preflights the directory and the Create policy. Review commits a complete
+staged file with no-replace semantics and checks current policy for each
+actual filename, including a numbered candidate after a collision. A
+numbered candidate requiring separate approval is shown before any write.
+On Linux the guard requires an owner-controlled directory without group or
+other writes. On Windows it pins a local drive directory chain and excludes
+reparse points. Overwrite of an existing document is still a separate open
+edit operation.
+
+Test first reproduced a linked parent redirecting output and a document
+being created after the target was denied. Focused Linux tests passed after
+the fixes: 11 artifact tests, 7 document/model/UI tests and 22 existing
+research download tests, without failures or ignores. A controlled late
+collision verifies that the competing file survives, a numbered name gets
+its own policy check and no partial file remains. See `place-*.log`,
+`document-policy-*.log` and `download-green.log` under
+`target/evening-2026-12-03/`.

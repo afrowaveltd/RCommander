@@ -3504,6 +3504,7 @@ dependencies = [
  "libc",
  "md-5",
  "rand",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha1",
@@ -3578,7 +3579,6 @@ version = "0.1.0"
 dependencies = [
  "rc-core",
  "rc-network",
- "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",

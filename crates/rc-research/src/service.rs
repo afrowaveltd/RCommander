@@ -163,7 +163,7 @@ pub struct ResearchService {
     cache: Mutex<Cache>,
     provider: Option<Arc<dyn SearchProvider>>,
     github: Option<Arc<crate::github::GitHubResearch>>,
-    pub(crate) download_workspace: Option<crate::download::destination::Directory>,
+    pub(crate) download_workspace: Option<rc_core::staged_output::Directory>,
 }
 
 impl std::fmt::Debug for ResearchService {

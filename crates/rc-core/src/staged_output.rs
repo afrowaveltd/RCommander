@@ -16,7 +16,7 @@ mod unsupported;
 #[cfg(not(any(target_os = "linux", windows)))]
 use unsupported as platform;
 
-pub(crate) struct Directory {
+pub struct Directory {
     /// The absolute path the caller named.
     ///
     /// Local policy is checked against it and every reported path is derived from
@@ -29,12 +29,22 @@ pub(crate) struct Directory {
     guard: platform::Guard,
 }
 
+impl std::fmt::Debug for Directory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Directory")
+            .field("path", &self.requested)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Directory {
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+    /// Pin an absolute local directory. Platform guards reject symlinks and reparse points.
+    pub fn open(path: &Path) -> io::Result<Self> {
         if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "expected an absolute download directory without parent traversal",
+                "expected an absolute destination directory without parent traversal",
             ));
         }
         let guard = platform::Guard::open(path)?;
@@ -48,18 +58,18 @@ impl Directory {
         Ok(directory)
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.requested
     }
 
-    pub(super) fn recheck(&self) -> io::Result<()> {
+    pub fn recheck(&self) -> io::Result<()> {
         self.guard.recheck(&self.identity)
     }
 
-    pub(super) fn stage(&self) -> io::Result<StagedFile> {
+    pub fn stage(&self) -> io::Result<StagedFile> {
         self.recheck()?;
         let mut builder = tempfile::Builder::new();
-        builder.prefix(".rc-download-").suffix(".partial");
+        builder.prefix(".rc-output-").suffix(".partial");
         platform::new_stage(&mut builder, &self.guard.storage(&self.identity)).map(|file| {
             StagedFile {
                 file,
@@ -68,12 +78,7 @@ impl Directory {
         })
     }
 
-    pub(super) fn commit(
-        &self,
-        stage: &mut StagedFile,
-        name: &str,
-        replace: bool,
-    ) -> io::Result<()> {
+    pub fn commit(&self, stage: &mut StagedFile, name: &str, replace: bool) -> io::Result<()> {
         self.recheck()?;
         let target = join_within(&self.guard.storage(&self.identity), name)?;
         match std::fs::symlink_metadata(&target) {
@@ -95,7 +100,7 @@ impl Directory {
     }
 }
 
-pub(super) fn join_within(root: &Path, name: &str) -> io::Result<PathBuf> {
+pub fn join_within(root: &Path, name: &str) -> io::Result<PathBuf> {
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {
         (Some(Component::Normal(part)), None) => Ok(root.join(part)),
@@ -106,13 +111,13 @@ pub(super) fn join_within(root: &Path, name: &str) -> io::Result<PathBuf> {
     }
 }
 
-pub(super) struct StagedFile {
+pub struct StagedFile {
     file: tempfile::NamedTempFile,
     placed: bool,
 }
 
 impl StagedFile {
-    pub(super) fn file(&mut self) -> &mut File {
+    pub fn file(&mut self) -> &mut File {
         self.file.as_file_mut()
     }
 }
