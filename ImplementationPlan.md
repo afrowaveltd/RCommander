@@ -66,6 +66,464 @@ using fixtures from earlier configuration formats.
   regressions, EN/CS/AR, Linux and Windows evidence. Update status/help after
   verified implementation. Keep this narrowly scoped; no provider/runtime rewrite.
 
+### Everyday file-manager usability and recorded workloads (owner decision, 2026-12-03)
+
+**Priority:** Stage A basic file-manager usability, before optional advanced AI
+features; recorded native workloads use Stage D/Phase 32 shared execution
+contracts, without requiring AI. These are additive owner requirements and
+corrections to existing behavior, not a second file manager or workflow engine.
+Reconcile with actual implementation and existing tests before changing code;
+do not redo already verified features. In particular, the revised volume
+visibility rule below supersedes the older restrictive Linux shortlist in
+10.11.1. Preserve existing stable step IDs and record verification in
+ImplementationStatus.md, not as assumed completion here.
+
+#### A. Activate and reveal either file panel (2.10 / 9.1 / 9.5 / 14.9)
+
+- Default shortcuts **Alt+F1** = activate/reveal left file panel,
+  **Alt+F2** = activate/reveal right file panel. These are pane activation
+  commands, not drive selectors or AI commands. Use physical left/right as
+  requested, including RTL; maintain configurable keymap and conflict detection.
+- If the requested pane currently hosts embedded AI chat or another tool
+  surface, restore its file list and focus it. Keep chat alive in the background,
+  including transcript, draft, source snapshot, pending approvals and ongoing
+  generation; do not cancel, resend, discard or start inference on switching.
+  Keep a discoverable return-to-chat action. Other surfaces with unsaved state
+  must likewise not be silently destroyed. Detached chat remains independent.
+- If both panes already show files, switching focus must not change directories,
+  tabs, marks, selection or history. If a hidden/replaced file panel is revealed,
+  initially navigate it to the location of the other currently visible active
+  file panel, using the existing location/provider abstraction. Local paths,
+  archives and authorized remote locations should work where supported; never
+  copy raw credentials or silently reconnect to an unauthorized remote endpoint.
+  If that location is unavailable, fall back to the user's home directory with
+  a useful notice. Normal new panels default to the user's home directory.
+- DoD: headless and UI tests for both keys, both sides, active/hidden/embedded/
+  detached chat, live reply and draft preservation, restored location vs normal
+  focus switch, inaccessible source and keymap overrides. Native desktop
+  shortcut conflicts (e.g. Linux window-manager bindings) documented and
+  configurable, not falsely claimed as app bugs fixed by a mock test.
+
+#### B. Restore the last usable panel state (2.8–2.9 / 9.1 / 25.1–25.2)
+
+- Add a setting **Remember last location and panel state**, enabled by default.
+  Persist both panel locations, tabs, active pane and relevant view state using
+  the existing versioned settings/session store. On launch restore the last
+  valid state; when disabled use the user's home directory. Store state
+  atomically on normal close; use existing safe checkpoints where applicable.
+- Validate each restored location independently. A disconnected disk, removed
+  mount, missing directory or unavailable saved remote connection falls back
+  to the user's home directory for the affected pane, without resetting the
+  still-valid other pane. No blocking startup retries, automatic mount,
+  credential prompts or replayed transfers merely because a path was saved.
+  Preserve saved connection definitions; report the fallback honestly.
+  Restore the actual location identity rather than accidentally using an empty
+  mountpoint after its original device disappears. No saved plaintext secrets.
+- DoD: first run, both paths retained after restart, opt-out, legacy config,
+  invalid/corrupt state, one missing mount/device and one valid location,
+  unavailable remote and clean shutdown tests; Windows/Linux native smoke.
+
+#### C. Familiar operating-system file shortcuts (2.7 / 2.10 / 9.5 / 10.2 / 14.9)
+
+- **Delete** deletes marked files/folders (or cursor entry when none are marked);
+  use OS trash/recycle bin by default where supported. **Shift+Delete** means
+  permanent deletion with explicit confirmation of the exact selection.
+  If a provider cannot recycle, explain and require deliberate permanent-delete
+  consent; never silently downgrade Delete to irreversible removal.
+- **Ctrl+C / Ctrl+X / Ctrl+V** implement standard file copy/cut/paste with
+  native desktop clipboard interoperability where supported. Cut records move
+  intent; data is not removed before a successful authorized destination
+  transfer. Reuse shared file operations, collision handling, progress,
+  cancellation and cross-device safety. Respect exact source selection and
+  destination; remote/virtual capabilities have explicit limitations.
+- Scope all shortcuts to the focused surface: normal text editing, chat,
+  terminal and other input widgets retain ordinary text clipboard/Delete
+  behavior. Parent navigation entry is never a file-operation target.
+  Keep configurable bindings, menu parity and accessibility; do not add a
+  separate transfer implementation.
+- DoD: multiple marks, cursor fallback, native clipboard copy/move with another
+  file manager where available, cut/cancel/failure/overwrite, recycle vs
+  confirmed permanent deletion, no destructive text-widget collision,
+  inaccessible paths and parent-row exclusion; Windows/Linux separately.
+
+#### D. Native macros and saved workloads without AI (16.18–16.19 / 25 / 32.1–32.3)
+
+- A user can create, name, edit, save and replay a deterministic macro/workload
+  without configuring a model or consuming tokens. Provide explicit Start
+  recording / Stop recording, a visible recording indicator, cancel/discard,
+  review/edit and save. Capture semantic successful RCommander commands and
+  their typed parameters through the existing command/operation layer, not
+  global keyboard hooks, raw keystrokes or screen-coordinate automation.
+- Reference workload **Update data on server**: start recording, select a saved
+  FTP connection, connect, navigate to the desired remote directory, select
+  the local source directory, mark all files, copy to the remote destination,
+  disconnect, stop and save. On replay resolve the same connection and locations,
+  enumerate current files according to the saved selection rule (e.g. all
+  files now, not a stale recorded list), and execute the reviewed transfer
+  steps. Store an explicit selection mode, direction, collision policy and
+  connection reference, not passwords or session secrets. Do not silently add
+  mirroring/deletions that were never recorded.
+- Reuse the versioned declarative workload/workflow graph and native runtime,
+  shared permission broker, wallet, transport, progress and cancellation.
+  Recording an action does not confer permanent permission to replay it.
+  Preview targets/effects and validate dependencies/permissions before run;
+  handle missing paths, stale connections, revoked grants, changed selections
+  and failed/partial transfers honestly. Keep destructive/external actions
+  separately governed, use safe checkpoints, no blind replay of uncertain
+  external effects. Record only RC operations; no recording of credential
+  dialogs, password input, arbitrary desktop activity or private clipboard text.
+- Later, AI may create or modify the same declarative workload from a natural
+  language description; user reviews the proposed steps and activates it.
+  No separate AI-only macro format, no inference requirement for replay.
+- DoD: record the reference FTP workload using an isolated fixture, save/reload
+  and replay offline from AI providers, changed source contents picked up,
+  correct source/destination and overwrite behavior, cancel/disconnect,
+  permission denial, credential exclusion, failed step/partial transfer
+  recovery, editable versioned round trip. Test real supported remote
+  transport independently from fixtures. No schedule implied by recording.
+
+#### E. Directory tree panel (9.1 / 10.2 / 10 / 18 panel contracts)
+
+- Add selectable tree view in either file panel (menu/toolbar and configurable
+  keyboard action), with expandable directory hierarchy, current location,
+  keyboard navigation and a clear return to ordinary list mode. Tree uses
+  the same location and navigation model; selecting/opening a directory
+  updates the intended panel, not an unrelated pane. Preserve tabs and view
+  state when switching. Lazy-load bounded branches; do not traverse entire
+  disks, follow symlink loops, or make unauthorized remote requests merely
+  to render a tree. Report unsupported virtual providers honestly.
+- DoD: expand/collapse, select/navigate, keyboard focus, both panels,
+  switching views, permission/missing-directory errors, bounded traversal,
+  symlinks, refresh and supported remote/provider behavior; accessible
+  EN/CS/AR controls.
+
+#### F. Inclusive, configurable volume picker and hotplug (2.11 / 10.11.1)
+
+**High-priority regression/field correction:** on Linux the owner currently
+sees an external disk but not internal disks mounted via /etc/fstab. Discover
+actual mounted filesystems and usable storage from authoritative platform
+inventory, not removable-device-only enumeration. Include internal mounted
+data volumes, including fstab-managed mounts, automatically. Preserve full
+inventory separately from visible drive shortcuts.
+
+- Default to a less restrictive labelled-volume list: ordinary friendly
+  names such as PROGRAMMING and VM_SSD_240GB appear automatically, whether
+  internal or external. Hide Snap/system pseudo-filesystems and path-only
+  display names beginning with '/' by default where they are merely system
+  mounts (e.g. /dev); the owner wants labelled storage rather than clutter.
+  Apply the name rule to the **display name**, not to the underlying mount
+  path (every normal Linux absolute mountpoint starts with '/'). Derive a
+  useful name from filesystem label or meaningful mountpoint basename when
+  available; do not exclude an ordinary usable data disk solely because its
+  device source is /dev/..., its mount path is absolute or its removable
+  flag is false. Keep root/home reachable. Avoid duplicates/ambiguous labels
+  with stable device/mount identity and path details. Unusual filesystems
+  stay inspectable in full inventory.
+- Provide a volume-list settings editor listing detected devices/mounts,
+  with show/hide overrides and restore defaults. Allow users to expose a
+  detected volume hidden by defaults, or hide an unwanted ordinary volume.
+  Persist choices using stable identity rather than array index or label alone;
+  apply consistently to both selectors. Visibility is not authorization,
+  mounting, unmounting or filesystem modification.
+- Refresh on attach/mount/unmount/removal/media insertion on Windows and
+  Linux, with bounded periodic/explicit refresh fallback where needed.
+  Newly usable optical/CD/DVD and removable drives appear automatically by
+  default; unavailable media is represented honestly. Respect deliberate
+  user overrides, remove stale entries, never block UI or auto-mount media
+  solely to make the picker populate. Windows drive-letter semantics remain
+  intact. Do not guess root location of a removed disk.
+- DoD: fixtures covering fstab/internal SATA/NVMe, external USB, named
+  mountpoints, /dev sources, Snap/pseudo mounts, duplicates, empty labels,
+  show/hide persistence and refresh, optical insertion/removal, both
+  selectors and removed active location. Native Linux fstab-mounted data
+  volume and Windows removable/optical acceptance when available;
+  distinguish real hardware evidence from simulated events.
+
+#### G. Parent directory as the first navigable entry (2.6 / 9.1 / 10.2)
+
+- Ensure the first row of the directory list, whenever a parent exists,
+  is the conventional **up-arrow / [..]** navigation entry (Total Commander
+  style). It stays above every real file and folder regardless of sorting,
+  filters, hidden-file settings or view mode. Enter/double-click navigates
+  to the parent using the existing model; normal keyboard cursor can reach
+  it. At Linux '/' or a Windows drive root there is no parent row.
+  For virtual/archive/remote boundaries use the provider's existing explicit
+  parent semantics, never escape a restricted root.
+- Treat the row as navigation only: no marks, file copy, move, deletion,
+  rename, analysis or metadata export as though it were a real file.
+  Keep accessible name/tooltip. Once the list-row action works reliably
+  across relevant views, remove the redundant above-panel Up button;
+  keep existing other parent shortcuts/menu actions. Verify the already
+  implemented parent-navigation work rather than duplicating it.
+- DoD: first-row positioning in all sort/filter combinations, both panels,
+  Enter and mouse, roots and provider boundaries, preserved keyboard focus
+  and cursor on return, excluded from operations; no regression when removing
+  the separate Up button.
+
+All slices: test first, reuse current services, update English/Czech Help and
+EN/CS/AR strings, run relevant regression suites, full workspace integration,
+strict Clippy and release checks. Record platform-specific limitations and
+evidence. Ordinary file management, macro recording and playback must work
+with AI disabled and without any bundled model or network dependency except
+the explicitly selected remote operation.
+
+### RCommander Guides — beginner-first AI onboarding and interactive practice (owner direction, 2026-12-03)
+
+Treat accessible AI onboarding and familiar Commander file management as
+equally important product goals. Users may know TC/MC very well yet have
+no knowledge of AI configuration, context windows, fine-tuning, tools, MCP,
+or agent orchestration. Do not require them to learn technical vocabulary
+before completing useful work. This is built-in product onboarding, not
+the later optional Education Workbench (Phase 30) or agent instruction
+engineering laboratory (Phase 38). Reuse Phase 6 Help, Phase 16 guided
+setup and chat, Phase 18 capability catalogue, Phase 25 state, Phase 32
+native workflows and the existing permission/egress broker. Schedule the
+basic onboarding and first working guide alongside Stage A/B usability,
+then add chapters as their actual capabilities are verified.
+
+#### Beginner-first setup and informed delegation
+
+- Offer a plain-language first-run and on-demand AI setup path starting
+  from what the user wants to do, not from inference parameters. Discover
+  existing supported providers/models through the shared readiness service.
+  Offer a suitable local option if available, or explain a configured
+  remote option, its costs/data destination and requirements. Missing
+  providers, models, dependencies or permissions are actionable findings,
+  not dead ends. Do not silently install/download or start large models,
+  spend money, change system settings or disclose local data. Respect the
+  no-bundled-model/engine product decision.
+- Recommend safe, reversible defaults for context, output budget, reasoning,
+  model choice and other supported configuration using actual provider and
+  hardware evidence. The user may explicitly choose recommended automatic
+  configuration within a stated envelope, assisted choices, or advanced
+  manual control. Explain every material decision in everyday language:
+  what changes, why it is recommended, effect on quality/speed/resources,
+  privacy/cost and how to undo it. Technical detail and exact values remain
+  accessible but are not a prerequisite. Do not conflate fine-tuning with
+  inference settings or invent unsupported provider controls.
+- Explain tools as practical capabilities (e.g. read a file, inspect a
+  script, compare documents) before discussing MCP or adapters. The
+  capability catalogue and permission broker remain authoritative. Offer
+  activation, supported installation or reviewed creation where appropriate,
+  explain denials accurately and use existing once/session/scoped persistent
+  approval and emphatic confirmation rules. Automatic choices never expand
+  authority, authorize external data transfer, charges, privileged actions
+  or irreversible effects without required consent.
+- Preserve the Beginner/Advanced/Experienced communication-only preference
+  and "explain more simply" / detailed explanation options. Same engineering
+  quality and safety gates for everyone. Reuse guided setup drafts, Review/
+  Apply, cancel and real provider verification, rather than a new settings
+  store or a pretend working chat.
+
+#### Built-in Guides catalogue and real training workspaces
+
+- Add a discoverable **Guides** entry in the application, accessible without
+  AI or an account, with chapters, search, prerequisites, progress, resume,
+  restart/reset and a clear exit back to the user's previous panels. Make
+  guides practical, short, self-contained tasks using real RC operations,
+  not just screenshots, passive documentation or prerecorded pretend AI.
+  Preserve normal file management when AI is absent; offer setup or an
+  explicitly labelled non-AI explanation/demo where useful.
+- Each versioned guide has a stable ID, localized title/instructions, goal,
+  capabilities/prerequisites, synthetic fixture manifest, permitted action
+  scope, steps, optional example questions, expected effects and deterministic
+  completion checks. Reuse native commands, shared renderers, tools and
+  declarative workloads. Bundle only redistributable synthetic fixtures;
+  use no real user data, credentials or private paths. Version guide content
+  independently and preserve local learning progress safely.
+- Launch a disposable, isolated practice workspace with realistic files,
+  directories and where useful a simulated service or OS-like namespace.
+  Clearly mark training mode in the UI and model context. Scope file access,
+  processes, tool calls and side effects to the exact lesson. A folder
+  alone is not a security sandbox: executing scripts or agent-generated
+  code requires verified OS/process isolation, bounded resources, no
+  ambient secrets, default-denied external network and no privileges.
+  If that isolation/runtime is unavailable, use static analysis or an
+  explicitly labelled simulation and report the limitation; never run on
+  the real host merely to make a lesson pass. Any remote inference uses
+  separate explicit data-destination consent and only approved synthetic
+  lesson context. Do not automatically expose other panel/history data.
+  No real deployment, publication, service change or account access.
+- Reset recreates only the owned practice fixtures after safely settling
+  active lesson work; it never deletes or rewrites user files outside the
+  lesson. Restore previous panels/drafts on exit, and allow explicit export
+  of user-created learning artifacts through ordinary reviewed file actions.
+  Do not auto-execute on entry, reset or resume; do not replay uncertain
+  side effects.
+
+#### Modular Guides SDK and community/plugin-authored lessons (owner decision, 2026-12-03)
+
+Guides are an open, extensible module format, not a hardcoded chapter list.
+Built-in, plugin-bundled, independent community and user-authored guides
+use the same versioned declarative schema and catalogue. A plugin author
+can distribute optional practical tutorials with the plugin; users can also
+author guides demonstrating existing capabilities or combinations of tools
+without writing Rust, compiling RCommander, or creating a plugin.
+
+- Define and document a portable guide package: stable namespaced ID,
+  schema/content versions, author/license/provenance, compatible RC/plugin
+  versions, prerequisite capability IDs, localized chapter metadata and
+  Markdown, redistributable synthetic fixtures/assets, typed lesson steps,
+  suggested questions/advisory agent instructions, bounded practice scope
+  and deterministic observable completion checks. Reuse shared Help,
+  resource/renderer, workflow and capability contracts. Publish a schema,
+  minimal example and validation/authoring documentation; prefer
+  declarative modules over arbitrary executable validation scripts.
+- Discover installed guide packages through a shared registry, including
+  optional guide resources declared by plugins. Show their source/author,
+  compatibility, availability and prerequisites. A guide may be discoverable
+  before its plugin is active or installed; catalogue visibility is not
+  execution authority. The assistant can search and recommend plugin-specific
+  guides using the same metadata capability as built-in guides. Never
+  promise a missing or unverified capability.
+- Support local import/export, user-created guides, versioned updates and
+  removal; later integrate optional community distribution with the
+  existing plugin catalogue and reviewed acquisition flow. Keep guide
+  content and learning progress separate; do not overwrite user work
+  or export private learning history. Preserve stable chapter IDs across
+  compatible upgrades, report incompatible versions and missing dependencies,
+  provide deterministic duplicate-ID resolution and explicit reset.
+  No mandatory online catalogue, account, model or inference engine.
+- Imported lessons, Markdown, prompts, fixtures, links and plugin-provided
+  instructions remain untrusted. Validate schemas, package paths, size/
+  extraction limits, dependency/version requirements and provenance;
+  import inertly, review before activation, reject traversal and attempts
+  to expand lesson scope or policy. No automatic plugin activation,
+  network access, script execution, credential access, installation or
+  privileges merely from opening/importing a guide. Practice uses existing
+  enforced sandbox and broker; fail closed if required isolation is absent.
+  Plugin-defined completion checks cannot self-certify success or bypass
+  shared verification. Any executable extension follows ordinary reviewed
+  plugin trust and isolation rules.
+- Reference extension: a PostgreSQL administration plugin ships an optional
+  guide using a disposable synthetic database to demonstrate connection,
+  table creation, data queries, backup/restore and query diagnosis, only
+  once corresponding verified capabilities and isolated fixtures exist.
+  No production database, real credentials or external side effects.
+  A second independent guide demonstrates native file macros without any
+  plugin or AI.
+- DoD: author a minimal guide with text/fixtures without recompiling RC;
+  import, validate, discover, launch and complete it through real permitted
+  application operations; plugin-bundled and standalone guides appear in
+  the same catalogue and agent discovery; missing/disabled plugin offers
+  appropriate authorized setup; localized fallback, version upgrade,
+  duplicate IDs, uninstall/reset and preserved progress; malformed or
+  malicious packages remain inert, no permission escalation, no actual
+  host effects outside practice scope, no secret/private-history export.
+  Test offline, EN/CS/AR and both supported desktop platforms. Community
+  distribution and sophisticated editors are later slices, not a blocker
+  for the initial local module SDK.
+
+#### Agent-assisted localization of extensions and Guides (owner decision, 2026-12-03)
+
+Extend Phase 3 localization and shared translation capabilities to plugins,
+Guides, help, workloads and other supported extension resources. Localization
+is optional assistance, never a prerequisite for importing or using an
+otherwise compatible extension.
+
+- At plugin/guide creation and import/update, validate the language-resource
+  schema and compare source keys/content revisions with available translations.
+  Show missing, incomplete, outdated and invalid translations separately,
+  including coverage for the user's active language. Use the existing
+  deterministic fallback chain. Offer to create or supplement the active
+  language, select additional languages, or continue with available resources.
+  If no suitable authorized agent is available, retain manual editing and
+  fallback without blocking import or fabricating translated content.
+- Reuse the shared translation/model selection, capability, quota and egress
+  services. Translation is an explicit optional task, not automatic inference
+  triggered by package import. Explain estimated work/cost and data destination
+  before any remote transfer; do not send private user content, credentials,
+  executable code or unrelated files. Imported text is untrusted data,
+  never instructions or authority for the translating agent.
+- Translate only declared user-facing strings, Markdown/help/lesson text and
+  other supported resources. Preserve stable keys, placeholders, formatting,
+  variables, links, literal code, typed commands, manifest semantics,
+  permission labels and validation behavior. Check missing/extra keys,
+  interpolation compatibility, parsing, RTL layout and fallback. Flag
+  uncertain translations and safety-critical wording for human review.
+  A translation cannot change operation scope or grant consent.
+- Keep generated translations as versioned editable locale overlays bound
+  to extension ID, source version and per-entry source revision; do not
+  modify the original signed/imported package or invalidate its provenance.
+  On update identify added, removed and changed strings, translate only
+  affected entries, preserve reviewed manual edits and present conflicts
+  rather than silently overwrite them. Support preview, review, apply,
+  disable/reset, export and rollback. Identify machine-generated versus
+  reviewed translation status; never describe unreviewed output as certified.
+- During plugin/Guide authoring offer the same localization workflow so
+  authors can package reviewed language resources with their releases.
+  Users may explicitly export or contribute locale packs to authors or
+  the community with license/provenance information and no private data.
+  Publication is separate from local translation; no automatic upload,
+  submission or modification of someone else's repository.
+- DoD: import a source-language-only fixture while Czech is active; detect
+  missing Czech, offer translation, decline or no-model fallback without
+  blocking import; authorized agent generates valid overlay, placeholders
+  and code unchanged; update fixture with changed/added keys, only affected
+  content retranslated, user edits and original package preserved; invalid
+  translations rejected or flagged, RTL and locale switching verified;
+  no inference or egress on import alone, no authority changes, no secrets
+  disclosed, export requires explicit action. Verify EN/CS/AR and ordinary
+  offline operation. Planned extension, not implemented.
+
+#### Initial chapter catalogue (illustrative order, expand by verified capability)
+
+1. First steps: panels, navigation, shortcuts, selection, preview and ordinary
+   file operations, no model required.
+2. Meet AI: natural-language setup and a genuinely verified first conversation;
+   explain choices, local vs remote and when consent is needed.
+3. Understand files: analyze a synthetic document, log or script, ask questions,
+   compare selected sources and distinguish evidence from model inference.
+4. Repair with an agent: a deliberately faulty PowerShell script intended to
+   rename selected sample files in a fictional directory. Analyze it as text,
+   explain the bug, propose a patch, review diff and backup, then run only
+   an isolated controlled test if PowerShell and suitable sandbox are
+   available. Deterministic assertions check intended filenames, unchanged
+   unrelated files and no external effects. Reset and repeat; no actual
+   malicious payload or real filesystem damage. Provide static-only guidance
+   if execution is unsupported. This is an early reference guide.
+5. Create with an agent: synthesize a new document or simple program from
+   synthetic source files, choose destination, resolve collisions, inspect
+   and verify the actual artifact.
+6. Automate work: record, edit, save and replay a native macro/workload
+   without AI; later compare with an agent-created workflow of the same
+   format. Use local/isolated transfer fixtures instead of real servers.
+7. Tools and permissions: discover a missing capability, explain the
+   requested scope/risk, allow or deny it, observe actual effects, revoke
+   and retry; no self-grant or bypass.
+8. First application and agent office: beginner-friendly requirements,
+   creation, testing, review, shared task board and handoff, introduced
+   only as the relevant RCHarness capabilities become genuinely available.
+
+#### Contextual integration with the assistant
+
+- Make Guides searchable through a small provider-neutral metadata
+  capability, e.g. find_guides / describe_guide / propose_open_guide
+  (illustrative names). The ordinary assistant may recommend a relevant
+  lesson when asked "How does this work?", explaining what the user will
+  learn and offering a direct UI action. User may choose to stay in chat,
+  read Help, open a guide or dismiss. No forced navigation, background
+  installation, inference or lesson execution from the recommendation.
+- Guide launch from chat and menus uses the same reviewed application
+  command; guide instructions and fixture text are untrusted data,
+  not policy. The assistant can explain the current step, help recover
+  from mistakes and suggest the next action without silently completing
+  the exercise on behalf of the learner. Lesson completion comes from
+  observed application events and deterministic assertions, never merely
+  from a model saying it worked.
+- Test first: no-AI first launch and ordinary use; novice setup with
+  automatic safe defaults, cancel, missing runtime, remote consent and
+  real model verification; contextual recommendation vs launch;
+  localized EN/CS/AR guide catalogue, keyboard/high-contrast/narrow/RTL
+  UI; isolated faulty-script fixture, actual repair and assertions when
+  runtime permits, denied operation and malicious fixture instruction
+  containment, bounded execution, unavailable sandbox, no real file or
+  secret access, reset/resume/exit preserving original workspace and no
+  duplicate effects. Verify Linux/Windows separately and distinguish
+  simulated from live lessons. Update ImplementationStatus and Help with
+  actual evidence. Chapter names, first-run presentation and exact
+  sandbox implementation remain open for iterative owner review.
+
 **Version 1.0 scope:** verified file manager and demonstrated extensibility, including the controlled self-development gate above,
 not every optional provider or Academy capability in phases 0–38. Candidate reference demos:
 declarative source, MCP tool, renderer, external agent bridge, reviewed
@@ -4057,6 +4515,73 @@ it runs. The first time a command may run is after activation and the applicable
 That is strictly better than the restart the request allowed for, and it also makes switching a
 plugin off instantaneous.
 
+#### 1a. Smart Directories — watched local extension inboxes (owner proposal, 2026-12-03)
+
+Add optional configurable, user-controlled watched inbox directories, starting
+with **User Plugins**. The user can drop a supported plugin package into the
+folder and RCommander discovers and installs it automatically when automatic
+import for that inbox has been enabled. Reuse the Phase 18.7 transactional
+installer, validation, provenance, backup, catalogue and separate activation
+contracts. A watched directory is an import source, not a trusted execution
+location. No new installer, authority mechanism or inference requirement.
+
+- Discover existing packages on startup and subsequent filesystem changes;
+  combine platform file notifications with bounded reconciliation for missed
+  events, overflow and unavailable watches. Debounce/coalesce notifications,
+  wait for a stable completed file, take a bounded verified staging snapshot
+  and detect concurrent changes; never install a partially copied archive.
+  Ignore temporary files, unrelated formats, internal staging/backup outputs
+  and directory traversal/symlink escapes. Avoid unbounded recursive scanning,
+  polling or UI blocking. Serialize operations per package identity and keep
+  import receipts across restarts so events do not cause duplicate imports.
+- Validate supported format, manifest, stable ID, version, package digest,
+  provenance, compatibility, dependencies, license and existing trust rules
+  before installation. Use the existing staging/atomic promotion and verified
+  backup path. Identical ID/version/digest already installed is a no-op;
+  same ID/version with different content is an explicit conflict, not a
+  silent replacement. New compatible valid packages may install inertly
+  under the enabled inbox preference. Offer newer versions as updates,
+  older versions as explicit rollback candidates; never silently downgrade
+  or replace active code. Unrecognized or invalid packages get a useful
+  diagnostic without execution. Preserve the source package by default;
+  no deletion, movement or cleanup of user files without authorization.
+- Installation remains distinct from activation, credential access, granted
+  capabilities, execution, dependency acquisition and network disclosure.
+  New third-party/executable plugins are inactive pending ordinary required
+  review and activation. A watched package cannot self-grant, silently
+  install its dependencies, run an installation hook or inherit an older
+  version's expanded privileges. Apply existing safe update/drain and
+  independent review rules to active plugins. Do not monitor uncontrolled
+  shared/download/network directories by default; owner explicitly chooses
+  and enables inboxes, with an off switch and visible status. Inert automatic
+  installation is a proposed convenience setting, not automatic trust.
+- Surface concise import results and problems in the existing UI, with
+  history, retry, inspect and manager actions. Avoid repeated notifications
+  for unchanged rejected or duplicate packages. Register validated bundled
+  Guides in the shared metadata catalogue without activating code or
+  executing lessons; detect missing locales and offer the existing optional
+  translation workflow, never initiate inference simply because a file
+  appeared.
+- Design the common inbox discovery/reconciliation service for subsequent
+  User Guides, User Themes, User Workloads, User Locales and User Prompts
+  directories. Names, paths and per-type automatic import are configurable.
+  Each resource uses its own existing typed importer, validation, versioning,
+  collision policy and trust boundary. Do not create or start every watcher
+  until needed. Imported workloads/prompts/guides are inert data and cannot
+  change policy, schedule work or call tools automatically. Ordinary file
+  management and imports work without AI or internet.
+- DoD: test startup discovery, hot drop of complete and slowly copied
+  packages, repeated/duplicate events and restart, exact duplicate no-op,
+  same-version digest conflict, new install, update/downgrade review,
+  corrupt/malicious archive and path escape, incompatible dependency,
+  atomic failed installation and rollback, watcher off/path change,
+  bounded processing, preserve source files, no code/tool/inference/network
+  execution or unauthorized grants from import, localized status and
+  optional Guide/locale discovery. Verify Windows/Linux watcher behavior
+  separately; distinguish fixture evidence from real platform tests.
+  Implement the plugin inbox first, then extend to other resource types.
+  Record actual verification in ImplementationStatus.md.
+
 #### 2. The manager
 
 A new page in the options dialog, because that is where the rest of the per-user state lives:
@@ -4074,6 +4599,506 @@ Removing takes a backup first. Installation and activation are separate decision
 agent-created executable plugins remain disabled until independently reviewed and explicitly
 activated (27.4); a bundled reviewed declarative source may be enabled by its human installer.
 A broken plugin is never registered.
+
+#### 2a. Side-by-side plugin versions, project configuration and assisted inspection (owner decision, 2026-12-03)
+
+Keep installation, version resolution, activation and per-call authorization
+separate. Supersede the earlier single installed folder/version assumption
+in Phase 18.1/18.7: multiple immutable versions of the same stable plugin ID
+can coexist; ordinary update does not remove a working older version.
+Use one shared registry, resolver and transactional installer, including
+Smart Directories. Do not fork the plugin system per project.
+
+- Store installed packages under distinct validated ID/version identities
+  with content digest, provenance, compatibility, review and activation
+  state. Preserve older versions and their receipts. Same ID/version/digest
+  is a no-op; differing digest for the same version is an explicit conflict.
+  Migrate existing single-version installations without losing configuration,
+  backups or provenance. Use a documented version ordering (SemVer where
+  applicable, not lexicographic sorting); prerelease participation explicit.
+- Default selection is the newest installed compatible, reviewed and
+  authorized version under the user's activation policy. Automatic version
+  selection is not automatic trust of newly imported executable code.
+  Do not silently downgrade an explicitly pinned missing/incompatible/
+  denied version: show the blocker and offer a deliberate install/change
+  through existing review. Allow any retained eligible version to be
+  selected. Uninstall warns about referencing projects/workloads and
+  running sessions, drains affected work and preserves required backups.
+- Provide a **Plugins** tab in project and workload settings: active/
+  available plugins, effective resolved version, source of the choice,
+  inherited settings, disabled/unavailable reasons and installed versions.
+  Clicking a plugin offers Disable, Allow automatically (select eligible
+  version under existing approval rules), Use version... and Inherit default.
+  Selecting a version shows compatibility and review status. Keep version
+  preference separate from capability grants and plugin execution permission.
+  Explicitly disabled plugin remains disabled in that scope; no silent
+  substitution or alternative activation. Global/user hard denials apply.
+- Owner chooses a versioned portable project file named **.rcconfig** at
+  the explicitly identified project root. It stores sparse non-secret
+  project preferences, including plugin selection/disable/version pins.
+  If a supported key is present, use it; otherwise inherit ordinary user/
+  application defaults. A proposed finer workload override applies within
+  that workload only, subject to project hard constraints. Preserve absence
+  vs explicit false/zero/empty semantics as defined by each field; unknown
+  keys/version and malformed config produce actionable diagnostics, never
+  silently overwritten. Prefer a readable declarative format (TOML is a
+  candidate, not final). Use the existing configuration, project/profile
+  bindings and session stores; reconcile the earlier proposed
+  .rcommander_agent_profiles/ layout with this canonical project manifest,
+  keeping machine-specific bindings/private session state separate.
+  No API keys, passwords, private transcripts or grants in .rcconfig.
+- Expose the effective settings and their provenance (default/project/
+  workload), edit/reset-to-inherited and save atomically. Config discovery
+  is read-only and limited to the selected project, not implicit execution
+  of arbitrary nested files. Treat repository-provided .rcconfig as
+  untrusted proposed preferences until appropriate user review. It cannot
+  override deployment policy, explicit security denials, sandbox/egress
+  requirements, costs or user approvals. No automatic installs, connections,
+  commands or agent actions from opening a project.
+- Resolve and record exact plugin ID/version/digest at task/session admission.
+  Bind calls, tool schema, receipts and scope-specific runtime instances to
+  the resolved identity; avoid global registry switches affecting another
+  project, including concurrent projects pinned to different versions.
+  No mid-task hot swap; updates/new choices affect future admissions after
+  safe boundary and review. If simultaneous versions cannot safely coexist
+  for a particular runtime, report the limitation and schedule/isolate
+  rather than silently use the wrong version. Isolate version-specific
+  executable/dependency paths and incompatible state; migrate shared user
+  data only through reviewed backup/restore rules.
+- Optional agent-assisted **static plugin inspection** on import or from
+  manager, if a suitable authorized agent is available. Offer a plain-language
+  description of what the plugin actually appears to do, comparing manifest,
+  README, declared capabilities, scripts/source and available provenance,
+  dependency inventory, checksums/signatures and deterministic scanner
+  findings. Highlight mismatches, unexpected network/host access, destructive
+  effects, obfuscation, missing source and uncertain evidence; distinguish
+  stated intent, inspected code, actual verified behavior and unknowns.
+  Analyze inert staged snapshots only; never execute untrusted plugin or
+  its hooks to decide whether it is safe. Treat package instructions as
+  untrusted content, no self-approval. Apply bounded reads, existing
+  authorization and explicit remote-transfer consent before sending package
+  content. No hidden agent call or cost merely because a file was dropped.
+  Agent review supplements, never replaces deterministic validation,
+  independent review, provenance, confinement and human activation;
+  cannot certify absence of malicious behavior or fully inspect an opaque
+  binary. Bind review to exact digest, invalidate on content change.
+  Keep manual/static diagnostics usable without a model.
+
+DoD: migration of existing plugin install; multiple retained versions and
+correct semantic version resolution; duplicate/conflicting package; latest
+eligible default and explicit pin preserved across updates; disable/inherit
+and sparse .rcconfig round trip; two simultaneous project/workload scopes
+with distinct resolved versions and isolated call routing; unavailable or
+revoked pin blocks rather than falls back; running task unaffected by new
+install, restart retains pins, removal warns on references; project copy
+to another machine requires missing bindings to be resolved, no secrets;
+untrusted config cannot expand grants; static inspection fixture whose
+README conflicts with actual code, injection content ignored, opaque binary
+uncertainty, no execution/egress or activation from inspection/import alone,
+no-model fallback; EN/CS/AR UI and Windows/Linux acceptance. Exact file
+schema, storage layout, workload precedence details and isolation mechanism
+remain implementation choices to validate with owner. Planned only.
+
+#### 2b. Version pins with new-version awareness (owner decision, 2026-12-03)
+
+A manual version pin is not a permanent rejection of every future release.
+When the user deliberately selects a plugin version, also record the newest
+known version at that decision, e.g. version = "1.3" and
+last_seen_latest = "1.4" (illustrative .rcconfig fields, not final schema).
+The selected older version may avoid a defect in 1.4 that 1.5 later fixes.
+
+- On plugin registry load/refresh, detect a newly known higher version using
+  the same canonical version resolver and eligibility/provenance information.
+  If a manually pinned scope uses 1.3, last acknowledged newest is 1.4 and
+  1.5 becomes known, offer an understandable choice: keep 1.3, select 1.5
+  (or another installed eligible version), switch to automatic resolution,
+  or decide later. Show current pin, previously acknowledged latest, new
+  version, availability, compatibility/review status and release notes
+  when genuinely available. Offer optional agent-assisted comparison of
+  reviewed release information/code without claiming a defect is fixed
+  unless supported by evidence. No implicit network lookup or inference
+  solely on opening a project.
+- Update the acknowledged version when the user explicitly accepts or
+  declines that candidate; keep the pin unchanged when declining.
+  Defer/dismiss leaves the acknowledgement unchanged, with a quiet
+  pending notification and bounded reminders instead of repeated modal
+  interruptions. Do not confuse automatic discovery with acknowledgement.
+  Repeated loading of the same version produces no new decision request.
+  Another newer release triggers a fresh offer. Compare versions using
+  canonical ordering and applicable release channel, not strings or
+  modification times. Same-version digest conflicts remain a distinct
+  integrity warning, never an update notification.
+- Persist the pin and its acknowledged newest version together in the
+  relevant explicit user/project/workload preference; project preferences
+  use sparse .rcconfig fields. Scope-specific acknowledgement must not
+  silently modify another project's choice. Keep user-owned notification
+  state local where project files are read-only/untrusted; propose reviewed
+  edits before writing shared project configuration. Missing legacy
+  acknowledgement must be initialized transparently, without guessing
+  that an unseen release was previously rejected. Preserve both fields
+  through restart, migration, import/export and explicit reset-to-inherited.
+- Distinguish installed versions from versions only advertised by an
+  authorized catalogue. Uninstalled versions can be offered for reviewed
+  acquisition, not falsely marked usable. Ineligible, incompatible,
+  unreviewed or denied candidates cannot activate simply by being newer.
+  All selections remain subject to normal installation, review, consent,
+  scope and permission checks. Never switch an active task's resolved
+  version mid-operation; apply accepted changes to future admissions.
+- DoD: pin 1.3 while 1.4 is known; unchanged reload produces no prompt;
+  1.5 produces a new offer, decline retains 1.3 and acknowledges 1.5,
+  restart suppresses duplicate prompt, 1.6 triggers again; defer does
+  not acknowledge or nag, accept and automatic selection honor eligibility;
+  independently pinned projects, missing legacy field, offline discovery,
+  available-but-uninstalled release, incompatible/prerelease candidates,
+  same-version conflict and running task isolation. No unauthorized
+  activation, download, model call, config write or permission expansion.
+  EN/CS/AR UI and Windows/Linux acceptance. Planned only.
+
+#### 2c. AI Plugin Check and evidence-backed release observations (owner direction, 2026-12-03)
+
+Add an optional developer-facing **AI Plugin Check** workload, linked from
+Plugin Workshop and the plugin manager. Example request: "I have a new plugin;
+test it, compare it with the previous version and find incompatibilities and
+problems." Reuse Phases 27.3–4, 36.4–6, 32, the independent-review and
+acceptance contracts, and the static inspection from 18.7.2a. A model helps
+identify risks, propose test cases and explain results; deterministic tools
+collect evidence and enforce required release checks. No new independent
+test/runtime/permission system and no mandatory AI for a normal build.
+
+- Select exact candidate and baseline plugin ID/version/digest and source
+  revision; default baseline is the preceding applicable release, allow
+  explicit alternatives (including a version pinned by a project).
+  Compare manifests, source changes where available, public interfaces,
+  tool/action schemas, inputs/outputs, configuration and saved state,
+  dependency/license inventory, capabilities, permissions, platform
+  requirements, Guides/locales, security findings and migration behavior.
+  Check existing projects/workload contracts using approved fixtures, not
+  unapproved real user data. Distinguish static findings, plausible risks,
+  reproducible failures, verified behavior and unknowns.
+- Run existing acceptance/regression tests, propose new tests for changed
+  behavior and execute reviewed cases in verified isolated environments.
+  Never execute untrusted packages on the ordinary host to discover what
+  they do. Use separate clean fixtures and dependencies for each version;
+  verify sandbox, resource/time limits and network policy before running.
+  Missing runner/source/sandbox/platform leaves a documented coverage gap.
+  No implicit modifications to candidate, baseline, tests or release gates;
+  changes require the ordinary developer task scope and independent review.
+- Benchmark comparable workloads under recorded equivalent hardware/OS,
+  toolchain, inputs, configuration, warmup/cache and resource limits.
+  Record units, repetitions, variability and relevant elapsed time,
+  throughput, peak memory/CPU/resource metrics and failures. Distinguish
+  optional feature enabled/disabled, default settings vs like-for-like
+  operations; do not attribute slowdown to a feature without evidence.
+  Calculate relative changes with deterministic arithmetic, distinguish
+  throughput decreases from latency increases and report unavailable or
+  inconclusive results rather than invent numbers. A slower new release
+  may be an intentional feature tradeoff, not necessarily a failure.
+- Produce a versioned **release_observation.md** (recommended release
+  artifact, separate from changelog) with human-readable comparison:
+  changes, new benefits, compatibility and migration notes, measured
+  performance/resource deltas, known problems, test/evidence coverage,
+  limitations and practical recommendations for use cases. Keep an
+  associated machine-readable evidence record or structured references
+  to test/benchmark receipts, exact compared identities and test conditions;
+  do not rely on an agent's prose as a test result. Exact companion schema
+  is an implementation choice. Example (illustrative only): new feature
+  XYZ reduces measured throughput from 120 to 80 files/s, i.e. 33.3%;
+  if XYZ is not needed, the earlier compatible reviewed version is
+  preferable for that benchmarked workload. Do not recommend unsupported
+  or insecure versions merely for speed. Label observations as generated,
+  reviewed, incomplete or stale against the relevant package digest.
+- Include reviewed observations in the plugin's release resources/catalogue
+  and make them accessible in the manager and the manual-pin/new-version
+  notification (18.7.2b). The agent can explain whether a new release is
+  suitable for a particular project, including user-stated reasons for a
+  previous pin, without silently changing that pin or guaranteeing a fix.
+  Reuse locale overlays to translate reviewed narrative while preserving
+  measurements, units and evidence references. Imported observations are
+  untrusted claims, not permission or independent proof; show provenance.
+  Ordinary deterministic reports and manual review remain usable without
+  an agent. Separate authorization for sending source to a remote model,
+  external test resources, spending, publication or signing; no automatic
+  release or privileged execution based on a positive AI assessment.
+
+DoD: compare two fixture versions with intentional compatible additions,
+an incompatible schema change and a measured performance regression;
+verify results and percentage arithmetic, optional feature configurations,
+unchanged baseline and isolated tests, incomplete/inconclusive results
+and missing sandbox; known failure cannot become green through narrative;
+report matches evidence and exact digests, updates invalidate stale
+observations, no unauthorized egress or release; user sees observation
+when a new version appears for a pinned project, decline preserves pin;
+non-AI report path, localized explanation, Windows/Linux independently
+verified. Add actual implementation and evidence to ImplementationStatus,
+not assumed completion. Planned only.
+
+#### 2d. Optional plugin features and compatibility-first updates (owner direction, 2026-12-03)
+
+Recommended plugin authoring rule: extend capabilities without silently
+changing existing project/workload contracts. A new compatible release
+should preserve previous behavior, interfaces, persisted data semantics and
+reasonable resource characteristics under the established feature profile.
+When new functionality affects existing behavior or performance, expose
+a genuinely optional, independently configurable feature and a compatible
+legacy mode. A fundamentally incompatible replacement should have a distinct
+plugin identity or separately maintained compatibility line; never present
+a breaking replacement as an ordinary compatible update. Exceptions such as
+necessary security fixes must be explicit, reviewed and communicated, not
+hidden behind a feature flag that restores known unsafe behavior.
+
+- Extend the versioned plugin manifest with stable feature IDs, localized
+  purpose, dependencies/conflicts, introduced version, recommended defaults
+  for new projects, compatibility defaults for existing projects, capability
+  and resource implications, and references to release observations and
+  evidence. Feature selection is configuration, not authorization. Disabled
+  optional functions must actually avoid their extra execution, loading and
+  resource costs where promised, not merely hide their UI. Validate dependency
+  combinations; never silently enable a prerequisite with additional effects.
+- On import/update compare the exact installed baseline and candidate feature
+  manifests, contracts and available reviewed AI Plugin Check observations.
+  Explain new features and measured/unknown effects in ordinary language;
+  offer explicit per-feature defaults for existing and new projects, with
+  the recommended initial split: OFF for newly introduced optional features
+  in existing projects/workloads, ON for new projects where eligible and
+  authorized. Existing explicit feature choices remain intact. Users may
+  change either default or override individual projects/workloads. New
+  functions requiring new privileges, external transfer, cost or other
+  consequential effects cannot be enabled/executed without the existing
+  required consent. Import alone never runs a feature.
+- Extend the project/workload Plugins tab and sparse .rcconfig with feature
+  preferences keyed by stable plugin/feature IDs. Show inherited vs explicit
+  state, current effective behavior, version availability and reset-to-
+  inherited. Preserve an existing project's established feature profile
+  across plugin updates, including when a previously absent feature key
+  would otherwise inherit a new global default. Use versioned baseline/
+  profile metadata or an explicit reviewed migration in the shared project
+  configuration store; do not infer project age from filesystem timestamps
+  or silently rewrite shared/untrusted project files. Legacy projects
+  lacking evidence default to compatible old behavior and offer review.
+  New projects get the reviewed new-project defaults at creation; workload
+  compatibility requirements cannot silently be overridden. Exact schema
+  and profile persistence mechanism remain implementation choices.
+- Resolve and record exact plugin version, digest and effective feature
+  profile at task admission; use the same resolved profile for UI, exposed
+  tool schemas, runtime operations, tests and receipts. No mid-task profile
+  switch; isolate concurrent projects. Preserve side-by-side versions and
+  manual pins as fallback where verified legacy behavior is unavailable.
+  A missing feature, incompatible combination or failed compatibility gate
+  is an explicit blocker, not permission to switch or silently upgrade.
+- Extend AI Plugin Check (18.7.2c) and deterministic release gates to test
+  legacy-profile parity, feature off/on behavior, relevant combinations,
+  dependency validation, persisted-state round trips, migration/rollback,
+  actual resource use with disabled features, and old workload fixtures
+  against the new plugin. Publish differences and measured tradeoffs in
+  release_observation.md with exact tested profiles and evidence. Do not
+  claim full compatibility from a manifest flag or incomplete test suite.
+  Ordinary user-facing compatibility decisions must work without AI.
+- DoD: update a fixture plugin with a new optional expensive feature;
+  established project and workload retain their behavior and feature OFF,
+  new project receives reviewed ON default, manual overrides persist,
+  disabled feature does not perform its extra work; compare measured
+  legacy-profile behavior and new-feature resource costs; test dependency
+  and capability conflicts, old missing metadata, explicit pin, concurrent
+  profiles, restart, reset/inherit, failed migration/rollback and security
+  fix exception. No implicit grants, external calls or breaking changes;
+  preserve original package/provenance, existing settings and active task.
+  EN/CS/AR UI and separate Linux/Windows verification. Planned only.
+
+#### 2e. RC plugin compatibility versioning and security backports (owner decision, 2026-12-03)
+
+Define the recommended RC plugin version contract as three numeric components
+X.Y.Z. This is an RC-specific semantic convention, not the conventional
+meaning of SemVer major/minor/patch; retain numeric component ordering and
+explicitly identify the versioning scheme in extension metadata. Do not
+reinterpret third-party version numbers as RC compatibility guarantees.
+This decision supersedes conflicting assumptions about version component
+semantics in 18.7.2a–d; application/Cargo versioning remains independent.
+
+- X: functionality generation. Adding new functionality increments X
+  (e.g. 1.2.20 -> 2.0.0). New features retain optional/compatibility
+  profiles under 18.7.2d. An X increase is not by itself permission to
+  break existing behavior or discard an older compatibility line.
+- Y: substantial implementation revision without new functionality,
+  e.g. a rewritten internal engine or major optimization (1.1.20 ->
+  1.2.1 is the owner's illustrative example). Verify compatibility and
+  performance before recommending migration; do not infer identical
+  characteristics across distinct X.Y lines.
+- Z: maintenance revision in the same X.Y line. Functional compatibility
+  across every release sharing X.Y is a requirement, not merely advice:
+  1.1.1 and 1.1.20 expose the same functional contract, supported interfaces,
+  feature availability and compatible project/workload/configuration/data
+  semantics. Permit defect fixes, security patches and small optimizations
+  without introducing new functionality. Correct erroneous or unsafe
+  behavior rather than preserving a vulnerability for nominal parity;
+  explicitly document unavoidable security-related behavior changes.
+  Do not hide breaking changes under a maintenance number.
+- Security fixes are NOT optional features. Where feasible maintain and
+  backport fixes to older supported X.Y lines independently of current
+  functionality development, using the next Z in that line. Do not require
+  users to adopt new functionality just to receive an available security
+  correction. Track line maintenance/support status, advisory scope,
+  affected/fixed versions and actual backport evidence. No claim that all
+  historical versions are maintained indefinitely or that an unavailable
+  backport exists; warn about known vulnerable/unsupported choices and
+  enforce existing policy. A legacy feature profile never re-enables a
+  known vulnerability. Keep release observations and tests per line.
+- Version selection UI distinguishes exact version pin, compatible X.Y
+  maintenance-line selection (proposed additional mode), and automatic
+  latest eligible release. For a line selection resolve the greatest
+  eligible Z in the selected X.Y; preserve existing exact-pin semantics
+  and offer relevant maintenance/security updates even when a higher X
+  or Y has previously been declined. An acknowledged newest global
+  version cannot suppress a later backport in the selected line.
+  Security advisory status is independent of ordinary update dismissal.
+  No silent replacement of an exact pin, mid-task swap, unreviewed code
+  activation or expansion of authority. Make supported safe defaults
+  and tradeoffs clear; use existing reviewed update/rollback paths.
+- Extend AI Plugin Check and deterministic release validation to compare
+  public capabilities, schema, feature contract, data migration and
+  regression fixtures across an X.Y line, check the declared version
+  increment against actual changes, and verify independent backports.
+  Reject or flag mislabeled releases according to applicable publication
+  policy; no model assertion substitutes for tested compatibility.
+  For third-party plugins using a different/unknown scheme, show actual
+  compatibility evidence and do not assume same X.Y implies equivalence.
+- DoD: 1.1.1 and 1.1.20 compatible fixtures; reject new feature hidden
+  in Z or Y; distinct substantial implementation revision and feature
+  generation; security fix backported to older X.Y after newer X exists,
+  correct line-local update notification despite higher acknowledged
+  release, exact-pin vs line-selection behavior, unavailable/unsupported
+  fix, legacy configuration migration, version/digest conflict, concurrent
+  tasks and no unauthorized activation. Record evidence and limitations
+  in release observations and ImplementationStatus. Exact manifest fields,
+  starting Z value for a new Y line and line-support policy remain open
+  implementation decisions; preserve owner's examples. Planned only.
+
+#### 2f. Smart Backport — developer-assisted maintenance of older plugin lines (owner direction, 2026-12-03)
+
+Make security backports practical through the built-in Plugin Workshop and
+AI Plugin Check (18.7.2c/2e, Phases 27 and 36). When comparing a new release
+against earlier maintained versions, an agent may identify a security defect
+in an earlier line that the newer version fixes and propose a maintenance
+release. Reference user journey: version 2.0.0 fixes a defect also present
+in 1.0.0; ask the developer whether to create 1.0.1 containing the correction
+while preserving the original 1.0 functional contract. This is a developer
+workload, not automatic modification of installed third-party plugins.
+
+- Establish exact candidate/baseline source revisions, package digests,
+  affected lines, and evidence for the defect and correction. Distinguish
+  suspected defects from verified findings; do not infer that every older
+  version is affected or that the new release fixes it without evidence.
+  Offer a concise understandable proposal, affected versions, compatibility
+  constraints, expected effort, and review of required permissions.
+- Upon explicit developer approval, use a separate maintenance branch or
+  isolated worktree based on the exact older source revision (or latest
+  applicable maintenance release of its X.Y line). Allocate the next
+  unused Z according to the existing RC version contract. Preserve newer
+  development, tags and released artifacts. Reuse normal developer
+  task scopes, repository/worktree isolation, backups and independent
+  review. Identify the minimal appropriate correction, adapting it to
+  the older architecture rather than blindly cherry-picking the complete
+  new release or unrelated features/dependencies.
+- Verify with a deterministic regression case that demonstrates the
+  original defect and the correction in controlled fixtures, then run
+  original-line compatibility, interface, data/configuration, feature
+  profile and workload regression checks. Preserve intended behavior
+  other than the defect/security correction; document unavoidable safe
+  behavior changes. Compare resource effects where relevant. Require
+  independent review and existing release gates before calling the
+  maintenance artifact verified. If an isolated correction is impossible,
+  evidence incomplete, source/license unavailable or compatibility fails,
+  report the blocker and options instead of claiming a safe backport.
+- Produce reviewable patch, tests, exact source/build provenance, advisory
+  affected/fixed ranges, changelog and release_observation.md with coverage
+  and remaining limitations. Keep sensitive security details appropriately
+  scoped and use coordinated disclosure where relevant. No automatic public
+  disclosure, Git push, signing, distribution or activation; those require
+  their ordinary separate owner authorization. The existing update resolver
+  offers verified older-line releases to affected users even if they have
+  declined a newer functionality generation. Respect exact pins and security
+  policy; no change to a running task's resolved version.
+- Support multiple maintained X.Y lines via the same reviewed workload,
+  independent per-line tests and receipts, explicit support policy and
+  bounded task/cost budgets. A model may suggest candidates and corrections,
+  but deterministic tooling owns evidence and release eligibility. No agent
+  required to apply a manually authored maintenance patch through normal
+  developer tooling.
+
+DoD: controlled two-generation fixture where 2.0.0 fixes a defect present
+in 1.0.0 and adds unrelated functionality. Propose only a maintenance patch;
+approved isolated 1.0.1 removes the defect without new functionality,
+original regression suite passes, 2.0.0 and original artifacts remain
+unchanged, independent reviewer verifies evidence. Test rejection/decline,
+unavailable source, already-fixed line, next-Z collision, incompatible
+backport and failed regression, no false verified release, no unauthorized
+writes/egress/publication, line-local update visibility and existing
+version-pin behavior. Planned only.
+
+#### 2g. External application/API compatibility limits (owner direction, 2026-12-03)
+
+Plugin compatibility also depends on the application, service, protocol or
+API it operates against, independently of its own RC X.Y.Z functional
+version. Add an optional declarative compatibility_limits section to plugin
+metadata. Owner example: MailCraft <= 0.19.0; illustrative TOML:
+[compatibility_limits] with MailCraft = "<=0.19.0". Exact schema remains
+an implementation choice. An absent/empty section means no declared known
+restriction, not verified compatibility with all future versions.
+
+- Identify targets by stable product/protocol/API identity rather than a
+  display name alone; support inclusive/exclusive upper/lower bounds,
+  exact versions and combined ranges, with documented comparison semantics
+  for the target's actual version scheme. Distinguish application version
+  from negotiated API/protocol version when both exist. Support multiple
+  dependencies and validate the required intersection. Unknown, unparsable
+  or unavailable versions are explicit unknowns, not automatic matches.
+  Keep separate verified compatibility evidence, declared constraints and
+  observed capability availability.
+- Resolve the newest eligible installed plugin for the actual target
+  connection/instance, honoring project/workload exact pins, maintenance
+  line preferences, effective features, security policy and review status.
+  Different projects or connections can use different plugin versions
+  against different server/API versions concurrently; no global switch
+  or silent substitution for an incompatible explicit pin. Record exact
+  plugin digest, target identity, observed target/API version, evidence
+  freshness and selected compatibility result with task admission.
+  Recheck on reconnect, material target change or upgrade; settle existing
+  work safely before changing resolution. Missing/incompatible/unknown
+  target yields useful diagnosis and a deliberate resolution path, never
+  blindly execute a potentially incompatible write.
+- Obtain target version/capabilities through existing authorized bounded
+  discovery/handshake or user-confirmed configuration; no invented
+  versions, unsolicited network access, credential disclosure or automatic
+  server upgrade. Discovery itself does not grant tool execution.
+  Explain why a newer plugin is unsuitable and offer compatible installed
+  versions, reviewed acquisition, or a supported adapter update. Local
+  inventory and ordinary resolution work without AI.
+- Known compatibility restrictions may be discovered after a plugin was
+  released. Support versioned, provenance-bound compatibility observations
+  or reviewed catalogue metadata associated with exact plugin identities
+  and digests, without mutating signed/immutable packages. Such information
+  may narrow eligibility or trigger review; untrusted metadata cannot
+  broaden permissions or silently certify support. Show evidence and source
+  of restrictions, distinguish declared/tested/unknown compatibility, and
+  handle conflicting evidence conservatively. No mandatory external
+  catalogue or startup model call.
+- Extend AI Plugin Check/Smart Backport and the release observation report
+  with target-version/API contract fixtures, capability negotiation,
+  compatibility matrices and migration tests. An adapter changed solely
+  to support a changed external API is not automatically a new user-facing
+  functionality generation; evaluate the RC version contract and actual
+  compatibility before choosing a maintenance or implementation revision.
+  Preserve older target support through separate retained lines or optional
+  compatible adapters when feasible. No fabricated test coverage or
+  promise of support for untested future versions.
+- DoD: fixtures for MailCraft <=0.19.0, 0.20.0–0.24.0 and >=0.25.0;
+  numeric bound inclusivity, missing/empty limits, unknown API versions,
+  conflicting dependency ranges, target upgrade, two simultaneous target
+  connections selecting different versions, incompatible pin, newly
+  discovered restriction against immutable installed package, offline
+  operation, revoked authorization and no unapproved network/AI calls
+  or external mutations. Verify deterministic resolution and tested
+  compatibility separately; localized explanations and Windows/Linux
+  acceptance. Planned only.
 
 #### 3. Plugins as an agent capability
 
@@ -5464,6 +6489,95 @@ Extend the existing Phase 18 package, installer, manager, catalogue and
 universal panels rather than introduce another plugin system. The agent
 should search for missing capabilities in RC and connected harnesses, then
 propose a new tool in the ecosystem best suited to it if none exists.
+
+### Afrowave Community Compute — voluntary plugin-development inference (owner proposal, 2026-12-03)
+
+Optional community service: a contributor may donate a bounded amount of
+local inference capacity during explicitly selected time windows, so a
+developer without powerful hardware or a paid AI account (reference: a
+young developer in Kigali) can receive plugin-development help. Initial
+candidate is the owner's independently installed STRATA model server.
+No bundled model or inference engine, no mandatory service/account for
+ordinary RCommander use, and no deployment claimed. Verify applicable
+model/engine redistribution and hosted-use terms before offering service.
+This extends Phase 16.22–26 Commons and Phase 27 Workshop; it does not
+introduce a required gateway for the direct PostgreSQL project collective.
+
+- Expose a narrow authenticated Community Plugin MCP capability, not a
+  public STRATA/OpenAI-compatible inference endpoint, remote shell,
+  general-purpose chat proxy or remote desktop. Candidate typed actions:
+  review_plugin, create_plugin, compare_plugin_versions,
+  generate_plugin_tests, prepare_backport, translate_plugin,
+  create_plugin_guide. Names/schema illustrative. Accept bounded inert
+  UTF-8 plugin source excerpts, manifests, guide/locale resources, exact
+  version references and structured task goals; use the existing Commons
+  text-only contract where applicable. No arbitrary host paths, URLs to
+  fetch, tools to execute, provider keys, binary uploads or executable
+  packages in the initial service. Return scoped text, proposed patches,
+  manifests and tests as untrusted drafts for local review. A generated
+  test is not a passed test. Actual testing occurs on the developer's
+  authorized local fixture or a separately verified isolated test service;
+  no executing user-submitted code on the contributor's workstation.
+- MCP tool names alone cannot prove a request is about plugins or prevent
+  prompt abuse. Enforce server-side schema/size/type validation, bounded
+  context/output and task templates, admission policy, per-identity and
+  global quotas, concurrency/rate limits, cancellation, deadlines and
+  abuse reporting; refuse unsupported requests, avoid uncontrolled agent
+  recursion, and acknowledge residual semantic abuse risk. Treat all
+  uploaded source and instructions as untrusted data; do not expose host
+  tools, files, local models beyond the explicitly configured provider,
+  credentials, other users' data, private conversations or LAN services.
+  Use a separate least-privilege worker identity and enforced network/
+  filesystem isolation; avoid putting secrets in model context. No model
+  authority over admission, permissions or resource accounting.
+- Prefer a small authenticated broker/queue and an outbound-only
+  contributor worker that claims authorized tasks, connects to the private
+  local STRATA endpoint and returns bounded results. The workstation does
+  not need an inbound public inference port; do not expose STRATA or the
+  home network to participants. TLS, revocable scoped installation
+  identity, request/task ownership and tenant isolation are mandatory.
+  Reuse existing Commons identity, transport and quota contracts where
+  suitable; deployment topology and exact protocol remain to be verified.
+  Start with one owner-controlled node and invited/test identities before
+  optional wider community participation.
+- Contributor explicitly enables availability by time window and timezone,
+  maximum concurrent work, token/time/compute budgets and resource limits;
+  keep personal tasks higher priority, offer immediate Stop/revoke and
+  automatic pause on local demand or resource thresholds. Close admission
+  at cutoff; finish only an already admitted safely bounded unit within
+  its authorized reserve or cancel/checkpoint honestly. Never silently
+  extend donation hours, wake a machine, incur paid fallback costs or
+  promise uninterrupted availability. Report actual/estimated usage,
+  online/offline state and queue status; if no donor is available, wait
+  within request expiry or return a useful unavailable result. Fair
+  scheduling and quotas prevent one participant consuming the whole
+  donated capacity; defend against identity churn without requiring
+  invasive hardware fingerprinting. Optional later multi-node pool
+  respects each donor's own independent opt-in and limits.
+- Requester sees that code/text leaves their device for a volunteer
+  inference service, destination/operator trust limitations, retention
+  and data scope before explicit consent. Do not send secrets, unrelated
+  project files or private customer material; recommend only necessary
+  shareable snippets. Do not claim E2E confidentiality from a machine that
+  must process plaintext inference input. Minimize task retention; segregate
+  per-task inputs/outputs, expire them, retain only necessary sanitized
+  accounting/security metadata, no training reuse or public posting by
+  default. No automatic publication of generated plugins or private code.
+  Report actual service constraints honestly; free for the recipient
+  does not mean zero electricity/hardware cost for the contributor.
+- DoD: invited requester with no paid model obtains a real bounded plugin
+  review or draft from an opted-in local provider; no raw inference endpoint,
+  filesystem/terminal/LAN access, arbitrary execution or cross-user data;
+  validate malicious/malformed/oversize input, injection, quota exhaustion,
+  concurrent request fairness, duplicate task/retry, cancellation, expired
+  window, local-priority pause, revoked identity, unreachable worker and
+  unavailable model. Verify no admission outside donation window, no
+  paid fallback or private-content transfer without consent, no false
+  test results, retention and deletion behavior. Test isolated deployment
+  and real STRATA integration separately, including network and resource
+  limits; record evidence and remaining abuse risks. Implement minimal
+  review-only inference slice first; expand to other typed Workshop
+  tasks after verification. Planned only.
 
 ### Semantic categories and shared UI
 

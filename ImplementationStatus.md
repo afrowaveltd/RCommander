@@ -6321,3 +6321,30 @@ outside #52; a Strata model family other than the unnamed/Qwen template still re
 unknown reasoning controls; the multi-source analysis asks about a changed selection on
 the next question, which is a deliberate change from silently reusing the old target;
 and `analysis_sources::coverage().complete` is deliberately false for an empty set.
+
+## 2026-12-03 — Integrate the diverged `main` histories
+
+Merged local tip `dd87ce1` (seven commits) with GitHub tip `9952ad1`
+(thirteen commits). Git merged both histories without file conflicts. The
+combined tree takes `ImplementationPlan.md` byte-for-byte from `9952ad1` and
+the application source, tests and translations from `dd87ce1`.
+
+Verified the combined tree on Linux x86_64 with Rust/Cargo 1.97.1 and separate
+temporary `RCOMMANDER_CONFIG_DIR` profiles for the test runs. Each command below
+exited 0.
+
+| Check | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 2,427 passed, 0 failed, 10 opt-in skips |
+| `cargo test --locked --workspace --all-targets` | 2,404 passed, 0 failed, 10 opt-in skips |
+| `cargo fmt --all --check` | Passed |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Passed |
+| `cargo build --locked --workspace --release` | Passed |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --tests` | Cross-target compilation passed |
+| `git diff --cached --check 9952ad1` | Passed |
+
+The initial sandboxed run could not start three `rc-agent` loopback listeners.
+Both full suites passed with loopback available. Local logs are in
+`target/main-merge-evidence/`. GitHub Actions records hosted checks against the
+merge revision. The live provider and UI snapshot acceptance listed above
+remain open.
