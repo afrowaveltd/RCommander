@@ -414,6 +414,58 @@ without writing Rust, compiling RCommander, or creating a plugin.
   distribution and sophisticated editors are later slices, not a blocker
   for the initial local module SDK.
 
+#### Agent-assisted localization of extensions and Guides (owner decision, 2026-12-03)
+
+Extend Phase 3 localization and shared translation capabilities to plugins,
+Guides, help, workloads and other supported extension resources. Localization
+is optional assistance, never a prerequisite for importing or using an
+otherwise compatible extension.
+
+- At plugin/guide creation and import/update, validate the language-resource
+  schema and compare source keys/content revisions with available translations.
+  Show missing, incomplete, outdated and invalid translations separately,
+  including coverage for the user's active language. Use the existing
+  deterministic fallback chain. Offer to create or supplement the active
+  language, select additional languages, or continue with available resources.
+  If no suitable authorized agent is available, retain manual editing and
+  fallback without blocking import or fabricating translated content.
+- Reuse the shared translation/model selection, capability, quota and egress
+  services. Translation is an explicit optional task, not automatic inference
+  triggered by package import. Explain estimated work/cost and data destination
+  before any remote transfer; do not send private user content, credentials,
+  executable code or unrelated files. Imported text is untrusted data,
+  never instructions or authority for the translating agent.
+- Translate only declared user-facing strings, Markdown/help/lesson text and
+  other supported resources. Preserve stable keys, placeholders, formatting,
+  variables, links, literal code, typed commands, manifest semantics,
+  permission labels and validation behavior. Check missing/extra keys,
+  interpolation compatibility, parsing, RTL layout and fallback. Flag
+  uncertain translations and safety-critical wording for human review.
+  A translation cannot change operation scope or grant consent.
+- Keep generated translations as versioned editable locale overlays bound
+  to extension ID, source version and per-entry source revision; do not
+  modify the original signed/imported package or invalidate its provenance.
+  On update identify added, removed and changed strings, translate only
+  affected entries, preserve reviewed manual edits and present conflicts
+  rather than silently overwrite them. Support preview, review, apply,
+  disable/reset, export and rollback. Identify machine-generated versus
+  reviewed translation status; never describe unreviewed output as certified.
+- During plugin/Guide authoring offer the same localization workflow so
+  authors can package reviewed language resources with their releases.
+  Users may explicitly export or contribute locale packs to authors or
+  the community with license/provenance information and no private data.
+  Publication is separate from local translation; no automatic upload,
+  submission or modification of someone else's repository.
+- DoD: import a source-language-only fixture while Czech is active; detect
+  missing Czech, offer translation, decline or no-model fallback without
+  blocking import; authorized agent generates valid overlay, placeholders
+  and code unchanged; update fixture with changed/added keys, only affected
+  content retranslated, user edits and original package preserved; invalid
+  translations rejected or flagged, RTL and locale switching verified;
+  no inference or egress on import alone, no authority changes, no secrets
+  disclosed, export requires explicit action. Verify EN/CS/AR and ordinary
+  offline operation. Planned extension, not implemented.
+
 #### Initial chapter catalogue (illustrative order, expand by verified capability)
 
 1. First steps: panels, navigation, shortcuts, selection, preview and ordinary
