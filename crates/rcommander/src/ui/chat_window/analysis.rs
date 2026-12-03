@@ -19,12 +19,21 @@ pub(super) fn controls(
                 .color(palette.warning),
         );
     } else {
+        // A reviewed remote send is offered under these controls. When it cannot be, the
+        // privacy indicator names the setting or endpoint in the way instead of leaving the
+        // owner to guess why the choice is missing. The reason rides on the existing hover
+        // text so the primary document action keeps its place on the surface.
+        let mut hint = privacy_hint(model);
+        if let Some(reason) = model.chat_remote_unavailable() {
+            hint.push('\n');
+            hint.push_str(&reason);
+        }
         ui.label(
             RichText::new(model.t("ai.chat.analysis_local"))
                 .strong()
                 .color(palette.warning),
         )
-        .on_hover_text(privacy_hint(model));
+        .on_hover_text(hint);
     }
     let details_key = if state.analysis_details_open {
         "ai.chat.details.hide"

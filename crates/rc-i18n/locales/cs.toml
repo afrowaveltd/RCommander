@@ -1379,5 +1379,12 @@ authors = ["RCommander contributors"]
 "ai.remote.send" = "Odeslat tomuto poskytovateli"
 "ai.remote.revoke" = "Odebrat oprávnění ke vzdálené analýze"
 "ai.remote.active" = "Schválená vzdálená analýza · {target}"
-"ai.remote.review" = "Odeslat otázku a úryvky z uvedených souborů poskytovateli {target}? Poskytovatel může data uchovat nebo účtovat poplatek za analýzu. Souhlas platí pro tuto otázku a její pokračování až 30 minut.\n\nOtázka: {question}\n\nSoubory:\n{sources}"
+"ai.remote.review" = "Odeslat otázku a úryvky z uvedených souborů poskytovateli {target}? Poskytovatel může data uchovat nebo účtovat poplatek za analýzu. Souhlas platí pro tuto otázku a její pokračování až {minutes} minut a {exchanges} výměn.\n\nOtázka: {question}\n\nSoubory:\n{sources}"
 "ai.remote.scope_changed" = "Otázka, vybrané soubory nebo poskytovatel se změnili nebo nejsou dostupní. Zkontrolujte výběr a znovu požádejte o vzdálenou analýzu."
+
+"ai.remote.need_setting" = "Povolte vzdálené modely v nastavení agenta, aby šlo analyzovat originál vzdáleným poskytovatelem."
+"ai.remote.need_https" = "Schválené vzdálené odeslání vyžaduje koncový bod poskytovatele přes HTTPS. Nastavený koncový bod používá nešifrované HTTP, proto odeslání zůstává lokální."
+"ai.remote.need_remote" = "Nastavený poskytovatel běží na tomto počítači, takže analýza už zůstává lokální."
+"ai.remote.need_model" = "V nastavení agenta vyberte model pro vzdáleného poskytovatele."
+"ai.remote.need_connection" = "Nastavení poskytovatele je neúplné, proto nelze vzdálenou analýzu nabídnout. Zkontrolujte druh poskytovatele a jeho koncový bod."
+"ai.remote.need_catalog" = "Žádný model z katalogu nelze použít ke schválenému vzdálenému odeslání. Povolte model na připojení HTTPS."

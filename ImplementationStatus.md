@@ -6549,3 +6549,44 @@ cargo fmt --all --check                         # clean
 The handover's revision is not the state of this branch; the three repairs are
 real regressions that a full workspace run catches and the reported focused
 runs did not.
+
+## 2026-12-04 — The review states the limits it enforces, and an absent remote choice says why
+
+The owner's contract requires an approval that is bound to a scope **and** to
+resource limits, and is understandable. The review sentence stated the time
+limit as a hand-copied "30 minutes" while the exchange budget was invisible.
+`rc_network::egress` now publishes `INFERENCE_GRANT_SECONDS`,
+`INFERENCE_EXCHANGE_SECONDS` and `INFERENCE_GRANT_BYTES`; `approve_inference`
+and the application's `REVIEW_EXCHANGES` are the single source for them, and
+`ai.remote.review` renders `{minutes}` and `{exchanges}` from those values in
+English, Czech and Arabic. A test pins the rendered sentence.
+
+A second usability gap: when no reviewed remote target is eligible, the
+"Analyze with a remote model" entry simply did not exist and the owner had no
+way to learn which setting or endpoint was in the way. `Model::remote_decision`
+now returns a locale key for each refusal, so `remote_target` (availability)
+and `chat_remote_unavailable` (explanation) cannot drift; the reason rides on
+the existing hover text of the "Analysis stays local" indicator.
+
+That last placement is a corrected design, not the first attempt: rendering
+the reason as its own label above the controls displaced the primary
+"Create a document" action out of the clickable area, which
+`a_new_document_is_reviewed_and_created_without_touching_the_sources` caught
+across all three languages and both surfaces. The reason therefore adds no
+widget, and that existing test remains the guard for the surface layout.
+
+The translation guard `crates/rcommander/tests/i18n_keys.rs` now also reads
+`src/model/chat/remote.rs` and `src/ui/chat_window/analysis.rs`, which it did
+not before, so the keys of the reviewed-disclosure controls are checked in
+both the English and Czech packs. `rc-i18n`'s Arabic parity test still checks
+the byte-identical mirror, the key count and each key's placeholder set.
+
+Evidence, same environment as the previous entry:
+
+```bash
+cargo test --locked --workspace                       # green, 0 failed
+cargo test --locked -p rcommander --lib model::chat   # 102 passed, 0 failed
+cargo test --locked -p rcommander --test i18n_keys    # 5 passed
+cargo clippy --locked --workspace --all-targets -- -D warnings  # clean
+cargo fmt --all --check                               # clean
+```

@@ -22,8 +22,10 @@ const SOURCES: &[&str] = &[
     include_str!("../src/model/dialogs.rs"),
     include_str!("../src/model/policy.rs"),
     include_str!("../src/model/chat.rs"),
+    include_str!("../src/model/chat/remote.rs"),
     include_str!("../src/model/ai.rs"),
     include_str!("../src/ui/chat_window.rs"),
+    include_str!("../src/ui/chat_window/analysis.rs"),
     include_str!("../src/agent_host.rs"),
 ];
 

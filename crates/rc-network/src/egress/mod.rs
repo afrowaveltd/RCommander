@@ -33,7 +33,8 @@ pub mod grant;
 pub use address::{AddressClass, AddressRefusal, Zone};
 pub use broker::{
     AuthorizedEgress, CallerScope, CallerSession, DenialReason, DownloadEffect, EgressAccess,
-    EgressBroker, EgressDenial, EgressError, EgressRequest, EgressResponse, InferenceAccess,
+    EgressBroker, EgressDenial, EgressError, EgressRequest, EgressResponse,
+    INFERENCE_EXCHANGE_SECONDS, INFERENCE_GRANT_BYTES, INFERENCE_GRANT_SECONDS, InferenceAccess,
     Remedy, exact_origin, max_origins, supported_schemes,
 };
 pub use destination::{

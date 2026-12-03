@@ -48,6 +48,18 @@ const NOTE_LIMIT: usize = 400;
 /// Deepest path an approval may name.
 const MAX_ORIGINS: usize = 64;
 
+/// How long one owner-approved inference grant stays usable.
+///
+/// Public so the interface that asks for the approval can state the same number it
+/// is about to enforce instead of a hand-copied one.
+pub const INFERENCE_GRANT_SECONDS: i64 = 1800;
+
+/// Deadline for one approved inference exchange.
+pub const INFERENCE_EXCHANGE_SECONDS: u64 = 120;
+
+/// Total response budget of one owner-approved inference grant.
+pub const INFERENCE_GRANT_BYTES: u64 = 128 * 1024 * 1024;
+
 /// The caller's identity, supplied by the runtime that admitted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallerScope {
@@ -1249,10 +1261,10 @@ impl EgressBroker {
         )
         .origin_url(&destination.normalized())
         .zones(&[zone])
-        .until(now.saturating_add(1800))
+        .until(now.saturating_add(INFERENCE_GRANT_SECONDS))
         .requests(requests)
-        .deadline(Duration::from_secs(120))
-        .total_bytes(128 * 1024 * 1024);
+        .deadline(Duration::from_secs(INFERENCE_EXCHANGE_SECONDS))
+        .total_bytes(INFERENCE_GRANT_BYTES);
         permission
             .validate()
             .map_err(|error| EgressError::Unavailable(error.to_string()))?;

@@ -1383,5 +1383,12 @@ authors = ["RCommander contributors"]
 "ai.remote.send" = "Send to this provider"
 "ai.remote.revoke" = "Revoke remote analysis access"
 "ai.remote.active" = "Approved remote analysis · {target}"
-"ai.remote.review" = "Send the question and excerpts from these files to {target}? The provider may retain the data or charge for inference. This permission covers this question and its continuations for up to 30 minutes.\n\nQuestion: {question}\n\nFiles:\n{sources}"
+"ai.remote.review" = "Send the question and excerpts from these files to {target}? The provider may retain the data or charge for inference. This permission covers this question and its continuations for up to {minutes} minutes and {exchanges} exchanges.\n\nQuestion: {question}\n\nFiles:\n{sources}"
 "ai.remote.scope_changed" = "The question, selected files or provider changed or are unavailable. Review the current selection and request remote analysis again."
+
+"ai.remote.need_setting" = "Allow remote models in Agent settings to analyze an original with a remote provider."
+"ai.remote.need_https" = "An approved remote send needs an HTTPS provider endpoint. The configured endpoint is plain HTTP, so sending stays local."
+"ai.remote.need_remote" = "The configured provider runs on this machine, so this analysis already stays local."
+"ai.remote.need_model" = "Choose a model for the remote provider in Agent settings."
+"ai.remote.need_connection" = "The provider settings are incomplete, so no remote analysis can be offered. Check the provider kind and its endpoint."
+"ai.remote.need_catalog" = "No catalog model can be used for an approved remote send. Enable a model on an HTTPS connection."

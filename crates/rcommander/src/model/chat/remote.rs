@@ -66,45 +66,105 @@ impl rc_runtime::Backend for ReviewedBackend {
     }
 }
 
+/// Exchanges one reviewed analysis may make before the owner must approve it again.
+///
+/// The broker enforces this count per exchange; the review sentence states the same
+/// number rather than a hand-copied one.
+pub(super) const REVIEW_EXCHANGES: u64 = 128;
+
 impl Model {
-    pub(super) fn remote_target(&self, id: Option<&str>) -> Option<Target> {
+    /// The reviewed-remote binding for one catalogue choice, or the reason it cannot be one.
+    ///
+    /// The refusal is a locale key so that the availability decision and the sentence the
+    /// owner reads come from the same conditions instead of drifting apart.
+    fn remote_decision(&self, id: Option<&str>) -> Result<Target, &'static str> {
         let settings = &self.settings.agent;
-        if !settings.allow_remote_models || self.routing_enabled() != id.is_some() {
-            return None;
+        if !settings.allow_remote_models {
+            return Err("ai.remote.need_setting");
+        }
+        if self.routing_enabled() != id.is_some() {
+            return Err("ai.remote.need_catalog");
         }
         let (mut connection, model, resolved) = if let Some(id) = id {
             let catalogue = rc_core::ai_configuration::effective_chat_catalogue(
                 settings,
                 &settings.model_catalog,
             );
-            let mut resolved = resolve(&catalogue, id).ok()?;
+            let mut resolved = resolve(&catalogue, id).map_err(|_| "ai.remote.need_catalog")?;
             resolved.local = false;
             let connection = catalogue
                 .connections
                 .iter()
-                .find(|item| item.id == resolved.connection_id)?
+                .find(|item| item.id == resolved.connection_id)
+                .ok_or("ai.remote.need_connection")?
                 .clone();
             (connection, resolved.provider_model.clone(), Some(resolved))
         } else {
             let mut connection = ProviderConnection::new("default", &settings.provider_url);
-            connection.kind = rc_core::providers::ProviderKind::parse(&settings.provider_kind)?;
+            connection.kind = rc_core::providers::ProviderKind::parse(&settings.provider_kind)
+                .ok_or("ai.remote.need_connection")?;
             (connection, settings.model.clone(), None)
         };
-        connection.base_url = normalize_base_url(&connection.base_url).ok()?;
-        if model.trim().is_empty() || (connection.looks_local() && !cfg!(test)) {
-            return None;
+        connection.base_url =
+            normalize_base_url(&connection.base_url).map_err(|_| "ai.remote.need_connection")?;
+        if model.trim().is_empty() {
+            return Err("ai.remote.need_model");
         }
-        let destination =
-            rc_llm::inference_destination(connection.kind, &connection.base_url).ok()?;
+        if connection.looks_local() && !cfg!(test) {
+            return Err("ai.remote.need_remote");
+        }
+        let destination = rc_llm::inference_destination(connection.kind, &connection.base_url)
+            .map_err(|_| "ai.remote.need_connection")?;
         if !destination.is_tls() && !(cfg!(test) && destination.host().is_localhost()) {
-            return None;
+            return Err("ai.remote.need_https");
         }
-        Some(Target {
+        Ok(Target {
             connection,
             model,
             resolved,
             destination,
         })
+    }
+
+    pub(super) fn remote_target(&self, id: Option<&str>) -> Option<Target> {
+        self.remote_decision(id).ok()
+    }
+
+    /// Why no reviewed remote send can be offered, in the owner's language.
+    ///
+    /// `None` means at least one reviewed target is available, so the interface must
+    /// offer it instead of explaining its absence.
+    pub(crate) fn chat_remote_unavailable(&self) -> Option<String> {
+        let settings = &self.settings.agent;
+        let ids: Vec<Option<&str>> = if self.routing_enabled() {
+            settings
+                .model_catalog
+                .models
+                .iter()
+                .map(|model| Some(model.id.as_str()))
+                .collect()
+        } else {
+            vec![None]
+        };
+        let mut reasons = Vec::new();
+        for id in &ids {
+            match self.remote_decision(*id) {
+                Ok(_) => return None,
+                Err(key) => reasons.push(key),
+            }
+        }
+        // Name the obstacle the owner can actually act on, most specific first.
+        let key = [
+            "ai.remote.need_setting",
+            "ai.remote.need_https",
+            "ai.remote.need_remote",
+            "ai.remote.need_model",
+            "ai.remote.need_connection",
+        ]
+        .into_iter()
+        .find(|candidate| reasons.contains(candidate))
+        .unwrap_or("ai.remote.need_catalog");
+        Some(self.t(key))
     }
 
     pub(crate) fn chat_remote_targets(&self) -> Vec<(Option<String>, String)> {
@@ -171,6 +231,11 @@ impl Model {
                 ("target", &review.target.label()),
                 ("sources", &sources),
                 ("question", &review.input),
+                (
+                    "minutes",
+                    &(rc_network::egress::INFERENCE_GRANT_SECONDS / 60).to_string(),
+                ),
+                ("exchanges", &REVIEW_EXCHANGES.to_string()),
             ],
         ))
     }
@@ -195,7 +260,7 @@ impl Model {
         let access = match self.egress_broker().approve_inference(
             review.target.destination.clone(),
             &review.target.model,
-            128,
+            REVIEW_EXCHANGES,
         ) {
             Ok(access) => access,
             Err(error) => {

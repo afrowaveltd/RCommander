@@ -5432,6 +5432,50 @@ mod tests {
     }
 
     #[test]
+    fn the_remote_choice_explains_why_it_is_unavailable() {
+        let (mut model, _, root) = routed_model(false, 100_000);
+        model.settings.agent.model_catalog = Default::default();
+        marked_panel(&mut model, root.path(), &[("alpha.log", "ALPHA")]);
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Review the original".into();
+        // Remote models are off by default, so the choice is absent and says why.
+        model.settings.agent.allow_remote_models = false;
+        assert!(model.chat_remote_targets().is_empty());
+        let reason = model.chat_remote_unavailable().unwrap();
+        assert!(reason.contains("Allow remote models"), "reason: {reason}");
+        // Plain HTTP carries approved file content in the clear, so it is not offered.
+        model.settings.agent.allow_remote_models = true;
+        model.settings.agent.provider_url = "http://models.example.invalid".into();
+        assert!(model.chat_remote_targets().is_empty());
+        let reason = model.chat_remote_unavailable().unwrap();
+        assert!(reason.contains("HTTPS"), "reason: {reason}");
+        // The availability decision and its explanation never disagree.
+        model.settings.agent.provider_url = "https://models.example.invalid".into();
+        assert!(!model.chat_remote_targets().is_empty());
+        assert!(model.chat_remote_unavailable().is_none());
+    }
+
+    #[test]
+    fn the_remote_review_states_the_budget_and_the_endpoint() {
+        let (mut model, _, root) = routed_model(false, 100_000);
+        model.settings.agent.model_catalog = Default::default();
+        model.settings.agent.allow_remote_models = true;
+        model.settings.agent.provider_url = "https://models.example.invalid".into();
+        marked_panel(&mut model, root.path(), &[("alpha.log", "ALPHA")]);
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Review the original".into();
+        assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+        let review = model.chat_remote_review().unwrap();
+        // The sentence names the endpoint, the question, the files and the two limits the
+        // broker is about to enforce.
+        assert!(review.contains("/api/chat"), "review: {review}");
+        assert!(review.contains("Review the original"), "review: {review}");
+        assert!(review.contains("alpha.log"), "review: {review}");
+        assert!(review.contains("30 minutes"), "review: {review}");
+        assert!(review.contains("128 exchanges"), "review: {review}");
+    }
+
+    #[test]
     fn removing_a_source_revokes_the_reviewed_remote_binding() {
         let wire = ReviewedWire::start(std::time::Duration::ZERO);
         let (mut model, root) = reviewed_model(&wire);
