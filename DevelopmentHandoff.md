@@ -1,5 +1,94 @@
 # RCommander development handoff
 
+## 2026-12-04 assignment III — workload journal hardening and provider reasoning
+
+Starting revision `b43de0a889d8956f508e1e8225aadd3b356d812f`, clean tree, equal to
+`origin`. Two commits:
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `7458d1f` | Every workload transition is transactional; the record is flushed before publication and its durability is a reported verdict; record names are collision-free and identity-checked; a stale or concurrent writer cannot lose an update; interrupted steps keep the state they came from and stay discoverable; evidence is typed and tied to its criterion; credential-shaped text is scrubbed. |
+| `ed24f6d` | Provider-supplied reasoning is carried, shown collapsed by default, and kept out of the answer, the copy and the history. |
+
+### Priority A: seven defects, reproduced before they were fixed
+
+An independent inspection found the earlier workload journal mutated state outside its
+transaction in seven places, never flushed the temporary file before renaming, mapped
+`a/b` and `a_b` to the same record name, had no writer coordination, lost interrupted steps
+from the recovery scan, accepted any nonempty string as proof, and could persist a
+credential. Each was reproduced with a failing test first. 35 tests now cover the module,
+including per-transition rollback assertions on both memory and disk.
+
+Two things are worth reading in the code rather than the summary:
+
+- `Session::transact` distinguishes *"the disk did not change"* (roll back memory,
+  `NotPersisted`) from *"the disk changed but durability is unconfirmed"* (keep the disk's
+  state, return `DurabilityUnconfirmed`, refuse further transitions until `reconcile` reads
+  the record back). That distinction is the whole point of A2.
+- `interrupt()` had been mutating the steps before the snapshot was taken, so its rollback
+  restored the interrupted state and looked correct. The regression test that catches it
+  asserts memory *and* disk after a refused write, not merely that an error came back.
+
+`Journal::failing_writes` and `Journal::failing_durability` are `#[doc(hidden)]` test seams.
+They exist because a real `ENOSPC` cannot be arranged portably and a privileged test process
+can write into a directory with no permission bits. The synthesized write failure happens
+before anything is written, so the "disk unchanged" contract is still exercised genuinely.
+
+### Priority B: what was already there, and what was missing
+
+Verified rather than rebuilt: the bottom status row already distinguishes selected, routed
+and actual answering model with counts, rate and wait state; accepted Send/Continue already
+collapses the analysis details; per-message and fenced-code copy already exist. The real gap
+was reasoning, which the OpenAI-compatible decoder discarded.
+
+### Verification
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,556 passed, 0 failed,
+10 ignored · `--all-targets` 2,533 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0. No native Windows
+run, no live provider, no hosted CI.
+
+### Integration units prepared, not opened
+
+The branch now holds three architectural milestones plus PR #65's head. Suggested split, in
+dependency order, each independently reviewable:
+
+1. **PR #65 (unchanged)** — this branch's base. Do not merge it together with the rest.
+2. **Reviewed disclosure and replacement** — commits `ff468f7` … `f5d7498` on the earlier
+   history plus `492e5a1`: remote inference authorization, reviewed overwrite with verified
+   backups, the backup index and restore.
+3. **Bounded directory documentation** — `c0defd9`: inventory service and folder documents.
+4. **Destination capabilities and the proposal** — `80248f8`: capability split, directory
+   flush, the written owner proposal. The proposal needs a decision, so this unit can land
+   without one.
+5. **Workload journal** — `8d09565` + `7458d1f`: the record, then its hardening. Ship the
+   hardening with it; the first commit alone has the seven defects.
+6. **Provider reasoning** — `ed24f6d`.
+
+No pull request was opened and nothing was merged: the base topology involves PR #65, which
+the owner controls, and opening a stacked PR against the wrong base would make the review
+harder rather than easier. The exact command is
+`gh pr create --base <review-base> --head review/remote-original-analysis --draft`.
+
+### Still open
+
+- **Priority C (executor), D (knowledge), E (context builder), F (provider-switch
+  demonstration), G (office)** were not started. The journal is the seam the executor would
+  use; its API is now safe to build on.
+- **Destination relaxations** remain a decision, not an implementation; the proposal and the
+  tests a future change would need are in
+  [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md).
+- **Windows file identity** is still unavailable by design; the stable-Win32 path
+  (`GetFileInformationByHandle` through an explicit binding) is documented as the fix and
+  needs a native session to verify.
+- **`durable_placement` and profile-backup availability** in
+  `staged_output::capabilities` are still reported more confidently than measured: the
+  directory flush is attempted and reported, but "this filesystem honours it" is not
+  measured, and `backup_in_store: true` is a policy statement about the profile directory,
+  not a probe of it. Both are on the list for the destination follow-up.
+
+---
+
 ## 2026-12-04 extended assignment
 
 Starting revision `3a850dd25abbad4406aa6f653ccd2c257f93502e` on
