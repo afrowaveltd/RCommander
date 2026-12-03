@@ -56,6 +56,7 @@ pub mod providers;
 pub mod quicksearch;
 pub mod quota;
 pub mod routing;
+pub mod runtime_tools;
 pub mod secrets;
 pub mod selection;
 pub mod sessions;

@@ -7499,3 +7499,51 @@ cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
 
 Not claimed: any real execution broker, policy engine or wallet behind `Authorizer` — the
 seam exists and is enforced, but the production implementation of it is Priority 2.
+
+## 2026-12-04 — The executor drives real authorized capabilities (Priority 2)
+
+`rc-core::runtime_tools` is where the executor stops being synthetic. Four capabilities, each
+built on a service the application already owns and given nothing it was not already granted:
+
+| Capability | Service | What it does |
+| --- | --- | --- |
+| `runtime.system` | `system_info::inventory` | Reports what exists on the search path; executes nothing |
+| `runtime.inventory` | `inventory::inventory` | Measures one directory within explicit bounds |
+| `runtime.inspect` | `original_text::TextTarget` | Reads one file through the guarded reader, and keeps the excerpt out of the evidence when the inspection is private |
+| `runtime.artifact` | `artifacts::create_in` | Places one reviewed artifact with no-replace semantics |
+
+**Authorization is the application's own.** `PolicyAuthorizer` asks `crate::policy` — the engine
+that already decides every file operation — and maps its verdict faithfully through
+`auth_decision`: `Deny` is a refusal, `NeedsApproval` stays a requirement and never becomes
+permission. A capability that needs a target and names none is refused rather than being
+treated as an unrestricted read. `a_denied_read_never_reaches_the_reader` and
+`a_create_outside_the_granted_root_is_refused_before_anything_is_written` assert that a
+refused operation produces no side effect and leaves the step `Pending`.
+
+**A real workload produces a reviewed artifact.** `crates/rc-core/tests/runtime_workload.rs`
+runs a three-step workload — measure the host and the directory, read the file under review,
+place the document — and demonstrates the three properties that matter:
+
+- progress is inspectable: the first run stops after two steps at the caller's limit and the
+  journal states `measure: completed, inspect: completed, document: pending`;
+- it resumes without repeating verified work: the second run performs exactly one operation,
+  and the policy authorizer records exactly one decision for it;
+- the artifact is reviewed and never replaces: a second attempt at the same name fails with
+  the existing file intact, and the inputs are byte-for-byte unchanged.
+
+Every step carries its own typed evidence, and the run's verifier accepts a criterion only
+when evidence names it.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib runtime_tools        # 10 passed
+cargo test --locked -p rc-core --test runtime_workload    # 3 passed
+cargo test --locked --workspace                           # 2,637 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                                   # clean
+```
+
+Not implemented: any UI surface for the workload (progress is inspectable through
+`executor::progress` and the journal, not yet through a window), a model-backed planner, and
+the wallet and scoped-approval contracts beyond what the policy engine already applies.

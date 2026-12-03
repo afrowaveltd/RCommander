@@ -15,8 +15,7 @@
 //! where replaying is worse than stopping.
 
 use crate::workload::{
-    ChangedArtifact, Evidence, Resolution, Session, StepSpec, StepState,
-    WorkloadError,
+    ChangedArtifact, Evidence, Resolution, Session, StepSpec, StepState, WorkloadError,
 };
 
 /// How much autonomy the owner granted.
@@ -180,6 +179,8 @@ impl ToolResult {
 pub struct OperationRequest {
     pub step: String,
     pub operation: String,
+    /// The capability the operation needs, so an authorizer knows what it is deciding.
+    pub capability: String,
     pub intent: String,
     pub input: String,
 }
@@ -501,6 +502,7 @@ pub fn run_step(
         let request = OperationRequest {
             step: spec.id.clone(),
             operation: operation.id.clone(),
+            capability: operation.capability.clone(),
             intent: operation.intent.clone(),
             input: operation.input.clone(),
         };
@@ -594,6 +596,7 @@ pub fn run_step(
         let request = OperationRequest {
             step: spec.id.clone(),
             operation: operation.id.clone(),
+            capability: operation.capability.clone(),
             intent: operation.intent.clone(),
             input: operation.input.clone(),
         };
@@ -1826,16 +1829,22 @@ mod tests {
         impl Planner for TwoCosts {
             fn plan(&mut self, spec: &StepSpec) -> Result<Vec<PlannedOperation>, String> {
                 Ok(vec![
-                    PlannedOperation::new("op-1", "synthetic.answer", "first", spec.acceptance.join("|"))
-                        .needing(Needs {
+                    PlannedOperation::new(
+                        "op-1",
+                        "synthetic.answer",
+                        "first",
+                        spec.acceptance.join("|"),
+                    )
+                    .needing(Needs {
+                        tokens: Some(10),
+                        disk_bytes: None,
+                    }),
+                    PlannedOperation::new("op-2", "synthetic.answer", "second", "").needing(
+                        Needs {
                             tokens: Some(10),
                             disk_bytes: None,
-                        }),
-                    PlannedOperation::new("op-2", "synthetic.answer", "second", "")
-                        .needing(Needs {
-                            tokens: Some(10),
-                            disk_bytes: None,
-                        }),
+                        },
+                    ),
                 ])
             }
         }
