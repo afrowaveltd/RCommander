@@ -2797,7 +2797,15 @@ impl Model {
                             progress.sources.iter_mut().find(|entry| entry.id == source)
                     {
                         entry.failed = Some(error);
+                        entry.completed = false;
+                        entry.checkpoint.invalidate();
+                        entry.reports.clear();
                     }
+                    self.chat_session.sources.mark_unavailable(
+                        source,
+                        rc_runtime::analysis_sources::SourceProblem::Changed,
+                    );
+                    self.chat_document_cancel();
                     let note = self.tf(
                         "workspace.read_source_failed",
                         &[
@@ -5707,6 +5715,55 @@ mod tests {
         assert_eq!(model.chat_usage().unwrap().input, 8 * 300);
         assert!(!model.chat_usage().unwrap().input_estimated);
         assert_eq!(booked(&model), 12_000 - 8 * (300 + 120));
+    }
+
+    #[test]
+    fn a_source_changed_during_inference_does_not_discard_other_sources() {
+        use rc_runtime::analysis_sources::{SourceProblem, SourceState};
+        use std::{sync::mpsc::channel, time::Duration};
+
+        let (mut model, calls, dir) = routed_model(true, 60_000);
+        let alpha = "ALPHA-ROW\n".repeat(9000);
+        let beta = "BETA-ROW\n".repeat(9000);
+        marked_panel(
+            &mut model,
+            dir.path(),
+            &[("alpha.log", &alpha), ("beta.log", &beta)],
+        );
+        let (entered, wait) = channel();
+        let (release, resume) = channel();
+        model.ai_backend = Some(Arc::new(RoutedBackend {
+            content: "range findings".into(),
+            calls: calls.clone(),
+            second_call: Some((entered, Mutex::new(resume))),
+        }));
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Review both logs".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::fs::write(dir.path().join("beta.log"), "file changed during inference").unwrap();
+        release.send(()).unwrap();
+        settle(&mut model);
+
+        let sources = model.chat_analysis_sources();
+        assert_eq!(
+            sources[1].state,
+            SourceState::Unavailable(SourceProblem::Changed)
+        );
+        assert_eq!(sources[1].covered, 0);
+        assert!(sources[0].covered > 0);
+        let requests = calls.lock().unwrap();
+        assert!(
+            requests.len() > 2,
+            "the unaffected original should keep advancing"
+        );
+        assert!(requests[1].contains("BETA-ROW"));
+        assert!(
+            requests[2..]
+                .iter()
+                .all(|request| request.contains("ALPHA-ROW") && !request.contains("BETA-ROW"))
+        );
+        assert!(!model.chat_analysis_coverage().unwrap().complete);
     }
 
     #[test]

@@ -6364,3 +6364,20 @@ and reading a removed file. A fourth, in `rc-runtime`, reproduced an implicit
 path missing from the review. After the fixes, the runtime source suite passed
 13 tests and the application chat and shared chat-surface suites passed 86,
 with no failures or ignores. Logs are in `target/evening-2026-12-03/`.
+
+## 2026-12-03 — Changed originals during multi-file inference (#57)
+
+A guarded source that changes or loses read access during inference is marked
+unavailable. The worker discards that source's checkpoint and reports, and
+continues the other readable sources. The panel reflects the same coverage
+and an open document draft is closed when its source evidence is invalidated.
+The earlier transcript remains private and visible. If every source fails,
+the analysis reports the failure and closes the invalid continuation.
+
+The test holds the second provider request, changes its source and releases
+the response. It initially found the changed source still listed as pending.
+After the fix it checks zero coverage for the changed source, further
+requests for the unaffected source, and incomplete set coverage. The full
+application chat suite passed 77 tests with no failures or ignores, using an
+isolated Linux profile. Logs are `change-red.log` and `change-green.log` in
+`target/evening-2026-12-03/`.
