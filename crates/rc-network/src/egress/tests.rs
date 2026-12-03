@@ -17,6 +17,55 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[test]
+fn reviewed_inference_uses_only_its_own_request_budget() {
+    let remote = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", 1);
+    let broker = Arc::new(EgressBroker::new(
+        policy(),
+        Arc::new(crate::dns::SystemResolver),
+    ));
+    let destination = LogicalDestination::parse(&remote.url()).unwrap();
+    let access = broker.approve_inference(destination, "fixture", 1).unwrap();
+    broker
+        .grant(
+            EgressGrant::new(
+                "unrelated",
+                "unrelated inference",
+                &[WebOperation::Inference],
+            )
+            .origin_url(&remote.url())
+            .zones(&[Zone::Loopback]),
+        )
+        .unwrap();
+    let control = StreamControl::default();
+    let send = |body| {
+        access.post(
+            ProxySettings::Direct,
+            &control,
+            body,
+            &RequestOptions::new(),
+        )
+    };
+    assert!(send(r#"{"model":"other"}"#).is_err());
+    assert_eq!(remote.connections(), 0);
+    let body = r#"{"model":"fixture"}"#;
+    let cancelled = StreamControl::default();
+    cancelled.cancel();
+    assert!(matches!(
+        access.post(ProxySettings::Direct, &cancelled, body, &RequestOptions::new()),
+        Err(EgressError::Denied(denial)) if matches!(denial.reason, DenialReason::Cancelled)
+    ));
+    assert_eq!(remote.connections(), 0);
+    assert_eq!(send(body).unwrap().complete_limited(8).unwrap().status, 200);
+    assert!(
+        matches!(send(body), Err(EgressError::Denied(denial)) if matches!(denial.reason, DenialReason::GrantExhausted { .. }))
+    );
+    assert_eq!(remote.connections(), 1);
+    access.revoke();
+    assert!(send(body).is_err());
+    remote.assert_no_connection();
+}
+
 // ------------------------------------------------------------------ fixtures
 
 /// A one-thread HTTP server that answers every connection with `response`.

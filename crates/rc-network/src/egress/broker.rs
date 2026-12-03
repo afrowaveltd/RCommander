@@ -25,7 +25,7 @@
 //! pinned destination over a proxy that resolves names itself fails closed.
 
 use super::WebOperation;
-use super::address::{self, AddressRefusal};
+use super::address::{self, AddressRefusal, Zone};
 use super::destination::{DestinationError, Host, LogicalDestination, OriginScope, Scheme};
 use super::grant::{EgressGrant, GrantError, GrantExhausted, GrantState, GrantSummary};
 use crate::dns::{ResolveError, Resolver};
@@ -59,6 +59,7 @@ pub struct CallerScope {
     pub role: Option<String>,
     /// Operations this caller may ask for at all.
     pub operations: BTreeSet<WebOperation>,
+    inference: Option<(String, LogicalDestination)>,
 }
 
 impl CallerScope {
@@ -68,6 +69,7 @@ impl CallerScope {
             task: None,
             role: None,
             operations: BTreeSet::new(),
+            inference: None,
         }
     }
 
@@ -147,7 +149,7 @@ impl EgressRequest {
     pub fn for_destination(operation: WebOperation, destination: LogicalDestination) -> Self {
         EgressRequest {
             operation,
-            method: if operation == WebOperation::Mcp {
+            method: if matches!(operation, WebOperation::Mcp | WebOperation::Inference) {
                 Method::JsonPost
             } else {
                 Method::Get
@@ -505,6 +507,63 @@ pub enum DownloadEffect {
 impl std::fmt::Debug for EgressAccess {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EgressAccess").finish_non_exhaustive()
+    }
+}
+
+/// A reviewed, bounded inference session bound to one exact POST endpoint.
+pub struct InferenceAccess {
+    broker: Arc<EgressBroker>,
+    session: CallerSession,
+    grant: String,
+    destination: LogicalDestination,
+    model: String,
+}
+
+impl InferenceAccess {
+    pub fn destination(&self) -> &LogicalDestination {
+        &self.destination
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn revoke(&self) {
+        self.broker.revoke(&self.grant);
+        self.broker.end_session(&self.session);
+    }
+
+    pub fn post<'a>(
+        &self,
+        proxy: ProxySettings,
+        control: &'a StreamControl,
+        body: &str,
+        options: &RequestOptions,
+    ) -> Result<EgressResponse<'a>, EgressError> {
+        if body.len() > 64 * 1024
+            || !serde_json::from_str::<serde_json::Value>(body).is_ok_and(|value| {
+                value.get("model").and_then(serde_json::Value::as_str) == Some(self.model.as_str())
+                    && value.get("tools").is_none()
+            })
+        {
+            return Err(EgressError::Unavailable(
+                "inference body exceeds or differs from the reviewed scope".into(),
+            ));
+        }
+        let request =
+            EgressRequest::for_destination(WebOperation::Inference, self.destination.clone())
+                .with_timeout(Duration::from_secs(120))
+                .with_response_limit(2 * 1024 * 1024);
+        self.broker
+            .authorize_controlled(&self.session, request, control)
+            .map_err(EgressError::Denied)?
+            .open(proxy, None, control, Method::JsonPost, Some(body), options)
+    }
+}
+
+impl Drop for InferenceAccess {
+    fn drop(&mut self) {
+        self.revoke();
     }
 }
 
@@ -1161,6 +1220,71 @@ impl EgressBroker {
         CallerSession { handle }
     }
 
+    /// Register the owner's explicit approval of one inference endpoint.
+    /// The caller must display and bind the model, input and purpose before invoking this.
+    pub fn approve_inference(
+        self: &Arc<Self>,
+        destination: LogicalDestination,
+        model: &str,
+        requests: u64,
+    ) -> Result<InferenceAccess, EgressError> {
+        if destination.query().is_some()
+            || (!destination.is_tls() && !destination.host().is_localhost())
+        {
+            return Err(EgressError::Unavailable("inference requires HTTPS outside loopback and an endpoint without query parameters".into()));
+        }
+        let mut inner = lock(&self.inner);
+        let handle = inner.next_handle();
+        let grant = format!("inference-{handle}");
+        let now = (inner.clock)();
+        let zone = if destination.host().is_localhost() {
+            Zone::Loopback
+        } else {
+            Zone::Public
+        };
+        let permission = EgressGrant::new(
+            &grant,
+            "owner reviewed selected originals",
+            &[WebOperation::Inference],
+        )
+        .origin_url(&destination.normalized())
+        .zones(&[zone])
+        .until(now.saturating_add(1800))
+        .requests(requests)
+        .deadline(Duration::from_secs(120))
+        .total_bytes(128 * 1024 * 1024);
+        permission
+            .validate()
+            .map_err(|error| EgressError::Unavailable(error.to_string()))?;
+        let mut scope =
+            CallerScope::new("chat:original-analysis").allowing(&[WebOperation::Inference]);
+        scope.inference = Some((grant.clone(), destination.clone()));
+        inner.sessions.insert(handle, scope);
+        let session = CallerSession { handle };
+        let request = EgressRequest::for_destination(WebOperation::Inference, destination.clone());
+        if let Err(reason) = check_caller_policy(&inner, &session, &request, now) {
+            let denied = inner.refuse(&session, &request, reason);
+            inner.sessions.remove(&handle);
+            return Err(EgressError::Denied(denied));
+        }
+        inner.grants.push(GrantState::new(permission));
+        inner.record(
+            "chat:original-analysis",
+            WebOperation::Inference.name(),
+            &destination.normalized(),
+            "",
+            Verdict::Approved,
+            &grant,
+        );
+        Ok(InferenceAccess {
+            broker: self.clone(),
+            session,
+            grant,
+            destination,
+            model: model.to_owned(),
+        })
+    }
+
     /// Withdraw the caller and request cancellation of its active exchanges.
     pub fn end_session(&self, session: &CallerSession) -> bool {
         let mut inner = lock(&self.inner);
@@ -1369,7 +1493,7 @@ impl EgressBroker {
             let mut inner = lock(&self.inner);
             let now = (inner.clock)();
             check_caller_policy(&inner, session, &request, now)
-                .and_then(|_| select_grants(&inner.grants, &request, now))
+                .and_then(|_| select_grants(&inner, session, &request, now))
                 .and_then(|candidates| check_grant_budgets(&inner.grants, &candidates, &request))
                 .map_err(|reason| inner.refuse(session, &request, reason))?;
             inner.resolver.clone()
@@ -1381,7 +1505,7 @@ impl EgressBroker {
         let now = (inner.clock)();
         let policy_grant = check_caller_policy(&inner, session, &request, now)
             .map_err(|reason| inner.refuse(session, &request, reason))?;
-        let candidates = select_grants(&inner.grants, &request, now)
+        let candidates = select_grants(&inner, session, &request, now)
             .map_err(|reason| inner.refuse(session, &request, reason))?;
         let resolved = resolved.map_err(|reason| inner.refuse(session, &request, reason))?;
         if control.is_cancelled() {
@@ -1459,7 +1583,10 @@ fn check_caller_policy(
         });
     }
     if request.method == Method::JsonPost
-        && !matches!(request.operation, WebOperation::Search | WebOperation::Mcp)
+        && !matches!(
+            request.operation,
+            WebOperation::Search | WebOperation::Mcp | WebOperation::Inference
+        )
     {
         return Err(DenialReason::MethodDenied);
     }
@@ -1472,6 +1599,27 @@ fn check_caller_policy(
         }),
         origin: scope.origin.clone(),
     };
+    if request.operation == WebOperation::Inference {
+        if !scope
+            .inference
+            .as_ref()
+            .is_some_and(|(_, destination)| *destination == request.destination)
+        {
+            return Err(DenialReason::OriginDenied {
+                origin: request.destination.origin(),
+            });
+        }
+        policy_request.operation = Operation::Network;
+        let network = policy_grant(&inner.policy, &policy_request, now)?;
+        policy_request.operation = Operation::Publish;
+        return match policy_grant(&inner.policy, &policy_request, now) {
+            Ok(publish) => Ok(format!("{network} + {publish}")),
+            Err(DenialReason::ApprovalRequired { .. }) => {
+                Ok(format!("{network} + scoped owner approval"))
+            }
+            Err(error) => Err(error),
+        };
+    }
     let grant = policy_grant(&inner.policy, &policy_request, now)?;
     if request.operation == WebOperation::Mcp && !request.destination.host().is_localhost() {
         policy_request.operation = rc_core::policy::Operation::Publish;
@@ -1520,7 +1668,8 @@ fn recheck_binding(
 }
 
 fn select_grants(
-    grants: &[GrantState],
+    inner: &Inner,
+    session: &CallerSession,
     request: &EgressRequest,
     now: i64,
 ) -> Result<Vec<usize>, DenialReason> {
@@ -1528,7 +1677,14 @@ fn select_grants(
     let mut covered = Vec::new();
     let mut any_for_operation = false;
     let mut inactive = None;
-    for (index, state) in grants.iter().enumerate() {
+    let bound = inner
+        .sessions
+        .get(&session.handle)
+        .and_then(|scope| scope.inference.as_ref());
+    for (index, state) in inner.grants.iter().enumerate() {
+        if bound.is_some_and(|(id, _)| state.grant.id != *id) {
+            continue;
+        }
         if !state.grant.operations.contains(&request.operation) {
             continue;
         }

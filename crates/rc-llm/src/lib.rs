@@ -21,6 +21,8 @@ mod strata_tests;
 use rc_core::generation::{
     ContextCapacity, ContextSource, GenerationCapabilities, ReasoningControl, ResolvedGeneration,
 };
+use rc_core::providers::ProviderKind;
+use rc_network::egress::{EgressResponse, InferenceAccess, LogicalDestination};
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
@@ -485,6 +487,19 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     /// Ask one question.
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError>;
 
+    /// Ask the explicitly reviewed provider using only the brokered inference exchange.
+    fn chat_reviewed(
+        &self,
+        _access: &InferenceAccess,
+        _request: &ChatRequest,
+        _control: &StreamControl,
+        _on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        Err(LlmError::new(
+            "this adapter does not support reviewed inference",
+        ))
+    }
+
     /// Ask one question and hand every piece of the answer to `on_chunk` as it arrives.
     ///
     /// The default implementation falls back to a non-streaming call, so a provider that cannot
@@ -527,6 +542,70 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     /// True when the server answers at all (used to enable the UI).
     fn is_available(&self) -> bool {
         self.list_models().is_ok()
+    }
+}
+
+/// The exact data-bearing route used by the adapter. Metadata requests are separate.
+pub fn inference_destination(
+    kind: ProviderKind,
+    base: &str,
+) -> Result<LogicalDestination, LlmError> {
+    let base = base.trim_end_matches('/');
+    let url = match kind {
+        ProviderKind::Ollama => format!("{base}/api/chat"),
+        ProviderKind::Strata => format!(
+            "{}/v1/chat/completions",
+            base.strip_suffix("/v1").unwrap_or(base)
+        ),
+    };
+    LogicalDestination::parse(&url).map_err(|error| LlmError::new(error.to_string()))
+}
+
+fn reviewed_stream<'a>(
+    access: &InferenceAccess,
+    provider: &dyn Provider,
+    request: &ChatRequest,
+    body: &str,
+    proxy: http::ProxySettings,
+    options: &http::RequestOptions,
+    control: &'a StreamControl,
+) -> Result<EgressResponse<'a>, LlmError> {
+    let kind = ProviderKind::parse(provider.kind())
+        .ok_or_else(|| LlmError::new("unknown inference provider"))?;
+    if request.model != access.model()
+        || &inference_destination(kind, provider.base_url())? != access.destination()
+        || !request.tools.is_empty()
+    {
+        return Err(LlmError::new(
+            "request differs from the reviewed inference scope",
+        ));
+    }
+    let response = access
+        .post(proxy, control, body, options)
+        .map_err(|error| LlmError::new(error.to_string()))?;
+    if !(200..300).contains(&response.head().status) {
+        let response = response
+            .complete_limited(8192)
+            .map_err(|error| LlmError::new(error.to_string()))?;
+        return Err(LlmError::from_response(
+            response,
+            access.destination().path(),
+        ));
+    }
+    Ok(response)
+}
+
+fn reviewed_reply(
+    kind: ProviderKind,
+    request: &ChatRequest,
+    reply: ChatReply,
+) -> Result<ChatReply, LlmError> {
+    if kind.matches_model_id(&request.model, &reply.model) {
+        Ok(reply)
+    } else {
+        Err(LlmError::new(
+            "the provider reported a different model from the reviewed selection",
+        ))
     }
 }
 
@@ -963,7 +1042,7 @@ impl Provider for OllamaProvider {
         request: &ChatRequest,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<ChatReply, LlmError> {
-        self.stream_chat(request, None, &mut |event| {
+        self.stream_chat(request, None, None, &mut |event| {
             if let StreamEvent::Text(text) = event {
                 on_chunk(text);
             }
@@ -976,7 +1055,18 @@ impl Provider for OllamaProvider {
         control: &StreamControl,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        self.stream_chat(request, Some(control), on_event)
+        self.stream_chat(request, Some(control), None, on_event)
+    }
+
+    fn chat_reviewed(
+        &self,
+        access: &InferenceAccess,
+        request: &ChatRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        let reply = self.stream_chat(request, Some(control), Some(access), on_event)?;
+        reviewed_reply(ProviderKind::Ollama, request, reply)
     }
 }
 
@@ -1028,11 +1118,11 @@ impl OllamaProvider {
         &self,
         request: &ChatRequest,
         control: Option<&StreamControl>,
+        access: Option<&InferenceAccess>,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
         validate_generation(request)?;
         let body = chat_body_streaming(request);
-        let client = self.client()?;
         let mut reply = ChatReply {
             content: String::new(),
             model: request.model.clone(),
@@ -1086,15 +1176,30 @@ impl OllamaProvider {
             // The controlled caller enforces its configured silence and response deadlines.
             budget.timeout = Duration::from_secs(7200);
         }
-        client
-            .post_json_stream(
-                "/api/chat",
+        let control = control.unwrap_or(&default_control);
+        if let Some(access) = access {
+            let options = http::RequestOptions::new()
+                .content_type("application/json")
+                .map_err(LlmError::from_http)?;
+            reviewed_stream(
+                access,
+                self,
+                request,
                 &body,
-                budget,
-                control.unwrap_or(&default_control),
-                &mut on_line,
-            )
-            .map_err(LlmError::from_http)?;
+                self.proxy.clone(),
+                &options,
+                control,
+            )?
+            .for_each_line(&mut |line| {
+                on_line(line);
+                Ok(http::LineAction::Continue)
+            })
+            .map_err(|error| LlmError::new(error.to_string()))?;
+        } else {
+            self.client()?
+                .post_json_stream("/api/chat", &body, budget, control, &mut on_line)
+                .map_err(LlmError::from_http)?;
+        }
         if let Some(error) = failure {
             return Err(error);
         }

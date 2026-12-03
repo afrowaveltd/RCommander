@@ -462,7 +462,7 @@ fn unused_model_id(
 
 /// Split a base URL into `(authority, path prefix)`.
 ///
-/// Accepts the forms the shipped transport accepts: an optional `http://` scheme, a host that
+/// Accepts the forms the shipped transport accepts: optional `http://` or `https://`, a host that
 /// must not be empty, an optional numeric port, and an optional path prefix.
 fn split_authority(base_url: &str) -> Option<(String, String)> {
     let trimmed = base_url.trim();
@@ -524,17 +524,11 @@ pub fn normalize_base_url(base_url: &str) -> Result<String, ConnectionError> {
     }
     if let Some((scheme, _)) = url.split_once("://") {
         match scheme.to_ascii_lowercase().as_str() {
-            "http" => {}
-            "https" => {
-                return Err(ConnectionError::BadUrl {
-                    url: url.to_string(),
-                    why: "https needs the remote provider client, which is not built yet".into(),
-                });
-            }
+            "http" | "https" => {}
             other => {
                 return Err(ConnectionError::BadUrl {
                     url: url.to_string(),
-                    why: format!("the scheme “{other}” is not http"),
+                    why: format!("the scheme “{other}” is neither http nor https"),
                 });
             }
         }
@@ -714,13 +708,17 @@ mod tests {
     }
 
     #[test]
-    fn credentials_and_unreachable_schemes_are_refused_in_a_base_url() {
+    fn provider_urls_accept_https_and_refuse_credentials_or_other_schemes() {
         let embedded = ProviderConnection::new("x", "http://user:secret@127.0.0.1:11434");
         let error = embedded.validate().unwrap_err().to_string();
         assert!(error.contains("credential wallet"), "message: {error}");
         let tls = ProviderConnection::new("x", "https://models.example.com");
-        let error = tls.validate().unwrap_err().to_string();
-        assert!(error.contains("not built yet"), "message: {error}");
+        assert!(tls.validate().is_ok());
+        assert!(
+            ProviderConnection::new("x", "ftp://models.example.com")
+                .validate()
+                .is_err()
+        );
         assert!(ProviderConnection::new("x", "http://").validate().is_err());
         assert!(
             ProviderConnection::new("x", "127.0.0.1:notaport")

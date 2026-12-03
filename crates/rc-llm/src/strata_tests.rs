@@ -37,6 +37,36 @@ fn fixture(answer: &str) -> FakeServer {
 }
 
 #[test]
+fn reviewed_strata_stream_uses_only_the_approved_chat_endpoint() {
+    use rc_core::{policy::Policy, providers::ProviderKind};
+    use rc_network::{dns::SystemResolver, egress::EgressBroker};
+    use std::sync::Arc;
+
+    let response = concat!(
+        "data: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"visible\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let host = fixture(response);
+    let provider = StrataProvider::new(format!("{}/v1", host.base_url));
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(SystemResolver),
+    ));
+    let destination =
+        crate::inference_destination(ProviderKind::Strata, provider.base_url()).unwrap();
+    let access = broker.approve_inference(destination, "fixture", 1).unwrap();
+    let request = ChatRequest::new("fixture", vec![Message::user("approved excerpt")]);
+    let reply = provider
+        .chat_reviewed(&access, &request, &StreamControl::default(), &mut |_| {})
+        .unwrap();
+    assert_eq!(reply.content, "visible");
+    let requests = host.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("/v1/chat/completions "));
+    assert!(requests[0].contains("approved excerpt"));
+}
+
+#[test]
 fn strata_discovery_checks_the_brand_loaded_identity_and_exact_model() {
     let host = fixture(ANSWER);
     let provider = StrataProvider::new(format!("{}/v1", host.base_url));

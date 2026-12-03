@@ -6467,3 +6467,17 @@ directory documentation, reviewed overwrite, versioned edit backups and the
 Windows live-provider desktop session. See [DevelopmentHandoff.md](DevelopmentHandoff.md)
 for the owner test procedure and dependencies. GitHub Actions records hosted
 checks against the review revision.
+
+## 2026-12-03 — Endpoint-bound inference transport
+
+The existing egress broker issues an owner-reviewed inference session with one
+POST endpoint, model, caller, deadline and counted grant. Generic grants and
+other sessions cannot subsidize its budget. The broker rechecks live Network
+and Publish policy, checks the wire model before resolution, and cancels
+active transport on revocation. A reviewed exchange uses the existing
+Ollama NDJSON or Strata SSE decoder without discovery or metadata calls.
+Provider base URL validation now accepts the HTTPS transport the adapters
+already implement. The controlled fixtures verify the Strata POST path, a
+wrong model with zero connections, cancellation, revocation and exhaustion
+despite another grant. The focused run passed the 56 egress checks and the
+Strata fixture without failures or ignores.

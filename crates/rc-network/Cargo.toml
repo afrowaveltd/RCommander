@@ -8,6 +8,7 @@ description = "Scoped HTTP transport and shared proxy resolution for RCommander"
 
 [dependencies]
 rc-core = { path = "../rc-core" }
+serde_json.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
 native-tls = "0.2"

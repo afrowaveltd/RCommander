@@ -3557,6 +3557,7 @@ dependencies = [
  "native-tls",
  "openssl",
  "rc-core",
+ "serde_json",
  "tempfile",
 ]
 

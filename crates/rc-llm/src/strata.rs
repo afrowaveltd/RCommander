@@ -8,6 +8,7 @@ use rc_core::generation::{
     ContextCapacity, ContextSource, GenerationCapabilities, ReasoningControl, ReasoningOptions,
     Support,
 };
+use rc_network::egress::InferenceAccess;
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -275,26 +276,40 @@ impl StrataProvider {
             let error = response.complete(limit).map_err(LlmError::from_http)?;
             return Err(LlmError::from_response(error, CHAT_PATH));
         }
-        let mut completion = openai_chat::Completion::new(&request.model);
         if !stream {
-            return completion.plain(&response.complete(limit).map_err(LlmError::from_http)?.body);
+            return openai_chat::Completion::new(&request.model)
+                .plain(&response.complete(limit).map_err(LlmError::from_http)?.body);
         }
+        Self::collect_stream(&request.model, control, on_event, |sink| {
+            response
+                .for_each_line(limit, sink)
+                .map_err(LlmError::from_http)
+        })
+    }
+
+    fn collect_stream(
+        model: &str,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+        read: impl FnOnce(
+            &mut dyn FnMut(&str) -> Result<http::LineAction, http::HttpError>,
+        ) -> Result<(), LlmError>,
+    ) -> Result<ChatReply, LlmError> {
+        let mut completion = openai_chat::Completion::new(model);
         let mut failure = None;
-        response
-            .for_each_line(limit, &mut |line| {
-                if control.is_cancelled() {
-                    return Ok(http::LineAction::Stop);
+        read(&mut |line| {
+            if control.is_cancelled() {
+                return Ok(http::LineAction::Stop);
+            }
+            match completion.line(line, on_event) {
+                Ok(false) => Ok(http::LineAction::Continue),
+                Ok(true) => Ok(http::LineAction::Stop),
+                Err(error) => {
+                    failure = Some(error);
+                    Ok(http::LineAction::Stop)
                 }
-                match completion.line(line, on_event) {
-                    Ok(false) => Ok(http::LineAction::Continue),
-                    Ok(true) => Ok(http::LineAction::Stop),
-                    Err(error) => {
-                        failure = Some(error);
-                        Ok(http::LineAction::Stop)
-                    }
-                }
-            })
-            .map_err(LlmError::from_http)?;
+            }
+        })?;
         if control.is_cancelled() {
             return Err(LlmError::new("request cancelled"));
         }
@@ -329,6 +344,44 @@ impl Provider for StrataProvider {
 
     fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    fn chat_reviewed(
+        &self,
+        access: &InferenceAccess,
+        request: &ChatRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        if request.requested_runtime_context.is_some()
+            || request.max_output_tokens == Some(0)
+            || request.reasoning.is_some()
+        {
+            return Err(LlmError::new(
+                "reviewed Strata inference requires provider-default reasoning and context",
+            ));
+        }
+        let mut body = openai_chat::request_body(request, true);
+        body["stream_options"] = json!({"include_usage":true});
+        let options = self
+            .options(true, true)?
+            .content_type("application/json")
+            .map_err(LlmError::from_http)?;
+        let response = super::reviewed_stream(
+            access,
+            self,
+            request,
+            &body.to_string(),
+            self.proxy.clone(),
+            &options,
+            control,
+        )?;
+        let reply = Self::collect_stream(&request.model, control, on_event, |sink| {
+            response
+                .for_each_line(sink)
+                .map_err(|error| LlmError::new(error.to_string()))
+        })?;
+        super::reviewed_reply(rc_core::providers::ProviderKind::Strata, request, reply)
     }
 
     fn list_models(&self) -> Result<Vec<Model>, LlmError> {
