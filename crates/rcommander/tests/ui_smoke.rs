@@ -2186,6 +2186,7 @@ impl rc_llm::Provider for StubProvider {
             prompt_tokens: Some(3),
             answer_tokens: Some(2),
             tool_calls: Vec::new(),
+            reasoning: None,
         })
     }
 }
@@ -2271,6 +2272,7 @@ impl rc_llm::Provider for ChatStub {
             prompt_tokens: None,
             answer_tokens: None,
             tool_calls: Vec::new(),
+            reasoning: None,
         })
     }
     fn chat_stream(
@@ -2288,6 +2290,7 @@ impl rc_llm::Provider for ChatStub {
             prompt_tokens: Some(3),
             answer_tokens: Some(2),
             tool_calls: Vec::new(),
+            reasoning: None,
         })
     }
 }
@@ -3721,6 +3724,7 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
                 prompt_tokens: Some(4),
                 answer_tokens: Some(1),
                 tool_calls: Vec::new(),
+                reasoning: None,
             })
         }
     }

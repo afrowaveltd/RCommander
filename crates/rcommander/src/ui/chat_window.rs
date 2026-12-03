@@ -36,6 +36,8 @@ pub struct ChatUi {
     clipboard_feedback: Option<&'static str>,
     response_copied: bool,
     analysis_details_open: bool,
+    /// Whether the provider's reasoning is shown. Hidden by default and never implied.
+    reasoning_open: bool,
     generation: generation::GenerationUi,
     dispatch_error: Option<String>,
     #[cfg(test)]
@@ -410,6 +412,7 @@ fn body(
                     ui.label(RichText::new(model.t("ai.chat.clipboard.response_copied")).small());
                 }
             });
+            reasoning(ui, model, ui_state, palette, rtl);
             chat_status(ui, model, palette, rtl, wait_status.as_deref());
         });
 
@@ -502,6 +505,51 @@ fn row<R>(ui: &mut egui::Ui, rtl: bool, contents: impl FnOnce(&mut egui::Ui) -> 
         contents,
     )
     .inner
+}
+
+/// The provider's own reasoning, collapsed by default and collapsible away entirely.
+///
+/// Nothing here is derived: the section appears only when the provider sent reasoning as its
+/// own field, and the text is exactly what it sent.
+fn reasoning(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    ui_state: &mut ChatUi,
+    palette: &Palette,
+    rtl: bool,
+) {
+    if !model.chat_session.has_reasoning() {
+        return;
+    }
+    let Some(text) = model.chat_session.reasoning().map(str::to_string) else {
+        return;
+    };
+    row(ui, rtl, |ui| {
+        let label = if ui_state.reasoning_open {
+            model.t("ai.chat.reasoning.hide")
+        } else {
+            model.t("ai.chat.reasoning.show")
+        };
+        if ui
+            .small_button(label)
+            .on_hover_text(model.t("ai.chat.reasoning.hint"))
+            .clicked()
+        {
+            ui_state.reasoning_open = !ui_state.reasoning_open;
+        }
+        ui.add(
+            egui::Label::new(RichText::new(model.t("ai.chat.reasoning.supplied")).small()).wrap(),
+        );
+    });
+    if !ui_state.reasoning_open {
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .max_height(160.0)
+        .id_salt("analysing-reasoning")
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(text).small().color(palette.readonly)).wrap());
+        });
 }
 
 fn chat_status(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool, wait: Option<&str>) {

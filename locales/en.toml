@@ -1425,3 +1425,8 @@ authors = ["RCommander contributors"]
 "ai.document.directory_hint" = "Measures the folder you are looking at, reads a few of its files and drafts one new document. Nothing is read until you ask, and nothing is created until you review it."
 "ai.document.directory_question" = "Explain the purpose and structure of this folder."
 "ai.document.directory_failed" = "The folder could not be measured: {reason}"
+
+"ai.chat.reasoning.show" = "Show reasoning"
+"ai.chat.reasoning.hide" = "Hide reasoning"
+"ai.chat.reasoning.supplied" = "Reasoning supplied by the provider"
+"ai.chat.reasoning.hint" = "Some providers send their own reasoning alongside the answer. It is shown only because the provider sent it, it is never inferred, and it is not part of the copied response."

@@ -55,12 +55,15 @@ struct CallParts {
 pub(super) struct Completion {
     reply: ChatReply,
     calls: BTreeMap<u64, CallParts>,
+    /// The reasoning text the provider sent as its own field, if it sent any.
+    reasoning: Option<String>,
     ended: bool,
 }
 
 impl Completion {
     pub(super) fn new(model: &str) -> Self {
         Self {
+            reasoning: None,
             reply: ChatReply {
                 content: String::new(),
                 model: model.to_string(),
@@ -68,6 +71,7 @@ impl Completion {
                 prompt_tokens: None,
                 answer_tokens: None,
                 tool_calls: Vec::new(),
+                reasoning: None,
             },
             calls: BTreeMap::new(),
             ended: false,
@@ -152,6 +156,17 @@ impl Completion {
             return Ok(());
         };
         let message = &choice[message_key];
+        // A provider that sends reasoning as its own field is reported as such. Nothing is
+        // inferred from an inline trace: only a separate field is reasoning here.
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(reasoning) = message[key].as_str().filter(|text| !text.is_empty()) {
+                self.reasoning
+                    .get_or_insert_with(String::new)
+                    .push_str(reasoning);
+                on_event(StreamEvent::Reasoning(reasoning));
+                break;
+            }
+        }
         if let Some(text) = message["content"].as_str().filter(|text| !text.is_empty()) {
             self.reply.content.push_str(text);
             on_event(StreamEvent::Text(text));
@@ -187,6 +202,9 @@ impl Completion {
     }
 
     pub(super) fn finish(mut self) -> Result<ChatReply, LlmError> {
+        if let Some(reasoning) = self.reasoning.take() {
+            self.reply.reasoning = Some(reasoning);
+        }
         if !self.ended || self.reply.done_reason.is_none() {
             return Err(LlmError::new("model response ended before completion"));
         }
@@ -209,4 +227,68 @@ impl Completion {
 
 fn parse(body: &str) -> Result<Value, LlmError> {
     serde_json::from_str(body).map_err(|_| LlmError::new("invalid Chat Completions JSON"))
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::*;
+
+    fn stream(records: &[&str]) -> (ChatReply, Vec<String>, Vec<String>) {
+        let mut completion = Completion::new("fixture");
+        let mut text = Vec::new();
+        let mut reasoning = Vec::new();
+        for record in records {
+            completion
+                .line(&format!("data: {record}"), &mut |event| match event {
+                    StreamEvent::Text(piece) => text.push(piece.to_string()),
+                    StreamEvent::Reasoning(piece) => reasoning.push(piece.to_string()),
+                    _ => {}
+                })
+                .unwrap();
+        }
+        completion.line("data: [DONE]", &mut |_| {}).unwrap();
+        (completion.finish().unwrap(), text, reasoning)
+    }
+
+    #[test]
+    fn a_separate_reasoning_field_is_reported_as_reasoning() {
+        let (reply, text, reasoning) = stream(&[
+            r#"{"model":"fixture","choices":[{"index":0,"delta":{"reasoning_content":"thinking"}}]}"#,
+            r#"{"model":"fixture","choices":[{"index":0,"delta":{"reasoning_content":" more"}}]}"#,
+            r#"{"model":"fixture","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}"#,
+        ]);
+        assert_eq!(text, ["answer"]);
+        assert_eq!(reasoning, ["thinking", " more"]);
+        assert_eq!(reply.reasoning.as_deref(), Some("thinking more"));
+        // The answer itself never carries the reasoning.
+        assert_eq!(reply.content, "answer");
+    }
+
+    #[test]
+    fn an_answer_without_a_reasoning_field_reports_none() {
+        let (reply, text, reasoning) = stream(&[
+            r#"{"model":"fixture","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}"#,
+        ]);
+        assert_eq!(text, ["answer"]);
+        assert!(
+            reasoning.is_empty(),
+            "no reasoning was sent, so none is shown"
+        );
+        assert_eq!(
+            reply.reasoning, None,
+            "absent reasoning is not the same as empty reasoning"
+        );
+    }
+
+    #[test]
+    fn reasoning_inside_the_answer_text_is_not_treated_as_reasoning() {
+        // A model that writes "Thinking: ..." into its content is answered text, not
+        // provider-supplied reasoning, and it is not reclassified.
+        let (reply, _text, reasoning) = stream(&[
+            r#"{"model":"fixture","choices":[{"index":0,"delta":{"content":"Thinking: because."},"finish_reason":"stop"}]}"#,
+        ]);
+        assert!(reasoning.is_empty());
+        assert_eq!(reply.reasoning, None);
+        assert_eq!(reply.content, "Thinking: because.");
+    }
 }

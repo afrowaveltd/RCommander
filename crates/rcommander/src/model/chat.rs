@@ -119,6 +119,10 @@ impl Speaker {
     }
 }
 
+/// Most reasoning text one turn keeps. A provider that streams a very long trace must not
+/// grow the session without limit, and the transcript is not the place for it.
+const MAX_REASONING_BYTES: usize = 32 * 1024;
+
 /// The chat panel's state.
 #[derive(Default)]
 pub struct ChatSession {
@@ -163,6 +167,11 @@ pub struct ChatSession {
     generation_override: Option<GenerationOverride>,
     generation_diagnostics: Option<GenerationDiagnostics>,
     pub(crate) provider_metrics: rc_llm::GenerationMetrics,
+    /// Reasoning the *provider* sent for the current turn, as its own field.
+    ///
+    /// Empty means the provider sent none. It is never derived from the answer, and it is
+    /// never part of the copied response or of the history sent back.
+    latest_reasoning: String,
     /// Counter behind [`ChatLine::seq`].
     next_seq: u64,
 }
@@ -192,6 +201,25 @@ impl ChatSession {
             (belongs && line.speaker == Speaker::Model && !line.text.is_empty())
                 .then_some(line.text.as_str())
         })
+    }
+
+    /// Append reasoning the provider supplied as its own field.
+    pub(crate) fn push_reasoning(&mut self, text: &str) {
+        // Bounded: a chatty provider must not grow the session without limit.
+        if self.latest_reasoning.len() + text.len() > MAX_REASONING_BYTES {
+            return;
+        }
+        self.latest_reasoning.push_str(text);
+    }
+
+    /// The reasoning the provider supplied for the current turn, when there is any.
+    pub(crate) fn reasoning(&self) -> Option<&str> {
+        (!self.latest_reasoning.trim().is_empty()).then_some(self.latest_reasoning.as_str())
+    }
+
+    /// Whether anything in the transcript or the current turn has reasoning to show.
+    pub(crate) fn has_reasoning(&self) -> bool {
+        self.reasoning().is_some()
     }
 
     pub(crate) fn response_is_incomplete(&self) -> bool {
@@ -312,6 +340,7 @@ impl ChatSession {
         self.generation_override = None;
         self.generation_diagnostics = None;
         self.provider_metrics = Default::default();
+        self.latest_reasoning.clear();
         self.model.clear();
         self.privacy.make_public();
     }
@@ -635,6 +664,8 @@ pub(crate) enum ChatEvent {
     LoadDuration(Duration),
     ProviderMetrics(rc_llm::GenerationMetrics),
     Chunk(String),
+    /// A piece of a separate reasoning field the provider supplied.
+    ReasoningChunk(String),
     AnalysisOutput(usize),
     AnalysisRange {
         /// Which source this range came from. Its own checkpoint advanced; no other.
@@ -713,6 +744,12 @@ fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
         StreamEvent::Activity => ChatEvent::Activity,
         StreamEvent::Text(text) if progressive => ChatEvent::AnalysisOutput(text.chars().count()),
         StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
+        // Reasoning is only ever what the provider sent. In an analysis pass it is noise
+        // about a range, so it counts as activity instead of being shown.
+        StreamEvent::Reasoning(text) if progressive => {
+            ChatEvent::AnalysisOutput(text.chars().count())
+        }
+        StreamEvent::Reasoning(text) => ChatEvent::ReasoningChunk(text.to_string()),
         StreamEvent::LoadDuration(duration) => ChatEvent::LoadDuration(duration),
         StreamEvent::Metrics(metrics) => ChatEvent::ProviderMetrics(metrics),
     }
@@ -1535,6 +1572,8 @@ impl Model {
         self.chat_session.last_receipt = None;
         self.chat_session.generation_diagnostics = None;
         self.chat_session.provider_metrics = Default::default();
+        // Each turn has its own reasoning; the previous turn's must not appear under it.
+        self.chat_session.latest_reasoning.clear();
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let control = StreamControl::default();
@@ -2840,6 +2879,11 @@ impl Model {
                         changed = true;
                     }
                 }
+                Ok(ChatEvent::ReasoningChunk(text)) => {
+                    job.last_activity = Instant::now();
+                    self.chat_session.push_reasoning(&text);
+                    changed = true;
+                }
                 Ok(ChatEvent::AnalysisOutput(characters)) => {
                     job.last_activity = Instant::now();
                     job.responding = true;
@@ -3544,6 +3588,7 @@ mod tests {
                 prompt_tokens: None,
                 answer_tokens: None,
                 tool_calls: Vec::new(),
+                reasoning: None,
             })
         }
         fn chat_stream(
@@ -3565,6 +3610,7 @@ mod tests {
                 prompt_tokens: Some(4),
                 answer_tokens: Some(2),
                 tool_calls: Vec::new(),
+                reasoning: None,
             })
         }
     }
@@ -3852,6 +3898,7 @@ mod tests {
                 prompt_tokens: Some(300),
                 answer_tokens: Some(120),
                 tool_calls: Vec::new(),
+                reasoning: None,
             })
         }
     }
@@ -4024,6 +4071,7 @@ mod tests {
                     done_reason: None,
                     prompt_tokens: Some(10),
                     answer_tokens: Some(5),
+                    reasoning: None,
                     tool_calls: if first {
                         vec![ToolCall::new(
                             "notes__read_note",
@@ -4529,6 +4577,7 @@ mod tests {
                     prompt_tokens: Some(10),
                     answer_tokens: Some(5),
                     tool_calls: Vec::new(),
+                    reasoning: None,
                 })
             }
         }
@@ -5226,6 +5275,45 @@ mod tests {
             stop.store(true, Ordering::Release);
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn provider_reasoning_is_kept_separate_from_the_answer_and_the_copy() {
+        let (_profile, mut model, _) = local_tool_model(vec!["visible answer"]);
+        model.chat_session.push_reasoning("first thought ");
+        model.chat_session.push_reasoning("second thought");
+        assert_eq!(
+            model.chat_session.reasoning(),
+            Some("first thought second thought")
+        );
+        // The answer and the copyable response never contain it.
+        model.chat().input = "hello".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let answer: String = model.chat_session.response_fragments().collect();
+        assert!(
+            !answer.contains("thought"),
+            "reasoning must not join the answer: {answer}"
+        );
+        // A new turn starts without the previous turn's reasoning.
+        model.chat().input = "again".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        assert!(
+            !model.chat_session.has_reasoning(),
+            "the previous turn's reasoning must not appear under a new one"
+        );
+        settle(&mut model);
+    }
+
+    #[test]
+    fn provider_reasoning_is_bounded() {
+        let (_profile, mut model, _) = local_tool_model(vec!["answer"]);
+        for _ in 0..64 {
+            model.chat_session.push_reasoning(&"r".repeat(1024));
+        }
+        let kept = model.chat_session.reasoning().unwrap_or_default().len();
+        assert!(kept <= super::MAX_REASONING_BYTES, "kept: {kept}");
+        assert!(kept > 0, "some reasoning is kept");
     }
 
     #[test]
@@ -7047,6 +7135,7 @@ mod tests {
                         prompt_tokens: None,
                         answer_tokens: None,
                         tool_calls: Vec::new(),
+                        reasoning: None,
                     })))
                     .unwrap();
             }
@@ -7495,6 +7584,7 @@ mod tests {
                 prompt_tokens: Some(50),
                 answer_tokens: Some(12),
                 tool_calls: Vec::new(),
+                reasoning: None,
             })
         }
     }

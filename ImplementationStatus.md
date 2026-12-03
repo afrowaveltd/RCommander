@@ -7084,3 +7084,45 @@ Not claimed: a genuine `ENOSPC` or failing `fsync` (the seams synthesize the fai
 the write and the verdict after it), any Windows durability behaviour beyond
 `Durability::ContentOnly` being reported honestly, and cross-process locking beyond the
 claim file's existence and age.
+
+## 2026-12-04 — Provider-supplied reasoning, shown only when the provider sends it (Priority B, slice)
+
+Issue #62 asks for optional collapsible reasoning "only when the provider actually supplies a
+separate reasoning field or event". The OpenAI-compatible decoder read `content` and
+`tool_calls` and dropped `reasoning_content`/`reasoning` entirely, so a provider that sent
+reasoning had it discarded.
+
+- `StreamEvent::Reasoning` and `ChatReply::reasoning` are new and are filled **only** from a
+  distinct reasoning field on the wire. `None` means the provider supplied none, which the
+  documentation states is not the same as "the model did not think".
+- `openai_chat::Completion` accumulates it separately from the answer text, so a model that
+  writes "Thinking: …" into its content is answered text and is not reclassified.
+  `reasoning_inside_the_answer_text_is_not_treated_as_reasoning` pins that.
+- The chat panel shows it behind **Show reasoning**, collapsed by default, bounded at 32 KiB,
+  and reset at the start of every turn and by New conversation, so a previous turn's
+  reasoning can never appear under a later answer.
+- It never reaches the answer or the copy: reasoning lives in its own session field, not in
+  any transcript line, so `response_fragments` (complete-response copy) and the outgoing
+  history (which is built from `line.text`) cannot contain it. That is a structural
+  guarantee, and `provider_reasoning_is_kept_separate_from_the_answer_and_the_copy` proves
+  it end to end.
+- During a progressive analysis pass the reasoning is counted as activity instead of being
+  displayed, because a per-range trace is noise about a range rather than about the answer.
+
+Already present and verified rather than rebuilt: the bottom status row already shows the
+selected model, the routed model and the separately marked actual answering model, with
+token counts, rate and wait state; accepted Send/Continue already collapses the analysis
+details; per-message and fenced-code copy already exist.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-llm --lib            # 38 passed, including three reasoning decoder tests
+cargo test --locked -p rcommander --lib model::chat   # 121 passed
+cargo test --locked --workspace                # 2,556 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+```
+
+Not claimed: that any particular live provider sends a separate reasoning field. The
+Ollama NDJSON adapter reports `None` because its stream carries no such field; a live Strata
+session with a reasoning model would be needed to see one, and no provider was contacted.

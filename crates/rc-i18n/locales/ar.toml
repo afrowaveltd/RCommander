@@ -1368,3 +1368,8 @@ authors = ["RCommander contributors"]
 "ai.document.directory_hint" = "يقيس المجلد الذي تنظر إليه، ويقرأ بعض ملفاته، ويُعد مستندًا جديدًا واحدًا. لا يُقرأ شيء حتى تطلب، ولا يُنشأ شيء حتى تراجع."
 "ai.document.directory_question" = "اشرح الغرض من هذا المجلد وبنيته."
 "ai.document.directory_failed" = "لم يمكن قياس المجلد: {reason}"
+
+"ai.chat.reasoning.show" = "إظهار الاستدلال"
+"ai.chat.reasoning.hide" = "إخفاء الاستدلال"
+"ai.chat.reasoning.supplied" = "استدلال مقدَّم من المزود"
+"ai.chat.reasoning.hint" = "بعض المزودين يرسلون استدلالهم مع الإجابة. يُعرض فقط لأن المزود أرسله، ولا يُستنتج أبدًا، وليس جزءًا من الإجابة المنسوخة."

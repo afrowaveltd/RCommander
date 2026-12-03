@@ -419,6 +419,12 @@ pub struct ChatReply {
     ///
     /// A reply carrying tool calls is not an answer yet: the caller still has to decide what runs.
     pub tool_calls: Vec<ToolCall>,
+    /// A separate reasoning field the *provider* sent, when it sent one.
+    ///
+    /// This is never derived, guessed or reconstructed: it is filled only from a distinct
+    /// reasoning field on the wire. `None` means the provider supplied none, which is not
+    /// the same as "the model did not think".
+    pub reasoning: Option<String>,
 }
 
 impl ChatReply {
@@ -439,6 +445,11 @@ pub enum StreamEvent<'a> {
     Activity,
     /// A piece of the answer.
     Text(&'a str),
+    /// A piece of a separate reasoning field the provider supplied.
+    ///
+    /// Emitted only when the provider sends reasoning as its own field or event; an
+    /// inline reasoning trace inside the answer is not this, and nothing here derives one.
+    Reasoning(&'a str),
     /// How long the model needed before the first token, as the server reported it.
     LoadDuration(Duration),
     Metrics(GenerationMetrics),
@@ -785,6 +796,7 @@ pub fn parse_chat(body: &str) -> Result<ChatReply, LlmError> {
         done_reason: response.done_reason,
         prompt_tokens: response.prompt_eval_count,
         answer_tokens: response.eval_count,
+        reasoning: None,
         tool_calls: message
             .tool_calls
             .into_iter()
@@ -1130,6 +1142,7 @@ impl OllamaProvider {
             prompt_tokens: None,
             answer_tokens: None,
             tool_calls: Vec::new(),
+            reasoning: None,
         };
         let mut failure = None;
         let mut complete = false;

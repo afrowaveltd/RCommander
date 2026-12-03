@@ -230,6 +230,7 @@ impl Provider for CountingProvider {
             prompt_tokens: Some(4),
             answer_tokens: Some(1),
             tool_calls: Vec::new(),
+            reasoning: None,
         })
     }
 }
