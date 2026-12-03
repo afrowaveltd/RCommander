@@ -362,7 +362,10 @@ mod tests {
         assert!(capabilities.create_new);
         assert!(capabilities.reviewed_replace);
         assert!(capabilities.backup_beside);
-        assert!(capabilities.backup_in_store, "the profile store is independent");
+        assert!(
+            capabilities.backup_in_store,
+            "the profile store is independent"
+        );
         assert!(capabilities.atomic_publish);
         assert!(capabilities.problem.is_none());
         assert!(capabilities.can_write());
@@ -377,7 +380,10 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o770)).unwrap();
         let capabilities = capabilities(dir.path());
         // The separation that matters: inspection survives what writing cannot.
-        assert!(capabilities.inspect, "another user's folder can still be read");
+        assert!(
+            capabilities.inspect,
+            "another user's folder can still be read"
+        );
         assert!(!capabilities.create_new);
         assert!(!capabilities.reviewed_replace);
         assert!(!capabilities.backup_beside);
@@ -397,7 +403,10 @@ mod tests {
     fn a_directory_entry_can_be_flushed() {
         let dir = private_dir();
         assert!(sync_directory(dir.path()));
-        assert!(!sync_directory(&dir.path().join("absent")), "a refusal is reported");
+        assert!(
+            !sync_directory(&dir.path().join("absent")),
+            "a refusal is reported"
+        );
     }
 
     #[test]

@@ -6913,3 +6913,62 @@ Evidence:
 cargo test --locked -p rc-core --lib staged_output    # 8 passed
 cargo test --locked --workspace                        # green
 ```
+
+## 2026-12-04 — Recoverable workload state: journal before, journal after (Priority E, first slice)
+
+The requirement is that recoverable state is persisted before and after every execution
+step, by the application rather than by the model, because a model may stop for quota,
+context, provider failure, cancellation or hardware reasons with no final message. This
+slice reconciles that with what already exists instead of adding a second engine:
+
+- the **record pattern** is the one `model::checkpoint` already uses — a versioned record,
+  written through a temporary file, renamed atomically, then read back and compared before
+  it is trusted;
+- the **directory-entry flush** is the same `staged_output::sync_directory` the reviewed
+  replacement now uses;
+- the **vocabulary** keeps the application's existing names for equivalent states and adds
+  only the ones that were missing.
+
+`rc_core::workload` is headless and has no window-system or provider dependency.
+
+**Lifecycle.** `Pending → Prepared → Running → Verifying → Completed`, with `Interrupted`,
+`Failed` and `Blocked` for the other endings. A step cannot be prepared without an
+acceptance criterion, cannot be prepared while a dependency is unfinished, and cannot be
+completed without evidence.
+
+**Both checkpoints are enforced, not advisory.** A transition is applied in memory *and*
+persisted, or neither: `Session::transact` restores the previous state when the journal
+cannot be written, so a step can never exist in memory in a state the journal never saw.
+`a_step_cannot_start_without_a_durable_pre_record` drives this against a journal whose
+directory cannot be created and asserts the in-memory step list is unchanged.
+
+**Interruption is classified, never replayed.** `Workload::recover` reports, for each
+started-but-unfinished step, `Unknown` (started, no evidence), `ExecutedUnverified`
+(evidence present but no recorded end) or `NotExecuted` (still `Prepared`), and
+`Recovery::needs_human` marks the two the application must not resolve by itself.
+`Session::interrupt` then moves the unfinished steps to `Interrupted` so a later transition
+cannot treat an abandoned step as running.
+
+**Provider independence.** A workload records a provider *label*, never a credential.
+`resume_with` re-points prepared and interrupted steps at another provider and refuses an
+empty one; the test reads the record back and asserts it contains none of `api_key`,
+`apikey`, `token`, `password`, `secret` or `bearer`. The caller still owns re-evaluating
+privacy, capabilities and authorization — this layer does not decide them.
+
+**Efficient persistence.** One compact JSON record per workload, rewritten atomically;
+artifacts are *references* with an optional fingerprint and an optional pointer to recovery
+material, and `ChangedArtifact` says in its own documentation that a reference is not a
+backup. No repository copies, no per-step snapshots.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib workload      # 12 passed
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+```
+
+**Not implemented in this slice:** an executor that drives a real multi-step workload
+through the journal, reconciliation against live filesystem or service state, resource
+monitoring (quota, memory, disk, budget) — none of which is invented here — retention and
+bounding of accumulated records, and any UI surface. The `Session` API is the seam an
+executor would use.
