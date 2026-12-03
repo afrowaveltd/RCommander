@@ -6503,3 +6503,49 @@ originals. The focused run recorded 94 app passes, 14 runtime source/egress
 passes, 56 broker/egress passes and one Strata adapter pass. A final targeted
 rerun of two application wire/scope tests passed. No live paid provider ran.
 Logs are in `target/remote-original-evidence/`.
+
+## 2026-12-04 — Independent review of the reviewed-disclosure slice
+
+The handover revision `b4d83c2` was reviewed against the owner's remote-analysis
+contract. Three workspace tests were red on that revision, all from one cause:
+`e4449c9` made `https` a valid provider base URL, and three pre-existing tests
+still asserted that `https` is refused. None of them was weakened; each now
+pins the current contract:
+
+- `rc_core::model_catalog::tests::a_registered_connection_is_required_once_the_registry_exists`
+  asserts that an `https` connection now validates **and** that an `ftp`
+  connection is still refused at validation time.
+- `rc_runtime` `model_verification::an_authorized_legacy_https_probe_does_not_add_a_catalogue_endpoint`
+  asserts that registering the same HTTPS endpoint keeps the probe on the
+  legacy path without inventing a catalogue endpoint, and that a provider
+  endpoint with no transport adapter is refused with zero generations.
+- `rcommander::model::routing::tests::a_connection_is_added_with_a_free_id_and_refused_when_it_collides`
+  asserts that an `ftp` connection is refused when stored while an `https`
+  connection — what a reviewed remote analysis needs — is accepted.
+
+The transport layer already supported TLS (`rc_network::http::Target::parse`
+has a `cfg`-gated HTTPS test); only the provider-layer validator was stale, so
+no network path changed.
+
+Four owner-required scenarios had no application-level evidence and now have
+controlled-wire regression tests: continuation after **Stop** without a second
+review, source removal withdrawing the grant, a changed original refused with
+zero provider connections and the unspent grant withdrawn, and a changed
+source set not inheriting the reviewed permission. The removal test was
+mutation-checked: deleting the `chat_revoke_remote()` call in
+`chat_remove_analysis_source` makes it fail.
+
+Evidence for this entry, Linux x86_64, Rust/Cargo 1.97.1, isolated
+`RCOMMANDER_CONFIG_DIR`, `CARGO_INCREMENTAL=0` with
+`CARGO_PROFILE_DEV_DEBUG=0`/`CARGO_PROFILE_TEST_DEBUG=0` verified absent from
+the `rustc` invocation:
+
+```bash
+cargo test --locked --workspace                 # green, 0 failed (3 repairs above)
+cargo test --locked -p rcommander --lib model::chat   # 100 passed, 0 failed
+cargo fmt --all --check                         # clean
+```
+
+The handover's revision is not the state of this branch; the three repairs are
+real regressions that a full workspace run catches and the reported focused
+runs did not.

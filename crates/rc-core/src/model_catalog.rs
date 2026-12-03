@@ -454,7 +454,11 @@ mod tests {
         assert_eq!(catalog.validate(), Err(CatalogError::DuplicateConnection));
         catalog.connections.pop();
         // An unusable base URL is refused at validation time, not at connect time.
+        // `https` is now a transported scheme, so it validates; the refusal is about a
+        // scheme the shared transport cannot dial at all.
         catalog.connections[1].base_url = "https://models.example.com".into();
+        assert_eq!(catalog.validate(), Ok(()));
+        catalog.connections[1].base_url = "ftp://models.example.com".into();
         assert!(matches!(
             catalog.validate(),
             Err(CatalogError::InvalidConnection(_))

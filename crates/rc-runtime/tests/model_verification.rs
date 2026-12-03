@@ -311,15 +311,30 @@ fn an_authorized_legacy_https_probe_does_not_add_a_catalogue_endpoint() {
     assert_eq!(answer.reply.content, "OK");
     assert!(answer.receipt.is_none());
     assert!(agent.model_catalog.is_empty());
+    // `https` is a transported scheme, so registering that endpoint is legitimate and the
+    // probe still answers through the legacy path without inventing a catalogue endpoint.
     agent
         .model_catalog
         .connections
-        .push(ProviderConnection::new("unsupported", provider.endpoint));
+        .push(ProviderConnection::new("registered", provider.endpoint));
+    assert_eq!(test(&provider, &agent, None).unwrap().reply.content, "OK");
+    assert!(agent.model_catalog.models.is_empty());
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    // An endpoint the shared transport cannot dial is refused before any generation, so a
+    // probe can never become the path that reaches an unsupported destination.
+    let unsupported = CountingProvider {
+        endpoint: "ftp://fixture.invalid",
+        text: "OK",
+        calls: Default::default(),
+    };
     assert_eq!(
-        test(&provider, &agent, None).unwrap_err(),
+        test(&unsupported, &agent, None).unwrap_err(),
         VerificationError::UnsupportedEndpoint
     );
-    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(
+        unsupported.calls.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
 }
 
 #[test]

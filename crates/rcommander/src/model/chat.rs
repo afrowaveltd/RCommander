@@ -5246,6 +5246,306 @@ mod tests {
         assert!(model.egress_broker().grants().is_empty());
     }
 
+    /// A recording Ollama-shaped endpoint for the reviewed-disclosure cases.
+    ///
+    /// Every POST is answered with one NDJSON report, so a multi-pass analysis makes
+    /// several exchanges, and `delay` holds each answer back so a test can stop a turn
+    /// while an exchange is genuinely in flight.
+    struct ReviewedWire {
+        url: String,
+        requests: Arc<Mutex<Vec<(String, String)>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        server: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl ReviewedWire {
+        fn start(delay: std::time::Duration) -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+            use std::net::TcpListener;
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let received = requests.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let shutdown = stop.clone();
+            let server = std::thread::spawn(move || {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !shutdown.load(Ordering::Acquire) && std::time::Instant::now() < until {
+                    let Ok((mut socket, _)) = listener.accept() else {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        continue;
+                    };
+                    socket
+                        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut start = String::new();
+                    if reader.read_line(&mut start).is_err() {
+                        continue;
+                    }
+                    let mut length = 0;
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                            break;
+                        }
+                        if let Some(size) =
+                            header.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = size.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    if reader.read_exact(&mut body).is_err() {
+                        continue;
+                    }
+                    received.lock().unwrap().push((
+                        start.trim_end().to_string(),
+                        String::from_utf8_lossy(&body).into_owned(),
+                    ));
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    let reply = "{\"model\":\"tiny:1b\",\"message\":{\"content\":\"reviewed\"},\"done\":true,\"prompt_eval_count\":60,\"eval_count\":5}\n";
+                    // A stopped exchange closes the socket: that is the result under test.
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                }
+            });
+            Self {
+                url,
+                requests,
+                stop,
+                server: Some(server),
+            }
+        }
+
+        fn count(&self) -> usize {
+            self.requests.lock().unwrap().len()
+        }
+
+        fn bodies(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, body)| body.clone())
+                .collect()
+        }
+
+        /// Wait until at least `count` exchanges have actually reached the fixture.
+        fn wait_for(&self, count: usize) -> bool {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if self.count() >= count {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            false
+        }
+    }
+
+    impl Drop for ReviewedWire {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(server) = self.server.take() {
+                let _ = server.join();
+            }
+        }
+    }
+
+    /// A model whose only provider is the reviewed fixture, with remote models allowed.
+    fn reviewed_model(wire: &ReviewedWire) -> (Model, tempfile::TempDir) {
+        let (mut model, _, root) = routed_model(false, 100_000);
+        model.settings.agent.model_catalog = Default::default();
+        model.settings.agent.provider_url = wire.url.clone();
+        model.settings.agent.allow_remote_models = true;
+        (model, root)
+    }
+
+    /// True when every inference grant the broker knows about has been withdrawn.
+    fn inference_grants_revoked(model: &Model) -> bool {
+        let grants: Vec<_> = model
+            .egress_broker()
+            .grants()
+            .into_iter()
+            .filter(|grant| {
+                grant
+                    .operations
+                    .iter()
+                    .any(|operation| operation.name() == "inference.publish")
+            })
+            .collect();
+        !grants.is_empty() && grants.iter().all(|grant| grant.revoked)
+    }
+
+    #[test]
+    fn a_stopped_reviewed_analysis_continues_without_a_second_review() {
+        // A slow answer keeps an exchange open while the owner stops the turn.
+        let wire = ReviewedWire::start(std::time::Duration::from_millis(120));
+        let (mut model, root) = reviewed_model(&wire);
+        let data = "APPROVED-ROW\n".repeat(9000);
+        marked_panel(&mut model, root.path(), &[("selected.log", &data)]);
+        model.left.selection.clear();
+        model.left.selection.toggle("selected.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Review approved rows".into();
+        assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        assert!(wire.wait_for(1), "the fixture never saw the first exchange");
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(!model.chat_is_running());
+        let sent = wire.count();
+        // Stop cancels the exchange; it does not withdraw the review the owner just gave.
+        assert!(
+            model.chat_remote_destination().is_some(),
+            "a stop must not silently drop the reviewed binding"
+        );
+        assert!(
+            model
+                .chat_original_progress()
+                .is_some_and(|(_, covered, total)| covered < total),
+            "the stopped analysis still has unread bytes to continue from"
+        );
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(
+            wire.count() > sent,
+            "continuation resumes the reviewed exchange without a second review"
+        );
+        for body in wire.bodies() {
+            assert!(body.contains("APPROVED-ROW"));
+            assert!(!body.contains("REPLACED"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("selected.log")).unwrap(),
+            data
+        );
+    }
+
+    #[test]
+    fn removing_a_source_revokes_the_reviewed_remote_binding() {
+        let wire = ReviewedWire::start(std::time::Duration::ZERO);
+        let (mut model, root) = reviewed_model(&wire);
+        let alpha = "APPROVED-ALPHA\n".repeat(9000);
+        let beta = "APPROVED-BETA\n".repeat(9000);
+        marked_panel(
+            &mut model,
+            root.path(),
+            &[("alpha.log", &alpha), ("beta.log", &beta)],
+        );
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Compare the approved files".into();
+        assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(wire.count() > 0);
+        assert!(model.chat_remote_destination().is_some());
+        assert!(
+            !inference_grants_revoked(&model),
+            "the live analysis keeps its grant"
+        );
+        let sources = model.chat_analysis_sources();
+        assert_eq!(sources.len(), 2);
+        // Removing a source changes the reviewed scope, so the permission goes with it.
+        assert_eq!(
+            model.chat_remove_analysis_source(&sources[0].path),
+            CommandOutcome::Ok
+        );
+        assert!(model.chat_remote_destination().is_none());
+        assert!(inference_grants_revoked(&model));
+        let sent = wire.count();
+        assert_eq!(model.chat_continue_original(), CommandOutcome::None);
+        settle(&mut model);
+        assert_eq!(wire.count(), sent, "a withdrawn scope must not transmit");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("beta.log")).unwrap(),
+            beta
+        );
+    }
+
+    #[test]
+    fn a_changed_original_is_never_sent_to_the_reviewed_provider() {
+        let wire = ReviewedWire::start(std::time::Duration::ZERO);
+        let (mut model, root) = reviewed_model(&wire);
+        let original = "APPROVED-ROW\n".repeat(9000);
+        marked_panel(&mut model, root.path(), &[("selected.log", &original)]);
+        model.left.selection.clear();
+        model.left.selection.toggle("selected.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Review approved rows".into();
+        assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+        // The original changes between the review and the send.
+        std::fs::write(root.path().join("selected.log"), "REPLACED-CONTENT\n").unwrap();
+        assert!(matches!(
+            model.chat_confirm_remote_review(),
+            CommandOutcome::Failed(_)
+        ));
+        assert_eq!(
+            wire.count(),
+            0,
+            "a changed original must never reach the reviewed provider"
+        );
+        assert!(
+            inference_grants_revoked(&model),
+            "the unspent grant of a refused send must be withdrawn"
+        );
+        assert!(!model.chat_is_running());
+    }
+
+    #[test]
+    fn a_changed_source_set_does_not_inherit_the_reviewed_permission() {
+        let wire = ReviewedWire::start(std::time::Duration::ZERO);
+        let (mut model, root) = reviewed_model(&wire);
+        let selected = "APPROVED-ROW\n".repeat(9000);
+        marked_panel(
+            &mut model,
+            root.path(),
+            &[("selected.log", &selected), ("other.log", "OTHER-ROW\n")],
+        );
+        model.left.selection.clear();
+        model.left.selection.toggle("selected.log");
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Review approved rows".into();
+        assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(model.chat_remote_destination().is_some());
+        let sent = wire.count();
+        // A new question over a different selection is held for Add/Replace/Keep, and
+        // adding a source is a material scope change.
+        model.left.selection.toggle("other.log");
+        model.chat().input = "Now include the other file".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        assert_eq!(wire.count(), sent, "the held question sends nothing yet");
+        assert!(
+            model.chat_source_consent().is_some(),
+            "the changed selection must be reviewed before it is sent"
+        );
+        assert_eq!(
+            model.chat_source_consent_choice(SourceConsent::Add),
+            CommandOutcome::Ok
+        );
+        settle(&mut model);
+        assert!(model.chat_remote_destination().is_none());
+        assert!(inference_grants_revoked(&model));
+        // Nothing sent after the scope change belongs to the reviewed exchange.
+        for body in wire.bodies().into_iter().skip(sent) {
+            assert!(
+                !body.contains("Analyze the approved excerpts"),
+                "a changed source set must not reuse the reviewed request shape"
+            );
+        }
+    }
+
     #[test]
     fn replacing_sources_uses_the_selection_shown_in_the_question() {
         let (profile, mut model, seen) = local_tool_model(vec!["reviewed"]);
