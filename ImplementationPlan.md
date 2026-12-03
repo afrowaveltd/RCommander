@@ -4699,6 +4699,61 @@ no-model fallback; EN/CS/AR UI and Windows/Linux acceptance. Exact file
 schema, storage layout, workload precedence details and isolation mechanism
 remain implementation choices to validate with owner. Planned only.
 
+#### 2b. Version pins with new-version awareness (owner decision, 2026-12-03)
+
+A manual version pin is not a permanent rejection of every future release.
+When the user deliberately selects a plugin version, also record the newest
+known version at that decision, e.g. version = "1.3" and
+last_seen_latest = "1.4" (illustrative .rcconfig fields, not final schema).
+The selected older version may avoid a defect in 1.4 that 1.5 later fixes.
+
+- On plugin registry load/refresh, detect a newly known higher version using
+  the same canonical version resolver and eligibility/provenance information.
+  If a manually pinned scope uses 1.3, last acknowledged newest is 1.4 and
+  1.5 becomes known, offer an understandable choice: keep 1.3, select 1.5
+  (or another installed eligible version), switch to automatic resolution,
+  or decide later. Show current pin, previously acknowledged latest, new
+  version, availability, compatibility/review status and release notes
+  when genuinely available. Offer optional agent-assisted comparison of
+  reviewed release information/code without claiming a defect is fixed
+  unless supported by evidence. No implicit network lookup or inference
+  solely on opening a project.
+- Update the acknowledged version when the user explicitly accepts or
+  declines that candidate; keep the pin unchanged when declining.
+  Defer/dismiss leaves the acknowledgement unchanged, with a quiet
+  pending notification and bounded reminders instead of repeated modal
+  interruptions. Do not confuse automatic discovery with acknowledgement.
+  Repeated loading of the same version produces no new decision request.
+  Another newer release triggers a fresh offer. Compare versions using
+  canonical ordering and applicable release channel, not strings or
+  modification times. Same-version digest conflicts remain a distinct
+  integrity warning, never an update notification.
+- Persist the pin and its acknowledged newest version together in the
+  relevant explicit user/project/workload preference; project preferences
+  use sparse .rcconfig fields. Scope-specific acknowledgement must not
+  silently modify another project's choice. Keep user-owned notification
+  state local where project files are read-only/untrusted; propose reviewed
+  edits before writing shared project configuration. Missing legacy
+  acknowledgement must be initialized transparently, without guessing
+  that an unseen release was previously rejected. Preserve both fields
+  through restart, migration, import/export and explicit reset-to-inherited.
+- Distinguish installed versions from versions only advertised by an
+  authorized catalogue. Uninstalled versions can be offered for reviewed
+  acquisition, not falsely marked usable. Ineligible, incompatible,
+  unreviewed or denied candidates cannot activate simply by being newer.
+  All selections remain subject to normal installation, review, consent,
+  scope and permission checks. Never switch an active task's resolved
+  version mid-operation; apply accepted changes to future admissions.
+- DoD: pin 1.3 while 1.4 is known; unchanged reload produces no prompt;
+  1.5 produces a new offer, decline retains 1.3 and acknowledges 1.5,
+  restart suppresses duplicate prompt, 1.6 triggers again; defer does
+  not acknowledge or nag, accept and automatic selection honor eligibility;
+  independently pinned projects, missing legacy field, offline discovery,
+  available-but-uninstalled release, incompatible/prerelease candidates,
+  same-version conflict and running task isolation. No unauthorized
+  activation, download, model call, config write or permission expansion.
+  EN/CS/AR UI and Windows/Linux acceptance. Planned only.
+
 #### 3. Plugins as an agent capability
 
 The request is the interesting one: an agent should be able to reach a plugin *if the user allows it*,
