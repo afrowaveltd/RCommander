@@ -4832,6 +4832,78 @@ non-AI report path, localized explanation, Windows/Linux independently
 verified. Add actual implementation and evidence to ImplementationStatus,
 not assumed completion. Planned only.
 
+#### 2d. Optional plugin features and compatibility-first updates (owner direction, 2026-12-03)
+
+Recommended plugin authoring rule: extend capabilities without silently
+changing existing project/workload contracts. A new compatible release
+should preserve previous behavior, interfaces, persisted data semantics and
+reasonable resource characteristics under the established feature profile.
+When new functionality affects existing behavior or performance, expose
+a genuinely optional, independently configurable feature and a compatible
+legacy mode. A fundamentally incompatible replacement should have a distinct
+plugin identity or separately maintained compatibility line; never present
+a breaking replacement as an ordinary compatible update. Exceptions such as
+necessary security fixes must be explicit, reviewed and communicated, not
+hidden behind a feature flag that restores known unsafe behavior.
+
+- Extend the versioned plugin manifest with stable feature IDs, localized
+  purpose, dependencies/conflicts, introduced version, recommended defaults
+  for new projects, compatibility defaults for existing projects, capability
+  and resource implications, and references to release observations and
+  evidence. Feature selection is configuration, not authorization. Disabled
+  optional functions must actually avoid their extra execution, loading and
+  resource costs where promised, not merely hide their UI. Validate dependency
+  combinations; never silently enable a prerequisite with additional effects.
+- On import/update compare the exact installed baseline and candidate feature
+  manifests, contracts and available reviewed AI Plugin Check observations.
+  Explain new features and measured/unknown effects in ordinary language;
+  offer explicit per-feature defaults for existing and new projects, with
+  the recommended initial split: OFF for newly introduced optional features
+  in existing projects/workloads, ON for new projects where eligible and
+  authorized. Existing explicit feature choices remain intact. Users may
+  change either default or override individual projects/workloads. New
+  functions requiring new privileges, external transfer, cost or other
+  consequential effects cannot be enabled/executed without the existing
+  required consent. Import alone never runs a feature.
+- Extend the project/workload Plugins tab and sparse .rcconfig with feature
+  preferences keyed by stable plugin/feature IDs. Show inherited vs explicit
+  state, current effective behavior, version availability and reset-to-
+  inherited. Preserve an existing project's established feature profile
+  across plugin updates, including when a previously absent feature key
+  would otherwise inherit a new global default. Use versioned baseline/
+  profile metadata or an explicit reviewed migration in the shared project
+  configuration store; do not infer project age from filesystem timestamps
+  or silently rewrite shared/untrusted project files. Legacy projects
+  lacking evidence default to compatible old behavior and offer review.
+  New projects get the reviewed new-project defaults at creation; workload
+  compatibility requirements cannot silently be overridden. Exact schema
+  and profile persistence mechanism remain implementation choices.
+- Resolve and record exact plugin version, digest and effective feature
+  profile at task admission; use the same resolved profile for UI, exposed
+  tool schemas, runtime operations, tests and receipts. No mid-task profile
+  switch; isolate concurrent projects. Preserve side-by-side versions and
+  manual pins as fallback where verified legacy behavior is unavailable.
+  A missing feature, incompatible combination or failed compatibility gate
+  is an explicit blocker, not permission to switch or silently upgrade.
+- Extend AI Plugin Check (18.7.2c) and deterministic release gates to test
+  legacy-profile parity, feature off/on behavior, relevant combinations,
+  dependency validation, persisted-state round trips, migration/rollback,
+  actual resource use with disabled features, and old workload fixtures
+  against the new plugin. Publish differences and measured tradeoffs in
+  release_observation.md with exact tested profiles and evidence. Do not
+  claim full compatibility from a manifest flag or incomplete test suite.
+  Ordinary user-facing compatibility decisions must work without AI.
+- DoD: update a fixture plugin with a new optional expensive feature;
+  established project and workload retain their behavior and feature OFF,
+  new project receives reviewed ON default, manual overrides persist,
+  disabled feature does not perform its extra work; compare measured
+  legacy-profile behavior and new-feature resource costs; test dependency
+  and capability conflicts, old missing metadata, explicit pin, concurrent
+  profiles, restart, reset/inherit, failed migration/rollback and security
+  fix exception. No implicit grants, external calls or breaking changes;
+  preserve original package/provenance, existing settings and active task.
+  EN/CS/AR UI and separate Linux/Windows verification. Planned only.
+
 #### 3. Plugins as an agent capability
 
 The request is the interesting one: an agent should be able to reach a plugin *if the user allows it*,
