@@ -1,5 +1,60 @@
 # RCommander development handoff
 
+## 2026-12-04 assignment V — executor hardening and real runtime integration
+
+Starting revision `e6b144a674469aa06cd6944cb2cbc55685da8618`, clean tree, equal to `origin`.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `abb8d53` | Five executor defects, each reproduced first: resources never evaluated, five persistence results discarded, a cancellation treated as success, tool presence treated as authorization, and a constructor that fabricated evidence for every criterion. |
+| `7179424` | Four real runtime capabilities over existing services, authorization through the real policy engine, and a three-step workload that produces a reviewed artifact, is inspectable mid-run and resumes without repeating verified work. |
+
+### The two things worth reading in the code
+
+`executor::run_step` now enforces this order and nothing may skip a step: dependencies,
+capability, **authorization for every operation before any runs**, resources (declared total
+then measured spend), approval, pre-checkpoint, operations, **verifier judgement**,
+post-checkpoint. A refusal in the first five leaves the step `Pending` with nothing recorded.
+
+`runtime_tools::PolicyAuthorizer` is the seam that makes "authorized" mean the application's
+own decision rather than the executor's opinion: it asks `rc_core::policy`, and
+`auth_decision` maps the verdict faithfully — `NeedsApproval` never becomes permission.
+
+### Verification
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,637 passed, 0 failed,
+10 ignored · `--all-targets` 2,615 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0.
+
+### Still open, in dependency order
+
+1. **Priority 3 — provider fit in the router.** `provider_fit` exists and is tested but the
+   live router still does not consult it. The configuration fields the assignment names
+   (input/cached-input/output price, credit, remaining quota, reset time, manual priority) do
+   not exist in `ModelCatalogConfig` yet, and adding them is the prerequisite rather than the
+   wiring itself.
+2. **Priority 4 — configurable context per model.** The assembler and the `context_tokens`
+   field already exist; the settings surface, the distinction between provider maximum and
+   configured capacity in the UI, and the connection to workload execution do not.
+3. **Priority 5 — the agent office.** Not started. Roles, task board, wallet and scheduler
+   contracts are untouched; the executor, journal, knowledge store and context assembler it
+   would be built on are stable and tested.
+4. **Priority 6 — remaining chat usability.** Test Model parity against a live provider,
+   provider/model recovery guidance, small-window and detached-window layout, and the context
+   configuration UI. No Linux UI acceptance run was performed this assignment.
+5. **A UI surface for workloads.** Progress is inspectable through `executor::progress` and
+   the journal; no window shows it yet.
+
+### Integration units
+
+Seven units were described in the previous handoff and are unchanged by this one; this
+assignment adds no new unit boundary, because both commits belong to the existing
+"workload journal and executor" unit and its successor. The critical warning still holds:
+`8d09565`, `7458d1f` and `cf892c6` ship together, and `a83d7a3` + `abb8d53` ship together —
+the first of each pair carries defects the second fixes.
+
+---
+
 ## 2026-12-04 assignment IV — journal leases, executor, knowledge, context, replacement
 
 Starting revision `a0906f10ce2618e427c531ba909a4a7976dbc896`, clean tree, equal to `origin`.
