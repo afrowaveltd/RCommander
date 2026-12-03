@@ -7242,3 +7242,57 @@ cargo fmt --all --check                           # clean
 Not implemented in this slice: a planner backed by a model, retry policy for definitively
 failed (not unknown) operations, per-model step sizing, and the provider-switch demonstration
 of Priority 5.
+
+## 2026-12-04 — Persistent knowledge and deterministic context (Priorities 3 and 4)
+
+**`rc-core::knowledge`** is the durable side of the model's working memory: one JSON record per
+piece of knowledge, with a stable identity (a digest of kind and title, so `a/b` and `a_b`
+cannot collide), provenance, source revision, applicability, verification status, freshness,
+privacy classification and references to the original evidence.
+
+Two rules are enforced rather than documented:
+
+- **A model suggestion cannot be stored as verified knowledge.** `KnowledgeKind::may_be_verified`
+  is false for `ModelSuggestion`, and `put` refuses `Verification::Verified` on such a kind
+  with `SuggestionCannotBeVerified`. Retrieved documentation and implementation knowledge are
+  separate kinds; nothing promotes one to the other implicitly.
+- **Stale is not current.** `invalidate` keeps the record — an outdated architecture
+  description is evidence of what was believed — but marks it, and `Filter::current` excludes
+  it. `invalidate_changed_revision` does this automatically when the source a record was
+  written against moves.
+
+A body over 16 KiB is bounded and the artifact is referenced instead, so the store never
+becomes a second copy of the project. There is no vector database and no new dependency:
+retrieval is a deterministic filter plus a stable order.
+
+**`rc-core::context`** assembles a model's working context from a request, the knowledge
+store and the live workload. Mandatory material — security rules, owner contracts, the
+objective, the acceptance criteria, the verified execution state and the unresolved risks —
+is either present or the assembly is refused with `ContextRefusal::MandatoryTooLarge`. That
+refusal is the mechanism by which a caller learns to divide work into smaller steps; dropping
+a security rule or an acceptance criterion to make room is not offered.
+
+Optional knowledge is selected by kind, then verification, then recency, and is filtered by
+privacy and currency. Anything that does not fit is reported in `omitted` with its reason,
+never deleted. Token counting uses a provider counter when the caller has one and a
+conservative four-characters-per-token estimate otherwise — over-estimating wastes space,
+under-estimating overflows, and only one of those fails safely.
+
+`capacities_from_eight_to_two_hundred_and_fifty_six_thousand_keep_the_mandatory_material`
+runs the same request at 8K, 16K, 32K, 64K, 128K and 256K and asserts that every mandatory
+item survives at each capacity, that nothing overflows, and that a larger window never
+selects less.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib knowledge    # 10 passed
+cargo test --locked -p rc-core --lib context      # 10 passed
+cargo test --locked --workspace                   # 2,597 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                           # clean
+```
+
+Not implemented: retrieval by semantic similarity (deliberately — deterministic only for
+now), a UI surface for the store, retention limits, and wiring the assembler into the chat
+path.
