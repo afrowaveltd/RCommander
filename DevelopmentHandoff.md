@@ -1,5 +1,87 @@
 # RCommander development handoff
 
+## 2026-12-04 assignment IV — journal leases, executor, knowledge, context, replacement
+
+Starting revision `a0906f10ce2618e427c531ba909a4a7976dbc896`, clean tree, equal to `origin`.
+
+| Commit | Delivered behaviour |
+| --- | --- |
+| `cf892c6` | The journal lease became an ownership claim: no displacement of a live writer, one winner per takeover race, ownership checked on every save and before release, lease renewal for long work, `ContentOnly` no longer treated as confirmed durability, and a persisted verdict so a restart reconciles before building on a record. |
+| `a83d7a3` | A headless executor with one enforced lifecycle: dependencies, capability, resources and approval before the pre-checkpoint; typed evidence before completion; an unknown effect blocks its step and is never replayed; automatic, semi-automatic and step-by-step share the same lifecycle. |
+| `05b1532` | Durable knowledge records that separate observed knowledge from model suggestions, keep stale records as evidence while refusing to read them as current, and a deterministic context assembler where mandatory material is either present or a refusal. |
+| `c939d4b` | The end-to-end replacement demonstration: provider A does two steps and vanishes, the journal holds the state, reconciliation avoids replay, provider B is evaluated independently, receives a fresh context and finishes — with no verified work repeated. |
+| `b569c59` | Provider fit evaluated from known facts as refused / suitable / suitable-with-named-unknowns, and the two overstated destination capability fields corrected. |
+| `f75d369` | Provisional analysis streaming, displayed with its own label and cleared by the commit that records the report. |
+
+### What each priority actually produced
+
+**Priority 1** found its own bug while being fixed: takeover-by-elapsed-time let two racers
+both win, and the first fix still failed because the lease age was read from the file's
+modification time instead of the claim's own timestamp, so a freshly written claim looked
+stale whenever the caller's clock was ahead. Four tests exist for that alone.
+
+**Priority 2** is the principal deliverable and the seam for everything after it. The
+executor is `rc-core::executor`; it takes a `Planner`, a set of `Tool`s and a `Mode`, and it
+enforces the order rather than documenting it.
+
+**Priorities 3 and 4** are additive and dependency-free by design: no vector store, no new
+crate, deterministic retrieval and deterministic selection.
+
+**Priority 5** is the architectural milestone. Its most useful finding was a real gap: a
+blocked step could not be reconciled at all, which left an unknown outcome permanently
+unresolvable. `Blocked` is now an accepted starting state for `reconcile_step`.
+
+**Priority 6** deliberately does not choose a model. It answers "would this one do, and what
+do I not know", which is what the existing router and the executor need.
+
+**Priority 7** closed the streaming gap and left the rest listed below.
+
+### Verification
+
+`cargo fmt --all --check` clean · `cargo test --locked --workspace` 2,617 passed, 0 failed,
+10 ignored · `--all-targets` 2,594 passed, 0 failed, 10 ignored · strict Clippy clean ·
+release build exit 0 · Windows GNU cross check and cross test link exit 0. No native Windows
+run, no live provider, no hosted CI.
+
+### Still open
+
+- **Priority 8, the agent office, was not started.** Nothing was added to it, and the roles,
+  wallet, scheduler and task-board contracts are untouched.
+- **Priority 7 remains partly open**: configurable context capacity per model in the chat
+  settings, Test Model parity against a live provider, provider/model recovery UX, and the
+  small-window and detached-window layout work. The reasoning work from the previous
+  assignment is preserved and the streaming gap is closed.
+- **`provider_fit` is available but not consulted by the live router.** Credit balances,
+  cached-input prices and cache affinity are not configured facts anywhere yet, and inventing
+  them is exactly what the module refuses to do.
+- **Windows file identity** is still unavailable by design; the stable-Win32 fix is documented
+  and needs a native session.
+- **Destination relaxations** remain a decision, not an implementation. The proposal in
+  [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md) now
+  records that `RENAME_EXCHANGE` and `ReplaceFileW` do not by themselves establish
+  compare-and-swap semantics, and that the remaining concurrent-writer and rollback races are
+  unresolved.
+
+### Integration units prepared, not opened
+
+Six reviewable units sit on this branch, in dependency order:
+
+1. **PR #65** — unchanged, the base. Keep it separate.
+2. Reviewed disclosure and replacement — `ff468f7` … `f5d7498`, `492e5a1`.
+3. Bounded directory documentation — `c0defd9`.
+4. Destination capabilities and the proposal — `80248f8`, corrected later by `b569c59`.
+5. Workload journal — `8d09565`, `7458d1f`, `cf892c6` **together**; the first of those alone
+   carries seven defects and the second six more.
+6. Executor, knowledge, context and the replacement demonstration — `a83d7a3`, `05b1532`,
+   `c939d4b`; these depend on unit 5.
+7. Provider fit and provisional streaming — `b569c59`, `f75d369`.
+
+No pull request was opened and nothing was merged: the base topology involves PR #65, which
+the owner controls. The command is
+`gh pr create --base <review-base> --head review/remote-original-analysis --draft`.
+
+---
+
 ## 2026-12-04 assignment III — workload journal hardening and provider reasoning
 
 Starting revision `b43de0a889d8956f508e1e8225aadd3b356d812f`, clean tree, equal to
