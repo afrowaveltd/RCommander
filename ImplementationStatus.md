@@ -7345,3 +7345,52 @@ cargo fmt --all --check                                      # clean
 Not claimed: any real provider, real routing decision, quota or price. Provider selection in
 this scenario is explicit and its criteria are the small evaluated facts above, not the
 resource-aware routing of Priority 6, which is not implemented.
+
+## 2026-12-04 — Provider fit evaluation and corrected destination capabilities (Priority 6)
+
+**`rc-core::provider_fit`** is additive, not a router: an evaluation the existing router, the
+executor and the interface can each ask before choosing a model. It reads facts from types
+that already exist (`ModelProfile::effective_capabilities`, `price_class`, `context_tokens`,
+`local`, `enabled`) plus a quota balance and a reachability observation the caller supplies.
+
+Its whole purpose is the three-way answer:
+
+- **refused** from a known fact — disabled, wrong privacy, missing capability, unreachable,
+  known capacity or balance too small, known price above budget;
+- **suitable** when every relevant fact is known;
+- **suitable with unknowns**, naming them, when something that mattered was never measured.
+
+`Unknown::{Context, Quota, Price, Reachability}` keeps "nobody configured this" out of both
+the acceptable and the unacceptable bucket. `facts_from_a_profile_carry_only_what_the_catalogue_holds`
+asserts that a fresh catalogue entry yields three unknowns rather than three passes.
+
+The ordering is deterministic and states the owner's priorities: usable first, local first,
+known price before unknown then cheapest, known capacity before unknown then largest, then the
+catalogue id so iteration order never decides.
+
+**Destination capabilities were corrected, not relaxed.** The previous report flagged two
+fields as overconfident and both are now honest:
+
+- `durable_placement` changed from `bool` to `Option<bool>` and is `None` until a flush has
+  actually been attempted here. It had been computed from a platform predicate, which said
+  nothing about the filesystem in use. `capabilities_measured` now performs a real directory
+  flush and reports its outcome.
+- `backup_in_store` remains `true` but its documentation now says exactly what that means: a
+  statement about the profile store's independence from this destination, not a probe that
+  the store exists or is writable. A caller that needs that must try it.
+
+No placement guard was changed and no security boundary was relaxed.
+
+Evidence:
+
+```bash
+cargo test --locked -p rc-core --lib provider_fit    # 12 passed
+cargo test --locked -p rc-core --lib staged_output   # 9 passed
+cargo test --locked --workspace                      # green, 0 failed
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                              # clean
+```
+
+Not implemented: consulting `provider_fit` from the live router (it is available, not wired),
+credit balances, cached-input prices and cache affinity — none of which exist as configured
+facts yet, and inventing them is exactly what this module refuses to do.

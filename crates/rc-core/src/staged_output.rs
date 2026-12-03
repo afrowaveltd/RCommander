@@ -212,11 +212,24 @@ pub struct DestinationCapabilities {
     /// A copy of a replaced file can be kept beside it.
     pub backup_beside: bool,
     /// A copy can be kept in the application's own store instead.
+    ///
+    /// This is a statement about the *design* — the profile store is the application's own
+    /// private directory and does not depend on the destination — not a probe that the store
+    /// exists or is writable right now. A caller that needs that must try it.
     pub backup_in_store: bool,
     /// The placement is a single atomic rename rather than a copy-and-delete.
+    ///
+    /// True because the guarded placement *is* a rename; it is not a claim about the
+    /// filesystem, which may be a network mount where the rename is only as atomic as the
+    /// server makes it. Use [`durable_placement`](Self::durable_placement) for the narrower
+    /// question.
     pub atomic_publish: bool,
-    /// The directory entry was flushed to stable storage after the last placement.
-    pub durable_placement: bool,
+    /// A directory entry was actually flushed to stable storage on this filesystem.
+    ///
+    /// This is `None` until something has been placed here: the previous value claimed
+    /// `true` from a platform predicate, which said nothing about the filesystem in use. A
+    /// caller may place one file and then read the answer.
+    pub durable_placement: Option<bool>,
     /// Why writing is refused, when it is.
     pub problem: Option<PlacementProblem>,
 }
@@ -231,8 +244,13 @@ impl DestinationCapabilities {
 /// Measure a destination's capabilities.
 ///
 /// This never writes: it opens the folder exactly as a placement would, then reports what
-/// that means. A refusal is kept as a value so the interface can explain it and still
-/// offer the read-only and profile-store paths.
+/// that means. A refusal is kept as a value so the interface can explain it and still offer
+/// the read-only and profile-store paths.
+///
+/// Two fields are deliberately *not* overclaimed. `durable_placement` is `None` because a
+/// flush has not been attempted here yet; claiming it from a platform predicate would say
+/// nothing about the filesystem actually in use. `backup_in_store` describes the application
+/// store's independence from this destination, not a successful probe of it.
 pub fn capabilities(path: &Path) -> DestinationCapabilities {
     let inspect = std::fs::read_dir(path).is_ok();
     let problem = Directory::open_diagnosed(path).err();
@@ -242,18 +260,23 @@ pub fn capabilities(path: &Path) -> DestinationCapabilities {
         create_new: writable,
         reviewed_replace: writable,
         backup_beside: writable,
-        // The profile store lives in the application's own private directory, so it does
-        // not depend on the destination being writable.
         backup_in_store: true,
         atomic_publish: writable,
-        durable_placement: writable && sync_directory_supported(),
+        durable_placement: None,
         problem,
     }
 }
 
-/// Whether this platform and build can flush a directory entry.
-fn sync_directory_supported() -> bool {
-    cfg!(any(unix, windows))
+/// Measure a destination after attempting one flush, so `durable_placement` is measured.
+///
+/// The flush is a real `fsync` on the directory. It succeeds or it does not; either answer is
+/// about this filesystem rather than about this build.
+pub fn capabilities_measured(path: &Path) -> DestinationCapabilities {
+    let mut measured = capabilities(path);
+    if measured.create_new {
+        measured.durable_placement = Some(sync_directory(path));
+    }
+    measured
 }
 
 pub fn join_within(root: &Path, name: &str) -> io::Result<PathBuf> {
@@ -369,6 +392,10 @@ mod tests {
         assert!(capabilities.atomic_publish);
         assert!(capabilities.problem.is_none());
         assert!(capabilities.can_write());
+        assert_eq!(
+            capabilities.durable_placement, None,
+            "durability is unknown until a flush is attempted"
+        );
     }
 
     #[cfg(unix)]
@@ -396,6 +423,17 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("visible.txt")).unwrap(),
             "readable"
+        );
+    }
+
+    #[test]
+    fn durability_is_measured_rather_than_predicted() {
+        let dir = private_dir();
+        let measured = capabilities_measured(dir.path());
+        assert_eq!(
+            measured.durable_placement,
+            Some(true),
+            "a flush on this filesystem is the measurement"
         );
     }
 
