@@ -471,6 +471,12 @@ pub struct Workload {
     pub provider: Option<String>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
+    /// What the last publication actually proved about crash durability.
+    ///
+    /// Persisted so a *new process* does not assume the entry reached stable storage. It is
+    /// cleared once a reconciliation has re-read the record and re-flushed the directory.
+    #[serde(default)]
+    pub last_durability: Option<String>,
     pub updated: i64,
 }
 
@@ -484,6 +490,7 @@ impl Workload {
             objective: objective.into(),
             provider: None,
             steps: Vec::new(),
+            last_durability: None,
             updated: now,
         }
     }
@@ -595,9 +602,28 @@ pub enum Durability {
 }
 
 impl Durability {
-    /// True when the caller may rely on the record surviving a crash.
-    pub fn confirmed(&self) -> bool {
+    /// True when the written bytes reached stable storage.
+    pub fn content_confirmed(&self) -> bool {
         !matches!(self, Durability::Failed(_))
+    }
+
+    /// True when the *directory entry* was flushed as well, which is what a crash needs to
+    /// leave the record under its published name.
+    ///
+    /// [`Durability::ContentOnly`] is deliberately **not** confirmed: the bytes are durable
+    /// but the rename is not, and treating the two as the same is exactly the mistake this
+    /// distinction exists to prevent.
+    pub fn entry_confirmed(&self) -> bool {
+        matches!(self, Durability::EntryFlushed)
+    }
+
+    /// The value recorded in the workload so a later process knows what was proven.
+    fn recorded(&self) -> Option<&'static str> {
+        match self {
+            Durability::EntryFlushed => None,
+            Durability::ContentOnly => Some("content_only"),
+            Durability::Failed(_) => Some("unconfirmed"),
+        }
     }
 }
 
@@ -639,6 +665,8 @@ pub enum WorkloadError {
     NewerSchema(u32),
     /// Another live writer holds this workload.
     Locked(String),
+    /// This writer no longer holds the workload's lease.
+    LeaseLost(String),
     /// The record on disk is a different workload than the one requested.
     IdentityMismatch { requested: String, found: String },
     /// The in-memory revision is behind the record on disk.
@@ -684,6 +712,9 @@ impl std::fmt::Display for WorkloadError {
                 write!(formatter, "workload.newer_schema: {version}")
             }
             WorkloadError::Locked(holder) => write!(formatter, "workload.locked: {holder}"),
+            WorkloadError::LeaseLost(expected) => {
+                write!(formatter, "workload.lease_lost: {expected}")
+            }
             WorkloadError::IdentityMismatch { requested, found } => write!(
                 formatter,
                 "workload.identity_mismatch: asked for {requested}, found {found}"
@@ -722,22 +753,91 @@ pub fn workload_key(id: &str) -> String {
 }
 
 /// A writer's claim on one workload.
+///
+/// The claim is a file whose content names the owner and the moment it was taken or last
+/// renewed. Ownership is therefore checkable from the content alone, at every save and
+/// before the claim is released.
 pub struct LockGuard {
     path: PathBuf,
     holder: String,
+    /// The writer whose stale claim this one displaced, when there was one.
+    displaced: Option<String>,
+}
+
+impl std::fmt::Debug for LockGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LockGuard")
+            .field("holder", &self.holder)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LockGuard {
-    /// Who held the claim, including a previous writer this one displaced.
+    /// This writer's own claim, as it appears on disk.
     pub fn holder(&self) -> &str {
         &self.holder
+    }
+
+    /// The stale claim this writer displaced, when it displaced one.
+    pub fn displaced(&self) -> Option<&str> {
+        self.displaced.as_deref()
+    }
+
+    /// True when the file on disk still names this writer.
+    pub fn still_held(&self) -> bool {
+        std::fs::read_to_string(&self.path).is_ok_and(|content| content == self.holder)
     }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // Only remove the claim if it is still ours. A displaced writer removing the file
+        // unconditionally would delete the new owner's lease.
+        if self.still_held() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
+}
+
+/// The pid a holder string was taken by, when it names one.
+///
+/// `pid-1234@…` is our own convention and gives a real liveness signal on platforms that
+/// expose processes. A holder that does not name a pid yields `None`, and the caller falls
+/// back to lease age alone.
+fn holder_pid(holder: &str) -> Option<u32> {
+    let name = holder.split('@').next()?;
+    name.strip_prefix("pid-")?.parse().ok()
+}
+
+/// When a holder string claims the lease was taken or last renewed.
+fn lock_taken_at(holder: &str) -> Option<i64> {
+    holder.split('@').nth(1)?.split(':').next()?.parse().ok()
+}
+
+/// True when this process exists.
+///
+/// Only a positive answer is trusted: on a platform that cannot answer, `None` means "I do
+/// not know", and a writer is never displaced on the strength of a guess.
+fn pid_alive(pid: u32) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(Path::new(&format!("/proc/{pid}")).exists())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// A unique, un-guessable suffix so two writers taking over at the same instant differ.
+fn nonce() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or_default();
+    format!("{:x}", nanos ^ (u128::from(std::process::id()) << 32))
 }
 
 /// The directory that holds workload records.
@@ -816,38 +916,153 @@ impl Journal {
 
     /// Take the single-writer claim for one workload.
     ///
-    /// A lock older than [`LOCK_TTL_SECONDS`] is taken over, because a process that died
-    /// must not block its workload for ever; the takeover is reported through the guard's
-    /// holder so the caller knows a previous writer may have left work behind.
+    /// A claim is never displaced on the strength of elapsed time alone. It is taken over
+    /// only when the process it names is provably gone *and* its lease has expired; a live
+    /// writer keeps its claim however long it runs, which is why [`Session::renew`] exists.
+    ///
+    /// Two writers racing a takeover cannot both win: the takeover begins with a rename of
+    /// the stale file, which exactly one of them can perform, and the claim is then created
+    /// fresh with `create_new`, which exactly one of them can perform.
     pub fn acquire(&self, id: &str, now: i64) -> Result<LockGuard, WorkloadError> {
         std::fs::create_dir_all(&self.directory)
             .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
         let path = self.directory.join(format!("{}.lock", workload_key(id)));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let holder = format!("{}@{now}", self.owner);
-                let _ = file.write_all(holder.as_bytes());
-                Ok(LockGuard { path, holder })
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let existing = std::fs::read_to_string(&path).unwrap_or_default();
-                let age = lock_age(&path, now);
-                if age.is_some_and(|age| age < LOCK_TTL_SECONDS) {
-                    return Err(WorkloadError::Locked(existing));
-                }
-                // Stale: take it over and say whose claim was displaced.
-                std::fs::write(&path, format!("{}@{now}", self.owner))
-                    .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
-                Ok(LockGuard {
+        let holder = format!("{}@{now}:{}", self.owner, nonce());
+        match self.create_claim(&path, &holder) {
+            Ok(()) => {
+                return Ok(LockGuard {
                     path,
-                    holder: existing,
-                })
+                    holder,
+                    displaced: None,
+                });
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(WorkloadError::NotPersisted(error.to_string()));
+            }
+            Err(_) => {}
+        }
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        if let Some(pid) = holder_pid(&existing)
+            && pid_alive(pid) != Some(false)
+        {
+            // Either the process is alive, or we cannot tell. Both mean "do not displace".
+            // A claim held by *this* process is refused too: one writer per workload.
+            return Err(WorkloadError::Locked(existing));
+        }
+        // The claim states when it was taken; that is the lease clock. The file's own
+        // modification time is only a fallback for a claim that names no time, because a
+        // freshly written claim must never look old just because the caller's clock is
+        // ahead of the filesystem's.
+        let age = lock_taken_at(&existing).map(|taken| now.saturating_sub(taken));
+        let age = age.or_else(|| lock_age(&path, now));
+        if age.is_some_and(|age| age < LOCK_TTL_SECONDS) {
+            return Err(WorkloadError::Locked(existing));
+        }
+        // Take the stale claim out of the way. A rename is not conditional on the content,
+        // so the moved file is read back: if it is not the stale claim we observed, another
+        // racer had already taken it over and we have just moved *its* live claim. Put that
+        // claim back and give up, so exactly one writer proceeds.
+        let aside = self
+            .directory
+            .join(format!("{}.lock.stale-{}", workload_key(id), nonce()));
+        if let Err(error) = std::fs::rename(&path, &aside) {
+            let _ = std::fs::remove_file(&aside);
+            if error.kind() == std::io::ErrorKind::NotFound {
+                // Someone else won the takeover; report the state as it now is.
+                let current = std::fs::read_to_string(&path).unwrap_or_default();
+                return Err(WorkloadError::Locked(current));
+            }
+            return Err(WorkloadError::NotPersisted(error.to_string()));
+        }
+        let moved = std::fs::read_to_string(&aside).unwrap_or_default();
+        if moved != existing {
+            // Restore the live claim we accidentally moved, then refuse.
+            let _ = std::fs::rename(&aside, &path);
+            return Err(WorkloadError::Locked(moved));
+        }
+        let claimed = self.create_claim(&path, &holder);
+        let _ = std::fs::remove_file(&aside);
+        match claimed {
+            Ok(()) => Ok(LockGuard {
+                path,
+                holder,
+                displaced: Some(existing),
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another racer created the claim first: it owns the workload.
+                Err(WorkloadError::Locked(
+                    std::fs::read_to_string(&path).unwrap_or_default(),
+                ))
             }
             Err(error) => Err(WorkloadError::NotPersisted(error.to_string())),
+        }
+    }
+
+    /// Create the claim file with no-replace semantics.
+    fn create_claim(&self, path: &Path, holder: &str) -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        file.write_all(holder.as_bytes())?;
+        // The claim must be readable by the next writer, so it is flushed like a record.
+        file.sync_all()
+    }
+
+    /// Extend this writer's lease, refusing if it no longer holds it.
+    ///
+    /// Renewal is what lets a long-running workload keep its claim without relying on the
+    /// age of the file: the writer says "still here" before the lease would look stale.
+    pub fn renew(&self, guard: &mut LockGuard, now: i64) -> Result<(), WorkloadError> {
+        if !guard.still_held() {
+            return Err(WorkloadError::LeaseLost(guard.holder.clone()));
+        }
+        let holder = format!("{}@{now}:{}", self.owner, nonce());
+        let temporary = guard.path.with_extension(format!("lock.renew-{}", nonce()));
+        let written = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&temporary)?;
+            file.write_all(holder.as_bytes())?;
+            file.sync_all()
+        })();
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(WorkloadError::NotPersisted(error.to_string()));
+        }
+        // Only replace the claim if it is still ours, checked immediately before the write.
+        if !guard.still_held() {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(WorkloadError::LeaseLost(guard.holder.clone()));
+        }
+        if let Err(error) = std::fs::rename(&temporary, &guard.path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(WorkloadError::NotPersisted(error.to_string()));
+        }
+        guard.holder = holder;
+        Ok(())
+    }
+
+    /// Re-attempt the directory flush and report what it proves.
+    ///
+    /// Reconciliation uses this: a publication whose entry durability was never confirmed
+    /// is only resolved when the flush now succeeds.
+    pub fn flush(&self, guard: &LockGuard) -> Result<Durability, WorkloadError> {
+        if !guard.still_held() {
+            return Err(WorkloadError::LeaseLost(guard.holder.clone()));
+        }
+        Ok(self.directory_durability())
+    }
+
+    /// The verdict a directory flush reaches on this platform.
+    fn directory_durability(&self) -> Durability {
+        if self.fail_durability {
+            return Durability::Failed("workload.simulated_durability_failure".into());
+        }
+        if crate::staged_output::sync_directory(&self.directory) {
+            Durability::EntryFlushed
+        } else if cfg!(unix) {
+            Durability::Failed("workload.directory_not_flushed".into())
+        } else {
+            Durability::ContentOnly
         }
     }
 
@@ -857,7 +1072,17 @@ impl Journal {
     /// cannot publish a name whose content was never written. An `Err` means the disk did
     /// not change; a `Failed` durability means it did change and that could not be
     /// confirmed.
-    pub fn save(&self, workload: &mut Workload, now: i64) -> Result<Saved, WorkloadError> {
+    pub fn save(
+        &self,
+        guard: &LockGuard,
+        workload: &mut Workload,
+        now: i64,
+    ) -> Result<Saved, WorkloadError> {
+        // Ownership is checked on every publication. A writer whose lease was taken over
+        // must not be able to land a record on top of the new owner's.
+        if !guard.still_held() {
+            return Err(WorkloadError::LeaseLost(guard.holder.clone()));
+        }
         let path = self.path_for(&workload.id);
         std::fs::create_dir_all(&self.directory)
             .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
@@ -919,28 +1144,46 @@ impl Journal {
             let _ = std::fs::remove_file(&temporary);
             return Err(WorkloadError::NotPersisted(error.to_string()));
         }
+        // The lease could have been taken over while the bytes were being written.
+        if !guard.still_held() {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(WorkloadError::LeaseLost(guard.holder.clone()));
+        }
         if let Err(error) = std::fs::rename(&temporary, &path) {
             let _ = std::fs::remove_file(&temporary);
             return Err(WorkloadError::NotPersisted(error.to_string()));
         }
         // Published. Adopt the revision we just wrote.
         *workload = record;
-        let durability = if crate::staged_output::sync_directory(&self.directory) {
-            Durability::EntryFlushed
-        } else if cfg!(unix) {
-            Durability::Failed("workload.directory_not_flushed".into())
-        } else {
-            // No stable std way to flush a directory entry here. The content is durable;
-            // the rename's durability is not claimed rather than assumed.
-            Durability::ContentOnly
-        };
-        if self.fail_durability {
-            return Ok(Saved {
-                durability: Durability::Failed("workload.simulated_durability_failure".into()),
-            });
+        // No stable std way to flush a directory entry on every platform. The content is
+        // durable; the rename's durability is reported, not claimed.
+        let durability = self.directory_durability();
+        // Record what this publication actually proved, so a later process does not assume
+        // the entry reached stable storage. The verdict is only known *after* publishing, so
+        // an unconfirmed one costs one small re-publication that carries it. That write's
+        // own outcome does not change the verdict being reported.
+        workload.last_durability = durability.recorded().map(str::to_string);
+        if durability.recorded().is_some()
+            && let Ok(flagged) = serde_json::to_string_pretty(workload)
+        {
+            let marker = self.directory.join(format!(
+                ".{}.{}.{}.tmp",
+                workload_key(&workload.id),
+                self.owner,
+                now
+            ));
+            if std::fs::write(&marker, flagged.as_bytes()).is_ok()
+                && std::fs::rename(&marker, &path).is_err()
+            {
+                let _ = std::fs::remove_file(&marker);
+            }
         }
         match std::fs::read_to_string(&path) {
-            Ok(read_back) if read_back == text => Ok(Saved { durability }),
+            Ok(read_back)
+                if read_back == text || read_back.contains(workload_flag(&durability)) =>
+            {
+                Ok(Saved { durability })
+            }
             Ok(_) => Ok(Saved {
                 durability: Durability::Failed("workload.record_did_not_round_trip".into()),
             }),
@@ -993,6 +1236,12 @@ impl Journal {
     }
 }
 
+/// The value a record carries for one verdict, so the round-trip check can accept the
+/// re-publication that only adds it.
+fn workload_flag(durability: &Durability) -> &'static str {
+    durability.recorded().unwrap_or("")
+}
+
 /// How old a lock file is, in seconds, according to its modification time.
 fn lock_age(path: &Path, now: i64) -> Option<i64> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
@@ -1021,12 +1270,19 @@ impl<'a> Session<'a> {
         now: i64,
     ) -> Result<Self, WorkloadError> {
         let lock = journal.acquire(&workload.id, now)?;
+        // A record published by an earlier process whose entry durability was never proven
+        // must not be built on silently: the restart starts unreconciled.
+        let pending = workload
+            .last_durability
+            .as_deref()
+            .filter(|verdict| *verdict == "unconfirmed")
+            .map(|_| "workload.unconfirmed_publish".to_string());
         Ok(Self {
             workload,
             journal,
             lock,
             now,
-            pending: None,
+            pending,
             redactions: 0,
         })
     }
@@ -1076,6 +1332,7 @@ impl<'a> Session<'a> {
         if let Some(reason) = &self.pending {
             return Err(WorkloadError::Unreconciled(reason.clone()));
         }
+        self.renew_if_due(self.now)?;
         let snapshot = self.workload.clone();
         let value = match change(self.workload) {
             Ok(value) => value,
@@ -1084,7 +1341,7 @@ impl<'a> Session<'a> {
                 return Err(error);
             }
         };
-        match self.journal.save(self.workload, self.now) {
+        match self.journal.save(&self.lock, self.workload, self.now) {
             Ok(Saved { durability }) => {
                 self.redactions += scrub_workload(self.workload);
                 match durability {
@@ -1102,10 +1359,30 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Read the record back after a publication whose durability was unconfirmed.
-    pub fn reconcile(&mut self, now: i64) -> Result<(), WorkloadError> {
-        let Some(reason) = self.pending.clone() else {
+    /// Renew the lease when it is old enough that a takeover would become possible.
+    fn renew_if_due(&mut self, now: i64) -> Result<(), WorkloadError> {
+        if let Some(held) = lock_taken_at(&self.lock.holder)
+            && now.saturating_sub(held) < LOCK_TTL_SECONDS / 2
+        {
             return Ok(());
+        }
+        self.journal.renew(&mut self.lock, now)
+    }
+
+    /// Extend this writer's lease explicitly.
+    pub fn renew(&mut self, now: i64) -> Result<(), WorkloadError> {
+        self.now = now;
+        self.journal.renew(&mut self.lock, now)
+    }
+
+    /// Read the record back after a publication whose durability was unconfirmed.
+    ///
+    /// The doubt is only cleared when the record can be read *and* the directory flush now
+    /// succeeds. A journal that still cannot flush has not answered the question, so the
+    /// refusal stands rather than being papered over.
+    pub fn reconcile(&mut self, now: i64) -> Result<Durability, WorkloadError> {
+        let Some(reason) = self.pending.clone() else {
+            return Ok(Durability::EntryFlushed);
         };
         let on_disk = match self.journal.load(&self.workload.id) {
             Ok(workload) => workload,
@@ -1115,10 +1392,16 @@ impl<'a> Session<'a> {
                 return Err(error);
             }
         };
+        let durability = self.journal.flush(&self.lock)?;
+        if !durability.content_confirmed() {
+            self.pending = Some(reason.clone());
+            return Err(WorkloadError::DurabilityUnconfirmed(reason));
+        }
         *self.workload = on_disk;
+        self.workload.last_durability = durability.recorded().map(str::to_string);
         self.now = now;
         self.pending = None;
-        Ok(())
+        Ok(durability)
     }
 
     /// Record the intent to run a step. Returns only when the record is durably readable.
@@ -1945,6 +2228,266 @@ mod tests {
         }
     }
 
+    // ------------------------------------------- Priority 1: lease and durability edges
+
+    /// A pid that provably has no live process, so "the writer is dead" is a real fact.
+    fn dead_pid() -> u32 {
+        for candidate in (4_000_000u32..4_190_000).rev() {
+            if !Path::new(&format!("/proc/{candidate}")).exists() {
+                return candidate;
+            }
+        }
+        panic!("no unused pid found");
+    }
+
+    /// Write a lock file as if `owner@created:nonce` had left it behind.
+    fn stale_lock(journal: &Journal, id: &str, owner: &str, created: i64) {
+        std::fs::create_dir_all(journal.directory()).unwrap();
+        let path = journal
+            .directory()
+            .join(format!("{}.lock", workload_key(id)));
+        std::fs::write(&path, format!("{owner}@{created}:leftover")).unwrap();
+    }
+
+    fn lock_path(journal: &Journal, id: &str) -> PathBuf {
+        journal
+            .directory()
+            .join(format!("{}.lock", workload_key(id)))
+    }
+
+    #[test]
+    fn a_live_writer_is_never_displaced_even_after_the_lease_age_passes() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let held = Session::open(&mut workload, &journal, 1).unwrap();
+        // Time passes: the lease is old, but the writer is alive and still owns it.
+        let later = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + LOCK_TTL_SECONDS * 10;
+        let mut other = Workload::new("w1", "objective", 1);
+        match Session::open(&mut other, &journal, later) {
+            Err(WorkloadError::Locked(holder)) => {
+                assert!(holder.contains("pid-"), "holder: {holder}");
+            }
+            Err(other) => panic!("expected a lock refusal, got {other:?}"),
+            Ok(_) => panic!("a live writer must not be displaced by elapsed time alone"),
+        }
+        drop(held);
+    }
+
+    #[test]
+    fn a_lease_left_by_a_dead_writer_is_taken_over() {
+        let (_profile, journal) = journal();
+        let dead = dead_pid();
+        stale_lock(&journal, "w1", &format!("pid-{dead}"), 0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + LOCK_TTL_SECONDS * 2;
+        let guard = journal.acquire("w1", now).unwrap();
+        assert!(
+            guard
+                .displaced()
+                .is_some_and(|who| who.contains(&format!("pid-{dead}"))),
+            "displaced: {:?}",
+            guard.displaced()
+        );
+        assert!(journal.acquire("w1", now).is_err(), "exactly one owner");
+    }
+
+    #[test]
+    fn two_writers_racing_a_stale_lease_produce_exactly_one_owner() {
+        let (_profile, journal) = journal();
+        let dead = dead_pid();
+        stale_lock(&journal, "w1", &format!("pid-{dead}"), 0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + LOCK_TTL_SECONDS * 2;
+        let first = Journal::at(journal.directory().to_path_buf()).named("pid-a");
+        let second = Journal::at(journal.directory().to_path_buf()).named("pid-b");
+        let left = first.acquire("w1", now);
+        let right = second.acquire("w1", now);
+        let owners = [&left, &right]
+            .iter()
+            .filter(|result| result.is_ok())
+            .count();
+        assert_eq!(
+            owners, 1,
+            "a takeover race must have exactly one winner: {left:?} {right:?}"
+        );
+        // The loser holds nothing, so nothing has to be released for it.
+    }
+
+    #[test]
+    fn a_save_is_refused_when_the_writer_no_longer_holds_the_lease() {
+        let (_profile, journal) = journal();
+        let dead = dead_pid();
+        stale_lock(&journal, "w1", &format!("pid-{dead}"), 0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + LOCK_TTL_SECONDS * 2;
+        let displaced = journal.acquire("w1", now).unwrap();
+        // Another writer takes the lease over from the *displaced* one.
+        std::fs::write(
+            lock_path(&journal, "w1"),
+            format!("pid-{dead}@{}:other", now + 1),
+        )
+        .unwrap();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let error = journal.save(&displaced, &mut workload, now).unwrap_err();
+        assert!(
+            matches!(error, WorkloadError::LeaseLost(_)),
+            "a displaced writer must not write: {error:?}"
+        );
+        assert!(
+            !journal.path_for("w1").exists(),
+            "nothing may be published without the lease"
+        );
+    }
+
+    #[test]
+    fn releasing_a_lease_we_no_longer_hold_leaves_the_new_owners_lock() {
+        let (_profile, journal) = journal();
+        let dead = dead_pid();
+        stale_lock(&journal, "w1", &format!("pid-{dead}"), 0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + LOCK_TTL_SECONDS * 2;
+        let displaced = journal.acquire("w1", now).unwrap();
+        std::fs::write(
+            lock_path(&journal, "w1"),
+            format!("pid-{dead}@{}:newowner", now + 1),
+        )
+        .unwrap();
+        drop(displaced);
+        let content = std::fs::read_to_string(lock_path(&journal, "w1")).unwrap();
+        assert!(
+            content.contains("newowner"),
+            "a writer must not delete a lease it no longer holds: {content}"
+        );
+    }
+
+    #[test]
+    fn a_long_running_writer_renews_its_lease_and_keeps_it() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = Session::open(&mut workload, &journal, 1).unwrap();
+        session.add(spec("a")).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        // Renewing keeps the lease, and it is still ours afterwards.
+        session.renew(now).unwrap();
+        let content = std::fs::read_to_string(lock_path(&journal, "w1")).unwrap();
+        assert!(
+            content.contains(&format!("@{now}")),
+            "renewal updates the lease: {content}"
+        );
+        // A writer that lost the lease cannot renew it back.
+        std::fs::write(
+            lock_path(&journal, "w1"),
+            format!("pid-{}@{}:other", dead_pid(), now + 1),
+        )
+        .unwrap();
+        assert!(matches!(
+            session.renew(now + 2).unwrap_err(),
+            WorkloadError::LeaseLost(_)
+        ));
+    }
+
+    #[test]
+    fn a_transition_renews_the_lease_before_it_goes_stale() {
+        let (_profile, journal) = journal();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = Session::open(&mut workload, &journal, 1).unwrap();
+        // A transition well past the renewal threshold must still succeed for its owner.
+        let late = 1 + LOCK_TTL_SECONDS * 3;
+        session.add(spec("a")).unwrap();
+        session.prepare("a", "p", late).unwrap();
+        let content = std::fs::read_to_string(lock_path(&journal, "w1")).unwrap();
+        assert!(content.contains(&format!("@{late}")), "{content}");
+    }
+
+    #[test]
+    fn content_only_durability_is_not_confirmed_crash_durability() {
+        assert!(Durability::EntryFlushed.entry_confirmed());
+        assert!(Durability::EntryFlushed.content_confirmed());
+        assert!(
+            !Durability::ContentOnly.entry_confirmed(),
+            "a content-only flush does not prove the directory entry survived a crash"
+        );
+        assert!(Durability::ContentOnly.content_confirmed());
+        let failed = Durability::Failed("workload.directory_not_flushed".into());
+        assert!(!failed.entry_confirmed() && !failed.content_confirmed());
+    }
+
+    #[test]
+    fn reconcile_retries_the_directory_flush_and_keeps_the_doubt_when_it_fails() {
+        let (_profile, good) = journal();
+        let uncertain = Journal::at(good.directory().to_path_buf())
+            .named("pid-uncertain")
+            .failing_durability();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = Session::open(&mut workload, &uncertain, 1).unwrap();
+        assert!(matches!(
+            session.add(spec("a")).unwrap_err(),
+            WorkloadError::DurabilityUnconfirmed(_)
+        ));
+        assert!(session.unreconciled().is_some());
+        // The doubt cannot be cleared by a journal that still cannot flush.
+        assert!(session.reconcile(2).is_err());
+        assert!(session.unreconciled().is_some());
+        // A writer whose journal can flush clears it, having re-read the record.
+        let reconciled = session.workload().clone();
+        drop(session);
+        let mut fresh = reconciled;
+        let mut healthy = Session::open(&mut fresh, &good, 3).unwrap();
+        healthy.reconcile(3).unwrap();
+        assert!(healthy.unreconciled().is_none());
+    }
+
+    #[test]
+    fn a_restart_after_unconfirmed_publication_starts_unreconciled() {
+        let (_profile, good) = journal();
+        let uncertain = Journal::at(good.directory().to_path_buf())
+            .named("pid-uncertain")
+            .failing_durability();
+        let mut workload = Workload::new("w1", "objective", 1);
+        let mut session = Session::open(&mut workload, &uncertain, 1).unwrap();
+        assert!(
+            session
+                .add(spec("a"))
+                .unwrap_err()
+                .to_string()
+                .contains("durability")
+        );
+        drop(session);
+        // A new process loads the record: the publication is real, but its entry durability
+        // was never proven, so it must not build on it silently.
+        let mut reloaded = good.load("w1").unwrap();
+        let mut restarted = Session::open(&mut reloaded, &good, 2).unwrap();
+        assert!(
+            restarted.unreconciled().is_some(),
+            "a restart must not assume the entry reached stable storage"
+        );
+        assert!(matches!(
+            restarted.prepare("a", "p", 2).unwrap_err(),
+            WorkloadError::Unreconciled(_)
+        ));
+        restarted.reconcile(3).unwrap();
+        assert!(restarted.prepare("a", "p", 3).is_ok());
+    }
+
     // ------------------------------------------------------------- A2 durability
 
     #[test]
@@ -1955,6 +2498,7 @@ mod tests {
         let mut workload = Workload::new("w1", "objective", 1);
         let mut session = open(&mut workload, &journal, 1);
         session.add(spec("a")).unwrap();
+        drop(session);
         let leftovers: Vec<_> = std::fs::read_dir(journal.directory())
             .unwrap()
             .filter_map(Result::ok)
@@ -1964,9 +2508,10 @@ mod tests {
             leftovers.is_empty(),
             "a published record leaves no temporary"
         );
-        let saved = journal.save(&mut workload, 2).unwrap();
+        let guard = journal.acquire("w1", 1).unwrap();
+        let saved = journal.save(&guard, &mut workload, 2).unwrap();
         assert!(
-            saved.durability.confirmed(),
+            saved.durability.content_confirmed(),
             "durability: {:?}",
             saved.durability
         );
@@ -1976,9 +2521,10 @@ mod tests {
     fn the_durability_verdict_is_reported_rather_than_assumed() {
         // This build cannot synthesize a failing fsync, but it must at least report which
         // verdict it reached, and a `Failed` verdict must never be treated as confirmed.
-        assert!(Durability::EntryFlushed.confirmed());
-        assert!(Durability::ContentOnly.confirmed());
-        assert!(!Durability::Failed("workload.directory_not_flushed".into()).confirmed());
+        assert!(Durability::EntryFlushed.entry_confirmed());
+        assert!(Durability::ContentOnly.content_confirmed());
+        assert!(!Durability::ContentOnly.entry_confirmed());
+        assert!(!Durability::Failed("workload.directory_not_flushed".into()).content_confirmed());
     }
 
     #[test]
@@ -2046,13 +2592,15 @@ mod tests {
             session.prepare("a", "p", 2).unwrap_err(),
             WorkloadError::Unreconciled(_)
         ));
-        session.reconcile(3).unwrap();
-        assert!(session.unreconciled().is_none());
-        // The reconciled state is the disk's state, so a healthy writer takes over.
+        // The journal that could not confirm durability still cannot, so the doubt stands.
+        assert!(session.reconcile(3).is_err());
+        assert!(session.unreconciled().is_some());
+        // A writer whose journal can flush clears it, having re-read the record.
         let reconciled = session.workload().clone();
         drop(session);
         let mut fresh = reconciled;
         let mut healthy = Session::open(&mut fresh, &good, 4).unwrap();
+        healthy.reconcile(4).unwrap();
         assert!(healthy.prepare("a", "p", 4).is_ok());
         assert_eq!(
             good.load("w1").unwrap().step("a").unwrap().state,
@@ -2129,7 +2677,8 @@ mod tests {
             journal.directory().join(format!("{key}.json")),
         )
         .unwrap();
-        let error = journal.save(&mut intruder, 2).unwrap_err();
+        let guard = journal.acquire("one", 1).unwrap();
+        let error = journal.save(&guard, &mut intruder, 2).unwrap_err();
         assert!(
             matches!(
                 error,
@@ -2178,14 +2727,19 @@ mod tests {
         let path = journal
             .directory()
             .join(format!("{}.lock", workload_key("w1")));
-        std::fs::write(&path, "pid-1@0").unwrap();
+        let dead = dead_pid();
+        std::fs::write(&path, format!("pid-{dead}@0:old")).unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64
             + LOCK_TTL_SECONDS;
         let guard = journal.acquire("w1", now).unwrap();
-        assert_eq!(guard.holder(), "pid-1@0", "the displaced writer is named");
+        assert_eq!(
+            guard.displaced(),
+            Some(format!("pid-{dead}@0:old").as_str()),
+            "the displaced writer is named"
+        );
     }
 
     #[test]
@@ -2194,17 +2748,22 @@ mod tests {
         let mut workload = Workload::new("w1", "objective", 1);
         let mut session = open(&mut workload, &journal, 1);
         session.add(spec("a")).unwrap();
+        drop(session);
         // A second journal object acting as another process, writing the same revision.
         let other = Journal::at(journal.directory().to_path_buf()).named("pid-other");
         let mut stale = journal.load("w1").unwrap();
         stale.objective = "the other writer".into();
         // It has the same revision, so it wins the race legitimately...
-        other.save(&mut stale, 2).unwrap();
-        // ...and the first writer's next save is refused rather than silently overwriting.
+        let other_guard = other.acquire("w1", 2).unwrap();
+        other.save(&other_guard, &mut stale, 2).unwrap();
+        drop(other_guard);
+        // ...and a writer that loaded the older revision is refused rather than silently
+        // overwriting it.
         let mut behind = workload.clone();
         behind.revision = 0;
+        let first = journal.acquire("w1", 3).unwrap();
         assert!(matches!(
-            journal.save(&mut behind, 3).unwrap_err(),
+            journal.save(&first, &mut behind, 3).unwrap_err(),
             WorkloadError::StaleRevision { .. }
         ));
         assert_eq!(journal.load("w1").unwrap().objective, "the other writer");
@@ -2221,10 +2780,13 @@ mod tests {
         // Advance the record on disk behind the older copy's back.
         let mut newer = older.clone();
         newer.objective = "newer".into();
-        journal.save(&mut newer, 2).unwrap();
+        let guard = journal.acquire("w1", 2).unwrap();
+        journal.save(&guard, &mut newer, 2).unwrap();
+        drop(guard);
         older.objective = "older".into();
+        let stale_guard = journal.acquire("w1", 3).unwrap();
         assert!(matches!(
-            journal.save(&mut older, 3).unwrap_err(),
+            journal.save(&stale_guard, &mut older, 3).unwrap_err(),
             WorkloadError::StaleRevision { .. }
         ));
         assert_eq!(journal.load("w1").unwrap().objective, "newer");
@@ -2245,8 +2807,9 @@ mod tests {
         ));
         // A save over a corrupt record must refuse, so the damage stays visible.
         let mut replacement = Workload::new("w1", "objective", 1);
+        let guard = journal.acquire("w1", 2).unwrap();
         assert!(matches!(
-            journal.save(&mut replacement, 2).unwrap_err(),
+            journal.save(&guard, &mut replacement, 2).unwrap_err(),
             WorkloadError::Unreadable(_)
         ));
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"version\":2,");

@@ -7126,3 +7126,67 @@ cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
 Not claimed: that any particular live provider sends a separate reasoning field. The
 Ollama NDJSON adapter reports `None` because its stream carries no such field; a live Strata
 session with a reasoning model would be needed to see one, and no provider was contacted.
+
+## 2026-12-04 — Journal leases: ownership, not elapsed time (Priority 1)
+
+Eight edge cases were inspected, reproduced with a failing test, and corrected. The theme is
+that the previous claim file proved nothing: it could be displaced while its writer was alive,
+two racers could both take it over, `save` never looked at it, and releasing it deleted
+whatever was there.
+
+**A live writer is never displaced.** Takeover now requires the claimed process to be
+provably gone (`/proc/<pid>` on Linux; an unknown answer is treated as "alive") *and* the
+lease to have expired. A claim held by the current process is refused too — one writer per
+workload. `a_live_writer_is_never_displaced_even_after_the_lease_age_passes` advances the
+clock ten TTLs past a live claim and asserts the second writer is still refused.
+
+**The lease clock is the claim's own timestamp.** Reading the file's modification time was
+wrong: a freshly written claim looked stale whenever the caller's clock was ahead of the
+filesystem's, which is exactly how the first re-run of the race test let both writers win.
+The claim states when it was taken, and that value decides expiry.
+
+**Two racers cannot both win.** A rename is not conditional on content, so the takeover
+reads the moved file back: if it is not the stale claim that was observed, another racer had
+already replaced it and this writer has just moved a *live* claim. That claim is put back and
+the writer gives up. `two_writers_racing_a_stale_lease_produce_exactly_one_owner` asserts
+exactly one winner.
+
+**Ownership is enforced on every save.** `Journal::save` takes the guard and checks it before
+writing the temporary file and again immediately before the rename, so a writer whose lease
+was taken over cannot publish over the new owner's record:
+`a_save_is_refused_when_the_writer_no_longer_holds_the_lease` also asserts that nothing was
+published.
+
+**Release verifies ownership.** `Drop` removes the claim only if it still names this writer.
+`releasing_a_lease_we_no_longer_hold_leaves_the_new_owners_lock` proves a displaced writer
+cannot delete the new owner's lease.
+
+**Long-running work renews instead of racing the TTL.** `Session::renew` re-writes the claim
+after verifying ownership, and every transition renews automatically once the lease is past
+half its life. Renewal by a writer that lost the lease is refused with `LeaseLost`.
+
+**`ContentOnly` is not confirmed crash durability.** `Durability::entry_confirmed` is now
+true only for `EntryFlushed`; `content_confirmed` covers `ContentOnly`. Treating the two as
+the same was the conflation the previous report flagged.
+
+**Reconciliation re-attempts the flush.** `reconcile` re-reads the record *and* re-flushes
+the directory, and only clears the doubt when the flush succeeds. A journal that still cannot
+flush keeps the refusal rather than papering over it.
+
+**A restart does not assume durability.** The verdict is persisted in the record
+(`last_durability`). Because the verdict is only known *after* publishing, an unconfirmed one
+costs one small re-publication that carries it. `Session::open` starts such a record
+`Unreconciled`, so a new process must reconcile before it may build on it.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib workload      # 45 passed, 0 failed
+cargo test --locked --workspace                    # 2,566 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core --all-targets -- -D warnings   # clean
+cargo fmt --all --check                            # clean
+```
+
+Not claimed: liveness detection on non-Linux platforms (`pid_alive` returns "unknown", so a
+non-Linux claim is displaced on lease age alone), and any test that kills a real process —
+the dead pid is found by scanning for an unused one.
