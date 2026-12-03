@@ -1373,3 +1373,5 @@ authors = ["RCommander contributors"]
 "ai.chat.reasoning.hide" = "إخفاء الاستدلال"
 "ai.chat.reasoning.supplied" = "استدلال مقدَّم من المزود"
 "ai.chat.reasoning.hint" = "بعض المزودين يرسلون استدلالهم مع الإجابة. يُعرض فقط لأن المزود أرسله، ولا يُستنتج أبدًا، وليس جزءًا من الإجابة المنسوخة."
+
+"ai.chat.analysis_provisional" = "يُقرأ الآن — لم يُتحقَّق منه بعد"

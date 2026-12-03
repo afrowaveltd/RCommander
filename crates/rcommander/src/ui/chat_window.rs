@@ -412,6 +412,7 @@ fn body(
                     ui.label(RichText::new(model.t("ai.chat.clipboard.response_copied")).small());
                 }
             });
+            provisional_analysis(ui, model, palette, rtl);
             reasoning(ui, model, ui_state, palette, rtl);
             chat_status(ui, model, palette, rtl, wait_status.as_deref());
         });
@@ -505,6 +506,38 @@ fn row<R>(ui: &mut egui::Ui, rtl: bool, contents: impl FnOnce(&mut egui::Ui) -> 
         contents,
     )
     .inner
+}
+
+/// The text arriving for an analysis range that has not been committed yet.
+///
+/// It is shown as provisional on purpose: the same words appear in the transcript only once
+/// the range is accepted and its report recorded, so nothing is ever presented twice with one
+/// copy looking like evidence.
+fn provisional_analysis(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool) {
+    let Some(text) = model
+        .chat_session
+        .analysis_provisional()
+        .map(str::to_string)
+    else {
+        return;
+    };
+    row(ui, rtl, |ui| {
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.t("ai.chat.analysis_provisional"))
+                    .small()
+                    .color(palette.accent),
+            )
+            .wrap(),
+        );
+    });
+    egui::ScrollArea::vertical()
+        .max_height(120.0)
+        .stick_to_bottom(true)
+        .id_salt("analysis-provisional")
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(text).small().color(palette.readonly)).wrap());
+        });
 }
 
 /// The provider's own reasoning, collapsed by default and collapsible away entirely.

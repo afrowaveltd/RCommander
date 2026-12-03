@@ -1430,3 +1430,5 @@ authors = ["RCommander contributors"]
 "ai.chat.reasoning.hide" = "Hide reasoning"
 "ai.chat.reasoning.supplied" = "Reasoning supplied by the provider"
 "ai.chat.reasoning.hint" = "Some providers send their own reasoning alongside the answer. It is shown only because the provider sent it, it is never inferred, and it is not part of the copied response."
+
+"ai.chat.analysis_provisional" = "Being read now — not yet verified"

@@ -7394,3 +7394,38 @@ cargo fmt --all --check                              # clean
 Not implemented: consulting `provider_fit` from the live router (it is available, not wired),
 credit balances, cached-input prices and cache affinity — none of which exist as configured
 facts yet, and inventing them is exactly what this module refuses to do.
+
+## 2026-12-04 — Provisional analysis streaming (Priority 7)
+
+The chat already streamed ordinary answers incrementally, but during a progressive analysis
+every streamed chunk was reduced to a character count and discarded: the owner saw nothing
+until a whole range committed. Issue #62 asks for genuinely incremental display, and warns
+specifically against duplicating content when a range finishes.
+
+The streamed text now lands in a **provisional buffer that is not the transcript**. It is
+displayed above the status row with the label "Being read now — not yet verified", and a
+committed range clears it in the same step that records the report, so the same words can
+never appear twice with one copy looking like evidence.
+
+The buffer is display state and nothing else: it is not a transcript line, so it cannot reach
+the copied response or the outgoing history; it is not counted as coverage; it is bounded at
+8 KiB; and it is cleared at the start of every turn and by New conversation.
+`provisional_analysis_text_never_becomes_evidence_or_a_copied_answer` asserts that the
+copyable fragments do not contain it and that a commit clears it.
+
+Provider reasoning arriving during an analysis pass still contributes nothing but activity:
+a per-range reasoning trace is noise about a range, not about the answer.
+
+Evidence:
+
+```bash
+cargo test --locked -p rcommander --lib model::chat   # 123 passed
+cargo test --locked -p rcommander --test i18n_keys    # 5 passed, both packs
+cargo test --locked --workspace                       # 2,617 passed, 0 failed, 10 ignored
+cargo clippy --locked --workspace --all-targets -- -D warnings   # clean
+cargo fmt --all --check                               # clean
+```
+
+Not verified: the visual result in a real window on a small or RTL layout — the labels are
+translated and the surface is a bounded scroll area, but no screenshot or native run was made.
+The remaining #62 items not done in this assignment are listed in the handoff.

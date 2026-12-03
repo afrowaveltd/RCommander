@@ -1426,3 +1426,5 @@ authors = ["RCommander contributors"]
 "ai.chat.reasoning.hide" = "Skrýt uvažování"
 "ai.chat.reasoning.supplied" = "Uvažování dodané poskytovatelem"
 "ai.chat.reasoning.hint" = "Někteří poskytovatelé posílají vlastní uvažování spolu s odpovědí. Zobrazuje se jen proto, že je poskytovatel poslal; nikdy se neodhaduje a není součástí kopírované odpovědi."
+
+"ai.chat.analysis_provisional" = "Právě se čte — zatím neověřeno"

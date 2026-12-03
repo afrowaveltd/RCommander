@@ -119,6 +119,12 @@ impl Speaker {
     }
 }
 
+/// Most provisional analysis text kept before the range commits.
+///
+/// The stream is display only: a committed report replaces it, and it is never copied,
+/// never counted as coverage and never persisted.
+const MAX_PROVISIONAL_BYTES: usize = 8 * 1024;
+
 /// Most reasoning text one turn keeps. A provider that streams a very long trace must not
 /// grow the session without limit, and the transcript is not the place for it.
 const MAX_REASONING_BYTES: usize = 32 * 1024;
@@ -167,6 +173,11 @@ pub struct ChatSession {
     generation_override: Option<GenerationOverride>,
     generation_diagnostics: Option<GenerationDiagnostics>,
     pub(crate) provider_metrics: rc_llm::GenerationMetrics,
+    /// Text arriving for the range currently being read, before it is committed.
+    ///
+    /// This is provisional by construction: it becomes evidence only when the range is
+    /// accepted and its report is recorded, and it is cleared at that moment.
+    analysis_provisional: String,
     /// Reasoning the *provider* sent for the current turn, as its own field.
     ///
     /// Empty means the provider sent none. It is never derived from the answer, and it is
@@ -201,6 +212,28 @@ impl ChatSession {
             (belongs && line.speaker == Speaker::Model && !line.text.is_empty())
                 .then_some(line.text.as_str())
         })
+    }
+
+    /// Append text the provider is still producing for the current analysis range.
+    pub(crate) fn push_analysis_provisional(&mut self, text: &str) {
+        if self.analysis_provisional.len() + text.len() > MAX_PROVISIONAL_BYTES {
+            return;
+        }
+        self.analysis_provisional.push_str(text);
+    }
+
+    /// The provisional analysis text, while a range is being read.
+    pub(crate) fn analysis_provisional(&self) -> Option<&str> {
+        (!self.analysis_provisional.trim().is_empty()).then_some(self.analysis_provisional.as_str())
+    }
+
+    /// Forget the provisional text; this is what a committed range does.
+    pub(crate) fn clear_analysis_provisional(&mut self) -> bool {
+        if self.analysis_provisional.is_empty() {
+            return false;
+        }
+        self.analysis_provisional.clear();
+        true
     }
 
     /// Append reasoning the provider supplied as its own field.
@@ -341,6 +374,7 @@ impl ChatSession {
         self.generation_diagnostics = None;
         self.provider_metrics = Default::default();
         self.latest_reasoning.clear();
+        self.analysis_provisional.clear();
         self.model.clear();
         self.privacy.make_public();
     }
@@ -666,7 +700,11 @@ pub(crate) enum ChatEvent {
     Chunk(String),
     /// A piece of a separate reasoning field the provider supplied.
     ReasoningChunk(String),
-    AnalysisOutput(usize),
+    /// Text the provider is producing for the range being read, with its character count.
+    AnalysisOutput {
+        characters: usize,
+        text: String,
+    },
     AnalysisRange {
         /// Which source this range came from. Its own checkpoint advanced; no other.
         source: rc_runtime::analysis_sources::SourceId,
@@ -742,13 +780,17 @@ pub(crate) enum ChatEvent {
 fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
     match event {
         StreamEvent::Activity => ChatEvent::Activity,
-        StreamEvent::Text(text) if progressive => ChatEvent::AnalysisOutput(text.chars().count()),
+        StreamEvent::Text(text) if progressive => ChatEvent::AnalysisOutput {
+            characters: text.chars().count(),
+            text: text.to_string(),
+        },
         StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
         // Reasoning is only ever what the provider sent. In an analysis pass it is noise
         // about a range, so it counts as activity instead of being shown.
-        StreamEvent::Reasoning(text) if progressive => {
-            ChatEvent::AnalysisOutput(text.chars().count())
-        }
+        StreamEvent::Reasoning(text) if progressive => ChatEvent::AnalysisOutput {
+            characters: text.chars().count(),
+            text: String::new(),
+        },
         StreamEvent::Reasoning(text) => ChatEvent::ReasoningChunk(text.to_string()),
         StreamEvent::LoadDuration(duration) => ChatEvent::LoadDuration(duration),
         StreamEvent::Metrics(metrics) => ChatEvent::ProviderMetrics(metrics),
@@ -1574,6 +1616,7 @@ impl Model {
         self.chat_session.provider_metrics = Default::default();
         // Each turn has its own reasoning; the previous turn's must not appear under it.
         self.chat_session.latest_reasoning.clear();
+        self.chat_session.clear_analysis_provisional();
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let control = StreamControl::default();
@@ -2884,10 +2927,13 @@ impl Model {
                     self.chat_session.push_reasoning(&text);
                     changed = true;
                 }
-                Ok(ChatEvent::AnalysisOutput(characters)) => {
+                Ok(ChatEvent::AnalysisOutput { characters, text }) => {
                     job.last_activity = Instant::now();
                     job.responding = true;
                     job.usage.chunk(characters);
+                    if !text.is_empty() {
+                        self.chat_session.push_analysis_provisional(&text);
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisRange {
@@ -2904,6 +2950,9 @@ impl Model {
                     output_tokens,
                 }) => {
                     self.chat_session.record_answering_model(&model);
+                    // The range is accepted, so its provisional text is gone: showing both
+                    // would present the same words twice, once as if it proved something.
+                    self.chat_session.clear_analysis_provisional();
                     if let Some(progress) = &mut self.chat_session.progressive {
                         // Only this source's checkpoint moves. The others keep the offsets
                         // they had, which is what stops one file's progress from being
@@ -5314,6 +5363,43 @@ mod tests {
         let kept = model.chat_session.reasoning().unwrap_or_default().len();
         assert!(kept <= super::MAX_REASONING_BYTES, "kept: {kept}");
         assert!(kept > 0, "some reasoning is kept");
+    }
+
+    #[test]
+    fn provisional_analysis_text_never_becomes_evidence_or_a_copied_answer() {
+        let (_profile, mut model, _) = local_tool_model(vec!["committed report"]);
+        // Text arrives for a range that has not been committed.
+        model
+            .chat_session
+            .push_analysis_provisional("partial words");
+        assert_eq!(
+            model.chat_session.analysis_provisional(),
+            Some("partial words")
+        );
+        // It is not in the copyable response, because no transcript line holds it.
+        let copied: String = model.chat_session.response_fragments().collect();
+        assert!(!copied.contains("partial words"), "copied: {copied}");
+        // A committed range clears it, so the same words are never shown twice.
+        assert!(model.chat_session.clear_analysis_provisional());
+        assert!(model.chat_session.analysis_provisional().is_none());
+        assert!(!model.chat_session.clear_analysis_provisional());
+    }
+
+    #[test]
+    fn provisional_analysis_text_is_bounded() {
+        let (_profile, mut model, _) = local_tool_model(vec!["answer"]);
+        for _ in 0..32 {
+            model
+                .chat_session
+                .push_analysis_provisional(&"p".repeat(1024));
+        }
+        let kept = model
+            .chat_session
+            .analysis_provisional()
+            .unwrap_or_default()
+            .len();
+        assert!(kept <= super::MAX_PROVISIONAL_BYTES, "kept: {kept}");
+        assert!(kept > 0);
     }
 
     #[test]
