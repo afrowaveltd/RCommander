@@ -908,6 +908,163 @@ them, and every window uses the same semantic roles.
 | 14.4 | One palette everywhere | every window (panels, dialogs, viewer text/hex/image chrome, editor, help, transfer manager, agent panel) reads the active theme instead of `Palette::by_name` | UI tests for at least two windows asserting the applied colour, and no remaining hardcoded `Color32` literals outside the theme module — **partial**: `Palette::for_model` is the single source (window chrome, panels, dialogs, options), `apply_theme` re-applies on change and a UI test asserts the applied background; a few dialog badges still use literal colours |
 | 14.5 | Documentation | a "Themes" help topic describing the file format, the roles, how to add a theme and how per-file-type colours are evaluated | topic present in English and Czech — **done**: `Docs/Themes/{en,cs}.md` |
 
+### Agent-assisted localization and theme creation (owner decision, 2026-12-03)
+
+**Planned follow-up, scope version 1 (SELF.1–SELF.3).** Keep the next
+ordinary file-manager usability pass at Stage A (navigation, panel focus,
+history, selection, menus, copy/move/collision handling, F3/F4 and
+responsiveness). These small optional self-development capabilities reuse
+Phase 3, 14.1–14.9, the existing translation and theme services, the
+agent/tool broker (16), and the journaled workload/checkpoint contracts.
+They are early practical examples of RCommander improving its own resource
+packs without requiring changes to executable code. They do not replace
+the current connector roadmap PCX.1–PCX.9 or make AI a requirement for
+ordinary file management. Preserve existing stable IDs, verified behavior
+and owner-approved workload boundaries.
+
+#### SELF.1 — Agent-accessible localization methods
+
+Expose the existing localization/translation services through narrow,
+typed, discoverable native agent tools. Suggested operations (names may
+follow the established tool namespace): list languages and resource packs,
+scan canonical English keys, find missing/stale/invalid entries, create a
+language pack, propose updates, validate, measure coverage, preview and
+review/apply. Reuse Phase 3 and the existing extension/Guide translation
+workflow, including PCX.8 for About packages; do not build a parallel
+translation engine or unrestricted file-writing interface.
+
+A first owner acceptance workload: "Complete the application localization
+for African languages you can translate reliably." The agent proposes
+language/locale IDs and a bounded list of work items; prioritize missing
+packs and keys, preserve manual translations, make progress independently
+per language, and persist checkpoints so another authorized model can
+resume. Consider Swahili, Hausa, Yoruba, Igbo, Amharic, Zulu, Somali,
+Kinyarwanda, Lingala, Luganda, Wolof, Shona and other languages only when
+the selected model and review process can provide useful results. Do not
+invent a model's language competence or promise exhaustive coverage.
+Use native names, correct script/locale metadata and existing fallback.
+Distinguish key coverage, structural validation, machine-generated text,
+human-reviewed linguistic quality and actual UI/script rendering.
+Verify fonts/glyphs, diacritics, shaping, RTL, placeholders, commands and
+safety-critical wording separately. Offer native-speaker review and
+community contributions as optional subsequent steps, not a condition for
+participation. Never replace a reviewed translation silently.
+
+**DoD:** a typed localization workload proposes and creates an inert
+resource-only locale pack from canonical keys, rejects invalid syntax and
+changed placeholders, retains reviewed translations, reports coverage and
+uncertainty, resumes after a simulated provider interruption without
+repeating accepted work, and can be previewed, approved, enabled or
+rolled back. No unrelated source changes, paid inference or remote
+disclosure without the existing authorization; no publication on completion.
+Manual translation and offline operation remain available.
+
+#### SELF.2 — Optional typography in existing TOML themes
+
+Extend the existing `themes/<name>.toml` format and `rc_core::theme`
+rather than creating a second theme engine. Keep `[meta]`, `[colors]`,
+`[file_types]`, inheritance and all shipped/third-party theme files
+compatible. Add an optional versioned typography section (working
+name `[fonts]`) that reuses the already implemented Phase 14.7 text
+roles: body, headings and monospace. Each role may optionally specify
+a stable font family/asset ID and size; additional weight/style fields
+are optional only if the existing renderer actually supports them.
+Missing roles inherit or use existing application font preferences and
+safe defaults. Define a deterministic precedence between explicit user
+font overrides, enabled theme typography, inherited theme values and
+application defaults; users must be able to disable theme fonts and
+retain their own accessibility settings. A legacy theme without font
+metadata must not change the user's typography. Previewing a theme
+must not permanently change settings; switching or reverting must
+restore the effective fonts as well as colours.
+
+Allow font references to known installed families and to a shared,
+application-local registry of bundled font assets. Use stable IDs rather
+than unrestricted filesystem paths or arbitrary remote URLs inside theme
+files. Reuse Phase 14.7 discovery, validation, fallback and rendering
+rather than replacing them. Preserve the icon font fallback, Unicode
+coverage, locale/script-specific fallback, proportional/monospace
+semantics, clipping and measured file-row/header heights. A decorative
+theme must not hide filenames, Arabic text, African-language diacritics
+or other Unicode content. Missing, invalid or unsupported font assets
+must produce an actionable diagnostic and safe fallback, not a crash or
+blank text. Test contrast/readability independently of decorative style.
+
+**Bundled free/open fonts:** where a selected design calls for a font
+whose actual license permits redistribution, obtain it once during an
+explicit developer-controlled acquisition step from its verified official
+source, pin the version, record source URL, content hash, font identity,
+copyright, license and applicable notices, and package the font alongside
+the application for offline use. Free of charge is not sufficient proof
+of redistribution rights. Verify each font's license independently,
+including restrictions on names, modification/subsetting and distribution
+where applicable; do not copy proprietary or unverified assets from
+another application or the user's system font directories. Prefer a small
+shared reusable font asset directory/registry so multiple themes refer to
+the same physical font, not one duplicate per theme. Use original licensed
+files unless a separately reviewed modification is necessary. Validate
+actual font data, format, file limits and paths before registration; do
+not trust an extension alone. Ship required license/attribution files
+in all relevant portable/installed distributions, and an Inspiration
+entry for materially relevant font projects under PCX.7. No runtime
+download, system-wide font installation, elevation, or user network
+requirement to select a shipped theme. New font acquisition by an agent
+is a separate reviewed research/download action, not implicit in theme
+creation or selection. Existing permitted local fonts remain usable.
+
+**DoD:** legacy theme fixtures round-trip and retain existing appearance;
+optional font roles resolve consistently; live preview, switch, rollback
+and explicit user override work; missing/corrupt font falls back safely;
+icon and mixed-script glyph coverage, Arabic/RTL and non-ASCII filenames,
+small windows, detached windows, monospace editor and viewer, row/header
+metrics and contrast are tested; a bundled theme works offline on a clean
+supported installation without the font installed at OS level; asset
+paths, limits, provenance/license notices and packaging verified on
+Linux/Windows independently. No claim of full script shaping or platform
+parity without native rendering evidence.
+
+#### SELF.3 — Agent-accessible theme creation and Id-inspired variants
+
+Expose narrow typed theme methods over existing ThemeSet/editor/validation
+and reviewed artifact placement: list themes and semantic roles, list
+usable font families/assets, read or duplicate a theme, propose a new
+theme/variant, validate syntax, inheritance, contrast and font references,
+preview, save a new resource file and optionally activate after review.
+Names are illustrative; reuse the existing tool catalogue and permissions.
+Agents create declarative data, not Rust code, scripts, executable assets
+or arbitrary renderer instructions. A new theme is not automatically
+activated or allowed to overwrite a user's existing design. Reuse
+no-replace/collision/backup handling and workload checkpoints, with
+cancellation, durable progress and deterministic verification.
+
+A first owner acceptance workload: "Create more application themes."
+Offer varied light/dark, high-contrast and accessible options plus
+variants inspired by the Afrowave Id project:
+https://github.com/afrowaveltd/AfrowaveWebPublic
+Inspect its actual theme/CSS/font definitions at a pinned revision,
+verify the origin and license of any reused resource, and adapt its
+palette and typography to a two-pane desktop file manager. The current
+Themes help already records six Id-inspired palettes; avoid duplicating
+them and extend or refine them where useful. CSS is not the RCommander
+theme format: translate semantic roles through the existing TOML schema
+instead of adding a CSS renderer. Do not claim exact web/desktop
+visual equivalence or recreate assets whose permissions are unknown.
+Optional font roles make closer typography possible, with safe fallback
+where the actual face or style cannot be used. Do not require advanced
+14.8 effects for a useful first slice.
+
+**DoD:** agent proposes several distinct valid theme files with rationale,
+source/provenance where applicable and measured role contrast; a
+data-only theme appears in the existing selection UI without recompiling
+the theme renderer; preview and owner-approved installation/activation
+use the same service as manual editing; existing user themes and font
+settings are preserved; invalid colors, cyclic inheritance, unavailable
+fonts, malicious paths and unapproved overwrites are refused or safely
+handled; both theme creation and locale creation use the same permission,
+checkpoint and evidence lifecycle. Verify actual rendered previews and
+record outstanding visual/linguistic acceptance separately. No automatic
+upstream commit, release, or paid provider usage.
+
 ## Phase 14.8 — Appearance and effects (planned)
 
 The same binary should be able to look like a plain Norton Commander on a ten-year-old
