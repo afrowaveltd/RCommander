@@ -7554,6 +7554,46 @@ Only briefly mention the shared hidden gesture in detailed help after
 verification, without revealing which game a user receives. Keep this
 optional polish outside the main delivery critical path.
 
+## Bounded directory documentation (#58, accepted workload 2026-12-04)
+
+Owner idea recorded in issue #58; this is the second slice the issue itself
+names — *explicit bounded directory inventory and one overview*. It is accepted
+scope as of this entry. The first slice (selected files to one reviewed new
+document) is already implemented; the third slice (per-directory documents and
+incremental refresh) remains planned and is not part of this workload.
+
+| Step | Contract | Acceptance |
+| --- | --- | --- |
+| 58.1 | A reusable headless inventory service in a library crate: explicitly selected root, bounded depth, file-type filter, exclusions, maximum entries, maximum total bytes, maximum duration, cancellation and progress. Deterministic filesystem metadata only, no inference. | Every bound is enforced and reported; entries are classified as file, directory, link, unsupported, inaccessible or changed; traversal cannot leave the authorized root; the service runs with no window system and no provider |
+| 58.2 | Selective inspection of the *inventoried* entries reuses the existing original-analysis source set, guarded reads, checkpoints and provider authorization. The inventory is consulted first; nothing is read automatically. | An unread, excluded, denied, unsupported or partially read entry is distinguishable in the report; a model without tool calling can produce the document |
+| 58.3 | Documentation generation reuses the reviewed document workflow: objective, reviewed destination, reviewed replacement, provenance section stating coverage and exclusions. | Generated output is never re-ingested as its own input; a partial inventory is stated as partial, never as full review |
+| 58.4 | UI: an explicitly requested traversal with scope, depth and exclusion controls, progress, cancellation, and a reviewed create. English, Czech and Arabic. | No traversal starts from merely selecting a folder; no background crawl; RTL and keyboard behaviour preserved |
+
+Not in this workload: per-directory documents, child summaries, incremental
+refresh and source fingerprints across runs (issue #58 third slice), any output
+format other than the verified text/Markdown path, and any automatic indexing.
+
+## Automatic workload checkpoints (accepted requirement 2026-12-04)
+
+Requested for the RCHarness roadmap, and additive to the existing contracts
+rather than a new engine. It extends the Phase 32 checkpoint references and the
+Phase 25.7–25.8 safe-point protocol; it does **not** introduce a second
+checkpoint store, a second workflow engine or a second authorization path.
+
+| Step | Contract | Acceptance |
+| --- | --- | --- |
+| CK.1 | Step lifecycle states equivalent to pending, prepared, running, verifying, completed, interrupted, failed and blocked, named with whatever the existing workload contract already calls the equivalent | An unknown or unrepresentable transition is refused rather than guessed |
+| CK.2 | A pre-execution checkpoint persisted *before* the step runs, refusing to start when it cannot be durably recorded | A step never begins without a readable pre-checkpoint |
+| CK.3 | A post-execution checkpoint persisted *after* verification, recording outcome, changed artifacts, evidence, errors, remaining work and the next dependency-ready step | A step cannot become completed before its acceptance evidence and post-checkpoint exist |
+| CK.4 | Interruption reconciliation that classifies each started-but-unfinished step as not executed, partially executed, executed but unverified, executed and verified but unrecorded, or unknown; destructive or externally visible operations are never blindly replayed | A simulated provider failure, cancellation and process restart each end in a stated classification, and an unknown outcome asks the human |
+| CK.5 | Model-independent state: an authorized replacement provider may resume the same workload without the whole prior conversation and without transferring private content to a remote provider | Resume under a synthetic second provider; privacy and authorization re-evaluated |
+| CK.6 | Efficient, bounded persistence: incremental change records, references to durable evidence, content-addressed artifacts, retention limits, no credentials in workload records | A fingerprint is never stored as if it were a recoverable copy |
+
+The first implementation slice is headless and testable without a window system
+or a provider. Quota, memory and budget monitoring are recorded as requirements
+and implemented only where the information genuinely exists; nothing is
+invented.
+
 ## Working rules
 
 1. **Tests first.** A step's tests exist before its implementation; a step is done

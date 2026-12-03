@@ -6726,3 +6726,82 @@ free at the start. The working tree never exceeded a 3 GB `target/debug`; no
 accidental duplicate cross-target directory created during this session
 (`target/x86_64-pc-windows-gnu-home`, 477 MB) was removed after the standard
 `target/x86_64-pc-windows-gnu` location was used instead.
+
+## 2026-12-04 — Reviewed replacement: authorized backups, a recoverable index, identity and metadata
+
+Priority A of the extended assignment. The replacement written in the previous
+session kept a verified copy and refused a changed original; this slice closes
+the remaining concerns an independent review raised.
+
+**The copy is its own authorized creation.** `replace_with_backup` now takes a
+`BackupTarget` and asks for authorization twice — `Write` for the exact
+replacement path and `Create` for the exact copy path — because creating a
+backup file is not implied by permission to replace the original. A refused copy
+destination writes nothing at all: `a_denied_backup_destination_writes_nothing_at_all`
+and `a_refused_copy_destination_writes_nothing` both assert that the original,
+the copy and every intermediate directory are untouched.
+
+**A fallback location, with an index.** `rc_core::backups::BackupStore` keeps
+copies in `<profile>/backups/` when the reviewed folder cannot take a new entry.
+It extends the existing owners rather than adding a second file-operation path:
+the copy is published by the same guarded staged placement, the record is the
+same `transaction::FileRecord` the edit workspace already writes (now carrying
+source identity, creation time, original and copy fingerprints, size,
+modification time, permission bits and the operation), and the manifest uses the
+existing serializer. `Transaction` is deliberately *not* used for the copy step
+because it is built around changing a target and this step changes nothing. An
+existing record directory is never reused and an existing copy is never a
+candidate.
+
+**Recovery is discoverable and goes through the same reviewed workflow.**
+`chat_document_restore` puts the preserved bytes back by replacing the current
+file — fingerprinting it, copying *it* first, and publishing atomically — so a
+restore is itself reversible. `BackupStore::verify` refuses a tampered copy, and
+`a_restore_without_a_verified_copy_is_refused` proves the document is left alone
+when the recorded copy no longer matches its fingerprint. Both beside-original
+and profile-store copies are indexed.
+
+**Identity is separated from content equality.** `FileIdentity` records
+`st_dev`/`st_ino` or the Windows volume serial and file index. A different file
+object holding identical bytes is now refused
+(`a_changed_file_object_is_refused_even_when_its_bytes_match`): that is exactly
+what another program's write-and-rename produces, and destroying it would
+discard a change the review never saw.
+
+**The last verification moved as late as it can.** Staging, writing, syncing and
+the permission fix now all happen *before* the final check, so the interval
+before the atomic replace contains no heavy syscall. `replace_with_hook` is the
+seam that proves it: `a_change_during_staging_is_caught_before_publication`
+writes the destination from inside the window and asserts both that the
+replacement is refused and that the other writer's bytes survive.
+
+**Controlled write failures.** `a_failed_copy_stops_the_replacement_and_keeps_the_original`
+pins a store directory and then removes it, which is the shape of a volume
+becoming unavailable; `a_taken_copy_name_is_reported_and_never_reused` and
+`an_unwritable_store_reports_rather_than_losing_the_original` cover the other
+reachable failure shapes.
+
+**Metadata.** The reviewed original's nine permission bits are carried onto the
+replacement, so access is neither widened nor narrowed;
+set-user-ID, set-group-ID and the sticky bit are deliberately dropped rather
+than creating a privileged file the application just wrote
+(`the_replacement_keeps_the_originals_permissions`,
+`privileged_bits_are_not_copied_onto_the_replacement`). Ownership, ACLs, extended
+attributes and Windows attributes are documented as **not** preserved, with the
+reason, in [Docs/DestinationRestrictions-2026-12-04.md](Docs/DestinationRestrictions-2026-12-04.md),
+which also now states exactly what the concurrency guarantee is and is not.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib artifacts             # 26 passed
+cargo test --locked -p rc-core --lib backups               # 8 passed
+cargo test --locked -p rcommander --lib model::chat::document  # 17 passed
+cargo test --locked --workspace                            # 2,486 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core -p rcommander --all-targets -- -D warnings   # clean
+cargo fmt --all --check                                    # clean
+```
+
+Not claimed: a write failure injected *inside* the copy write itself (the tested
+failures are an unavailable destination and an occupied name), any network
+filesystem behaviour, and any Windows metadata behaviour.

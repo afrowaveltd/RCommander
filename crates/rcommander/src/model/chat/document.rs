@@ -46,6 +46,8 @@ pub struct DocumentState {
     /// An overwrite replaces only these bytes: it is captured when the target is shown and
     /// compared again immediately before the replacement.
     collision: Option<artifacts::OriginalSnapshot>,
+    /// Where the copy of that file will be kept, as shown in the review.
+    backup: Option<PathBuf>,
     /// True when the analysis behind the draft was partial.
     pub partial: bool,
     /// The problem that stopped creation, already localized.
@@ -57,6 +59,17 @@ impl DocumentState {
     pub fn destination(&self) -> PathBuf {
         self.directory.path().join(&self.name)
     }
+}
+
+/// Everything the store fallback needs that is not the model.
+struct StoreFallback<'a> {
+    document: &'a DocumentState,
+    name: &'a str,
+    contents: &'a str,
+    expected: &'a artifacts::OriginalSnapshot,
+    store: &'a rc_core::backups::BackupStore,
+    now: i64,
+    out: &'a mut Option<(artifacts::Replacement, bool)>,
 }
 
 /// One composing job on a worker thread.
@@ -148,11 +161,30 @@ impl Model {
             return;
         };
         let destination = document.destination();
-        document.collision = if artifacts::is_occupied(&destination) {
-            artifacts::OriginalSnapshot::capture(&destination).ok()
+        if artifacts::is_occupied(&destination) {
+            document.collision = artifacts::OriginalSnapshot::capture(&destination).ok();
+            // The copy is named here, at review time, so the owner sees the exact file
+            // that will preserve what they are about to replace.
+            document.backup = Some(artifacts::backup_beside(&destination));
         } else {
-            None
-        };
+            document.collision = None;
+            document.backup = None;
+        }
+    }
+
+    /// Where the review says the previous file will be kept, when it exists.
+    pub fn chat_document_backup_path(&self) -> Option<&std::path::Path> {
+        self.chat_session
+            .document
+            .as_ref()?
+            .backup
+            .as_deref()
+            .filter(|_| {
+                self.chat_session
+                    .document
+                    .as_ref()
+                    .is_some_and(|draft| artifacts::is_occupied(&draft.destination()))
+            })
     }
 
     /// Replace the destination name before anything is created.
@@ -295,6 +327,7 @@ impl Model {
             provenance,
             stage: DocumentStage::Composing,
             collision: None,
+            backup: None,
             partial,
             problem: None,
         });
@@ -568,39 +601,74 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         };
-        let replaced = artifacts::replace_with_backup(
-            &document.directory,
-            name,
-            contents.as_bytes(),
-            &expected,
-            |candidate| {
-                let request = Request {
-                    operation: Operation::Write,
-                    resource: Some(candidate.to_path_buf()),
-                    destination: None,
-                    origin: "chat document".into(),
-                };
-                if let Decision::NeedsApproval { .. } = self.decide(&request) {
-                    // The overwrite answer names this exact path, so it is the approval —
-                    // and any other path still has to be shown first.
-                    if candidate != reviewed {
-                        return Err(CoreError::Invalid(self.t("ai.document.review")));
+        // The copy the review named is the preferred place; the profile store is the
+        // fallback when the reviewed folder refuses a new entry.
+        let planned = document
+            .backup
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| artifacts::free_backup_name(reviewed));
+        let store = rc_core::backups::BackupStore::in_profile(&self.config_dir());
+        let now = chrono::Utc::now().timestamp();
+        let authorised_target = reviewed.to_path_buf();
+        let authorised_backup = document.directory.path().join(&planned);
+        let mut replacement: Option<(artifacts::Replacement, bool)> = None;
+        let mut refusal: Option<CoreError> = None;
+        {
+            let mut authorize = |candidate: &Path| {
+                self.authorize_document_write(candidate, &authorised_target, &authorised_backup)
+            };
+            match artifacts::replace_with_backup(
+                &document.directory,
+                name,
+                contents.as_bytes(),
+                &expected,
+                &artifacts::BackupTarget::Beside(planned.clone()),
+                &mut authorize,
+            ) {
+                Ok(done) => replacement = Some((done, true)),
+                Err(error) => {
+                    // Only a copy-related failure falls back: a changed or vanished
+                    // original must never be retried somewhere else.
+                    if !artifacts::is_backup_failure(&error) {
+                        refusal = Some(error);
+                    } else if let Err(fallback) = self.overwrite_via_store(StoreFallback {
+                        document,
+                        name,
+                        contents,
+                        expected: &expected,
+                        store: &store,
+                        now,
+                        out: &mut replacement,
+                    }) {
+                        refusal = Some(fallback);
                     }
-                    self.audit().record(
-                        &request.origin,
-                        "write",
-                        &candidate.display().to_string(),
-                        "",
-                        rc_core::audit::Verdict::Approved,
-                        "approved by the overwrite answer in document review",
-                    );
-                    return Ok(());
                 }
-                self.evaluate(&request).map_err(CoreError::Invalid)
-            },
-        );
+            }
+        }
+        let replaced = match (replacement, refusal) {
+            (Some((done, _)), _) => Ok(done),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(CoreError::Invalid("artifact.replace.failed".into())),
+        };
         match replaced {
             Ok(replacement) => {
+                // A copy kept beside its original is indexed here so it is as findable as
+                // one the store already recorded. A failed record never invalidates the
+                // replacement: the copy is on disk either way, and the message still names
+                // it.
+                let beside = document.backup.as_deref() == Some(replacement.backup.as_path());
+                if beside && let Ok(bytes) = std::fs::read(&replacement.backup) {
+                    let _ = store.record(rc_core::backups::CopyRecord {
+                        original: &replacement.path,
+                        copy: &replacement.backup,
+                        bytes: &bytes,
+                        snapshot: &expected,
+                        operation: "replaced by a reviewed new document",
+                        now,
+                    });
+                }
                 let message = self.tf(
                     "ai.document.replaced",
                     &[
@@ -617,6 +685,7 @@ impl Model {
                         .unwrap_or_default();
                     document.problem = None;
                     document.collision = None;
+                    document.backup = Some(replacement.backup.clone());
                 }
                 self.chat_session
                     .push(super::Speaker::System, message.clone());
@@ -635,6 +704,228 @@ impl Model {
                     };
                     document.problem = Some(message.clone());
                 }
+                self.report_error(&message);
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    /// Authorize one path this replacement touches.
+    ///
+    /// Replacing the reviewed document and creating a copy of it are two different
+    /// operations. Each is asked about separately, and only the two exact paths the review
+    /// showed inherit its approval; anything else goes through the ordinary policy.
+    fn authorize_document_write(
+        &mut self,
+        candidate: &Path,
+        reviewed_target: &Path,
+        reviewed_backup: &Path,
+    ) -> Result<(), CoreError> {
+        let operation = if candidate == reviewed_target {
+            Operation::Write
+        } else {
+            Operation::Create
+        };
+        let request = Request {
+            operation,
+            resource: Some(candidate.to_path_buf()),
+            destination: None,
+            origin: "chat document".into(),
+        };
+        if let Decision::NeedsApproval { .. } = self.decide(&request) {
+            let reviewed = candidate == reviewed_target || candidate == reviewed_backup;
+            if !reviewed {
+                return Err(CoreError::Invalid(self.t("ai.document.review")));
+            }
+            self.audit().record(
+                &request.origin,
+                crate::model::policy::operation_name(operation),
+                &candidate.display().to_string(),
+                "",
+                rc_core::audit::Verdict::Approved,
+                "approved by the overwrite answer in document review",
+            );
+            return Ok(());
+        }
+        self.evaluate(&request).map_err(CoreError::Invalid)
+    }
+
+    /// Retry a replacement whose copy could not stay beside the original.
+    ///
+    /// The copy moves into the profile's backup store, which the owner authorized for
+    /// exactly this purpose; everything else about the replacement is unchanged.
+    fn overwrite_via_store(&mut self, request: StoreFallback<'_>) -> Result<(), CoreError> {
+        let StoreFallback {
+            document,
+            name,
+            contents,
+            expected,
+            store,
+            now,
+            out,
+        } = request;
+        let reviewed_target = document.destination();
+        let mut authorize_store = |candidate: &Path| {
+            let request = Request {
+                operation: Operation::Create,
+                resource: Some(candidate.to_path_buf()),
+                destination: None,
+                origin: "chat document backup".into(),
+            };
+            self.evaluate(&request).map_err(CoreError::Invalid)
+        };
+        let reservation = store.reserve(now, &reviewed_target, &mut authorize_store)?;
+        let target = artifacts::BackupTarget::Store {
+            directory: reservation.directory.clone(),
+            name: reservation.name.clone(),
+        };
+        let mut authorize = |candidate: &Path| {
+            self.authorize_document_write(candidate, &reviewed_target, &reservation.copy())
+        };
+        let done = artifacts::replace_with_backup(
+            &document.directory,
+            name,
+            contents.as_bytes(),
+            expected,
+            &target,
+            &mut authorize,
+        )?;
+        // The record must describe the bytes the store now holds, so it is built from the
+        // copy the replacement wrote rather than from what the caller believed was there.
+        let previous =
+            std::fs::read(&done.backup).map_err(|error| CoreError::io(&done.backup, error))?;
+        store.finish(
+            &reservation,
+            rc_core::backups::CopyRecord {
+                original: &reviewed_target,
+                copy: &done.backup,
+                bytes: &previous,
+                snapshot: expected,
+                operation: "replaced by a reviewed new document",
+                now,
+            },
+        )?;
+        *out = Some((done, false));
+        Ok(())
+    }
+
+    /// True when a verified copy of a replaced document is available to put back.
+    pub fn chat_document_can_restore(&self) -> bool {
+        let Some(DocumentStage::Created(path)) = self
+            .chat_session
+            .document
+            .as_ref()
+            .map(|document| document.stage.clone())
+        else {
+            return false;
+        };
+        rc_core::backups::BackupStore::in_profile(&self.config_dir())
+            .latest_for(&path)
+            .is_some_and(|kept| kept.verify())
+    }
+
+    /// Put the preserved version back, through the same reviewed replacement workflow.
+    ///
+    /// Restoring is itself a destructive change, so it is not a special case: the current
+    /// file is fingerprinted, a copy of *it* is taken, and the preserved bytes replace it
+    /// atomically. A restore can therefore be undone in the same way as any replacement.
+    pub fn chat_document_restore(&mut self) -> CommandOutcome {
+        let Some(DocumentStage::Created(path)) = self
+            .chat_session
+            .document
+            .as_ref()
+            .map(|document| document.stage.clone())
+        else {
+            return CommandOutcome::None;
+        };
+        let store = rc_core::backups::BackupStore::in_profile(&self.config_dir());
+        let Some(kept) = store.latest_for(&path) else {
+            let message = self.t("ai.document.restore_missing");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        };
+        let bytes = match kept.contents() {
+            Ok(bytes) if kept.verify() => bytes,
+            _ => {
+                let message = self.t("ai.document.restore_missing");
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let Some(parent) = path.parent() else {
+            let message = self.t("ai.document.restore_missing");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        };
+        let name = path
+            .file_name()
+            .map(|file| file.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let directory = match rc_core::staged_output::Directory::open_diagnosed(parent) {
+            Ok(directory) => directory,
+            Err(problem) => {
+                let message = match problem.detail() {
+                    Some(reason) => self.tf(problem.key(), &[("reason", reason)]),
+                    None => self.t(problem.key()),
+                };
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let current = match artifacts::OriginalSnapshot::capture(&path) {
+            Ok(current) => current,
+            Err(error) => {
+                let message = self.replace_problem(&error);
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let copy_name = artifacts::free_backup_name(&path);
+        let copy_path = parent.join(&copy_name);
+        let target = path.clone();
+        let mut authorize =
+            |candidate: &Path| self.authorize_document_write(candidate, &target, &copy_path);
+        let restored = artifacts::replace_with_backup(
+            &directory,
+            &name,
+            &bytes,
+            &current,
+            &artifacts::BackupTarget::Beside(copy_name),
+            &mut authorize,
+        );
+        match restored {
+            Ok(done) => {
+                // Index the version this restore displaced, so the older copy is not the
+                // only recorded state.
+                if let Ok(displaced) = std::fs::read(&done.backup) {
+                    let _ = store.record(rc_core::backups::CopyRecord {
+                        original: &done.path,
+                        copy: &done.backup,
+                        bytes: &displaced,
+                        snapshot: &current,
+                        operation: "restored the preserved version of a document",
+                        now: chrono::Utc::now().timestamp(),
+                    });
+                }
+                let message = self.tf(
+                    "ai.document.restored",
+                    &[
+                        ("path", &done.path.display().to_string()),
+                        ("backup", &done.backup.display().to_string()),
+                    ],
+                );
+                if let Some(document) = &mut self.chat_session.document {
+                    document.problem = None;
+                    document.backup = Some(done.backup.clone());
+                }
+                self.chat_session
+                    .push(super::Speaker::System, message.clone());
+                self.report(message);
+                CommandOutcome::Ok
+            }
+            Err(error) => {
+                let reason = self.replace_problem(&error);
+                let message = self.tf("ai.document.restore_failed", &[("reason", &reason)]);
                 self.report_error(&message);
                 CommandOutcome::Failed(message)
             }
@@ -975,6 +1266,117 @@ mod tests {
         let out = dir.path().join("out");
         output_directory(&out);
         (profile, dir, model, out)
+    }
+
+    #[test]
+    fn the_review_names_the_copy_that_preserves_the_destination() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        let shown = model
+            .chat_document_backup_path()
+            .map(std::path::Path::to_path_buf);
+        assert_eq!(shown, Some(out.join("report.md.backup")));
+        // An earlier copy is never a candidate for the reviewed one.
+        std::fs::write(out.join("report.md.backup"), b"earlier evidence").unwrap();
+        let renamed = out.join("report.md");
+        assert_eq!(
+            model.chat_document_set_name("report.md"),
+            CommandOutcome::Ok
+        );
+        assert_eq!(
+            model
+                .chat_document_backup_path()
+                .map(std::path::Path::to_path_buf),
+            Some(out.join("report.md_1.backup"))
+        );
+        assert_eq!(
+            std::fs::read(out.join("report.md.backup")).unwrap(),
+            b"earlier evidence"
+        );
+        assert_eq!(std::fs::read(&renamed).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn a_reviewed_overwrite_is_indexed_for_recovery() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Ok
+        );
+        let store = rc_core::backups::BackupStore::in_profile(&model.config_dir());
+        let kept = store
+            .latest_for(&existing)
+            .expect("the replacement is indexed");
+        assert_eq!(
+            kept.record.original_hash.as_deref(),
+            Some(kept.record.backup_hash.as_deref().unwrap())
+        );
+        assert_eq!(kept.record.original_size, Some(7));
+        assert_eq!(
+            kept.record.operation.as_deref(),
+            Some("replaced by a reviewed new document")
+        );
+        assert!(kept.record.original_identity.is_some());
+        assert!(kept.record.original_modified.is_some());
+        assert!(kept.verify());
+        assert_eq!(kept.contents().unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn a_preserved_version_can_be_put_back_and_the_restore_is_reversible() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        assert!(
+            !model.chat_document_can_restore(),
+            "nothing is preserved yet"
+        );
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Ok
+        );
+        let created = std::fs::read(&existing).unwrap();
+        assert!(model.chat_document_can_restore());
+        assert_eq!(model.chat_document_restore(), CommandOutcome::Ok);
+        // The reviewed original is back, byte for byte.
+        assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+        // And the version the restore displaced was preserved, so it can be undone. It
+        // goes to a *new* copy name: the earlier copy is never overwritten.
+        let displaced = model
+            .chat_document_backup_path()
+            .map(std::path::Path::to_path_buf)
+            .expect("the restore names the copy it made");
+        assert_eq!(displaced, out.join("report.md_1.backup"));
+        assert_eq!(std::fs::read(&displaced).unwrap(), created);
+        assert_eq!(
+            std::fs::read(out.join("report.md.backup")).unwrap(),
+            b"keep me"
+        );
+    }
+
+    #[test]
+    fn a_restore_without_a_verified_copy_is_refused() {
+        let (_profile, _dir, mut model, out) = analysis_then_draft();
+        let existing = out.join("report.md");
+        reviewed_draft_over(&mut model, &out, &existing);
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Overwrite),
+            CommandOutcome::Ok
+        );
+        // The recorded copy is destroyed: it is no longer evidence and must not be used.
+        let store = rc_core::backups::BackupStore::in_profile(&model.config_dir());
+        let kept = store.latest_for(&existing).unwrap();
+        std::fs::write(kept.record.backup.clone().unwrap(), b"tampered").unwrap();
+        assert!(!model.chat_document_can_restore());
+        let before = std::fs::read(&existing).unwrap();
+        assert!(matches!(
+            model.chat_document_restore(),
+            CommandOutcome::Failed(_)
+        ));
+        assert_eq!(std::fs::read(&existing).unwrap(), before);
     }
 
     #[test]

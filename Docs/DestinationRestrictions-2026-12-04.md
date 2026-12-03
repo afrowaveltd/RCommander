@@ -163,3 +163,50 @@ document workflow.
    and a Windows verification session.
 
 None of these is implemented, and no restriction was relaxed on this branch.
+
+## Metadata preserved by a reviewed replacement (added 2026-12-04, later slice)
+
+A replacement writes a *new* file and moves it over the old one, so anything that lives
+in the old inode is lost unless it is copied deliberately.
+
+| Metadata | Preserved | Why |
+| --- | --- | --- |
+| Unix permission bits (`rwx` for user, group, other) | Yes, from the reviewed original | The replacement must not widen or narrow access to the document it replaces |
+| Unix set-user-ID, set-group-ID, sticky | **No, deliberately dropped** | Reproducing them would create a privileged file that this application just wrote and that its author never asked for |
+| File owner and group | **No** | `chown` needs elevation. The new file is owned by the user who ran RCommander; when that differs from the original, the owner is told the replacement succeeded but ownership was not carried |
+| POSIX ACLs | **No** | No portable Rust API without a platform crate; the access-control list of the original does not follow |
+| Extended attributes (including `user.*`) | **No** | Same reason; a document's xattrs are not lost silently but are not copied either |
+| Windows file attributes (read-only, hidden, archive) | **No** | The staged file carries default attributes. A read-only destination is refused before replacement rather than having its attribute cleared |
+| Modification time | Not preserved (the new file is new) | The recorded original time is kept in the backup index instead |
+
+The rule is "do not silently broaden access, do not bypass the operating system". Dropping
+`setuid`, `setgid` and the sticky bit and refusing to invent an owner is that rule
+applied; copying the nine permission bits is the part that keeps access unchanged.
+
+## Concurrency: what is and is not guaranteed
+
+`artifacts::replace_with_backup` publishes with `renameat2` on Linux and
+`FileRenameInfoEx` with `REPLACE_IF_EXISTS` on Windows, both of which are atomic *replace*
+operations. Around that single atomic step the implementation:
+
+1. reads the target, fingerprinting content **and** recording the platform file identity
+   (`st_dev`/`st_ino`, or volume serial plus file index);
+2. stages, writes, syncs and permission-corrects the new bytes — the slow work happens
+   *before* the last check, not after it;
+3. writes and verifies the copy;
+4. re-stats and re-reads the target immediately before publication and refuses if either
+   the identity or the content changed.
+
+**Not guaranteed:** the interval between step 4's final `read` and the atomic replace.
+POSIX `rename` and the Windows rename primitive have no compare-and-swap form, so another
+process that writes the file in that interval wins and its bytes are replaced. Three
+properties reduce the risk and none of them removes it:
+
+- identity comparison catches a *different file object* placed at the name, even when its
+  bytes are identical — which is what an editor's write-and-rename produces;
+- content comparison catches a same-length rewrite with a restored modification time;
+- the interval contains no syscall heavier than a read of the file.
+
+Filesystems that cannot promise atomic replace — some network filesystems, and
+`RENAME_NOREPLACE`-less FUSE layers — are not claimed as supported. Where the platform
+cannot offer the guarantee, the honest answer is refusal, not a wider window.

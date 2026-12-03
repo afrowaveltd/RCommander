@@ -1403,3 +1403,10 @@ authors = ["RCommander contributors"]
 "artifact.placement.unc" = "Přímou síťovou cestu, například \\\\server\\share, zde použít nelze. Namapujte ji na písmeno jednotky a zvolte tuto jednotku."
 "artifact.placement.unsupported" = "Hlídané umístění souborů není na tomto systému dostupné. Zvolte složku na podporovaném místním souborovém systému."
 "artifact.placement.refused" = "Složku nešlo použít: {reason}"
+
+"ai.document.backup_target" = "Soubor, který tam je nyní, bude uložen jako {path}"
+"ai.document.restore" = "Obnovit předchozí verzi"
+"ai.document.restore_hint" = "Uloží současnou verzi jako novou kopii a pak vrátí uloženou verzi."
+"ai.document.restored" = "Obnoveno {path}. Nahrazená verze je uložena jako {backup}."
+"ai.document.restore_missing" = "Pro tento dokument nebyla nalezena ověřená kopie předchozí verze."
+"ai.document.restore_failed" = "Předchozí verze nebyla obnovena: {reason}"

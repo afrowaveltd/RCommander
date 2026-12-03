@@ -382,6 +382,16 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                 ))
                 .wrap(),
             );
+            // The preserved version is reachable from where the owner is looking, and the
+            // restore goes through the same reviewed replacement workflow.
+            if model.chat_document_can_restore()
+                && ui
+                    .small_button(model.t("ai.document.restore"))
+                    .on_hover_text(model.t("ai.document.restore_hint"))
+                    .clicked()
+            {
+                model.chat_document_restore();
+            }
             if ui.small_button(model.t("ai.document.cancel")).clicked() {
                 model.chat_document_cancel();
             }
@@ -411,6 +421,19 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                 ))
                 .wrap(),
             );
+            // And the exact copy that will preserve what is already there.
+            if let Some(backup) = model.chat_document_backup_path() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(model.tf(
+                            "ai.document.backup_target",
+                            &[("path", &backup.display().to_string())],
+                        ))
+                        .small(),
+                    )
+                    .wrap(),
+                );
+            }
             let mut name = document.name.clone();
             ui.horizontal(|ui| {
                 // The visible label names the field for a screen reader too, so the

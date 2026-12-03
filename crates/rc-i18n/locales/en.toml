@@ -1407,3 +1407,10 @@ authors = ["RCommander contributors"]
 "artifact.placement.unc" = "A direct network path such as \\\\server\\share cannot be used here. Map it to a drive letter and choose that drive."
 "artifact.placement.unsupported" = "Guarded file placement is not available on this system. Choose a folder on a supported local filesystem."
 "artifact.placement.refused" = "The folder could not be used: {reason}"
+
+"ai.document.backup_target" = "The file there now will be kept as {path}"
+"ai.document.restore" = "Restore the previous version"
+"ai.document.restore_hint" = "Keeps the current version as a new copy, then puts the preserved one back."
+"ai.document.restored" = "Restored {path}. The version it replaced is kept as {backup}."
+"ai.document.restore_missing" = "No verified copy of the previous version was found for this document."
+"ai.document.restore_failed" = "The previous version was not restored: {reason}"

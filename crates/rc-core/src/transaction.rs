@@ -51,7 +51,12 @@ impl Change {
 }
 
 /// What the transaction recorded about one file.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+///
+/// The optional fields are the evidence a *reviewed replacement* needs and a plain edit
+/// does not: which file object was destroyed, what it looked like, when the record was
+/// written and what operation destroyed it. They are `default`ed so a manifest written
+/// before they existed still loads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileRecord {
     pub target: PathBuf,
     /// Hash of the content before the change (`None` for a new file).
@@ -62,6 +67,30 @@ pub struct FileRecord {
     pub backup: Option<PathBuf>,
     /// True when the transaction created the file.
     pub created: bool,
+    /// Platform identity of the destroyed file object (`dev:ino`, `volume:index`).
+    ///
+    /// Identity is not content equality: two files with the same bytes are different
+    /// objects, and a replacement must not destroy an object the review never saw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_identity: Option<String>,
+    /// Size of the destroyed content in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_size: Option<u64>,
+    /// Modification time of the destroyed content, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_modified: Option<i64>,
+    /// Permission bits of the destroyed content, where the platform reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_mode: Option<u32>,
+    /// Hash of the copy that preserves the destroyed content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_hash: Option<String>,
+    /// When this record was written, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<i64>,
+    /// The operation that destroyed the content, in the owner's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 /// Everything a transaction did, written to disk next to the backups.
@@ -237,10 +266,40 @@ impl Transaction {
                 new_hash: hash_bytes(&change.content),
                 backup,
                 created: !exists,
+                original_identity: None,
+                original_size: original.as_ref().map(|bytes| bytes.len() as u64),
+                original_modified: None,
+                original_mode: None,
+                backup_hash: None,
+                recorded: Some(chrono::Local::now().timestamp()),
+                operation: Some(self.manifest.label.clone()),
             });
         }
         self.manifest.files = records;
         Ok(())
+    }
+
+    /// Take and verify the backups, then write the manifest — without changing any
+    /// original.
+    ///
+    /// This is the recording half of a reviewed replacement: the caller keeps the copy in
+    /// an application backup location and then publishes the new bytes itself, through the
+    /// same guarded placement the replacement uses.
+    pub fn record_backup(&mut self) -> Result<&Manifest, TransactionError> {
+        self.prepare()?;
+        self.manifest.finished = Some(chrono::Local::now().timestamp());
+        std::fs::write(self.manifest_path(), self.manifest.to_text()).map_err(|error| {
+            TransactionError::new(format!(
+                "cannot write the manifest {}: {error}",
+                self.manifest_path().display()
+            ))
+        })?;
+        Ok(&self.manifest)
+    }
+
+    /// The records taken by [`Self::record_backup`], or `prepare`.
+    pub fn records(&self) -> &[FileRecord] {
+        &self.manifest.files
     }
 
     /// Write every change; on failure the files already written are restored.
