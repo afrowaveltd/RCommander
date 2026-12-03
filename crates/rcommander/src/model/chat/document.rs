@@ -221,9 +221,11 @@ impl Model {
             .ai_provider()
             .ok_or_else(|| DraftRefusal::NoProvider(self.t("ai.provider.unknown")))?;
         if self.chat_is_private()
-            && !provider
-                .model_details(&self.settings.agent.model)
-                .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+            && !(rc_core::providers::ProviderConnection::new("document", provider.base_url())
+                .looks_local()
+                && provider
+                    .model_details(&self.settings.agent.model)
+                    .is_ok_and(|details| details.is_some_and(|details| details.local_weights)))
         {
             return Err(DraftRefusal::NotLocal(self.t("ai.privacy.local_only")));
         }
@@ -575,6 +577,27 @@ mod tests {
         builder.create(path).unwrap();
     }
 
+    #[derive(Debug)]
+    struct RemoteProbe;
+
+    impl rc_llm::Provider for RemoteProbe {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "https://example.invalid"
+        }
+        fn list_models(&self) -> Result<Vec<rc_llm::Model>, rc_llm::LlmError> {
+            panic!("a private document must not list remote models");
+        }
+        fn model_details(&self, _: &str) -> Result<Option<rc_llm::ModelDetails>, rc_llm::LlmError> {
+            panic!("a private document must not probe remote model metadata");
+        }
+        fn chat(&self, _: &ChatRequest) -> Result<rc_llm::ChatReply, rc_llm::LlmError> {
+            panic!("a private document must not contact a remote provider");
+        }
+    }
+
     fn model_with_sources(
         files: &[(&str, &str)],
     ) -> (
@@ -716,6 +739,40 @@ mod tests {
         ));
         assert!(!target.exists());
         assert_eq!(model.chat_document().unwrap().body, "reviewed");
+    }
+
+    #[test]
+    fn composing_a_private_document_refuses_a_remote_provider_before_any_probe() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Review the log".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        model.set_ai_provider(Some(Arc::new(RemoteProbe)));
+        assert!(matches!(
+            model.chat_document_begin(dir.path(), "report.md", "Write a report"),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(model.chat_document().is_none());
+        assert!(!dir.path().join("report.md").exists());
+    }
+
+    #[test]
+    fn stopping_chat_revokes_an_in_progress_document_composition() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Review the log".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        assert_eq!(
+            model.chat_document_begin(dir.path(), "report.md", "Write a report"),
+            CommandOutcome::Ok
+        );
+        assert!(model.chat_document_is_composing());
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        assert!(!model.chat_document_is_composing());
+        assert!(!model.poll_document());
+        assert!(model.chat_document().is_none());
+        assert!(!dir.path().join("report.md").exists());
+        assert!(model.chat_analysis_coverage().unwrap().complete);
     }
 
     #[test]

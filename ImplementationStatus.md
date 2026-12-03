@@ -6382,6 +6382,15 @@ application chat suite passed 77 tests with no failures or ignores, using an
 isolated Linux profile. Logs are `change-red.log` and `change-green.log` in
 `target/evening-2026-12-03/`.
 
+## 2026-12-03 — Local composition admission and cancellation (#58)
+
+Private document composition verifies a loopback connection before asking
+for model metadata. It still requires evidence of local model weights. Stop
+cancels a running composition and preserves confirmed analysis coverage.
+Two tests reproduced the remote metadata probe and the ineffective Stop.
+The focused chat, document and shared surface run passed 95 tests, with no
+failures or skips. See `document-admission-*.log`.
+
 ## 2026-12-03 — Bounded document synthesis and frozen provenance (#58)
 
 The saved document carries the coverage used for the composition request. A

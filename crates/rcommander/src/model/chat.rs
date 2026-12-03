@@ -3106,7 +3106,11 @@ impl Model {
             .job
             .as_ref()
             .is_some_and(|job| job.local_context);
-        if !self.cancel_chat_job() {
+        let composing = self.chat_document_is_composing();
+        if composing {
+            self.chat_document_cancel();
+        }
+        if !self.cancel_chat_job() && !composing {
             return CommandOutcome::None;
         }
         let note = self.t("ai.stopped");
