@@ -8,6 +8,7 @@
 //! Nothing here can touch files: the chat is a conversation, and every side effect still has to go
 //! through the policy layer (16.0) by way of an MCP tool.
 
+pub(crate) mod directory;
 pub(crate) mod generation;
 mod progressive;
 mod remote;

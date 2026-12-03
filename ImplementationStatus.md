@@ -6805,3 +6805,71 @@ cargo fmt --all --check                                    # clean
 Not claimed: a write failure injected *inside* the copy write itself (the tested
 failures are an unavailable destination and an occupied name), any network
 filesystem behaviour, and any Windows metadata behaviour.
+
+## 2026-12-04 — Bounded directory inventory and folder documentation (#58, second slice)
+
+Issue #58 asks for "explicit bounded directory inventory and one overview" as its second
+slice. The previous handoff wrongly recorded this as unapproved; the requirement is real,
+it is now recorded as a versioned workload in
+[ImplementationPlan.md](ImplementationPlan.md), and this entry implements it.
+
+**The measurement is a service, not a prompt.** `rc_core::inventory` walks one explicitly
+chosen root with explicit bounds — depth, entry count, total bytes, elapsed time — plus an
+extension filter and a name/exclusion list, a cancellation predicate and a progress
+callback. It reads metadata only: no inference, no network, no file content. Entries are
+classified as file, directory, link, unsupported or inaccessible; a directory at the depth
+frontier is described and explicitly marked as not expanded, so the tree never appears to
+end where the walk stopped. Traversal cannot leave the root: links are recorded and never
+followed, and `Inventory::absolute` refuses any entry that would resolve outside it.
+Children are visited in one documented order, so two runs over an unchanged tree produce
+the same report.
+
+**The report separates fact from inference.** `Inventory::report` writes the bounds that
+were applied, the counts it observed, whether the walk completed, every exclusion reason
+with its count, every directory that could not be listed, and the entry list. That text is
+the *verified* half of a folder document.
+
+**Only a few files are read.** `model::chat::directory` reads at most twelve candidates
+through the existing guarded `original_text` service, smallest first, and records for each
+one whether it was read, denied, not text, unreadable or left out by the limit. A policy
+refusal stays distinguishable from a missing file. A file that could not be read is never
+counted as "there was no room".
+
+**The request keeps the two kinds apart.** `document_draft::directory_synthesis_request`
+labels the measurement and the verbatim excerpts as different things, tells the model it
+may treat the measurement as fact, must treat an excerpt as evidence, and must never claim
+to have read a file that was not sent. Anything it concludes must be marked as inference.
+The provenance section is written by the application: it names the directory, the files
+read with their byte coverage, the entries not read, the exclusion counts and the files
+that did not fit, and states that paths are recorded so entries can be found again rather
+than as an assertion that they are unchanged.
+
+**Reuse, not a parallel workflow.** The composed folder document goes through the same
+reviewed document workflow as the file-based draft: the same preflight, the same guarded
+directory, the same policy decision for the output path, the same reviewed replacement and
+backup when a destination is occupied. The planned output name is added to the exclusion
+list before the walk, so a generated document never enters its own input.
+
+**UI.** A "Document this folder…" action sits in the same row as the existing document
+action — deliberately, because an earlier attempt at a separate row pushed the primary
+control out of reach on a short surface. It shows the measured-versus-read note in the
+review, and the control is offered only when a folder is being looked at. New strings in
+English, Czech and Arabic.
+
+Evidence, Linux x86_64, isolated `RCOMMANDER_CONFIG_DIR`:
+
+```bash
+cargo test --locked -p rc-core --lib inventory                        # 16 passed
+cargo test --locked -p rc-runtime --lib document_draft                # 12 passed
+cargo test --locked -p rcommander --lib model::chat::directory        # 6 passed
+cargo test --locked -p rcommander --lib model::chat::document         # 19 passed
+cargo test --locked --workspace                                       # 2,515 passed, 0 failed, 10 ignored
+cargo clippy --locked -p rc-core -p rc-runtime -p rcommander --all-targets -- -D warnings  # clean
+```
+
+**Not implemented in this slice, and recorded as such in the plan:** per-directory
+documents and child summaries, incremental refresh with source fingerprints, any output
+format other than the verified text/Markdown path, and any automatic indexing. The walk
+runs on the calling thread for this slice — bounded, but a later slice should move it to a
+worker with the progress callback the service already provides. No live provider ran; the
+document tests use the existing synthetic provider.

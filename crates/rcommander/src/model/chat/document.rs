@@ -48,6 +48,8 @@ pub struct DocumentState {
     collision: Option<artifacts::OriginalSnapshot>,
     /// Where the copy of that file will be kept, as shown in the review.
     backup: Option<PathBuf>,
+    /// What the measurement behind this draft did and did not read, already localized.
+    pub survey: Option<String>,
     /// True when the analysis behind the draft was partial.
     pub partial: bool,
     /// The problem that stopped creation, already localized.
@@ -172,6 +174,14 @@ impl Model {
         }
     }
 
+    /// The provenance section this draft would append, for tests and the review surface.
+    pub fn chat_document_provenance(&self) -> Option<&str> {
+        self.chat_session
+            .document
+            .as_ref()
+            .map(|draft| draft.provenance.as_str())
+    }
+
     /// Where the review says the previous file will be kept, when it exists.
     pub fn chat_document_backup_path(&self) -> Option<&std::path::Path> {
         self.chat_session
@@ -267,10 +277,138 @@ impl Model {
         let preference = self.settings.agent.artifact_collision;
         artifacts::preflight(&destination, preference)
             .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
-        let directory = Directory::open_diagnosed(directory).map_err(DraftRefusal::Folder)?;
         if let Decision::Deny(denial) = self.decide(&document_create_request(&destination)) {
             return Err(DraftRefusal::Destination(denial.message));
         }
+        let guarded = Directory::open_diagnosed(directory).map_err(DraftRefusal::Folder)?;
+        let context = self.document_context_budget();
+        let synthesis = rc_runtime::document_draft::synthesis_request(
+            &draft,
+            &self.chat_session.system,
+            context,
+        )
+        .map_err(|error| match error {
+            rc_runtime::document_draft::DraftError::NoSources => DraftRefusal::NoSources,
+            rc_runtime::document_draft::DraftError::NoObjective => DraftRefusal::NoObjective,
+            rc_runtime::document_draft::DraftError::ContextTooSmall => DraftRefusal::Context,
+        })?;
+        self.start_composition(guarded, name, destination, objective, None, synthesis)
+    }
+
+    /// Compose a document that describes a directory the owner explicitly selected.
+    ///
+    /// The measurement happens here, before any provider is contacted, and the planned
+    /// output name is excluded from its own input so a generated document is never fed
+    /// back into the request that would regenerate it.
+    pub fn chat_document_begin_directory(
+        &mut self,
+        request: super::directory::DirectoryRequest,
+    ) -> CommandOutcome {
+        match self.begin_directory_document(request) {
+            Ok(()) => CommandOutcome::Ok,
+            Err(refusal) => {
+                let message = self.draft_refusal_message(&refusal);
+                self.report_error(&message);
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    fn begin_directory_document(
+        &mut self,
+        request: super::directory::DirectoryRequest,
+    ) -> Result<(), DraftRefusal> {
+        if self.chat_session.document_job.is_some() {
+            return Err(DraftRefusal::Busy);
+        }
+        let objective = request.objective.trim().to_string();
+        if objective.is_empty() {
+            return Err(DraftRefusal::NoObjective);
+        }
+        // A name the owner did not choose is derived from the directory, not invented by
+        // the model.
+        let name = if request.name.trim().is_empty() {
+            format!(
+                "{}.md",
+                super::directory::directory_label(&request.directory)
+            )
+        } else {
+            request.name.clone()
+        };
+        let destination = artifacts::destination_for(&request.directory, &name)
+            .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
+        let preference = self.settings.agent.artifact_collision;
+        artifacts::preflight(&destination, preference)
+            .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
+        let guarded =
+            Directory::open_diagnosed(&request.directory).map_err(DraftRefusal::Folder)?;
+        if let Decision::Deny(denial) = self.decide(&document_create_request(&destination)) {
+            return Err(DraftRefusal::Destination(denial.message));
+        }
+        // Measure first: no provider is contacted for a directory that cannot be measured,
+        // and no byte of a file is read before the owner asked for this specific output.
+        let request = request.excluding_output(&name);
+        let survey =
+            super::directory::survey(&request, &self.policy, chrono::Utc::now().timestamp())
+                .map_err(DraftRefusal::Destination)?;
+        let draft = rc_runtime::document_draft::DirectoryDraft {
+            objective: objective.clone(),
+            directory: request.directory.display().to_string(),
+            inventory: survey.inventory.report(),
+            files: survey.files.clone(),
+            not_inspected: survey.not_inspected,
+            exclusions: survey.exclusions(),
+            complete: survey.complete(),
+            suggested_name: name.clone(),
+        };
+        let context = self.document_context_budget();
+        let synthesis = rc_runtime::document_draft::directory_synthesis_request(
+            &draft,
+            &self.chat_session.system,
+            context,
+        )
+        .map_err(|error| match error {
+            rc_runtime::document_draft::DraftError::NoSources => DraftRefusal::NoSources,
+            rc_runtime::document_draft::DraftError::NoObjective => DraftRefusal::NoObjective,
+            rc_runtime::document_draft::DraftError::ContextTooSmall => DraftRefusal::Context,
+        })?;
+        let summary = survey
+            .outcome_summary()
+            .into_iter()
+            .map(|(key, count)| self.tf(key, &[("count", &count.to_string())]))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let note = format!(
+            "{} · {}",
+            self.tf(
+                "ai.document.survey",
+                &[
+                    ("read", &survey.files.len().to_string()),
+                    ("unread", &survey.not_inspected.to_string()),
+                ]
+            ),
+            summary
+        );
+        self.start_composition(
+            guarded,
+            &name,
+            destination,
+            objective,
+            Some(note),
+            synthesis,
+        )
+    }
+
+    /// Contact the composing provider and record the draft state.
+    fn start_composition(
+        &mut self,
+        guarded: Directory,
+        name: &str,
+        destination: PathBuf,
+        objective: String,
+        survey: Option<String>,
+        request: rc_runtime::document_draft::SynthesisRequest,
+    ) -> Result<(), DraftRefusal> {
         // Private evidence stays local: the composing provider must have local weights.
         let provider = self
             .ai_provider()
@@ -284,17 +422,6 @@ impl Model {
         {
             return Err(DraftRefusal::NotLocal(self.t("ai.privacy.local_only")));
         }
-        let context = self.document_context_budget();
-        let request = rc_runtime::document_draft::synthesis_request(
-            &draft,
-            &self.chat_session.system,
-            context,
-        )
-        .map_err(|error| match error {
-            rc_runtime::document_draft::DraftError::NoSources => DraftRefusal::NoSources,
-            rc_runtime::document_draft::DraftError::NoObjective => DraftRefusal::NoObjective,
-            rc_runtime::document_draft::DraftError::ContextTooSmall => DraftRefusal::Context,
-        })?;
         let partial = request.partial;
         let provenance = request.provenance;
         let model = self.settings.agent.model.clone();
@@ -318,7 +445,7 @@ impl Model {
         });
         self.chat_session.document = Some(DocumentState {
             objective,
-            directory: Arc::new(directory),
+            directory: Arc::new(guarded),
             name: destination
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -328,6 +455,7 @@ impl Model {
             stage: DocumentStage::Composing,
             collision: None,
             backup: None,
+            survey,
             partial,
             problem: None,
         });
@@ -395,7 +523,7 @@ impl Model {
             })
     }
 
-    fn draft_refusal_message(&self, refusal: &DraftRefusal) -> String {
+    pub(super) fn draft_refusal_message(&self, refusal: &DraftRefusal) -> String {
         match refusal {
             DraftRefusal::NoSources => self.t("ai.document.no_sources"),
             DraftRefusal::NoReports => self.t("ai.document.no_reports"),
@@ -1377,6 +1505,93 @@ mod tests {
             CommandOutcome::Failed(_)
         ));
         assert_eq!(std::fs::read(&existing).unwrap(), before);
+    }
+
+    #[test]
+    fn a_folder_document_is_measured_read_and_reviewed_before_creation() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        model.chat().input = "Write a report".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        super::super::tests::settle(&mut model);
+        // A second, separate folder to document.
+        let measured = dir.path().join("project");
+        output_directory(&measured);
+        output_directory(&measured.join("src"));
+        std::fs::write(measured.join("README.md"), "# Project\nA tool.\n").unwrap();
+        std::fs::write(measured.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(measured.join("Context.md"), "an older generated document").unwrap();
+        let request = crate::model::chat::directory::DirectoryRequest::new(
+            measured.clone(),
+            String::new(),
+            "Explain this project".into(),
+        );
+        assert_eq!(
+            model.chat_document_begin_directory(request),
+            CommandOutcome::Ok
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !model.poll_document() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let document = model.chat_document().expect("a draft");
+        assert_eq!(document.stage, DocumentStage::Review);
+        // The review names the folder-derived output and says what was measured.
+        assert_eq!(document.destination(), measured.join("project.md"));
+        assert!(
+            document
+                .survey
+                .as_deref()
+                .is_some_and(|note| note.contains("inventory.file.read")),
+            "survey note: {:?}",
+            document.survey
+        );
+        // Nothing has been written yet.
+        assert!(!document.destination().exists());
+        // The saved document carries the application's own provenance section.
+        assert_eq!(
+            model.chat_document_create(CollisionChoice::Skip),
+            CommandOutcome::Ok
+        );
+        let written = std::fs::read_to_string(measured.join("project.md")).unwrap();
+        assert!(written.contains("## Sources"), "{written}");
+        assert!(written.contains("README.md"), "{written}");
+        // And it did not ingest its own earlier output.
+        assert!(
+            !written.contains("an older generated document"),
+            "a generated document must not re-enter its own sources: {written}"
+        );
+        // The sources are untouched.
+        assert_eq!(
+            std::fs::read_to_string(measured.join("README.md")).unwrap(),
+            "# Project\nA tool.\n"
+        );
+    }
+
+    #[test]
+    fn a_folder_document_needs_an_objective_and_a_measurable_folder() {
+        let (_profile, dir, mut model, _seen) = model_with_sources(&[("alpha.log", "ALPHA\n")]);
+        let measured = dir.path().join("project");
+        output_directory(&measured);
+        let empty_objective = crate::model::chat::directory::DirectoryRequest::new(
+            measured.clone(),
+            "x.md".into(),
+            "   ".into(),
+        );
+        assert!(matches!(
+            model.chat_document_begin_directory(empty_objective),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(model.chat_document().is_none());
+        let missing = crate::model::chat::directory::DirectoryRequest::new(
+            measured.join("absent"),
+            "x.md".into(),
+            "Explain this".into(),
+        );
+        assert!(matches!(
+            model.chat_document_begin_directory(missing),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(model.chat_document().is_none());
     }
 
     #[test]

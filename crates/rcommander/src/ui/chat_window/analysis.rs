@@ -337,26 +337,49 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
 
     let open = model.chat_document().is_some();
     if !open {
-        if !running
-            && model.chat_original_progress().is_some()
-            && ui
-                .add_enabled(
-                    !running,
-                    egui::Button::new(model.t("ai.document.title")).small(),
-                )
-                .clicked()
-        {
-            let name = model.chat_document_suggested_name();
-            if let Some(directory) = model.chat_document_default_directory() {
-                // The objective is the composer's text: the owner describes the
-                // document exactly as they describe a question.
-                let objective = model.chat_session.input.trim().to_string();
-                let outcome = model.chat_document_begin(&directory, &name, &objective);
-                if outcome == crate::model::CommandOutcome::Ok {
+        // Both document actions share one row, so adding the directory action cannot push
+        // the primary control out of reach on a short surface.
+        ui.horizontal_wrapped(|ui| {
+            if !running
+                && model.chat_original_progress().is_some()
+                && ui
+                    .add_enabled(
+                        !running,
+                        egui::Button::new(model.t("ai.document.title")).small(),
+                    )
+                    .clicked()
+            {
+                let name = model.chat_document_suggested_name();
+                if let Some(directory) = model.chat_document_default_directory() {
+                    let objective = model.chat_session.input.trim().to_string();
+                    let outcome = model.chat_document_begin(&directory, &name, &objective);
+                    if outcome == crate::model::CommandOutcome::Ok {
+                        model.chat().replace_draft(String::new());
+                    }
+                }
+            }
+            if !running
+                && let Some(directory) = model.chat_document_default_directory()
+                && ui
+                    .small_button(model.t("ai.document.directory"))
+                    .on_hover_text(model.t("ai.document.directory_hint"))
+                    .clicked()
+            {
+                let objective = match model.chat_session.input.trim() {
+                    "" => model.t("ai.document.directory_question"),
+                    typed => typed.to_string(),
+                };
+                let request = crate::model::chat::directory::DirectoryRequest::new(
+                    directory,
+                    String::new(),
+                    objective,
+                );
+                if model.chat_document_begin_directory(request) == crate::model::CommandOutcome::Ok
+                {
                     model.chat().replace_draft(String::new());
                 }
             }
-        }
+        });
         return;
     }
     let Some(document) = model.chat_document().cloned() else {
@@ -403,6 +426,9 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                     .halign(egui::Align::LEFT)
                     .selectable(false),
             );
+            if let Some(survey) = &document.survey {
+                ui.add(egui::Label::new(RichText::new(survey).small()).wrap());
+            }
             if document.partial {
                 ui.add(
                     egui::Label::new(

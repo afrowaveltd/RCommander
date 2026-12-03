@@ -34,6 +34,7 @@ pub mod format;
 pub mod generation;
 pub mod history;
 pub mod hotlist;
+pub mod inventory;
 pub mod keymap;
 pub mod knownhosts;
 pub mod listing;
