@@ -934,7 +934,7 @@ authors = ["RCommander contributors"]
 "ai.chat.metered" = "{model} odpověděl přes {connection} · účtováno {tokens} tokenů"
 "ai.chat.metered_reserved" = "{model} odpověděl přes {connection} · účtována rezervace {tokens} tokenů (poskytovatel neuvedl spotřebu)"
 "dialog.config.models" = "Modely a směrování"
-"ai.route.allow_remote" = "Smí odesílat data požadavků poskytovatelům, které tento stroj nehostuje"
+"ai.route.allow_remote" = "Povolit vzdálené poskytovatele pro požadavky bez samostatného potvrzení přenosu"
 "ai.route.connections" = "Spojení"
 "ai.route.add_connection" = "Přidat spojení"
 "ai.route.remove" = "Odebrat"
@@ -1378,7 +1378,7 @@ authors = ["RCommander contributors"]
 "ai.remote.send" = "Odeslat tomuto poskytovateli"
 "ai.remote.revoke" = "Odebrat oprávnění ke vzdálené analýze"
 "ai.remote.active" = "Schválená vzdálená analýza · {target}"
-"ai.remote.review" = "Odeslat otázku a úryvky z uvedených souborů poskytovateli {target}? Poskytovatel může data uchovat nebo účtovat poplatek za analýzu. Souhlas platí pro tuto otázku a její pokračování až {minutes} minut a {exchanges} výměn.\n\nOtázka: {question}\n\nSoubory:\n{sources}"
+"ai.remote.review" = "Data souborů a váš dotaz budou odeslány přes internet (případně prostřednictvím místního serveru AI). Pokud neobsahují soukromé ani důvěrné údaje, pokračujte. Pokud si nejste jisti, zvolte Ne. Poskytovatel může data uchovat nebo účtovat poplatek.\n\nPoskytovatel: {target}\nSoubory:\n{sources}\nDotaz: {question}\nSouhlas: {minutes} minut, nejvýše {exchanges} výměn."
 "ai.remote.scope_changed" = "Otázka, vybrané soubory nebo poskytovatel se změnili nebo nejsou dostupní. Zkontrolujte výběr a znovu požádejte o vzdálenou analýzu."
 
 "ai.remote.need_setting" = "Povolte vzdálené modely v nastavení agenta, aby šlo analyzovat originál vzdáleným poskytovatelem."
