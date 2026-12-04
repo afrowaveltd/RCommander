@@ -814,8 +814,9 @@ pub(crate) enum ChatEvent {
     },
     RoundStarted(u64, Instant),
     RoundUsage(Option<u64>, Option<u64>, Duration),
-    /// A private turn was refused before anything left the machine, with the sentence to show.
-    PrivateTurnRefused(String),
+    /// No file data was sent. An explicit file turn may offer the exact unverified binding
+    /// for an owner decision; ordinary private history and clipboard turns cannot.
+    PrivateTurnRefused(String, Option<Box<remote::Target>>),
     Generation(Box<GenerationDiagnostics>),
     GenerationRefused(&'static str),
     GenerationContext(rc_core::generation::ContextCapacity),
@@ -915,6 +916,7 @@ fn private_turn_message_key(
 
 struct OutgoingHistory {
     reviewed: Option<std::sync::Arc<remote::RemoteRun>>,
+    review_on_local_failure: bool,
     workspace_turn: bool,
     messages: Vec<Message>,
     local_only: std::collections::BTreeSet<usize>,
@@ -1833,6 +1835,9 @@ impl Model {
         let started = Instant::now();
         let history = OutgoingHistory {
             reviewed: remote.clone(),
+            review_on_local_failure: !continuing
+                && !clipboard_turn
+                && (workspace_turn || original_round.is_some()),
             workspace_turn,
             messages,
             local_only,
@@ -1917,6 +1922,16 @@ impl Model {
             });
             let context_too_small = self.t("ai.chat.context_too_small");
             let explicit_reader = original_round.is_some();
+            let fallback_review = if history.review_on_local_failure && remote.is_none() {
+                self.remote_target(None).filter(|target| {
+                    target.model == request_model
+                        && target.connection.kind.label() == provider.kind()
+                        && rc_core::providers::normalize_base_url(provider.base_url())
+                            .is_ok_and(|url| url == target.connection.base_url)
+                })
+            } else {
+                None
+            };
             let mut round = original_round.unwrap_or_else(|| self.tool_round());
             round.model.clone_from(&model);
             let local_required = self.t("workspace.read_local_only");
@@ -1950,7 +1965,10 @@ impl Model {
                         } else {
                             private_local
                         };
-                        let _ = sender.send(ChatEvent::PrivateTurnRefused(message));
+                        let _ = sender.send(ChatEvent::PrivateTurnRefused(
+                            message,
+                            fallback_review.map(Box::new),
+                        ));
                         return;
                     }
                     if clipboard_turn || workspace_turn {
@@ -2659,6 +2677,11 @@ impl Model {
                 value
             })
         );
+        let fallback_review = if history.review_on_local_failure && reviewed.is_none() {
+            self.remote_target(Some(&chosen))
+        } else {
+            None
+        };
         let mut round = original_round.unwrap_or_else(|| self.tool_round());
         round.model.clone_from(&entry.model_id);
         if !entry
@@ -2710,11 +2733,15 @@ impl Model {
                     .as_ref()
                     .is_some_and(|resolved| backend.has_local_weights(resolved))
                 {
-                    let _ = worker_sender.send(ChatEvent::PrivateTurnRefused(if clipboard_turn {
+                    let message = if clipboard_turn {
                         clipboard_local.clone()
                     } else {
                         private_local.clone()
-                    }));
+                    };
+                    let _ = worker_sender.send(ChatEvent::PrivateTurnRefused(
+                        message,
+                        fallback_review.map(Box::new),
+                    ));
                     return;
                 }
                 if clipboard_turn || workspace_turn {
@@ -3456,25 +3483,31 @@ impl Model {
                     changed = true;
                     finished = true;
                 }
-                Ok(ChatEvent::PrivateTurnRefused(message)) => {
+                Ok(ChatEvent::PrivateTurnRefused(message, review)) => {
                     // Nothing left the machine, so the turn never happened: undo the lines it
                     // added and give the question back to the user instead of asking them to
                     // retype it. The privacy state stays, because the evidence that made the
                     // conversation private is still what the user is working with.
-                    let question = self
-                        .chat_session
-                        .lines
+                    let question = self.chat_session.lines[job.turn_lines..]
                         .iter()
-                        .rev()
                         .find(|line| line.speaker == Speaker::User)
                         .map(|line| line.text.clone());
                     self.chat_session.lines.truncate(job.turn_lines);
-                    if let Some(question) = question
+                    if let Some(question) = &question
                         && self.chat_session.input.trim().is_empty()
                     {
-                        self.chat_session.input = question;
+                        self.chat_session.input.clone_from(question);
                     }
-                    failure = Some(message);
+                    let offered = review.is_some_and(|target| {
+                        question.as_deref() == Some(self.chat_session.input.trim())
+                            && self.remote_target_current(&target)
+                            && self.chat_begin_remote_review(
+                                target.resolved.as_ref().map(|item| item.model_id.as_str()),
+                            ) == CommandOutcome::Ok
+                    });
+                    if !offered {
+                        failure = Some(message);
+                    }
                     changed = true;
                     finished = true;
                 }
@@ -5996,6 +6029,29 @@ mod tests {
         model.settings.agent.provider_url = wire.url.clone();
         model.settings.agent.allow_remote_models = true;
         (model, root)
+    }
+
+    #[test]
+    fn an_unverified_loopback_file_model_offers_review_instead_of_privacy_error() {
+        let (profile, mut model, seen) = chat_model(vec!["unexpected"], None);
+        model.set_ai_provider(Some(Arc::new(StreamingProvider {
+            pieces: vec!["unexpected".into()],
+            fail: None,
+            seen: seen.clone(),
+            local_weights: false,
+            tool_support: false,
+        })));
+        marked_panel(&mut model, profile.path(), &[("README.md", "PUBLIC-README")]);
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Analyze the README".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(model.chat_remote_review().unwrap().contains("README.md"));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(model.chat().input, "Analyze the README");
+        assert!(model.egress_broker().grants().is_empty());
+        model.chat_cancel_remote_review();
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::None);
     }
 
     #[test]
