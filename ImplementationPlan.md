@@ -1914,6 +1914,15 @@ hardware or provider quotas: the requirement is to avoid an arbitrary
 small *aggregate* file-size/count limit, to make the actual constraints
 visible, and to preserve resumable work when those constraints are reached.
 
+For the completion increments, implement restart recovery and automatic
+progression before hierarchical synthesis, progressive remote disclosure,
+and workspace editing. Recovery offers inspection, resume, explicit restart,
+and discarding the saved analysis. A resumed task must revalidate the
+workspace and source versions before it reads more for a model. It must
+obtain fresh remote consent when necessary. Confirm ranges only after their
+findings and scope have been published atomically. Record uncertain in-flight
+work separately from confirmed coverage.
+
 ### Phase 16.16–16.21 — Prompt library, workload packs and reusable agent runtime
 
 Related extensions: Phase 32 reusable workflow graphs, Phase 34 typed directory provisioning templates, and Phase 36 developer toolchains. All reuse these prompt/workload/runtime contracts.

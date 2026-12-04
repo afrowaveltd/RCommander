@@ -322,6 +322,16 @@ impl ProgressivePass {
                     .accept(&range, total, &reply.content)
                     .map_err(failed)?;
                 let end = source.checkpoint.next_offset();
+                // A workspace range is confirmed only when its journal write succeeds.
+                // Do not bill another range while the application still owes this one a commit.
+                let (commit, committed) = if self.session.workspace.is_some()
+                    && super::workspace_checkpoint::supported()
+                {
+                    let (send, receive) = std::sync::mpsc::channel();
+                    (Some(send), Some(receive))
+                } else {
+                    (None, None)
+                };
                 emit(ChatEvent::AnalysisRange {
                     source: source.id,
                     source_index: source.index,
@@ -334,7 +344,23 @@ impl ProgressivePass {
                     report: std::mem::take(&mut reply.content),
                     model: reply.model.clone(),
                     output_tokens,
+                    commit,
                 });
+                if let Some(committed) = committed {
+                    use std::sync::mpsc::RecvTimeoutError;
+                    loop {
+                        if control.is_cancelled() {
+                            return Err(RoundError::Reported);
+                        }
+                        match committed.recv_timeout(std::time::Duration::from_millis(50)) {
+                            Ok(()) => break,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                return Err(RoundError::Reported);
+                            }
+                            Err(RecvTimeoutError::Timeout) => continue,
+                        }
+                    }
+                }
                 last_reply = Some(reply);
                 source.reads += 1;
                 let exhausted = !source.pending();

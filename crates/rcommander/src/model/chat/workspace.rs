@@ -165,7 +165,11 @@ impl Model {
 
     /// The original provenance and active policy keep protected sources out of both
     /// request sizes. The temporary policy authorizes reads of manifest copies.
-    fn workspace_text_policy(&self, workspace: &Workspace, now: i64) -> Result<Policy, String> {
+    pub(super) fn workspace_text_policy(
+        &self,
+        workspace: &Workspace,
+        now: i64,
+    ) -> Result<Policy, String> {
         let mut policy = self.policy.clone();
         // Owner-initiated context preparation, not a model tool call. The temporary
         // read grants cover only the exact manifest copies and are never published

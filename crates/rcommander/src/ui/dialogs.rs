@@ -46,6 +46,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
     }
     window.show(ctx, |ui| {
         action = match &mut dialog {
+            Dialog::WorkspaceRecovery(state) => workspace_recovery(ui, model, state),
             Dialog::WorkspaceReview(state) => workspace_review(ui, model, state),
             Dialog::OpenWith(state) => open_with(ui, model, state),
             Dialog::Transfer(state) => transfer(ui, model, state),
@@ -120,6 +121,116 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
         }
         other => other,
     }
+}
+
+fn workspace_recovery(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut WorkspaceRecoveryState,
+) -> DialogAction {
+    if let Some(error) = &state.error {
+        ui.label(error);
+    }
+    if let Some(id) = &state.discard {
+        ui.label(model.t("workspace.checkpoint.discard_confirm"));
+        if ui.button(model.t("dialog.yes")).clicked() {
+            match model.discard_workspace_checkpoint(id) {
+                Ok(()) => {
+                    state.entries.retain(|entry| &entry.id != id);
+                    state.error = None;
+                }
+                Err(error) => state.error = Some(error),
+            }
+            state.discard = None;
+        }
+        if ui.button(model.t("dialog.no")).clicked() {
+            state.discard = None;
+        }
+        return DialogAction::None;
+    }
+    if let Some(result) = &state.inspected {
+        egui::ScrollArea::vertical()
+            .max_height(380.0)
+            .show(ui, |ui| {
+                ui.label(result.as_ref());
+            });
+        if ui.button(model.t("workspace.checkpoint.back")).clicked() {
+            state.inspected = None;
+        }
+        return DialogAction::None;
+    }
+    if state.entries.is_empty() {
+        ui.label(model.t("workspace.checkpoint.empty"));
+    }
+    let can_open = !model.has_workspace() && !model.chat_is_running();
+    let mut resume = None;
+    egui::ScrollArea::vertical()
+        .max_height(400.0)
+        .show(ui, |ui| {
+            for entry in &state.entries {
+                ui.label(egui::RichText::new(&entry.objective).strong());
+                if let Some(error) = &entry.error {
+                    ui.label(error);
+                } else {
+                    ui.label(model.t(entry.state_key));
+                    ui.label(model.tf(
+                        "ai.chat.analysis_coverage",
+                        &[
+                            ("processed", &entry.confirmed.to_string()),
+                            ("total", &entry.total.to_string()),
+                        ],
+                    ));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            entry.error.is_none(),
+                            egui::Button::new(model.t("workspace.checkpoint.inspect")),
+                        )
+                        .clicked()
+                    {
+                        match model.inspect_workspace_checkpoint(&entry.id) {
+                            Ok(text) => {
+                                state.inspected = Some(text.into());
+                                state.error = None;
+                            }
+                            Err(error) => state.error = Some(error),
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            can_open
+                                && entry.error.is_none()
+                                && entry.state_key != "workspace.checkpoint.complete",
+                            egui::Button::new(model.t("workspace.checkpoint.resume")),
+                        )
+                        .clicked()
+                    {
+                        resume = Some((entry.id.clone(), false));
+                    }
+                    if ui
+                        .add_enabled(
+                            can_open && entry.error.is_none(),
+                            egui::Button::new(model.t("workspace.checkpoint.restart")),
+                        )
+                        .clicked()
+                    {
+                        resume = Some((entry.id.clone(), true));
+                    }
+                    if ui.button(model.t("workspace.checkpoint.discard")).clicked() {
+                        state.discard = Some(entry.id.clone());
+                    }
+                });
+                ui.separator();
+            }
+        });
+    if let Some((id, restart)) = resume {
+        match model.recover_workspace_analysis(&id, restart) {
+            crate::model::CommandOutcome::Failed(error) => state.error = Some(error),
+            _ => return DialogAction::Close,
+        }
+    }
+    DialogAction::None
 }
 
 /// The review dialog: the changed files on the left, their diff on the right.
@@ -427,6 +538,7 @@ fn replace_dialog(new: Dialog, old: Dialog) -> Dialog {
 
 fn title_for(model: &Model, dialog: &Dialog) -> String {
     let key = match dialog {
+        Dialog::WorkspaceRecovery(_) => "workspace.checkpoint.title",
         Dialog::WorkspaceReview(_) => "workspace.review.title",
         Dialog::OpenWith(_) => "dialog.openwith.title",
         Dialog::Transfer(state) => state.title_key(),

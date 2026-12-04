@@ -11,6 +11,7 @@ use rc_core::ops::OverwriteMode;
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum Dialog {
+    WorkspaceRecovery(WorkspaceRecoveryState),
     /// The workspace review: what the agent changed, and whether to send it back.
     WorkspaceReview(WorkspaceReviewState),
     /// "Open with": the system's applications for one file (the context menu entry).
@@ -107,6 +108,14 @@ pub enum Dialog {
     },
     /// Progress of a running transfer (non-modal in spirit, but it blocks input).
     Progress(ProgressState),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkspaceRecoveryState {
+    pub(crate) entries: Vec<super::chat::WorkspaceRecoveryInfo>,
+    pub(crate) inspected: Option<std::sync::Arc<str>>,
+    pub(crate) discard: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 /// The Git-configuration approval dialog.

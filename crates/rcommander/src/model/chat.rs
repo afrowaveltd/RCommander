@@ -13,6 +13,8 @@ pub(crate) mod generation;
 mod progressive;
 mod remote;
 mod workspace;
+mod workspace_checkpoint;
+pub(crate) use workspace_checkpoint::WorkspaceRecoveryInfo;
 
 use generation::{GenerationDiagnostics, GenerationOverride, GenerationPlan};
 use rc_core::generation::GenerationBinding;
@@ -150,6 +152,7 @@ pub struct ChatSession {
     pub(super) sources: rc_runtime::analysis_sources::AnalysisSourceSet,
     pub(super) original_encoding: String,
     progressive: Option<ProgressiveSession>,
+    workspace_checkpoint: Option<workspace_checkpoint::LiveCheckpoint>,
     /// The draft of a new document composed from the sources (#58).
     pub(super) document: Option<document::DocumentState>,
     /// The composing job behind that draft, while it runs.
@@ -787,6 +790,7 @@ pub(crate) enum ChatEvent {
         report: String,
         model: String,
         output_tokens: u64,
+        commit: Option<std::sync::mpsc::Sender<()>>,
     },
     /// Every byte of one source now has a committed report.
     AnalysisSourceComplete {
@@ -1450,6 +1454,7 @@ impl Model {
         self.chat_session.sources.clear();
         self.chat_session.original_encoding.clear();
         self.chat_session.progressive = None;
+        self.chat_session.workspace_checkpoint = None;
         self.chat_session.pending_consent = None;
         self.chat_document_cancel();
     }
@@ -1714,6 +1719,14 @@ impl Model {
                 }
             }
         };
+        if workspace_checkpoint::supported()
+            && let Some(pass) = &progressive
+            && let Err(reason) = self.begin_workspace_checkpoint(pass, continuing, &model)
+        {
+            let message = self.workspace_checkpoint_error(&reason);
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
         // The complete bounded source is part of the current question, so context
         // projection cannot quietly discard it as old conversation history.
         if workspace_turn {
@@ -1844,6 +1857,7 @@ impl Model {
                         self.chat_session.input = input;
                     }
                     self.abort_chat_request(&message);
+                    self.finish_workspace_checkpoint(workspace_checkpoint::State::Interrupted);
                     return CommandOutcome::Failed(message);
                 }
             }
@@ -3198,7 +3212,24 @@ impl Model {
                     report,
                     model,
                     output_tokens,
+                    commit,
                 }) => {
+                    if let Some(commit) = commit {
+                        if let Err(reason) = self.confirm_workspace_range(
+                            source,
+                            source_index,
+                            end,
+                            &report,
+                            &model,
+                            output_tokens,
+                        ) {
+                            failure = Some(self.workspace_checkpoint_error(&reason));
+                            finished = true;
+                            job.control.cancel();
+                            break;
+                        }
+                        let _ = commit.send(());
+                    }
                     self.chat_session.record_answering_model(&model);
                     // The range is accepted, so its provisional text is gone: showing both
                     // would present the same words twice, once as if it proved something.
@@ -3220,6 +3251,7 @@ impl Model {
                             .sources
                             .record_checkpoint(source, checkpoint);
                         progress.preferred_output_tokens = Some(output_tokens);
+                        progress.cursor = source_index % source_count.max(1);
                         let range = self.tf(
                             "workspace.read_range",
                             &[("start", &start.to_string()), ("end", &end.to_string())],
@@ -3280,6 +3312,17 @@ impl Model {
                         entry.completed = false;
                         entry.checkpoint.invalidate();
                         entry.reports.clear();
+                    }
+                    if let Some(checkpoint) = &mut self.chat_session.workspace_checkpoint
+                        && let Some(progress) = &self.chat_session.progressive
+                        && let Some(index) =
+                            progress.sources.iter().position(|entry| entry.id == source)
+                        && let Err(reason) = checkpoint.invalidate(index)
+                    {
+                        failure = Some(self.workspace_checkpoint_error(&reason));
+                        finished = true;
+                        job.control.cancel();
+                        break;
                     }
                     self.chat_session.sources.mark_unavailable(
                         source,
@@ -3532,13 +3575,22 @@ impl Model {
         }
         if finished {
             self.chat_session.last_usage = job.usage.snapshot(Instant::now());
+            let state = if done {
+                workspace_checkpoint::State::Paused
+            } else {
+                workspace_checkpoint::State::Interrupted
+            };
+            if let Some(message) = self.set_workspace_checkpoint_idle(state) {
+                failure = Some(message);
+            }
             self.drop_tool_questions();
             if done && let Some(response) = &mut self.chat_session.latest_response {
-                response.complete = !self
-                    .chat_session
-                    .progressive
-                    .as_ref()
-                    .is_some_and(|pass| pass.response_id == response.id && pass.pending());
+                response.complete = !self.chat_session.progressive.as_ref().is_some_and(|pass| {
+                    pass.response_id == response.id
+                        && (pass.pending()
+                            || (pass.workspace.is_some()
+                                && pass.sources.iter().any(|source| !source.completed)))
+                });
             }
             if let Some(message) = failure {
                 self.record_chat_failure(&message, job.local_context);
@@ -3560,6 +3612,19 @@ impl Model {
                 self.report(self.t("workspace.read_more"));
             } else if done {
                 self.release_sent_clipboard_draft(&job);
+                if self.chat_workspace_is_progressive()
+                    && let Some(coverage) = self.chat_analysis_coverage()
+                    && !coverage.complete
+                {
+                    self.report(self.tf(
+                        "workspace.read_progress",
+                        &[
+                            ("processed", &coverage.covered_bytes.to_string()),
+                            ("total", &coverage.total_bytes.to_string()),
+                        ],
+                    ));
+                    return changed;
+                }
                 let model = self.chat_session.model.clone();
                 let text = match self.chat_session.last_receipt.clone() {
                     Some(receipt) => self.metered_note(&receipt),
@@ -3584,6 +3649,9 @@ impl Model {
         }
         let had_job = job.is_some();
         self.drop_tool_questions();
+        if had_job {
+            self.finish_workspace_checkpoint(workspace_checkpoint::State::Paused);
+        }
         had_job
     }
 
@@ -4314,6 +4382,220 @@ mod tests {
     #[test]
     fn progressive_workspace_chat_covers_a_multi_mib_copy() {
         assert_routed_workspace_copy_coverage(140_000, 32_768);
+    }
+
+    #[test]
+    fn a_completed_workspace_batch_survives_dropping_the_application() {
+        let (root, mut model, _) = chat_model(vec!["A confirmed finding."], None);
+        let body = "A workspace record\n".repeat(10_000);
+        marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        model.chat().input = "Review every workspace record".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let covered = model.chat_analysis_coverage().unwrap().covered_bytes;
+        assert!((1..body.len() as u64).contains(&covered));
+        let workspace_id = model
+            .workspace()
+            .unwrap()
+            .directory
+            .file_name()
+            .unwrap()
+            .to_owned();
+        drop(model);
+
+        let record = root
+            .path()
+            .join("workspace-analysis")
+            .join(workspace_id)
+            .with_extension("json");
+        let bytes = std::fs::read(record).expect("the confirmed batch must be on disk");
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(saved["objective"], "Review every workspace record");
+        assert_eq!(
+            saved["sources"][0]["findings"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["end"],
+            covered
+        );
+
+        let (_profile, mut reopened, calls) = chat_model(vec!["A result after reopening."], None);
+        reopened.config_dir_override = Some(root.path().to_path_buf());
+        reopened.settings.agent.profile = "user".into();
+        reopened.refresh_policy();
+        let records = reopened.workspace_recoveries().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].confirmed, covered);
+        let id = &records[0].id;
+        assert!(
+            reopened
+                .inspect_workspace_checkpoint(id)
+                .unwrap()
+                .contains("A confirmed finding.")
+        );
+        assert!(calls.lock().unwrap().is_empty());
+        assert_eq!(
+            reopened.recover_workspace_analysis(id, false),
+            CommandOutcome::Ok
+        );
+        settle(&mut reopened);
+        let requests = calls.lock().unwrap();
+        let first = &requests[0];
+        assert!(first.messages.iter().any(|message| {
+            message
+                .content
+                .contains(&format!("New bytes start at {covered}"))
+        }));
+        assert!(
+            first
+                .messages
+                .iter()
+                .any(|message| message.content == "Review every workspace record")
+        );
+        assert!(reopened.chat_analysis_coverage().unwrap().covered_bytes > covered);
+        assert!(reopened.egress_broker().grants().is_empty());
+    }
+
+    #[test]
+    fn workspace_checkpoint_detects_changed_unread_bytes_before_resuming() {
+        let (root, mut model, _) = chat_model(vec!["Earlier evidence."], None);
+        let body = "A workspace record\n".repeat(10_000) + "ORIGINAL END";
+        marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let copy = model.workspace().unwrap().files[0].copy.clone();
+        let covered = model.chat_analysis_coverage().unwrap().covered_bytes as usize;
+        assert!(covered < body.len() - "ORIGINAL END".len());
+        drop(model);
+        let changed = body.replace("ORIGINAL END", "MODIFIED END");
+        assert_eq!(changed.len(), body.len());
+        std::fs::write(&copy, &changed).unwrap();
+
+        let (_profile, mut reopened, calls) = chat_model(vec!["New evidence."], None);
+        reopened.config_dir_override = Some(root.path().to_path_buf());
+        reopened.settings.agent.profile = "user".into();
+        reopened.refresh_policy();
+        let id = reopened.workspace_recoveries().unwrap().pop().unwrap().id;
+        assert!(matches!(
+            reopened.recover_workspace_analysis(&id, false),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(calls.lock().unwrap().is_empty());
+        assert!(
+            reopened
+                .inspect_workspace_checkpoint(&id)
+                .unwrap()
+                .contains("Earlier evidence.")
+        );
+        assert_eq!(
+            reopened.recover_workspace_analysis(&id, true),
+            CommandOutcome::Ok
+        );
+        settle(&mut reopened);
+        assert!(
+            calls.lock().unwrap()[0]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("New bytes start at 0"))
+        );
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), changed);
+        drop(reopened);
+
+        let (_profile, mut fresh, _) = chat_model(vec![], None);
+        fresh.config_dir_override = Some(root.path().to_path_buf());
+        fresh.discard_workspace_checkpoint(&id).unwrap();
+        assert!(fresh.workspace_recoveries().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), changed);
+    }
+
+    #[test]
+    fn a_failed_workspace_checkpoint_publication_stops_before_the_next_request() {
+        let (root, mut model, calls) = chat_model(vec!["First finding."], None);
+        let body = "A workspace record\n".repeat(10_000);
+        marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        let id = model.workspace().unwrap().directory.file_name().unwrap();
+        let checkpoint = root
+            .path()
+            .join("workspace-analysis")
+            .join(id)
+            .with_extension("json");
+        std::fs::rename(&checkpoint, checkpoint.with_extension("saved")).unwrap();
+        std::fs::create_dir(&checkpoint).unwrap();
+        settle(&mut model);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
+        assert!(!model.chat_is_running());
+    }
+
+    #[test]
+    fn workspace_checkpoint_keeps_confirmed_results_when_the_second_request_is_interrupted() {
+        let (mut model, calls, root) = routed_model(true, 100_000);
+        let (entered, pending) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        model.ai_backend = Some(Arc::new(RoutedBackend {
+            content: "A finding. api_key=sk-example-credential".into(),
+            calls: calls.clone(),
+            second_call: Some((entered, Mutex::new(resume))),
+        }));
+        let body = "SYNTHETIC READ-ONLY FIXTURE\n".repeat(10_000);
+        marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while pending.try_recv().is_err() {
+            assert!(
+                std::time::Instant::now() < until,
+                "second request did not begin"
+            );
+            model.poll_chat();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let confirmed = model.chat_analysis_coverage().unwrap().covered_bytes;
+        assert!(confirmed > 0);
+        let id = model
+            .workspace()
+            .unwrap()
+            .directory
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        drop(model);
+        release.send(()).unwrap();
+
+        let (_profile, mut reopened, new_calls) = chat_model(vec!["After restart."], None);
+        reopened.config_dir_override = Some(root.path().to_path_buf());
+        reopened.settings.agent.profile = "user".into();
+        reopened.refresh_policy();
+        let entries = reopened.workspace_recoveries().unwrap();
+        assert_eq!(entries[0].state_key, "workspace.checkpoint.interrupted");
+        assert_eq!(entries[0].confirmed, confirmed);
+        assert!(new_calls.lock().unwrap().is_empty());
+        let checkpoint = root
+            .path()
+            .join("workspace-analysis")
+            .join(&id)
+            .with_extension("json");
+        let contents = std::fs::read_to_string(checkpoint).unwrap();
+        assert!(!contents.contains("sk-example-credential"));
+        assert!(contents.contains("A finding."));
+        assert_eq!(
+            reopened.recover_workspace_analysis(&id, false),
+            CommandOutcome::Ok
+        );
+        settle(&mut reopened);
+        assert!(new_calls.lock().unwrap()[0].messages.iter().any(|message| {
+            message
+                .content
+                .contains(&format!("New bytes start at {confirmed}"))
+        }));
     }
 
     #[test]

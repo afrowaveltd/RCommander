@@ -297,6 +297,53 @@ impl TextTarget {
         self.read_range(policy, now, 0, MAX_TEXT_BYTES)
     }
 
+    /// Fingerprint the entire pinned source and rebuild its confirmed prefix in one pass.
+    /// Recovery uses the full digest so a changed unread suffix is detected too.
+    pub fn checkpoint_identity(
+        &self,
+        policy: &Policy,
+        now: i64,
+        confirmed: u64,
+    ) -> Result<(String, crate::content_identity::ContentFingerprint), String> {
+        use crate::content_identity::{ContentFingerprint, VERIFY_CHUNK, changed};
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+
+        self.validate(policy, now)?;
+        let total = self.total_bytes();
+        if confirmed > total {
+            return Err(changed());
+        }
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        if !same_metadata(
+            &self.metadata,
+            &file.metadata().map_err(|error| error.to_string())?,
+        ) {
+            return Err(changed());
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        let mut hash = Sha256::new();
+        let mut prefix = ContentFingerprint::new();
+        let mut offset = 0;
+        let mut buffer = vec![0; VERIFY_CHUNK];
+        while offset < total {
+            let count = (total - offset).min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count])
+                .map_err(|error| error.to_string())?;
+            hash.update(&buffer[..count]);
+            let covered = confirmed.saturating_sub(offset).min(count as u64) as usize;
+            prefix.extend(&buffer[..covered]);
+            offset += count as u64;
+        }
+        drop(file);
+        self.validate_path()?;
+        Ok((format!("{:x}", hash.finalize()), prefix))
+    }
+
     /// Re-read what a reader already delivered and compare it with a content fingerprint.
     ///
     /// The metadata and policy are checked first, so an obvious change or a revoked grant is

@@ -188,7 +188,7 @@ impl Model {
         };
         // Each workspace gets its own directory, named after the moment it was made: two runs a
         // minute apart must not share copies.
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%f");
         let directory = self
             .config_dir()
             .join("agent-workspaces")

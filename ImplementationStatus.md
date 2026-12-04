@@ -13,6 +13,41 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.3 increment: recover confirmed workspace ranges
+
+Starting point `e5257006529f1407e6fa53e78bbb0b55473528d9` on
+`feature/progressive-workspace-analysis`. The first regression reproduced
+confirmed coverage in memory with no recovery record after dropping the model.
+The checkpoint now records the manifest identity, full working-copy digests,
+confirmed ranges, report text, task, model label and processing state.
+It uses the guarded output-placement service for atomic publication and
+the workload redactor for saved report text. A range is exposed as confirmed
+after its checkpoint is written and verified. A failed write stops the pass
+before another provider request. There are no provider keys, credential
+fields, connector objects or reusable grants in the record.
+
+The Agent menu offers inspection, resume, restart and discarding the saved
+analysis. Inspection reads the saved findings without inference. Resume
+rechecks the manifest, protected original provenance and all bytes of the
+working copies, including the unread suffix. A changed copy refuses resume
+while retaining the historical findings for inspection. Restart captures
+the current versions, and discarding the saved record keeps the copies.
+The checkpoint stores the last confirmed range and skips persisted raw
+overlap. The application marks a record left running after an interruption
+and requires an explicit recovery action. This increment applies to Linux
+and Windows progressive local workspace analysis.
+
+On Linux x86_64 with Rust 1.97.1, the pre-push script passed formatting,
+all-target app compilation, 111 chat tests, 13 chat UI tests, and workspace
+all-targets tests (2,645 passed, zero failures, 10 ignored). The interruption
+fixture stops a synthetic provider in its second request, recreates the
+application model, and verifies the recovered request starts at the last
+saved offset. Separate checks cover same-size changes to an unread suffix,
+checkpoint publication failure, credential-shaped text and discard.
+Clippy passed with warnings denied. The Windows GNU app and test targets
+compiled with the existing proxy helper warning. Native Windows runtime
+verification remains pending. Logs are in `target/workspace-recovery-evidence/`.
+
 ## 2026-12-04 — Phase 16.10c.1 first increment: local workspace ranges
 
 `feature/progressive-workspace-analysis` starts from merge

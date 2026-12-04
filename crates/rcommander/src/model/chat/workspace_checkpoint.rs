@@ -1,0 +1,758 @@
+//! Durable payload for the progressive workspace analysis. The file contains
+//! confirmed evidence and task scope. Provider credentials and grants stay with their owners.
+
+use super::{Model, ProgressiveSession};
+use rc_core::checksum::{Algorithm, hash_bytes};
+use rc_core::original_text::TextTarget;
+use rc_core::policy::Policy;
+use rc_core::staged_output::{Directory, join_within};
+use rc_core::workload::{contains_secret, scrub};
+use rc_core::workspace::Workspace;
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const VERSION: u32 = 1;
+const MAX_RECORD_BYTES: u64 = 128 * 1024 * 1024;
+const DIRECTORY: &str = "workspace-analysis";
+
+pub(super) fn supported() -> bool {
+    cfg!(any(target_os = "linux", windows))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum State {
+    Running,
+    Paused,
+    Interrupted,
+    Complete,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Finding {
+    start: u64,
+    end: u64,
+    text: String,
+    model: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Source {
+    relative: String,
+    size: u64,
+    fingerprint: String,
+    encoding: Option<String>,
+    changed: bool,
+    findings: Vec<Finding>,
+}
+
+impl Source {
+    fn confirmed(&self) -> u64 {
+        self.findings.last().map_or(0, |range| range.end)
+    }
+
+    fn complete(&self) -> bool {
+        !self.changed && !self.findings.is_empty() && self.confirmed() == self.size
+    }
+
+    fn valid(&self) -> bool {
+        if self.fingerprint.len() != 64 || !self.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return false;
+        }
+        let mut next = 0;
+        for range in &self.findings {
+            if range.start != next
+                || range.end > self.size
+                || (self.size != 0 && range.end <= next)
+                || range.text.is_empty()
+                || range.text.len() > 3 * 4096
+            {
+                return false;
+            }
+            next = range.end;
+        }
+        !(self.size == 0 && self.findings.len() > 1) && (!self.changed || self.findings.is_empty())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    version: u32,
+    workspace_id: String,
+    manifest: String,
+    objective: String,
+    system: String,
+    last_model: String,
+    cursor: usize,
+    output_tokens: Option<u64>,
+    state: State,
+    sources: Vec<Source>,
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn workspace_id(workspace: &Workspace) -> Result<&str, String> {
+    workspace
+        .directory
+        .file_name()
+        .and_then(|part| part.to_str())
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| "Invalid workspace identity.".to_owned())
+}
+
+fn manifest_digest(workspace: &Workspace) -> Result<String, String> {
+    let manifest = serde_json::to_vec(workspace).map_err(|error| error.to_string())?;
+    Ok(hash_bytes(&manifest, Algorithm::Sha256))
+}
+
+fn regular_entry(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err(invalid("A linked checkpoint entry is not allowed."));
+                }
+            }
+            if meta.is_file() {
+                Ok(true)
+            } else {
+                Err(invalid("The checkpoint entry must be a regular file."))
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+struct Store {
+    directory: Directory,
+    name: String,
+    // OS locks are released on process exit, including a crash. Keep a stable
+    // lock entry while publishing or discarding a checkpoint.
+    _lock: File,
+}
+
+impl Store {
+    fn open(profile: &Path, id: &str) -> io::Result<Self> {
+        if !valid_id(id) {
+            return Err(invalid("Invalid workspace identity."));
+        }
+        let folder = profile.join(DIRECTORY);
+        let mut create = std::fs::DirBuilder::new();
+        create.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            create.mode(0o700);
+        }
+        create.create(&folder)?;
+        let directory = Directory::open(&folder)?;
+        let lock_path = join_within(&folder, &format!("{id}.lock"))?;
+        regular_entry(&lock_path)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.try_lock().map_err(io::Error::other)?;
+        Ok(Self {
+            directory,
+            name: format!("{id}.json"),
+            _lock: lock,
+        })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.directory.path().join(&self.name)
+    }
+
+    fn save(&self, record: &Record) -> io::Result<()> {
+        let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(invalid(
+                "The workspace checkpoint has reached its storage limit.",
+            ));
+        }
+        let previous = regular_entry(&self.path())?;
+        let mut stage = self.directory.stage()?;
+        stage.file().write_all(&bytes)?;
+        stage.file().sync_all()?;
+        self.directory.commit(&mut stage, &self.name, previous)?;
+        if read_bytes(&self.path())? != bytes {
+            return Err(invalid("The workspace checkpoint could not be verified."));
+        }
+        Ok(())
+    }
+}
+
+fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    if !regular_entry(path)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(invalid(
+            "The workspace checkpoint exceeds its storage limit.",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(super) struct LiveCheckpoint {
+    store: Arc<Store>,
+    record: Record,
+}
+
+impl LiveCheckpoint {
+    fn begin(
+        profile: &Path,
+        workspace: &Workspace,
+        progress: &ProgressiveSession,
+        policy: &Policy,
+        system: &str,
+        model: &str,
+        previous: Option<&Self>,
+    ) -> Result<Self, String> {
+        if contains_secret(&progress.objective) || contains_secret(system) {
+            return Err(
+                "Remove credentials from the task or instructions before saving analysis.".into(),
+            );
+        }
+        let id = workspace_id(workspace)?;
+        let store = match previous {
+            Some(previous) if previous.record.workspace_id == id => previous.store.clone(),
+            _ => Arc::new(Store::open(profile, id).map_err(|error| error.to_string())?),
+        };
+        let now = chrono::Utc::now().timestamp();
+        let sources = progress
+            .sources
+            .iter()
+            .map(|source| {
+                let (fingerprint, _) = source.target.checkpoint_identity(policy, now, 0)?;
+                Ok(Source {
+                    relative: source.name.clone(),
+                    size: source.target.total_bytes(),
+                    fingerprint,
+                    encoding: None,
+                    changed: false,
+                    findings: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if sources.len() != workspace.files.len() {
+            return Err("The workspace analysis must account for every selected copy.".into());
+        }
+        let record = Record {
+            version: VERSION,
+            workspace_id: id.into(),
+            manifest: manifest_digest(workspace)?,
+            objective: progress.objective.clone(),
+            system: system.to_owned(),
+            last_model: scrub(model).0,
+            cursor: 0,
+            output_tokens: None,
+            state: State::Running,
+            sources,
+        };
+        let checkpoint = Self { store, record };
+        checkpoint.save()?;
+        Ok(checkpoint)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        self.store
+            .save(&self.record)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn set_state(&mut self, state: State) -> Result<(), String> {
+        let previous = self.record.state;
+        let complete = self.record.sources.iter().all(Source::complete);
+        self.record.state = if complete { State::Complete } else { state };
+        if let Err(error) = self.save() {
+            self.record.state = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) fn confirm(
+        &mut self,
+        source_index: usize,
+        target: &TextTarget,
+        end: u64,
+        report: &str,
+        model: &str,
+        output_tokens: u64,
+    ) -> Result<(), String> {
+        let count = self.record.sources.len();
+        let source = self
+            .record
+            .sources
+            .get_mut(source_index)
+            .ok_or("Unknown workspace source.")?;
+        let text = scrub(report).0;
+        let start = source.confirmed();
+        if source.changed
+            || end > source.size
+            || (source.size != 0 && end <= start)
+            || text.is_empty()
+            || (source.size == 0 && !source.findings.is_empty())
+        {
+            return Err("Workspace findings do not match the confirmed byte range.".into());
+        }
+        let model = scrub(model).0;
+        let old_model = std::mem::replace(&mut self.record.last_model, model.clone());
+        let old_cursor = std::mem::replace(&mut self.record.cursor, (source_index + 1) % count);
+        let old_output = self.record.output_tokens.replace(output_tokens);
+        let old_encoding = std::mem::replace(
+            &mut source.encoding,
+            target.detected_encoding().map(str::to_owned),
+        );
+        source.findings.push(Finding {
+            start,
+            end,
+            text,
+            model,
+        });
+        if let Err(error) = self.save() {
+            let source = &mut self.record.sources[source_index];
+            source.findings.pop();
+            source.encoding = old_encoding;
+            self.record.last_model = old_model;
+            self.record.cursor = old_cursor;
+            self.record.output_tokens = old_output;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) fn invalidate(&mut self, source_index: usize) -> Result<(), String> {
+        let source = self
+            .record
+            .sources
+            .get_mut(source_index)
+            .ok_or("Unknown workspace source.")?;
+        let old = std::mem::take(&mut source.findings);
+        source.changed = true;
+        if let Err(error) = self.save() {
+            let source = &mut self.record.sources[source_index];
+            source.findings = old;
+            source.changed = false;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl Model {
+    pub(crate) fn workspace_recovery_supported(&self) -> bool {
+        supported()
+    }
+
+    pub(super) fn workspace_checkpoint_error(&self, reason: &str) -> String {
+        self.tf("workspace.checkpoint.error", &[("reason", reason)])
+    }
+
+    pub(super) fn confirm_workspace_range(
+        &mut self,
+        source_id: rc_runtime::analysis_sources::SourceId,
+        index: usize,
+        end: u64,
+        report: &str,
+        model: &str,
+        output_tokens: u64,
+    ) -> Result<(), String> {
+        let progress = self
+            .chat_session
+            .progressive
+            .as_ref()
+            .ok_or("Workspace analysis is unavailable.")?;
+        let index = index
+            .checked_sub(1)
+            .ok_or("Invalid workspace source order.")?;
+        let source = progress
+            .sources
+            .get(index)
+            .filter(|source| source.id == source_id)
+            .ok_or("Unknown workspace source.")?;
+        self.chat_session
+            .workspace_checkpoint
+            .as_mut()
+            .ok_or("The saved workspace analysis is unavailable.")?
+            .confirm(index, &source.target, end, report, model, output_tokens)
+    }
+
+    pub(super) fn set_workspace_checkpoint_idle(&mut self, state: State) -> Option<String> {
+        let checkpoint = self.chat_session.workspace_checkpoint.as_mut()?;
+        if checkpoint.record.state != State::Running {
+            return None;
+        }
+        let error = checkpoint.set_state(state).err()?;
+        Some(self.workspace_checkpoint_error(&error))
+    }
+
+    pub(super) fn finish_workspace_checkpoint(&mut self, state: State) {
+        if let Some(message) = self.set_workspace_checkpoint_idle(state) {
+            self.report_error(message);
+        }
+    }
+
+    pub(super) fn begin_workspace_checkpoint(
+        &mut self,
+        pass: &ProgressiveSession,
+        continuing: bool,
+        model: &str,
+    ) -> Result<(), String> {
+        let Some(workspace) = &pass.workspace else {
+            return Ok(());
+        };
+        if continuing {
+            return self
+                .chat_session
+                .workspace_checkpoint
+                .as_mut()
+                .ok_or("The saved workspace analysis is unavailable.")?
+                .set_state(State::Running);
+        }
+        let policy = self.workspace_text_policy(workspace, chrono::Utc::now().timestamp())?;
+        let profile = self.config_dir();
+        let checkpoint = LiveCheckpoint::begin(
+            &profile,
+            workspace,
+            pass,
+            &policy,
+            &self.chat_session.system,
+            model,
+            self.chat_session.workspace_checkpoint.as_ref(),
+        )?;
+        self.chat_session.workspace_checkpoint = Some(checkpoint);
+        Ok(())
+    }
+}
+
+impl Record {
+    fn load(path: &Path, id: &str) -> io::Result<Self> {
+        let record: Self = serde_json::from_slice(&read_bytes(path)?).map_err(io::Error::other)?;
+        if record.version != VERSION {
+            return Err(invalid("Unsupported workspace checkpoint version."));
+        }
+        if record.workspace_id != id
+            || record.objective.trim().is_empty()
+            || contains_secret(&record.objective)
+            || contains_secret(&record.system)
+            || record.sources.is_empty()
+            || record.cursor >= record.sources.len()
+            || !record.sources.iter().all(Source::valid)
+            || (record.state == State::Complete && !record.sources.iter().all(Source::complete))
+        {
+            return Err(invalid("The workspace checkpoint is inconsistent."));
+        }
+        Ok(record)
+    }
+}
+
+/// A summary for the recovery picker. It is historical until a resume revalidates the copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceRecoveryInfo {
+    pub id: String,
+    pub objective: String,
+    pub confirmed: u64,
+    pub total: u64,
+    pub state_key: &'static str,
+    pub error: Option<String>,
+}
+
+impl Model {
+    pub(crate) fn workspace_recoveries(&self) -> Result<Vec<WorkspaceRecoveryInfo>, String> {
+        let folder = self.config_dir().join(DIRECTORY);
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(self.workspace_checkpoint_error(&error.to_string())),
+        };
+        let _directory = Directory::open(&folder)
+            .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
+        let mut records = Vec::new();
+        for entry in entries {
+            let path = entry
+                .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?
+                .path();
+            if path.extension().and_then(|part| part.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|part| part.to_str())
+                .filter(|id| valid_id(id))
+            else {
+                continue;
+            };
+            records.push(match Record::load(&path, id) {
+                Ok(record) => WorkspaceRecoveryInfo {
+                    id: id.into(),
+                    objective: record.objective,
+                    confirmed: record
+                        .sources
+                        .iter()
+                        .map(Source::confirmed)
+                        .fold(0, u64::saturating_add),
+                    total: record
+                        .sources
+                        .iter()
+                        .map(|source| source.size)
+                        .fold(0, u64::saturating_add),
+                    state_key: match record.state {
+                        State::Paused => "workspace.checkpoint.paused",
+                        State::Running | State::Interrupted => "workspace.checkpoint.interrupted",
+                        State::Complete => "workspace.checkpoint.complete",
+                    },
+                    error: None,
+                },
+                Err(error) => WorkspaceRecoveryInfo {
+                    id: id.into(),
+                    objective: id.into(),
+                    confirmed: 0,
+                    total: 0,
+                    state_key: "workspace.checkpoint.error",
+                    error: Some(error.to_string()),
+                },
+            });
+        }
+        records.sort_by(|left, right| right.id.cmp(&left.id));
+        Ok(records)
+    }
+
+    pub(crate) fn inspect_workspace_checkpoint(&self, id: &str) -> Result<String, String> {
+        if !valid_id(id) {
+            return Err(self.workspace_checkpoint_error("Invalid workspace identity."));
+        }
+        let folder = self.config_dir().join(DIRECTORY);
+        let _directory = Directory::open(&folder)
+            .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
+        let record = Record::load(&folder.join(format!("{id}.json")), id)
+            .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
+        let mut lines = vec![record.objective, self.t("workspace.checkpoint.historical")];
+        if !record.last_model.is_empty() {
+            lines.push(self.tf(
+                "workspace.checkpoint.model",
+                &[("model", &record.last_model)],
+            ));
+        }
+        for source in record.sources {
+            let coverage = self.tf(
+                if source.complete() {
+                    "workspace.read_complete"
+                } else {
+                    "workspace.read_progress"
+                },
+                &[
+                    ("processed", &source.confirmed().to_string()),
+                    ("total", &source.size.to_string()),
+                ],
+            );
+            lines.push(format!("{}\n{}", source.relative, coverage));
+            for finding in source.findings {
+                let range = self.tf(
+                    "workspace.read_range",
+                    &[
+                        ("start", &finding.start.to_string()),
+                        ("end", &finding.end.to_string()),
+                    ],
+                );
+                lines.push(format!("{range}\n{}", finding.text));
+            }
+        }
+        Ok(lines.join("\n\n"))
+    }
+
+    pub(crate) fn discard_workspace_checkpoint(&mut self, id: &str) -> Result<(), String> {
+        let store = Store::open(&self.config_dir(), id)
+            .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
+        store
+            .directory
+            .recheck()
+            .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
+        std::fs::remove_file(store.path())
+            .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
+        rc_core::staged_output::sync_directory(store.directory.path());
+        Ok(())
+    }
+
+    pub(crate) fn recover_workspace_analysis(
+        &mut self,
+        id: &str,
+        restart: bool,
+    ) -> super::CommandOutcome {
+        let result = self.restore_workspace_analysis(id, restart);
+        if let Err(reason) = result {
+            let message = self.workspace_checkpoint_error(&reason);
+            self.report_error(&message);
+            return super::CommandOutcome::Failed(message);
+        }
+        self.chat_continue_original()
+    }
+
+    fn restore_workspace_analysis(&mut self, id: &str, restart: bool) -> Result<(), String> {
+        use rc_runtime::analysis_sources::{AnalysisSourceSet, SourceLimits};
+        use rc_runtime::original_analysis::AnalysisCheckpoint;
+        if self.has_workspace() || self.chat_is_running() || self.chat_document_is_composing() {
+            return Err(self.t("workspace.busy"));
+        }
+        let profile = self.config_dir();
+        let store = Store::open(&profile, id).map_err(|error| error.to_string())?;
+        let mut record = Record::load(&store.path(), id).map_err(|error| error.to_string())?;
+        let directory = profile.join("agent-workspaces").join(id);
+        let _directory = Directory::open(&directory).map_err(|error| error.to_string())?;
+        if !regular_entry(&directory.join("workspace.toml")).map_err(|error| error.to_string())? {
+            return Err("Workspace manifest is missing.".into());
+        }
+        let workspace = Workspace::load(&directory).map_err(|error| error.to_string())?;
+        if workspace.directory != directory || manifest_digest(&workspace)? != record.manifest {
+            return Err("The workspace manifest changed.".into());
+        }
+
+        let now = chrono::Utc::now().timestamp();
+        let policy = self.workspace_text_policy(&workspace, now)?;
+        let targets = workspace
+            .files
+            .iter()
+            .map(|file| TextTarget::capture(&file.copy, &policy, now))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut sources = AnalysisSourceSet::new(SourceLimits {
+            max_sources: workspace.files.len(),
+            max_total_bytes: u64::MAX,
+        });
+        sources.add(targets);
+        let mut progress = ProgressiveSession::new(
+            sources.snapshot(),
+            record.objective.clone(),
+            self.chat_session.next_seq,
+            None,
+            Some(workspace.clone()),
+        );
+        if progress.sources.len() != record.sources.len() {
+            return Err("The saved source set does not match the workspace.".into());
+        }
+        for (source, saved) in progress.sources.iter_mut().zip(&mut record.sources) {
+            if source.name != saved.relative {
+                return Err("The saved source order does not match the workspace.".into());
+            }
+            let confirmed = if restart { 0 } else { saved.confirmed() };
+            let (digest, prefix) = source
+                .target
+                .checkpoint_identity(&policy, now, confirmed)
+                .map_err(|error| format!("{} · {error}", source.name))?;
+            if restart {
+                saved.size = source.target.total_bytes();
+                saved.fingerprint = digest;
+                saved.findings.clear();
+                saved.changed = false;
+                saved.encoding = None;
+                continue;
+            }
+            if saved.changed
+                || digest != saved.fingerprint
+                || source.target.total_bytes() != saved.size
+            {
+                return Err(self.tf("workspace.checkpoint.changed", &[("source", &source.name)]));
+            }
+            if let Some(last) = saved.findings.last() {
+                source.checkpoint = AnalysisCheckpoint::restored(prefix, &last.text);
+                source.reports = saved
+                    .findings
+                    .iter()
+                    .map(|finding| finding.text.clone())
+                    .collect();
+                source.reads = saved.findings.len() as u64;
+                source.completed = saved.complete();
+                sources.record_checkpoint(source.id, source.checkpoint.clone());
+            }
+        }
+        if restart {
+            record.cursor = 0;
+            record.output_tokens = None;
+            record.last_model.clear();
+        }
+        progress.cursor = record.cursor;
+        progress.preferred_output_tokens = record.output_tokens;
+        let mut checkpoint = LiveCheckpoint {
+            store: Arc::new(store),
+            record,
+        };
+        checkpoint.set_state(State::Paused)?;
+        self.open_recovered_workspace(workspace, progress, sources, checkpoint);
+        Ok(())
+    }
+
+    fn open_recovered_workspace(
+        &mut self,
+        workspace: Workspace,
+        progress: ProgressiveSession,
+        sources: rc_runtime::analysis_sources::AnalysisSourceSet,
+        checkpoint: LiveCheckpoint,
+    ) {
+        self.exit_original_analysis();
+        self.chat_session.lines.clear();
+        self.chat_session.context_free = false;
+        self.chat_session
+            .system
+            .clone_from(&checkpoint.record.system);
+        self.chat_session.replace_draft(String::new());
+        self.chat_session
+            .privacy
+            .note(crate::model::privacy::PrivateEvidence::LocalFile);
+        let input = self
+            .chat_session
+            .push(super::Speaker::User, &progress.objective);
+        self.chat_session.lines[input].local_context = true;
+        self.chat_note(self.t("workspace.checkpoint.restored"));
+        for source in &checkpoint.record.sources {
+            for finding in &source.findings {
+                let range = self.tf(
+                    "workspace.read_range",
+                    &[
+                        ("start", &finding.start.to_string()),
+                        ("end", &finding.end.to_string()),
+                    ],
+                );
+                let report = format!("{} · {range}\n\n{}", source.relative, finding.text);
+                let line = self.chat_session.push(super::Speaker::Model, &report);
+                self.chat_session.lines[line].local_context = true;
+            }
+        }
+        self.chat_session.progressive = Some(progress);
+        self.chat_session.sources = sources;
+        self.chat_session
+            .model
+            .clone_from(&checkpoint.record.last_model);
+        self.chat_session.workspace_checkpoint = Some(checkpoint);
+        let side = self.focus.other();
+        self.agent_workspace = Some(crate::model::AgentWorkspaceState {
+            workspace,
+            skipped: Vec::new(),
+            side,
+        });
+        self.set_panel_chat(side, true);
+    }
+}

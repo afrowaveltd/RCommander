@@ -692,6 +692,18 @@ impl Model {
                 }
             }
             "cm_openworkspace" => self.open_workspace_directory(),
+            "cm_recoverworkspace" => match self.workspace_recoveries() {
+                Ok(entries) => {
+                    self.open_dialog(Dialog::WorkspaceRecovery(
+                        super::dialogs::WorkspaceRecoveryState {
+                            entries,
+                            ..Default::default()
+                        },
+                    ));
+                    CommandOutcome::Ok
+                }
+                Err(message) => CommandOutcome::Failed(message),
+            },
             "cm_themetoggle" => self.toggle_theme(),
             "cm_themenext" => self.cycle_theme(1),
             "cm_themeprevious" => self.cycle_theme(-1),

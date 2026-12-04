@@ -67,6 +67,20 @@ pub struct AnalysisCheckpoint {
 }
 
 impl AnalysisCheckpoint {
+    /// Rebuild a checkpoint from a prefix re-read through a verified handle.
+    /// Carry forward the report summary without persisting raw file overlap.
+    pub fn restored(
+        fingerprint: rc_core::content_identity::ContentFingerprint,
+        last_report: &str,
+    ) -> Self {
+        Self {
+            next: fingerprint.bytes(),
+            overlap: String::new(),
+            summary: tail(last_report.trim(), SUMMARY_BYTES).to_owned(),
+            fingerprint,
+        }
+    }
+
     pub fn next_offset(&self) -> u64 {
         self.next
     }

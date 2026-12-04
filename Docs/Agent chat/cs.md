@@ -138,6 +138,13 @@ se kopie změní, její dosavadní pokrytí se zruší. Novou verzi můžete pro
 odesláním nové otázky. Volba **Vytvořit dokument** spojí výsledky z pracovních
 kopií do jednoho návrhu. Před uložením zkontrolujte návrh, pokrytí zdrojů a cíl.
 
+Průběžná analýza pracovního prostoru ukládá každý potvrzený rozsah. Po
+opětovném spuštění zvolte **Agent → Obnovit analýzu pracovního prostoru**.
+Můžete zobrazit uložené výsledky, pokračovat, spustit analýzu od začátku nebo
+ji zahodit. Před pokračováním RCommander ověří pracovní prostor i celý obsah
+kopií. Pokud se kopie změnila, spusťte analýzu znovu. Zahození uložené
+analýzy ponechá pracovní kopie.
+
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy
 úryvků. Návrat ukončí možnost pokračovat v rozpracované analýze. Pro novou

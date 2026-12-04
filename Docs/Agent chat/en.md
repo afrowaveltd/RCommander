@@ -144,6 +144,13 @@ to review the new version. **Create a document** brings findings from the
 workspace copies into one draft. Review the draft, its source coverage and
 the destination before saving it.
 
+Progressive workspace analysis saves each confirmed range. After reopening
+RCommander, choose **Agent → Recover workspace analysis** to inspect saved
+findings, resume, restart from the beginning, or discard the saved analysis.
+Resume checks the workspace manifest and the complete contents of its copies
+before it asks a model for more. If a copy changed, restart to analyze the new
+version. Discarding the saved analysis keeps the working copies.
+
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source
 path and excerpt spans. Returning closes the continuation for that analysis.
