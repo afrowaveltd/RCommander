@@ -6061,7 +6061,7 @@ mod tests {
     #[test]
     fn ordinary_send_asks_before_cloud_original_analysis() {
         let cloud = "deepseek-fixture:cloud";
-        let wire = ReviewedWire::start_for_model(Duration::ZERO, cloud);
+        let wire = ReviewedWire::start_for_model(std::time::Duration::ZERO, cloud);
         let (mut model, root) = reviewed_model(&wire);
         model.settings.agent.model = cloud.into();
         // One explicit Yes must not require enabling unattended remote routing.
@@ -6094,7 +6094,7 @@ mod tests {
     fn workspace_disclosure_sends_only_reviewed_copy_in_direct_and_routed_chat() {
         let cloud = "deepseek-fixture:cloud";
         for routed in [false, true] {
-            let wire = ReviewedWire::start_for_model(Duration::ZERO, cloud);
+            let wire = ReviewedWire::start_for_model(std::time::Duration::ZERO, cloud);
             let (mut model, _, root) = routed_model(false, 100_000);
             if routed {
                 model.settings.agent.model_catalog.connections[0]
