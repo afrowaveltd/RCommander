@@ -93,6 +93,9 @@ pub(super) fn controls(
     });
     ui.label(RichText::new(progress).small())
         .on_hover_text(detail);
+    if !running && let Some(notice) = model.workspace_pending_range_notice() {
+        ui.label(RichText::new(notice).small().color(palette.warning));
+    }
     if let Some(pending) = model.chat_workspace_pause_pending() {
         let key = if pending {
             "workspace.checkpoint.pausing"

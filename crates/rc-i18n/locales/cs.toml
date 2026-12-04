@@ -349,6 +349,7 @@ authors = ["RCommander contributors"]
 "workspace.checkpoint.progress" = "{confirmed} bajtů potvrzeno · {processing} se zpracovává · {remaining} zbývá"
 "workspace.checkpoint.pause" = "Pozastavit analýzu"
 "workspace.checkpoint.pausing" = "Pozastaví se po tomto rozsahu…"
+"workspace.checkpoint.uncertain" = "Předchozí požadavek pro {source}, bajty {start}–{end}, už mohl dorazit k poskytovateli. Pokračováním se může tento rozsah odeslat znovu."
 "workspace.show" = "Zobrazit kopii agenta"
 "workspace.close" = "Zavřít pracovní prostor agenta"
 "workspace.opened" = "Agent má kopii: {files}"

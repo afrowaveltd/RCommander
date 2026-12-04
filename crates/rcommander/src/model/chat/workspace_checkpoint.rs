@@ -80,6 +80,13 @@ impl Source {
 }
 
 #[derive(Serialize, Deserialize)]
+struct PendingRange {
+    source: usize,
+    start: u64,
+    end: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Record {
     version: u32,
     workspace_id: String,
@@ -91,6 +98,8 @@ struct Record {
     output_tokens: Option<u64>,
     state: State,
     sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<PendingRange>,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -273,6 +282,7 @@ impl LiveCheckpoint {
             output_tokens: None,
             state: State::Running,
             sources,
+            pending: None,
         };
         let checkpoint = Self { store, record };
         checkpoint.save()?;
@@ -291,6 +301,32 @@ impl LiveCheckpoint {
         self.record.state = if complete { State::Complete } else { state };
         if let Err(error) = self.save() {
             self.record.state = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_range(&mut self, index: usize, start: u64, end: u64) -> Result<(), String> {
+        let source = self
+            .record
+            .sources
+            .get(index)
+            .ok_or("Unknown workspace source.")?;
+        if source.changed
+            || source.complete()
+            || start != source.confirmed()
+            || end > source.size
+            || (source.size != 0 && end <= start)
+        {
+            return Err("The requested range does not match the saved workspace analysis.".into());
+        }
+        let previous = self.record.pending.replace(PendingRange {
+            source: index,
+            start,
+            end,
+        });
+        if let Err(error) = self.save() {
+            self.record.pending = previous;
             return Err(error);
         }
         Ok(())
@@ -318,6 +354,9 @@ impl LiveCheckpoint {
             || (source.size != 0 && end <= start)
             || text.is_empty()
             || (source.size == 0 && !source.findings.is_empty())
+            || !self.record.pending.as_ref().is_some_and(|pending| {
+                pending.source == source_index && pending.start == start && pending.end == end
+            })
         {
             return Err("Workspace findings do not match the confirmed byte range.".into());
         }
@@ -325,6 +364,7 @@ impl LiveCheckpoint {
         let old_model = std::mem::replace(&mut self.record.last_model, model.clone());
         let old_cursor = std::mem::replace(&mut self.record.cursor, (source_index + 1) % count);
         let old_output = self.record.output_tokens.replace(output_tokens);
+        let pending = self.record.pending.take();
         let old_encoding = std::mem::replace(
             &mut source.encoding,
             target.detected_encoding().map(str::to_owned),
@@ -342,6 +382,7 @@ impl LiveCheckpoint {
             self.record.last_model = old_model;
             self.record.cursor = old_cursor;
             self.record.output_tokens = old_output;
+            self.record.pending = pending;
             return Err(error);
         }
         Ok(())
@@ -355,10 +396,23 @@ impl LiveCheckpoint {
             .ok_or("Unknown workspace source.")?;
         let old = std::mem::take(&mut source.findings);
         source.changed = true;
+        let pending = if self
+            .record
+            .pending
+            .as_ref()
+            .is_some_and(|range| range.source == source_index)
+        {
+            self.record.pending.take()
+        } else {
+            None
+        };
         if let Err(error) = self.save() {
             let source = &mut self.record.sources[source_index];
             source.findings = old;
             source.changed = false;
+            if pending.is_some() {
+                self.record.pending = pending;
+            }
             return Err(error);
         }
         Ok(())
@@ -372,6 +426,22 @@ impl Model {
 
     pub(super) fn workspace_checkpoint_error(&self, reason: &str) -> String {
         self.tf("workspace.checkpoint.error", &[("reason", reason)])
+    }
+
+    pub(crate) fn workspace_pending_range_notice(&self) -> Option<String> {
+        self.pending_range_notice(&self.chat_session.workspace_checkpoint.as_ref()?.record)
+    }
+
+    fn pending_range_notice(&self, record: &Record) -> Option<String> {
+        let pending = record.pending.as_ref()?;
+        Some(self.tf(
+            "workspace.checkpoint.uncertain",
+            &[
+                ("source", &record.sources[pending.source].relative),
+                ("start", &pending.start.to_string()),
+                ("end", &pending.end.to_string()),
+            ],
+        ))
     }
 
     pub(super) fn confirm_workspace_range(
@@ -483,6 +553,15 @@ impl Record {
             || record.cursor >= record.sources.len()
             || !record.sources.iter().all(Source::valid)
             || (record.state == State::Complete && !record.sources.iter().all(Source::complete))
+            || record.pending.as_ref().is_some_and(|range| {
+                !record.sources.get(range.source).is_some_and(|source| {
+                    !source.changed
+                        && !source.complete()
+                        && range.start == source.confirmed()
+                        && range.end <= source.size
+                        && (range.end > range.start || source.size == 0)
+                })
+            })
         {
             return Err(invalid("The workspace checkpoint is inconsistent."));
         }
@@ -499,6 +578,7 @@ pub(crate) struct WorkspaceRecoveryInfo {
     pub total: u64,
     pub state_key: &'static str,
     pub error: Option<String>,
+    pub pending_notice: Option<String>,
 }
 
 impl Model {
@@ -529,6 +609,7 @@ impl Model {
             records.push(match Record::load(&path, id) {
                 Ok(record) => WorkspaceRecoveryInfo {
                     id: id.into(),
+                    pending_notice: self.pending_range_notice(&record),
                     objective: record.objective,
                     confirmed: record
                         .sources
@@ -554,6 +635,7 @@ impl Model {
                     total: 0,
                     state_key: "workspace.checkpoint.error",
                     error: Some(error.to_string()),
+                    pending_notice: None,
                 },
             });
         }
@@ -570,7 +652,9 @@ impl Model {
             .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
         let record = Record::load(&folder.join(format!("{id}.json")), id)
             .map_err(|error| self.workspace_checkpoint_error(&error.to_string()))?;
+        let pending = self.pending_range_notice(&record);
         let mut lines = vec![record.objective, self.t("workspace.checkpoint.historical")];
+        lines.extend(pending);
         if !record.last_model.is_empty() {
             lines.push(self.tf(
                 "workspace.checkpoint.model",
@@ -711,6 +795,7 @@ impl Model {
             record.cursor = 0;
             record.output_tokens = None;
             record.last_model.clear();
+            record.pending = None;
         }
         progress.cursor = record.cursor;
         progress.preferred_output_tokens = record.output_tokens;

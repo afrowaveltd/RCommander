@@ -180,6 +180,9 @@ fn workspace_recovery(
                             ("total", &entry.total.to_string()),
                         ],
                     ));
+                    if let Some(notice) = &entry.pending_notice {
+                        ui.label(notice);
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui

@@ -147,6 +147,8 @@ Můžete zobrazit uložené výsledky, pokračovat, spustit analýzu od začátk
 ji zahodit. Před pokračováním RCommander ověří pracovní prostor i celý obsah
 kopií. Pokud se kopie změnila, spusťte analýzu znovu. Zahození uložené
 analýzy ponechá pracovní kopie.
+Pokud se požadavek přerušil před uložením výsledku, RCommander ukáže dotčený
+rozsah. Pokračováním se může tento rozsah odeslat znovu.
 
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy

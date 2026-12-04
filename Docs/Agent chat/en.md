@@ -152,6 +152,8 @@ findings, resume, restart from the beginning, or discard the saved analysis.
 Resume checks the workspace manifest and the complete contents of its copies
 before it asks a model for more. If a copy changed, restart to analyze the new
 version. Discarding the saved analysis keeps the working copies.
+If a request was interrupted before its result could be saved, RCommander
+shows the affected range. Continuing can resend that range.
 
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source

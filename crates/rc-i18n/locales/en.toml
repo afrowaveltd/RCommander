@@ -353,6 +353,7 @@ authors = ["RCommander contributors"]
 "workspace.checkpoint.progress" = "{confirmed} bytes confirmed · {processing} in progress · {remaining} remaining"
 "workspace.checkpoint.pause" = "Pause analysis"
 "workspace.checkpoint.pausing" = "Pausing after this range…"
+"workspace.checkpoint.uncertain" = "The previous request for {source}, bytes {start}–{end}, may already have reached the provider. Continuing may send that range again."
 "workspace.show" = "Show the agent's copy"
 "workspace.close" = "Close the agent workspace"
 "workspace.opened" = "The agent has a copy: {files}"

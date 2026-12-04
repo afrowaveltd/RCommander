@@ -13,6 +13,30 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.3 increment: record the requested range
+
+The progressive worker waits for the application to publish the next range
+before making the provider request. Its source and byte interval stay in
+the checkpoint until the corresponding finding is confirmed atomically.
+Recovery and chat show an unfinished request separately from confirmed
+coverage. Resuming after such an interruption is an explicit action and
+can replay that one unconfirmed range. The existing bounded local output
+retry still applies to a completed reply that reached its length limit.
+
+The synthetic interruption test first found a null pending range. It now
+checks the exact unconfirmed start after reopening, the visible notice and
+the explicit continuation offset. Forcing a disk failure before dispatch
+causes zero calls. Forcing it during publication of the second result leaves
+the first result confirmed and makes no third call.
+
+On Linux x86_64 Rust 1.97.1, the local verification script passed formatting,
+application and test-target compilation, 115 chat tests and 13 headless
+chat UI tests. App all-targets Clippy passed with warnings denied and the
+Windows GNU build check passed with the existing proxy helper warning.
+Logs are in `target/workspace-attempt-evidence/`.
+The next increment is hierarchical document synthesis. Workspace-wide
+verification applies before pushing the phase branch.
+
 ## 2026-12-04 — Phase 16.10c.3 increment: automatic workspace processing
 
 On `feature/progressive-workspace-analysis` after `65a2615`, the worker

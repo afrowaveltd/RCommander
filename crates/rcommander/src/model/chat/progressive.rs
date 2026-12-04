@@ -285,10 +285,15 @@ impl ProgressivePass {
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
                 if automatic {
+                    let (recorded, durable) = std::sync::mpsc::channel();
                     emit(ChatEvent::WorkspaceRangeStarted {
+                        source_index: position,
                         name: source.name.clone(),
-                        bytes: range.next_offset - range.start_offset,
+                        start: range.start_offset,
+                        end: range.next_offset,
+                        recorded,
                     });
+                    wait_for_checkpoint(durable, control)?;
                 }
                 let mut reply = call_once(&messages, &[], Some(output_tokens))?.into().reply;
                 round
@@ -360,22 +365,7 @@ impl ProgressivePass {
                     commit,
                 });
                 if let Some(committed) = committed {
-                    use std::sync::mpsc::RecvTimeoutError;
-                    loop {
-                        if control.is_cancelled() {
-                            return Err(RoundError::Reported);
-                        }
-                        match committed.recv_timeout(std::time::Duration::from_millis(50)) {
-                            Ok(decision) => {
-                                paused = matches!(decision, RangeCommit::Pause);
-                                break;
-                            }
-                            Err(RecvTimeoutError::Disconnected) => {
-                                return Err(RoundError::Reported);
-                            }
-                            Err(RecvTimeoutError::Timeout) => continue,
-                        }
-                    }
+                    paused = matches!(wait_for_checkpoint(committed, control)?, RangeCommit::Pause);
                 }
                 last_reply = Some(reply);
                 source.reads += 1;
@@ -473,6 +463,21 @@ impl ProgressivePass {
         }
         Ok(())
     }
+}
+
+fn wait_for_checkpoint<T>(
+    receiver: std::sync::mpsc::Receiver<T>,
+    control: &StreamControl,
+) -> Result<T, RoundError> {
+    use std::sync::mpsc::RecvTimeoutError;
+    while !control.is_cancelled() {
+        match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(value) if !control.is_cancelled() => return Ok(value),
+            Err(RecvTimeoutError::Timeout) => {}
+            _ => break,
+        }
+    }
+    Err(RoundError::Reported)
 }
 
 pub(super) fn run_chat<F, R>(

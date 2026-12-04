@@ -805,8 +805,11 @@ pub(crate) enum ChatEvent {
         commit: Option<std::sync::mpsc::Sender<RangeCommit>>,
     },
     WorkspaceRangeStarted {
+        source_index: usize,
         name: String,
-        bytes: u64,
+        start: u64,
+        end: u64,
+        recorded: std::sync::mpsc::Sender<()>,
     },
     /// Every byte of one source now has a committed report.
     AnalysisSourceComplete {
@@ -3248,11 +3251,30 @@ impl Model {
                     }
                     changed = true;
                 }
-                Ok(ChatEvent::WorkspaceRangeStarted { name, bytes }) => {
+                Ok(ChatEvent::WorkspaceRangeStarted {
+                    source_index,
+                    name,
+                    start,
+                    end,
+                    recorded,
+                }) => {
+                    let result = self
+                        .chat_session
+                        .workspace_checkpoint
+                        .as_mut()
+                        .ok_or_else(|| "The saved workspace analysis is unavailable.".to_string())
+                        .and_then(|checkpoint| checkpoint.begin_range(source_index, start, end));
+                    if let Err(reason) = result {
+                        failure = Some(self.workspace_checkpoint_error(&reason));
+                        finished = true;
+                        job.control.cancel();
+                        break;
+                    }
                     if let Some(progress) = &mut job.workspace {
-                        progress.active_range = Some((name, bytes));
+                        progress.active_range = Some((name, end - start));
                         changed = true;
                     }
+                    let _ = recorded.send(());
                 }
                 Ok(ChatEvent::AnalysisRange {
                     source,
@@ -4662,7 +4684,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_workspace_checkpoint_publication_stops_before_the_next_request() {
+    fn a_failed_workspace_attempt_checkpoint_prevents_dispatch() {
         let (root, mut model, calls) = chat_model(vec!["First finding."], None);
         let body = "A workspace record\n".repeat(10_000);
         marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
@@ -4677,8 +4699,51 @@ mod tests {
         std::fs::rename(&checkpoint, checkpoint.with_extension("saved")).unwrap();
         std::fs::create_dir(&checkpoint).unwrap();
         settle(&mut model);
-        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert!(calls.lock().unwrap().is_empty());
         assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
+        assert!(!model.chat_is_running());
+    }
+
+    #[test]
+    fn a_failed_workspace_result_checkpoint_stops_before_the_next_request() {
+        let (mut model, calls, root) = routed_model(true, 100_000);
+        let (entered, pending) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        model.ai_backend = Some(Arc::new(RoutedBackend {
+            content: "A finding.".into(),
+            calls: calls.clone(),
+            second_call: Some((entered, Mutex::new(resume))),
+        }));
+        let body = "SYNTHETIC READ-ONLY FIXTURE\n".repeat(10_000);
+        marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while pending.try_recv().is_err() {
+            assert!(
+                std::time::Instant::now() < until,
+                "second request did not begin"
+            );
+            model.poll_chat();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let confirmed = model.chat_analysis_coverage().unwrap().covered_bytes;
+        assert!(confirmed > 0);
+        let id = model.workspace().unwrap().directory.file_name().unwrap();
+        let checkpoint = root
+            .path()
+            .join("workspace-analysis")
+            .join(id)
+            .with_extension("json");
+        std::fs::rename(&checkpoint, checkpoint.with_extension("saved")).unwrap();
+        std::fs::create_dir(&checkpoint).unwrap();
+        release.send(()).unwrap();
+        settle(&mut model);
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            model.chat_analysis_coverage().unwrap().covered_bytes,
+            confirmed
+        );
         assert!(!model.chat_is_running());
     }
 
@@ -4726,6 +4791,7 @@ mod tests {
         let entries = reopened.workspace_recoveries().unwrap();
         assert_eq!(entries[0].state_key, "workspace.checkpoint.interrupted");
         assert_eq!(entries[0].confirmed, confirmed);
+        assert!(entries[0].pending_notice.is_some());
         assert!(new_calls.lock().unwrap().is_empty());
         let checkpoint = root
             .path()
@@ -4735,6 +4801,9 @@ mod tests {
         let contents = std::fs::read_to_string(checkpoint).unwrap();
         assert!(!contents.contains("sk-example-credential"));
         assert!(contents.contains("A finding."));
+        let record: serde_json::Value = serde_json::from_str(&contents).unwrap();
+        assert_eq!(record["pending"]["start"], confirmed);
+        assert!(record["pending"]["end"].as_u64().unwrap() > confirmed);
         assert_eq!(
             reopened.recover_workspace_analysis(&id, false),
             CommandOutcome::Ok
