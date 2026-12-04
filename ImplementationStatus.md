@@ -13,6 +13,57 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10a/c: real workspace chat context (partial)
+
+Owner's Windows report after PR #70: Process with agent created a copy of
+`DeleteTemps.ps1`, but asking for script optimization produced invalid
+`get_system_info.sections` and a model answer referring to a failed
+`navigate.directory` call. Inspection established a missing integration:
+the visible workspace system note is not provider conversation history,
+ordinary panel context is disabled for an active workspace, and the copied
+file contents were not supplied to the model. The observed navigation error
+does not by itself establish which actual tool call was made.
+
+PR #71 (`fix/workspace-chat-context`, implementation through `afc14cc`)
+proposes a first read-only repair: owner-selected manifest copies are read
+with the guarded text reader under a temporary scoped read policy, audited,
+and attached as data to the current question. Both direct and routed paths
+require verified local inference and omit unrelated tool schemas in this
+mode. The original and copy are unchanged by this review; the proposed
+optimization is returned in chat, not written to the copy. The host inventory
+also accepts an exact known singleton section string as well as an array,
+with matching schema; invalid names and unrelated arguments still fail.
+
+**Temporary implementation limit, not a feature requirement:** at most
+eight files and 8192 bytes of source/decoded text in the initial review
+path. Oversized/incomplete input is refused explicitly. This is not a
+limit of the file manager, the existing original-analysis range pipeline,
+or a target limit for workspace workloads.
+
+**Owner decision (2026-12-04): remove the fixed aggregate file-size and
+file-count ceilings from workspace processing.** Real Bash/PowerShell
+applications, including full TUI programs, may occupy tens or hundreds of
+KiB in a single script, and multi-file projects can be larger still.
+Track this as Phase 16.10c in the plan: reuse the existing progressive
+range reader, coverage and synthesis, context budget, persistent
+checkpoints and reviewed edit pipeline on **manifest copies**, without
+requiring original analysis or switching to a larger model. Keep bounded
+individual operations, not a small total source limit. Progress, cancellation,
+resumption, actual coverage, encoding, identity revalidation and explicit
+partial results are required. The initial local-only disclosure boundary
+is unchanged; any later remote workspace support needs its own reviewed scope.
+No script execution, automatic original overwrite or unrestricted navigation.
+
+Regression tests added for direct and routed local copy delivery,
+original/copy preservation, remote routing refusal and oversized input;
+inventory schema/argument tests extended. Quality gates run
+[226](https://github.com/afrowaveltd/RCommander/actions/runs/47305954264)
+was still in progress when this status was recorded. No completed CI,
+real-provider acceptance, native owner-machine reproduction or large
+workspace implementation is claimed. Historical Phase 16.10a copy creation
+and Phase 16.4 review evidence below remains valid for those slices, not
+proof that the agent had received or edited the copied content.
+
 ## 2026-12-04 — Native Windows CI socket failures (fix pending verification)
 
 The native Windows jobs at `cca17ebe8167d0873556793f9acfe60bd8568234`
