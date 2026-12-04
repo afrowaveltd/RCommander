@@ -5873,6 +5873,10 @@ mod tests {
 
     impl ReviewedWire {
         fn start(delay: std::time::Duration) -> Self {
+            Self::start_for_model(delay, "tiny:1b")
+        }
+
+        fn start_for_model(delay: std::time::Duration, model: &str) -> Self {
             use std::io::{BufRead, BufReader, Read, Write};
             use std::net::TcpListener;
             use std::sync::atomic::{AtomicBool, Ordering};
@@ -5884,6 +5888,15 @@ mod tests {
             let received = requests.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let shutdown = stop.clone();
+            let reply = serde_json::json!({
+                "model": model,
+                "message": {"content": "reviewed"},
+                "done": true,
+                "prompt_eval_count": 60,
+                "eval_count": 5
+            })
+            .to_string()
+                + "\n";
             let server = std::thread::spawn(move || {
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 while !shutdown.load(Ordering::Acquire) && std::time::Instant::now() < until {
@@ -5925,7 +5938,6 @@ mod tests {
                     if !delay.is_zero() {
                         std::thread::sleep(delay);
                     }
-                    let reply = "{\"model\":\"tiny:1b\",\"message\":{\"content\":\"reviewed\"},\"done\":true,\"prompt_eval_count\":60,\"eval_count\":5}\n";
                     // A stopped exchange closes the socket: that is the result under test.
                     let _ = write!(
                         socket,
@@ -5984,6 +5996,102 @@ mod tests {
         model.settings.agent.provider_url = wire.url.clone();
         model.settings.agent.allow_remote_models = true;
         (model, root)
+    }
+
+    #[test]
+    fn ordinary_send_asks_before_cloud_original_analysis() {
+        let cloud = "deepseek-fixture:cloud";
+        let wire = ReviewedWire::start_for_model(Duration::ZERO, cloud);
+        let (mut model, root) = reviewed_model(&wire);
+        model.settings.agent.model = cloud.into();
+        // One explicit Yes must not require enabling unattended remote routing.
+        model.settings.agent.allow_remote_models = false;
+        marked_panel(&mut model, root.path(), &[("README.md", "PUBLIC-README")]);
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Analyze the README".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        assert!(model.chat_remote_review().unwrap().contains(cloud));
+        assert_eq!(wire.count(), 0);
+        assert!(model.egress_broker().grants().is_empty());
+
+        model.chat_cancel_remote_review();
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::None);
+        assert_eq!(model.chat().input, "Analyze the README");
+        assert_eq!(wire.count(), 0);
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(wire.count() > 0);
+        assert!(wire.bodies().iter().any(|body| body.contains("PUBLIC-README")));
+        assert!(!model.settings.agent.allow_remote_models);
+    }
+
+    #[test]
+    fn workspace_disclosure_sends_only_reviewed_copy_in_direct_and_routed_chat() {
+        let cloud = "deepseek-fixture:cloud";
+        for routed in [false, true] {
+            let wire = ReviewedWire::start_for_model(Duration::ZERO, cloud);
+            let (mut model, _, root) = routed_model(false, 100_000);
+            if routed {
+                model.settings.agent.model_catalog.connections[0]
+                    .base_url
+                    .clone_from(&wire.url);
+                model.settings.agent.model_catalog.models[0].model_id = cloud.into();
+            } else {
+                model.settings.agent.model_catalog = Default::default();
+                model.settings.agent.provider_url = wire.url.clone();
+                model.settings.agent.model = cloud.into();
+            }
+            model.settings.agent.allow_remote_models = false;
+            marked_panel(&mut model, root.path(), &[("README.md", "ORIGINAL-ONLY")]);
+            assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+            let copy = model.workspace().unwrap().files[0].copy.clone();
+            std::fs::write(&copy, "APPROVED-COPY").unwrap();
+            model.chat().system = "UNREVIEWED-SYSTEM".into();
+            model.chat().push(super::Speaker::Model, "UNREVIEWED-HISTORY");
+            model.chat().input = "Review the copy".into();
+            assert_eq!(model.chat_send(), CommandOutcome::Ok);
+            assert!(model.chat_remote_review().unwrap().contains("README.md"));
+            assert_eq!(wire.count(), 0);
+            assert!(model.egress_broker().grants().is_empty());
+
+            // A change while the question is open must require a fresh approval.
+            std::fs::write(&copy, "CHANGED-COPY").unwrap();
+            assert!(matches!(
+                model.chat_confirm_remote_review(),
+                CommandOutcome::Failed(_)
+            ));
+            assert_eq!(wire.count(), 0);
+            assert!(model.egress_broker().grants().is_empty());
+            assert_eq!(model.chat_send(), CommandOutcome::Ok);
+            model.chat_cancel_remote_review();
+            assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::None);
+            assert_eq!(wire.count(), 0);
+
+            assert_eq!(model.chat_send(), CommandOutcome::Ok);
+            assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+            settle(&mut model);
+            assert_eq!(wire.count(), 1);
+            let bodies = wire.bodies();
+            let body = &bodies[0];
+            assert!(body.contains("CHANGED-COPY"));
+            assert!(body.contains("Review the copy"));
+            assert!(!body.contains("ORIGINAL-ONLY"));
+            assert!(!body.contains("APPROVED-COPY"));
+            assert!(!body.contains("UNREVIEWED-HISTORY"));
+            assert!(!body.contains("UNREVIEWED-SYSTEM"));
+            let json: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(json["model"], cloud);
+            assert!(
+                json.get("tools")
+                    .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("README.md")).unwrap(),
+                "ORIGINAL-ONLY"
+            );
+            assert!(!model.settings.agent.allow_remote_models);
+        }
     }
 
     /// True when every inference grant the broker knows about has been withdrawn.
