@@ -52,8 +52,16 @@ passed with the existing Windows proxy-helper warning. Native Windows tests
 for this increment, opt-in live tests and owner UI acceptance are pending.
 Logs are in `target/workspace-analysis-evidence/`.
 
-The ability to split a small workspace when it exceeds a model's context,
-persistent recovery across restarts, automatic batch progression, synthesis,
+A follow-up uses the full bounded prompt to check local routed capacity
+before dispatch. A configured local model that cannot fit the complete
+prompt can use the same range path. Remote selection still uses the full
+request and an approved send stays bound to its destination. The regression
+reproduced a 2,267-token requirement on a 1,800-token route before the fix,
+then checked exact byte coverage and delivery through the source tail.
+Formatting, app all-target compilation, 107 chat tests and 11 chat UI tests
+passed locally on Rust 1.97.1.
+
+Persistent recovery across restarts, automatic batch progression, synthesis,
 reviewed workspace edits and remote consent across workspace batches are
 follow-on work. The bounded remote consent flow remains the verified PR #72
 path. See the Phase 16.10c acceptance criteria for remaining encoding,

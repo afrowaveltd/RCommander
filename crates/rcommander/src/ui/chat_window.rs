@@ -284,7 +284,9 @@ fn body(
     if model.chat_session.read_original {
         analysis::document(ui, model, palette, running);
     }
-    if ui_state.analysis_details_open && !model.chat_session.context_free {
+    if ui_state.analysis_details_open
+        && (!model.chat_workspace_is_progressive() || !model.chat_session.context_free)
+    {
         analysis::details(ui, model, palette, running, rtl);
     }
     ui.separator();

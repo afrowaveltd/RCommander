@@ -927,7 +927,7 @@ struct OutgoingHistory {
 impl OutgoingHistory {
     fn required_prompt_tokens(&self, context: Option<&Message>) -> u64 {
         let last = self.messages.len() - 1;
-        if self.reviewed.is_some() && self.workspace_turn {
+        if self.workspace_turn {
             return rc_runtime::chat_context::framed_prompt_tokens([
                 &self.messages[0],
                 &self.messages[last],
@@ -1520,11 +1520,7 @@ impl Model {
         if !workspace_turn && (workspace_continuation || reviewed_prompt.is_some()) {
             return self.remote_scope_error();
         }
-        let workspace::WorkspaceRead {
-            prompt: workspace_prompt,
-            round: workspace_round,
-            sources: workspace_sources,
-        } = if workspace_turn {
+        let mut workspace_read = if workspace_turn {
             match self.workspace_read(&input, reviewed_prompt, &mut progressive) {
                 Ok(read) => read,
                 Err(message) => {
@@ -1537,10 +1533,27 @@ impl Model {
         };
         if !continuing
             && remote.is_none()
-            && let Some(outcome) = self.automatic_remote_review(&input, workspace_prompt.as_deref())
+            && let Some(review) =
+                self.automatic_remote_review(&input, workspace_read.prompt.as_deref())
         {
-            return outcome;
+            match review {
+                remote::DisclosurePreflight::Outcome(outcome) => return outcome,
+                remote::DisclosurePreflight::WorkspaceRanges => {
+                    workspace_read = match self.workspace_range_read(&input, &mut progressive) {
+                        Ok(read) => read,
+                        Err(message) => {
+                            self.report_error(&message);
+                            return CommandOutcome::Failed(message);
+                        }
+                    };
+                }
+            }
         }
+        let workspace::WorkspaceRead {
+            prompt: workspace_prompt,
+            round: workspace_round,
+            sources: workspace_sources,
+        } = workspace_read;
         // A clipboard draft takes precedence over both analysis modes: its data
         // stays local and no reader is offered. An unfinished analysis keeps its
         // per-source checkpoints in the session, so Continue resumes it once the
@@ -2874,7 +2887,7 @@ impl Model {
                         generation.emit(&worker_sender, Some(one.max_output_tokens));
                         one = generation.routed(one);
                     }
-                    one.prompt_tokens = if reviewed.is_some() && workspace_turn {
+                    one.prompt_tokens = if workspace_turn {
                         rc_runtime::chat_context::framed_prompt_tokens(&one.messages)
                     } else {
                         estimate_prompt_tokens(&one.messages)
@@ -4301,6 +4314,35 @@ mod tests {
     #[test]
     fn progressive_workspace_chat_covers_a_multi_mib_copy() {
         assert_routed_workspace_copy_coverage(140_000, 32_768);
+    }
+
+    #[test]
+    fn a_small_workspace_uses_ranges_when_the_routed_model_has_a_small_context() {
+        let (mut model, calls, root) = routed_model(true, 100_000);
+        let entry = &mut model.settings.agent.model_catalog.models[0];
+        entry.context_tokens = Some(1_800);
+        entry.max_output_tokens = Some(128);
+        let selected = "Small context line\n".repeat(400) + "END OF SMALL WORKSPACE";
+        assert!(selected.len() < rc_core::original_text::MAX_TEXT_BYTES);
+        marked_panel(&mut model, root.path(), &[("selected.txt", &selected)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        for _ in 0..24 {
+            if model.chat_analysis_coverage().unwrap().complete {
+                break;
+            }
+            assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+            settle(&mut model);
+        }
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert!(coverage.complete);
+        assert_eq!(coverage.covered_bytes, selected.len() as u64);
+        let calls = calls.lock().unwrap();
+        assert!(calls.len() > 1);
+        assert!(calls.last().unwrap().contains("END OF SMALL WORKSPACE"));
+        assert!(calls.iter().all(|prompt| prompt.len() < 1_800));
+        assert!(model.egress_broker().grants().is_empty());
     }
 
     fn assert_routed_workspace_copy_coverage(lines: usize, context: u64) {

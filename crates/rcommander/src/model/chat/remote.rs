@@ -34,6 +34,11 @@ pub(super) struct Review {
     workspace: Option<(rc_core::workspace::Workspace, String)>,
 }
 
+pub(super) enum DisclosurePreflight {
+    Outcome(CommandOutcome),
+    WorkspaceRanges,
+}
+
 pub(super) struct RemoteRun {
     pub target: Target,
     pub access: InferenceAccess,
@@ -78,6 +83,27 @@ pub(super) const REVIEW_EXCHANGES: u64 = 128;
 pub(super) fn cloud_label(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
+fn local_binding(resolved: &ResolvedModel) -> bool {
+    resolved.local
+        && super::generation::is_loopback(resolved)
+        && !cloud_label(&resolved.provider_model)
+}
+
+fn local_context_refused(
+    decision: &rc_core::routing::Decision,
+    catalogue: &rc_core::model_catalog::ModelCatalog,
+) -> bool {
+    let rc_core::routing::Decision::Unavailable { skipped, .. } = decision else {
+        return false;
+    };
+    skipped.iter().any(|entry| {
+        matches!(
+            entry.reason,
+            rc_core::admission::Refusal::ContextTooSmall { .. }
+        ) && resolve(catalogue, &entry.model_id).is_ok_and(|model| local_binding(&model))
+    })
 }
 
 impl Model {
@@ -198,7 +224,7 @@ impl Model {
         &mut self,
         input: &str,
         workspace_prompt: Option<&str>,
-    ) -> Option<CommandOutcome> {
+    ) -> Option<DisclosurePreflight> {
         if self.chat_session.has_clipboard_draft()
             || (!self.chat_session.read_original && workspace_prompt.is_none())
         {
@@ -229,19 +255,37 @@ impl Model {
                 .ok()?;
             let Some(id) = decision.model_id() else {
                 if workspace_prompt.is_some() {
+                    if local_context_refused(&decision, &catalogue) {
+                        return Some(DisclosurePreflight::WorkspaceRanges);
+                    }
                     let message = self.routing_decision_message(&decision);
                     self.report_error(&message);
-                    return Some(CommandOutcome::Failed(message));
+                    return Some(DisclosurePreflight::Outcome(CommandOutcome::Failed(
+                        message,
+                    )));
                 }
                 return None;
             };
             let resolved = resolve(&catalogue, id).ok()?;
-            let connection = catalogue
-                .connections
-                .iter()
-                .find(|connection| connection.id == resolved.connection_id)?;
-            if resolved.local && connection.looks_local() && !cloud_label(&resolved.provider_model)
-            {
+            if local_binding(&resolved) {
+                if let Some(prompt) = workspace_prompt {
+                    let messages = [
+                        rc_llm::Message::system(super::chat_system_instruction(
+                            &self.chat_session.system,
+                            false,
+                            true,
+                        )),
+                        rc_llm::Message::user(prompt),
+                    ];
+                    let tokens = rc_runtime::chat_context::framed_prompt_tokens(&messages);
+                    let mut local = super::routed_chat_workload(tokens, false, false, false);
+                    let local = self
+                        .choose_routed_chat(&catalogue, &ledger, &mut local, false, false, None)
+                        .ok()?;
+                    if local_context_refused(&local, &catalogue) {
+                        return Some(DisclosurePreflight::WorkspaceRanges);
+                    }
+                }
                 return None;
             }
             Some(id.to_owned())
@@ -254,7 +298,9 @@ impl Model {
             None
         };
         // A known remote choice is never silently replaced by a different model.
-        Some(self.prepare_remote_review(id.as_deref(), workspace_prompt))
+        Some(DisclosurePreflight::Outcome(
+            self.prepare_remote_review(id.as_deref(), workspace_prompt),
+        ))
     }
 
     pub(crate) fn chat_begin_remote_review(&mut self, id: Option<&str>) -> CommandOutcome {

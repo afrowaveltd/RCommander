@@ -75,6 +75,16 @@ impl Model {
             Err(WorkspacePromptError::NeedsRanges) => {}
             Err(error) => return Err(error.message(self)),
         }
+        self.workspace_range_read(input, progress)
+    }
+
+    pub(super) fn workspace_range_read(
+        &self,
+        input: &str,
+        progress: &mut Option<ProgressiveSession>,
+    ) -> Result<WorkspaceRead, String> {
+        let workspace = self.workspace().ok_or("No active workspace.")?;
+        let now = chrono::Utc::now().timestamp();
         // Progressive workspace analysis currently uses verified local inference.
         // The routed path applies its existing local-only admission and weight checks.
         if !self.routing_enabled() {
