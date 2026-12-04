@@ -87,6 +87,24 @@ struct PendingRange {
 }
 
 #[derive(Serialize, Deserialize)]
+struct RemoteSelection {
+    model_id: Option<String>,
+}
+
+impl RemoteSelection {
+    fn for_pass(pass: &ProgressiveSession) -> Option<Self> {
+        let run = pass.remote.as_ref()?;
+        Some(Self {
+            model_id: run
+                .target
+                .resolved
+                .as_ref()
+                .map(|model| model.model_id.clone()),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct Record {
     version: u32,
     workspace_id: String,
@@ -100,6 +118,8 @@ struct Record {
     sources: Vec<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<PendingRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<RemoteSelection>,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -233,6 +253,20 @@ pub(super) struct LiveCheckpoint {
 }
 
 impl LiveCheckpoint {
+    pub(super) fn remote_selection(&self) -> Option<Option<&str>> {
+        Some(self.record.remote.as_ref()?.model_id.as_deref())
+    }
+
+    pub(super) fn matches_versions(&self, digests: &[String]) -> bool {
+        self.record.sources.len() == digests.len()
+            && self
+                .record
+                .sources
+                .iter()
+                .zip(digests)
+                .all(|(source, digest)| !source.changed && &source.fingerprint == digest)
+    }
+
     pub(super) fn verify_document_sources(
         &self,
         progress: &ProgressiveSession,
@@ -332,8 +366,10 @@ impl LiveCheckpoint {
             state: State::Running,
             sources,
             pending: None,
+            remote: RemoteSelection::for_pass(progress),
         };
         let checkpoint = Self { store, record };
+        checkpoint.check_remote_versions(progress)?;
         checkpoint.save()?;
         Ok(checkpoint)
     }
@@ -342,6 +378,36 @@ impl LiveCheckpoint {
         self.store
             .save(&self.record)
             .map_err(|error| error.to_string())
+    }
+
+    fn check_remote_versions(&self, pass: &ProgressiveSession) -> Result<(), String> {
+        if let Some(versions) = pass
+            .remote
+            .as_ref()
+            .and_then(|run| run.workspace_versions.as_ref())
+            && (versions.len() != self.record.sources.len()
+                || self
+                    .record
+                    .sources
+                    .iter()
+                    .zip(versions)
+                    .any(|(source, version)| {
+                        source.changed || source.fingerprint != version.digest
+                    }))
+        {
+            return Err("The workspace copies changed after disclosure was reviewed.".into());
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self, pass: &ProgressiveSession) -> Result<(), String> {
+        self.check_remote_versions(pass)?;
+        let previous = std::mem::replace(&mut self.record.remote, RemoteSelection::for_pass(pass));
+        if let Err(error) = self.set_state(State::Running) {
+            self.record.remote = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) fn set_state(&mut self, state: State) -> Result<(), String> {
@@ -561,7 +627,7 @@ impl Model {
             {
                 return Err("The workspace manifest changed.".into());
             }
-            checkpoint.set_state(State::Running)?;
+            checkpoint.resume(pass)?;
             pass.resume_fingerprints = Some(
                 checkpoint
                     .record
@@ -574,12 +640,17 @@ impl Model {
         }
         let policy = self.workspace_text_policy(workspace, chrono::Utc::now().timestamp())?;
         let profile = self.config_dir();
+        let instructions = if pass.remote.is_some() {
+            ""
+        } else {
+            &self.chat_session.system
+        };
         let checkpoint = LiveCheckpoint::begin(
             &profile,
             workspace,
             pass,
             &policy,
-            &self.chat_session.system,
+            instructions,
             model,
             self.chat_session.workspace_checkpoint.as_ref(),
         )?;

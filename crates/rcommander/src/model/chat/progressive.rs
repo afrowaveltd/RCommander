@@ -220,6 +220,12 @@ impl ProgressivePass {
         let mut completed: usize = 0;
         let automatic =
             self.session.workspace.is_some() && super::workspace_checkpoint::supported();
+        let reviewed = self
+            .session
+            .remote
+            .as_ref()
+            .filter(|run| run.workspace_versions.is_some())
+            .cloned();
         let mut paused = false;
         while !paused && (automatic || completed < RANGES_PER_PASS) {
             if automatic && completed != 0 && completed.is_multiple_of(RANGES_PER_PASS) {
@@ -275,10 +281,35 @@ impl ProgressivePass {
                     Ok(range) => range,
                     Err(_) if validate(&source.target).is_err() => {
                         source.invalidate(emit);
+                        if let Some(run) = &reviewed {
+                            run.access.revoke();
+                            return Err(RoundError::Reported);
+                        }
                         break;
                     }
                     Err(error) => return Err(RoundError::Message(error)),
                 };
+                if let Some(run) = &reviewed {
+                    let version = run
+                        .workspace_versions
+                        .as_ref()
+                        .and_then(|versions| versions.get(position));
+                    if !version.is_some_and(|version| {
+                        source
+                            .target
+                            .verify_reviewed_range(
+                                &version.fingerprint,
+                                &range,
+                                &round.policy,
+                                chrono::Utc::now().timestamp(),
+                            )
+                            .is_ok()
+                    }) {
+                        run.access.revoke();
+                        source.invalidate(emit);
+                        return Err(RoundError::Reported);
+                    }
+                }
                 let start = input.start_with_overlap;
                 let messages = input.with_range(&range);
                 round
@@ -301,6 +332,10 @@ impl ProgressivePass {
                     .map_err(|denial| RoundError::Message(denial.message))?;
                 if validate(&source.target).is_err() {
                     source.invalidate(emit);
+                    if let Some(run) = &reviewed {
+                        run.access.revoke();
+                        return Err(RoundError::Reported);
+                    }
                     break;
                 }
                 let length_limited = matches!(
@@ -311,7 +346,7 @@ impl ProgressivePass {
                 if length_limited || no_answer {
                     // Retry only unconfirmed bytes, with a smaller input and larger
                     // output reserve. Never accept a truncated answer as coverage.
-                    if !retried {
+                    if !retried && reviewed.is_none() {
                         let ceiling = self.retry_output_tokens.min(effective_context / 2).max(1);
                         let middle = output_tokens + (ceiling.saturating_sub(output_tokens)) / 2;
                         if let Some(next) = [ceiling, middle]
@@ -428,6 +463,12 @@ impl ProgressivePass {
                     .checkpoint_identity(&round.policy, now, delivered);
                 if !verified.is_ok_and(|(digest, _)| &digest == expected) {
                     source.invalidate(emit);
+                    if let Some(run) = &self.session.remote
+                        && run.workspace_versions.is_some()
+                    {
+                        run.access.revoke();
+                        return Err(RoundError::Reported);
+                    }
                 } else if delivered > 0 {
                     emit(ChatEvent::AnalysisVerified {
                         source: source.id,
@@ -458,6 +499,12 @@ impl ProgressivePass {
                     // its own progress: one changed file must not silently discard the
                     // reports already committed for the rest.
                     source.invalidate(emit);
+                    if let Some(run) = &self.session.remote
+                        && run.workspace_versions.is_some()
+                    {
+                        run.access.revoke();
+                        return Err(RoundError::Reported);
+                    }
                 }
             }
         }

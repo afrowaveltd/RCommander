@@ -1,0 +1,161 @@
+use super::super::{ChatLine, Speaker};
+use super::*;
+use crate::model::CommandOutcome;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
+
+const QUESTION: &str = "Review the selected project records";
+
+fn select_project(model: &mut Model, root: &std::path::Path) -> String {
+    let body = "APPROVED WORKSPACE RECORD\n".repeat(2_600) + "APPROVED WORKSPACE TAIL";
+    marked_panel(model, root, &[("records.txt", &body)]);
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = QUESTION.into();
+    body
+}
+
+#[test]
+fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history() {
+    for routed in [false, true] {
+        let expected_model = if routed { "tiny:1b" } else { "tiny:cloud" };
+        let wire = ReviewedWire::start_for_model(Duration::ZERO, expected_model);
+        let (mut model, _, root) = routed_model(false, 100_000);
+        if routed {
+            let catalogue = &mut model.settings.agent.model_catalog;
+            catalogue.connections[0].base_url.clone_from(&wire.url);
+            catalogue.models[0].context_tokens = Some(2_200);
+        } else {
+            model.settings.agent.model_catalog = Default::default();
+            model.settings.agent.provider_url.clone_from(&wire.url);
+            model.settings.agent.model = expected_model.into();
+        }
+        let body = select_project(&mut model, root.path());
+        model
+            .chat()
+            .lines
+            .push(ChatLine::new(Speaker::User, "PRIVATE WORKSPACE HISTORY"));
+        model.chat().system = "PRIVATE WORKSPACE INSTRUCTIONS".into();
+
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let review = model
+            .chat_remote_review()
+            .expect("the large workspace needs a review");
+        assert!(review.contains(&wire.url) && review.contains("records.txt"));
+        assert!(review.contains(QUESTION));
+        model.chat_cancel_remote_review();
+        assert_eq!(model.chat().input, QUESTION);
+        assert_eq!(wire.count(), 0);
+
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(model.chat_remote_review().is_none());
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert!(coverage.complete, "{coverage:?}");
+        assert_eq!(coverage.covered_bytes, body.len() as u64);
+        let requests = wire.bodies();
+        assert!(requests.len() > rc_runtime::original_analysis::RANGES_PER_PASS);
+        assert!(requests.last().unwrap().contains("APPROVED WORKSPACE TAIL"));
+        for request in requests {
+            assert!(request.contains(QUESTION) && request.contains("APPROVED WORKSPACE"));
+            assert!(!request.contains("PRIVATE WORKSPACE"));
+        }
+    }
+}
+
+#[test]
+fn a_workspace_review_refuses_a_copy_changed_before_yes() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, root) = reviewed_model(&wire);
+    let body = select_project(&mut model, root.path());
+    assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+    let path = model.workspace().unwrap().files[0].copy.clone();
+    std::fs::write(
+        path,
+        body.replace("APPROVED WORKSPACE TAIL", "MODIFIED WORKSPACE TAIL"),
+    )
+    .unwrap();
+    assert!(matches!(
+        model.chat_confirm_remote_review(),
+        CommandOutcome::Failed(_)
+    ));
+    assert_eq!(wire.count(), 0);
+    assert!(model.egress_broker().grants().is_empty());
+    assert_eq!(model.chat().input, QUESTION);
+}
+
+#[test]
+fn an_expired_workspace_disclosure_requires_a_new_yes_and_a_changed_endpoint_has_no_access() {
+    let primary = ReviewedWire::start(Duration::ZERO);
+    let other = ReviewedWire::start(Duration::ZERO);
+    let (mut model, root) = reviewed_model(&primary);
+    let now = Arc::new(AtomicI64::new(chrono::Utc::now().timestamp()));
+    let clock = now.clone();
+    model.egress = Arc::new(crate::model::egress::AppEgress::with_clock_for_test(
+        model.audit.clone(),
+        Arc::new(move || clock.load(Ordering::Relaxed)),
+    ));
+    let body = select_project(&mut model, root.path());
+    assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+    let confirmed = model.chat_analysis_coverage().unwrap().covered_bytes;
+    assert!((1..body.len() as u64).contains(&confirmed));
+    assert_eq!(primary.count(), 1);
+    now.fetch_add(
+        rc_network::egress::INFERENCE_GRANT_SECONDS + 1,
+        Ordering::Relaxed,
+    );
+
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    assert!(model.chat_remote_review().unwrap().contains(&primary.url));
+    model.settings.agent.provider_url.clone_from(&other.url);
+    assert!(matches!(
+        model.chat_confirm_remote_review(),
+        CommandOutcome::Failed(_)
+    ));
+    assert_eq!((primary.count(), other.count()), (1, 0));
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    assert!(model.chat_remote_review().unwrap().contains(&other.url));
+    assert_eq!(other.count(), 0);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(other.bodies()[0].contains(&format!("New bytes start at {confirmed}")));
+    assert!(model.chat_analysis_coverage().unwrap().complete);
+}
+
+#[test]
+fn reopening_remote_workspace_keeps_coverage_and_needs_new_authorization() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, profile) = reviewed_model(&wire);
+    let body = select_project(&mut model, profile.path());
+    assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+    let confirmed = model.chat_analysis_coverage().unwrap().covered_bytes;
+    assert!((1..body.len() as u64).contains(&confirmed));
+    assert_eq!(wire.count(), 1);
+    drop(model);
+
+    let (mut reopened, _other_profile) = reviewed_model(&wire);
+    reopened.config_dir_override = Some(profile.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    let saved = reopened.workspace_recoveries().unwrap().pop().unwrap();
+    assert_eq!(saved.confirmed, confirmed);
+    assert_eq!(
+        reopened.recover_workspace_analysis(&saved.id, false),
+        CommandOutcome::Ok
+    );
+    assert!(reopened.chat_remote_review().unwrap().contains(&wire.url));
+    assert!(reopened.egress_broker().grants().is_empty());
+    assert_eq!(wire.count(), 1);
+    assert_eq!(reopened.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut reopened);
+    assert!(wire.bodies()[1].contains(&format!("New bytes start at {confirmed}")));
+    assert!(reopened.chat_analysis_coverage().unwrap().complete);
+}

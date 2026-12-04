@@ -129,14 +129,18 @@ the selection and question in the draft. You can also choose a specific
 configured destination using **Analyze with a remote model**.
 
 For original analysis, the provider receives file excerpts and the findings
-needed to continue the same analysis. A workspace review sends the selected
-copies in one request. The confirmation shows how long the approval lasts
-and how many requests it covers. Changes to the files, question or destination
-require a fresh review. **Stop** cancels the running pass. **Revoke remote
-analysis access** ends approval for further requests.
+needed to continue the same analysis. A small workspace can be sent in one
+request. For a larger workspace, one approval covers successive batches of
+the reviewed question, including findings needed by later batches. The
+confirmation shows the files, provider, time limit and maximum number of
+requests. Changes to the files, question or destination require a fresh
+review. Resuming after the approval expires or after reopening RCommander
+also asks again before sending more. **Stop** cancels the running request.
+**Revoke remote analysis access** ends approval for further requests.
 
-Large workspaces can be analyzed with a verified local model. RCommander
-reads the working copies in ranges sized for that model. On Linux and
+Large workspaces can be analyzed with a verified local model or a reviewed
+remote provider. RCommander reads the working copies in ranges sized for
+that model. On Linux and
 Windows it advances automatically and shows confirmed bytes, the range in
 progress and the bytes still waiting. **Pause** saves the active range when
 it finishes and pauses before starting another. **Stop** cancels the active

@@ -175,6 +175,19 @@ impl ContentFingerprint {
         self.blocks.len() + usize::from(!self.pending.is_empty())
     }
 
+    pub(crate) fn blocks_covering(&self, start: u64, end: u64) -> impl Iterator<Item = Block> + '_ {
+        let chunk = VERIFY_CHUNK as u64;
+        let first = (start / chunk) as usize;
+        let after = (end.div_ceil(chunk) as usize).min(self.blocks());
+        (first..after).map(move |index| {
+            self.blocks.get(index).copied().unwrap_or_else(|| Block {
+                offset: index as u64 * chunk,
+                length: self.pending.len() as u64,
+                digest: digest(&self.pending),
+            })
+        })
+    }
+
     /// The blocks a verification of this fingerprint compares, given its limit.
     ///
     /// `full` compares every block. Otherwise the head window `[0, head)` and the tail window

@@ -1934,6 +1934,12 @@ cross-file relationships, project synthesis and a reviewed draft. Every stage
 fits the model's context and carries source citations. The application's
 coverage record remains distinct from the model's findings and assumptions.
 
+Remote workspace review binds the approved file versions, question and
+destination to the existing inference broker. One approval covers successive
+ranges within its request and time limits. Resume after an expired approval,
+provider change or application restart requires a fresh review before the
+next transmission.
+
 ### Phase 16.16–16.21 — Prompt library, workload packs and reusable agent runtime
 
 Related extensions: Phase 32 reusable workflow graphs, Phase 34 typed directory provisioning templates, and Phase 36 developer toolchains. All reuse these prompt/workload/runtime contracts.

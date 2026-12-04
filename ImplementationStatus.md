@@ -13,6 +13,40 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.5 increment: reviewed remote workspace ranges
+
+The existing Yes/No disclosure covers multiple progressive requests for
+the same question. The confirmation shows the selected copy names, exact
+provider and model, maximum exchanges and expiry. Before Yes the app
+captures content digests. Yes revalidates the manifest and the digests.
+Each range is compared with overlapping fingerprint blocks from the
+approved version before dispatch. Routed requests stay pinned to the
+approved model and use the existing quota ledger. The worker suspends on a
+failed exchange without automatically repeating the remote request.
+
+Checkpoints retain confirmed findings and the routing choice, without
+provider credentials or reusable authorization. Changing endpoint or
+grant expiry opens a new review. Recovery after application restart offers
+a fresh Yes before sending from the saved offset. Current-task findings
+can accompany later batches. The reviewed requests exclude other chat
+history and private system instructions.
+
+Three tests first reproduced the local-only refusal. Four synthetic
+loopback tests now cover one approval across direct and routed batches,
+decline, copy changes before Yes, expiry, endpoint change, and restart.
+The byte-verification test covers a range crossing digest blocks and
+rejects altered request bytes. The earlier oversized-input test now
+exercises No and verifies both zero HTTP exchanges and zero grants
+instead of expecting a permanent refusal.
+
+Linux x86_64 Rust 1.97.1 passed formatting, compilation of app, core and network
+targets, 154 chat and document tests, 13 headless chat UI tests and one
+focused byte verification test. The app and its tests cross-compiled for
+Windows GNU with the existing proxy helper warning. Local logs are in
+`target/workspace-remote-evidence/`. The next increment
+will connect scoped edit proposals to the existing workspace review and
+backup transaction.
+
 ## 2026-12-04 — Phase 16.10c.2 increment: hierarchical workspace documents
 
 The existing document action now sends every confirmed workspace range
@@ -34,7 +68,8 @@ before saving. Both originals remain intact.
 
 Linux x86_64 Rust 1.97.1 passed formatting, compilation of app, core and runtime
 targets, 150 chat and document tests, 13 headless chat UI tests and four
-content-identity tests. Logs are in `target/workspace-synthesis-evidence/`.
+content-identity tests. The workspace all-targets run passed 2,650 tests
+with zero failures and 10 ignored. Logs are in `target/workspace-synthesis-evidence/`.
 The next step is a reviewed remote scope for all the ranges of one task.
 
 ## 2026-12-04 — Phase 16.10c.3 increment: record the requested range

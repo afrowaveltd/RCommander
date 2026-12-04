@@ -124,14 +124,18 @@ v rozepsané zprávě. Konkrétní nastavený cíl lze vybrat také volbou
 **Analyzovat vzdáleným modelem**.
 
 Při analýze originálu poskytovatel obdrží úryvky souborů a poznatky potřebné
-k pokračování stejné analýzy. Při kontrole pracovního prostoru se vybrané
-kopie odešlou v jednom požadavku. Potvrzení uvádí dobu platnosti souhlasu
-a počet požadavků, které pokrývá. Při změně souborů, otázky nebo cíle je třeba
-nové potvrzení. Volba **Zastavit** ukončí aktuální průchod. Volba **Odebrat
+k pokračování stejné analýzy. Malý pracovní prostor lze odeslat v jednom
+požadavku. U většího pracovního prostoru pokrývá jeden souhlas postupné dávky
+potvrzené otázky včetně poznatků, které využijí další dávky. Potvrzení
+zobrazuje soubory, poskytovatele, časový limit a maximální počet požadavků.
+Změny souborů, otázky nebo cíle vyžadují nové potvrzení. Po vypršení
+souhlasu nebo novém spuštění RCommander se před dalším odesláním zeptá
+znovu. Volba **Zastavit** ukončí aktuální požadavek. Volba **Odebrat
 oprávnění ke vzdálené analýze** ukončí platnost souhlasu pro další požadavky.
 
-Velké pracovní prostory lze analyzovat ověřeným místním modelem. RCommander
-čte pracovní kopie po úsecích odpovídajících kapacitě modelu. V Linuxu
+Velké pracovní prostory lze analyzovat ověřeným místním modelem nebo u
+potvrzeného vzdáleného poskytovatele. RCommander čte pracovní kopie po
+úsecích odpovídajících kapacitě modelu. V Linuxu
 a Windows postupuje automaticky a ukazuje počet potvrzených, právě
 zpracovávaných a zbývajících bajtů. Volba **Pozastavit** po dokončení uloží
 právě zpracovávaný úsek a počká před zahájením dalšího. Volba **Zastavit**

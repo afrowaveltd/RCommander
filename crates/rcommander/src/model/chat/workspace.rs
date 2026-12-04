@@ -1,4 +1,4 @@
-//! Prepare the active workspace's copies for a bounded prompt or for progressive local analysis.
+//! Prepare the active workspace's copies for a bounded prompt or progressive analysis.
 
 use super::{Model, ProgressiveSession};
 use crate::model::toolchat::ToolRound;
@@ -36,10 +36,16 @@ pub(super) struct WorkspaceRead {
 }
 
 impl Model {
-    pub(super) fn workspace_prompt(&self, input: &str) -> Result<String, String> {
-        let workspace = self.workspace().ok_or("No active workspace.")?;
-        self.bounded_workspace_prompt(workspace, input)
-            .map_err(|error| error.message(self))
+    pub(super) fn workspace_review_prompt(
+        &self,
+        workspace: &Workspace,
+        input: &str,
+    ) -> Result<Option<String>, String> {
+        match self.bounded_workspace_prompt(workspace, input) {
+            Ok(prompt) => Ok(Some(prompt)),
+            Err(WorkspacePromptError::NeedsRanges) => Ok(None),
+            Err(WorkspacePromptError::Read(message)) => Err(message),
+        }
     }
 
     pub(super) fn workspace_read(
@@ -85,16 +91,6 @@ impl Model {
     ) -> Result<WorkspaceRead, String> {
         let workspace = self.workspace().ok_or("No active workspace.")?;
         let now = chrono::Utc::now().timestamp();
-        // Progressive workspace analysis currently uses verified local inference.
-        // The routed path applies its existing local-only admission and weight checks.
-        if !self.routing_enabled() {
-            let agent = &self.settings.agent;
-            let connection =
-                rc_core::providers::ProviderConnection::new("workspace", &agent.provider_url);
-            if !connection.looks_local() || super::remote::cloud_label(&agent.model) {
-                return Err(self.t("workspace.progressive_local_only"));
-            }
-        }
         let round = self.workspace_round(workspace, now)?;
         let targets = workspace
             .files

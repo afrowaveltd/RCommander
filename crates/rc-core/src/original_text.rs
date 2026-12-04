@@ -399,6 +399,54 @@ impl TextTarget {
         Ok(coverage)
     }
 
+    /// Check the exact bytes about to be disclosed against the approved source version.
+    /// Check only overlapping digest blocks. Comparing the request bytes too closes the
+    /// gap between reading the range and checking the pinned file again.
+    pub fn verify_reviewed_range(
+        &self,
+        fingerprint: &crate::content_identity::ContentFingerprint,
+        range: &TextRead,
+        policy: &Policy,
+        now: i64,
+    ) -> Result<(), String> {
+        use crate::content_identity::{VERIFY_CHUNK, changed};
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+
+        self.validate(policy, now)?;
+        let data = range.original_bytes();
+        let start = range.start_offset;
+        let end = range.next_offset;
+        if fingerprint.bytes() != self.total_bytes()
+            || end > fingerprint.bytes()
+            || end.checked_sub(start) != Some(data.len() as u64)
+        {
+            return Err(changed());
+        }
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        let mut buffer = vec![0; VERIFY_CHUNK];
+        for block in fingerprint.blocks_covering(start, end) {
+            let chunk = &mut buffer[..block.length as usize];
+            file.seek(SeekFrom::Start(block.offset))
+                .map_err(|error| error.to_string())?;
+            file.read_exact(chunk).map_err(|error| error.to_string())?;
+            let digest: [u8; 32] = Sha256::digest(&*chunk).into();
+            let low = start.max(block.offset);
+            let high = end.min(block.offset + block.length);
+            if digest != block.digest
+                || chunk[(low - block.offset) as usize..(high - block.offset) as usize]
+                    != data[(low - start) as usize..(high - start) as usize]
+            {
+                return Err(changed());
+            }
+        }
+        drop(file);
+        self.validate_path()
+    }
+
     /// Read a bounded decoded text range from the same authorized, pinned file.
     /// Offsets are original bytes, not UTF-8 output bytes or line numbers.
     /// The caller must track contiguous coverage; EOF alone does not prove
@@ -738,6 +786,32 @@ mod tests {
         );
         std::fs::write(&path, "changed length").unwrap();
         assert!(target.read_range(&policy, 0, first.next_offset, 4).is_err());
+    }
+
+    #[test]
+    fn a_reviewed_range_checks_the_outgoing_bytes_across_fingerprint_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.txt");
+        let boundary = crate::content_identity::VERIFY_CHUNK;
+        std::fs::write(&path, "x".repeat(boundary - 2) + "0123456789").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let (_, fingerprint) = target
+            .checkpoint_identity(&policy, 0, target.total_bytes())
+            .unwrap();
+        let mut range = target
+            .read_range(&policy, 0, (boundary - 4) as u64, 10)
+            .unwrap();
+        assert_eq!(range.text, "xx01234567");
+        target
+            .verify_reviewed_range(&fingerprint, &range, &policy, 0)
+            .unwrap();
+        range.text.replace_range(0..1, "z");
+        assert!(
+            target
+                .verify_reviewed_range(&fingerprint, &range, &policy, 0)
+                .is_err()
+        );
     }
 
     #[test]

@@ -545,6 +545,27 @@ impl InferenceAccess {
         self.broker.end_session(&self.session);
     }
 
+    /// Check whether another exchange can be started without reserving quota or doing I/O.
+    pub fn can_continue(&self) -> bool {
+        let inner = lock(&self.broker.inner);
+        let now = (inner.clock)();
+        let request = self.request();
+        check_caller_policy(&inner, &self.session, &request, now).is_ok()
+            && select_grants(&inner, &self.session, &request, now).is_ok_and(|indices| {
+                indices.into_iter().any(|index| {
+                    let state = &inner.grants[index];
+                    let budget = grant_budget(&state.grant, &request);
+                    state.check_budget(budget.response_bytes as u64).is_ok()
+                })
+            })
+    }
+
+    fn request(&self) -> EgressRequest {
+        EgressRequest::for_destination(WebOperation::Inference, self.destination.clone())
+            .with_timeout(Duration::from_secs(120))
+            .with_response_limit(2 * 1024 * 1024)
+    }
+
     pub fn post<'a>(
         &self,
         proxy: ProxySettings,
@@ -562,12 +583,8 @@ impl InferenceAccess {
                 "inference body exceeds or differs from the reviewed scope".into(),
             ));
         }
-        let request =
-            EgressRequest::for_destination(WebOperation::Inference, self.destination.clone())
-                .with_timeout(Duration::from_secs(120))
-                .with_response_limit(2 * 1024 * 1024);
         self.broker
-            .authorize_controlled(&self.session, request, control)
+            .authorize_controlled(&self.session, self.request(), control)
             .map_err(EgressError::Denied)?
             .open(proxy, None, control, Method::JsonPost, Some(body), options)
     }
