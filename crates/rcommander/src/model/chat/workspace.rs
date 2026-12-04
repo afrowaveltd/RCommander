@@ -127,6 +127,42 @@ impl Model {
         Ok(round)
     }
 
+    /// Revalidate the evidence a report will use, against the workspace that produced it.
+    pub(super) fn verify_workspace_findings(
+        &self,
+        progress: &ProgressiveSession,
+    ) -> Result<bool, String> {
+        let Some(workspace) = &progress.workspace else {
+            return Ok(true);
+        };
+        if self.workspace() != Some(workspace) {
+            return Err(self.t("workspace.read_changed"));
+        }
+        let now = chrono::Utc::now().timestamp();
+        let policy = self.workspace_text_policy(workspace, now)?;
+        let mut complete = true;
+        for source in progress
+            .sources
+            .iter()
+            .filter(|source| !source.reports.is_empty())
+        {
+            let verify = || {
+                source.target.validate(&policy, now)?;
+                source
+                    .target
+                    .verify_content(source.checkpoint.fingerprint(), &policy, now)
+            };
+            let coverage = verify().map_err(|reason| {
+                self.tf(
+                    "workspace.read_source_failed",
+                    &[("name", &source.name), ("reason", &reason)],
+                )
+            })?;
+            complete &= coverage.is_complete();
+        }
+        Ok(complete)
+    }
+
     /// The original provenance and active policy keep protected sources out of both
     /// request sizes. The temporary policy authorizes reads of manifest copies.
     fn workspace_text_policy(&self, workspace: &Workspace, now: i64) -> Result<Policy, String> {

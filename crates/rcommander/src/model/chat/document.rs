@@ -94,6 +94,8 @@ pub enum DraftRefusal {
     NoSources,
     /// Nothing has been reported yet.
     NoReports,
+    /// The workspace sources could not be revalidated for this document.
+    WorkspaceSource(String),
     /// The destination cannot be written, with a localized reason.
     Destination(String),
     /// The folder cannot host guarded placement, with the platform's own reason.
@@ -273,7 +275,7 @@ impl Model {
         let destination = artifacts::destination_for(directory, name)
             .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
         // A stable snapshot of the reports, taken before any worker starts.
-        let draft = self.document_draft(&objective, &destination)?;
+        let (draft, fully_verified) = self.document_draft(&objective, &destination)?;
         let preference = self.settings.agent.artifact_collision;
         artifacts::preflight(&destination, preference)
             .map_err(|error| DraftRefusal::Destination(error.to_string()))?;
@@ -282,7 +284,7 @@ impl Model {
         }
         let guarded = Directory::open_diagnosed(directory).map_err(DraftRefusal::Folder)?;
         let context = self.document_context_budget();
-        let synthesis = rc_runtime::document_draft::synthesis_request(
+        let mut synthesis = rc_runtime::document_draft::synthesis_request(
             &draft,
             &self.chat_session.system,
             context,
@@ -292,6 +294,13 @@ impl Model {
             rc_runtime::document_draft::DraftError::NoObjective => DraftRefusal::NoObjective,
             rc_runtime::document_draft::DraftError::ContextTooSmall => DraftRefusal::Context,
         })?;
+        if !fully_verified {
+            synthesis.partial = true;
+            synthesis.provenance.push_str("\n\n");
+            synthesis
+                .provenance
+                .push_str(&self.t("workspace.read_verified_partial"));
+        }
         self.start_composition(guarded, name, destination, objective, None, synthesis)
     }
 
@@ -473,7 +482,7 @@ impl Model {
         &self,
         objective: &str,
         destination: &Path,
-    ) -> Result<DocumentDraft, DraftRefusal> {
+    ) -> Result<(DocumentDraft, bool), DraftRefusal> {
         let progress = self
             .chat_session
             .progressive
@@ -482,6 +491,9 @@ impl Model {
         if progress.sources.is_empty() {
             return Err(DraftRefusal::NoSources);
         }
+        let fully_verified = self
+            .verify_workspace_findings(progress)
+            .map_err(DraftRefusal::WorkspaceSource)?;
         let mut sources = Vec::new();
         for source in &progress.sources {
             sources.push(DraftSource {
@@ -503,14 +515,15 @@ impl Model {
         {
             return Err(DraftRefusal::NoReports);
         }
-        Ok(DocumentDraft {
+        let draft = DocumentDraft {
             objective: objective.to_string(),
             sources,
             suggested_name: destination
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-        })
+        };
+        Ok((draft, fully_verified))
     }
 
     fn document_context_budget(&self) -> u64 {
@@ -527,6 +540,7 @@ impl Model {
         match refusal {
             DraftRefusal::NoSources => self.t("ai.document.no_sources"),
             DraftRefusal::NoReports => self.t("ai.document.no_reports"),
+            DraftRefusal::WorkspaceSource(message) => message.clone(),
             DraftRefusal::Destination(reason) => {
                 self.tf("artifact.destination.unusable", &[("reason", reason)])
             }

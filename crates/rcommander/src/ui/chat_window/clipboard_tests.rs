@@ -708,6 +708,86 @@ fn a_new_document_is_reviewed_and_created_without_touching_the_sources() {
     }
 }
 
+fn analysed_workspace_for_document() -> (Harness<'static, (Model, ChatUi)>, Arc<Mutex<usize>>) {
+    let (mut harness, _) = fixture("en", true, Vec::new());
+    let model = &mut harness.state_mut().0;
+    let directory = model.left.location().as_path().unwrap().to_path_buf();
+    std::fs::write(directory.join("alpha.txt"), "alpha\n".repeat(800)).unwrap();
+    std::fs::write(directory.join("beta.txt"), "beta\n".repeat(900)).unwrap();
+    model.left = crate::model::Panel::new(Location::local(&directory), &model.settings);
+    model.left.selection.toggle("alpha.txt");
+    model.left.selection.toggle("beta.txt");
+    model.settings.agent.profile = "user".into();
+    model.refresh_policy();
+    model.settings.agent.model = "documentation:1b".into();
+    let calls = Arc::new(Mutex::new(0));
+    model.set_ai_provider(Some(Arc::new(ReportingProvider {
+        calls: calls.clone(),
+        fail_at: None,
+    })));
+    assert_eq!(model.process_with_agent(), crate::model::CommandOutcome::Ok);
+    assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+    settle(&mut harness);
+    assert!(harness.state().0.chat_analysis_coverage().unwrap().complete);
+    (harness, calls)
+}
+
+#[test]
+fn a_workspace_document_uses_both_analysed_copies_and_is_reviewed_before_creation() {
+    let (mut harness, calls) = analysed_workspace_for_document();
+    let analysis_calls = *calls.lock().unwrap();
+    let model = &mut harness.state_mut().0;
+    model.chat().input = "Describe both source files".into();
+    harness.run();
+    click(&mut harness, "ai.document.title");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while harness.state().0.chat_document_is_composing() {
+        assert!(
+            Instant::now() < deadline,
+            "workspace document did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    harness.run();
+    let document = harness.state().0.chat_document().unwrap();
+    assert_eq!(
+        document.stage,
+        crate::model::chat::document::DocumentStage::Review
+    );
+    assert!(!document.partial);
+    let destination = document.destination();
+    assert!(!destination.exists());
+    assert_eq!(*calls.lock().unwrap(), analysis_calls + 1);
+    click(&mut harness, "ai.document.create");
+    let markdown = std::fs::read_to_string(destination).unwrap();
+    assert!(markdown.contains("alpha.txt") && markdown.contains("beta.txt"));
+    assert!(markdown.contains("Result"));
+    for file in &harness.state().0.workspace().unwrap().files {
+        assert_eq!(
+            std::fs::read(&file.original).unwrap(),
+            std::fs::read(&file.copy).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_workspace_document_refuses_earlier_findings_after_a_copy_changes() {
+    let (mut harness, calls) = analysed_workspace_for_document();
+    let before = *calls.lock().unwrap();
+    let model = &mut harness.state_mut().0;
+    let copy = model.workspace().unwrap().files[0].copy.clone();
+    std::fs::write(copy, "Changed after analysis").unwrap();
+    let directory = model.left.location().as_path().unwrap().to_path_buf();
+    assert!(matches!(
+        model.chat_document_begin(&directory, "review.md", "Summarize the copies"),
+        crate::model::CommandOutcome::Failed(_)
+    ));
+    assert_eq!(*calls.lock().unwrap(), before);
+    assert!(model.chat_document().is_none());
+    assert!(!directory.join("review.md").exists());
+}
+
 fn copies<'a>(harness: &'a Harness<'_, (Model, ChatUi)>) -> Vec<&'a str> {
     harness
         .output()

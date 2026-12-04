@@ -59,13 +59,37 @@ request and an approved send stays bound to its destination. The regression
 reproduced a 2,267-token requirement on a 1,800-token route before the fix,
 then checked exact byte coverage and delivery through the source tail.
 Formatting, app all-target compilation, 107 chat tests and 11 chat UI tests
-passed locally on Rust 1.97.1.
+passed locally on Rust 1.97.1. Workspace all-targets tests passed 2,639
+with zero failures and 10 ignored. Windows GNU app and test targets compiled.
 
-Persistent recovery across restarts, automatic batch progression, synthesis,
-reviewed workspace edits and remote consent across workspace batches are
-follow-on work. The bounded remote consent flow remains the verified PR #72
-path. See the Phase 16.10c acceptance criteria for remaining encoding,
-resource-limit and native UI evidence.
+The document action is available after progressive workspace analysis. It
+reuses the existing synthesis, preview and guarded placement pipeline with
+findings from all contributing copies. The workspace, source policy and
+recorded content are checked again before composition. A changed copy
+refuses synthesis, and window-only revalidation marks the draft partial.
+Two headless UI tests first reproduced the missing action and stale evidence
+being accepted. They pass with a draft composed from two copies, review
+before placement, and zero inference requests after a copy changes. The
+document composer still uses the configured local provider.
+
+Final local branch checks on Linux x86_64 with Rust 1.97.1 passed formatting,
+app all-target compilation, 107 chat tests and 13 headless chat UI tests.
+`cargo test --locked --workspace --all-targets` passed 2,641 tests, and
+`cargo test --locked --workspace` passed 2,664 including doctests. Each
+workspace run had zero failures and 10 ignored opt-in tests. Workspace
+all-targets Clippy passed with warnings denied. The Windows GNU all-target
+compile passed with the existing proxy helper warning. The phase branch
+has compile-only Windows evidence. Logs are prefixed `document-` in
+`target/workspace-analysis-evidence/`.
+
+Persistent recovery across restarts, automatic batch progression, structural
+cross-range synthesis, agent-proposed workspace edits and remote consent
+across workspace batches are follow-on work. The bounded remote consent flow
+remains the verified PR #72 path. See the Phase 16.10c acceptance criteria
+for remaining encoding, resource-limit and native UI evidence.
+The next checkpoint increment should reuse the `rc-core::workload` journal
+and the existing progressive content fingerprint. Reopening a workspace
+must revalidate the manifest and the committed ranges before resuming.
 
 ## 2026-12-04 — PR #72 follow-up on `fix/simple-remote-file-consent`
 

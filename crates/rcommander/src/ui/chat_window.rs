@@ -281,7 +281,9 @@ fn body(
     {
         analysis::remote(ui, model, palette, running);
     }
-    if model.chat_session.read_original {
+    if model.chat_session.read_original
+        || (model.chat_workspace_is_progressive() && !model.chat_session.context_free)
+    {
         analysis::document(ui, model, palette, running);
     }
     if ui_state.analysis_details_open

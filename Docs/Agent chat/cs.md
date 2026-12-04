@@ -135,7 +135,8 @@ Velké pracovní prostory lze analyzovat ověřeným místním modelem. RCommand
 počet zpracovaných bajtů. Dokud je pracovní prostor otevřený, volba
 **Pokračovat v analýze** naváže po dávce na poslední potvrzené místo. Pokud
 se kopie změní, její dosavadní pokrytí se zruší. Novou verzi můžete prověřit
-odesláním nové otázky.
+odesláním nové otázky. Volba **Vytvořit dokument** spojí výsledky z pracovních
+kopií do jednoho návrhu. Před uložením zkontrolujte návrh, pokrytí zdrojů a cíl.
 
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy
