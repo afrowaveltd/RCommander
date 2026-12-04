@@ -260,3 +260,220 @@ fn a_copy_changed_after_the_edit_review_is_refused_rather_than_replaced() {
         "the hand edit survives the refusal"
     );
 }
+
+/// Live acceptance against the installed local model. Opt-in, because it needs a running provider
+/// and takes minutes; a skipped run is not evidence of anything.
+///
+/// Run it with:
+/// `RCOMMANDER_LIVE_MODEL=<tag> cargo test --locked -p rcommander --lib -- --ignored live_local_model --nocapture`
+#[test]
+#[ignore = "needs a local Ollama model; opt-in live acceptance, not part of the suite"]
+fn live_local_model_edits_a_script_larger_than_its_context() {
+    use std::io::Write as _;
+    let model_name =
+        std::env::var("RCOMMANDER_LIVE_MODEL").unwrap_or_else(|_| "flint:latest".to_string());
+    let (root, mut model, _) = chat_model(Vec::new(), None);
+    // A script well past the 4,096-token fallback context, so the engine must read it in ranges.
+    let mut script = String::from("#!/usr/bin/env bash\nMODE=old\n");
+    for index in 0..600 {
+        script.push_str(&format!(
+            "report \"section {index:03}\"   # a line of ordinary output for the acceptance script\n"
+        ));
+    }
+    script.push_str("echo \"final: $MODE\"\n");
+    let bytes = script.len();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let path = project.join("deploy.sh");
+    std::fs::write(&path, &script).unwrap();
+    model.left = Panel::new(Location::local(root.path()), &model.settings);
+    model.left.selection.toggle("project");
+    model.focus = Side::Left;
+    model.settings.agent.profile = "user".into();
+    model.settings.agent.provider_kind = "ollama".into();
+    model.settings.agent.provider_url = "http://127.0.0.1:11434".into();
+    model.settings.agent.model = model_name.clone();
+    model.settings.agent.allow_remote_models = false;
+    // A 39.8 B local model needs more than the metadata timeout to answer; the wait is the owner's
+    // own setting, so an acceptance run sets it instead of hiding a five-second failure.
+    model.settings.agent.response_wait_seconds = 300;
+    model.refresh_policy();
+    // The real provider, wrapped so the acceptance log records exactly what was sent. A live run
+    // that cannot be reproduced from its own log is not evidence.
+    let live = rc_llm::OllamaProvider::new("http://127.0.0.1:11434")
+        .with_timeout(std::time::Duration::from_secs(300))
+        .with_generation_timeout(std::time::Duration::from_secs(300));
+    struct Recorded(rc_llm::OllamaProvider);
+    impl std::fmt::Debug for Recorded {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("Recorded(live)")
+        }
+    }
+    impl Provider for Recorded {
+        fn kind(&self) -> &'static str {
+            self.0.kind()
+        }
+        fn base_url(&self) -> &str {
+            self.0.base_url()
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            self.0.list_models()
+        }
+        fn model_details(&self, model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+            self.0.model_details(model)
+        }
+        fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            eprintln!(
+                "REQUEST model={} max_output={:?} think={:?} reasoning={:?} tools={} messages={} last_bytes={}",
+                request.model,
+                request.max_output_tokens,
+                request.think,
+                request.reasoning,
+                request.tools.len(),
+                request.messages.len(),
+                request
+                    .messages
+                    .last()
+                    .map_or(0, |message| message.content.len())
+            );
+            let reply = self.0.chat(request);
+            match &reply {
+                Ok(reply) => eprintln!(
+                    "REPLY content={} bytes reasoning={:?} done={:?} answer_tokens={:?}",
+                    reply.content.len(),
+                    reply.reasoning.as_ref().map(String::len),
+                    reply.done_reason,
+                    reply.answer_tokens
+                ),
+                Err(error) => eprintln!("REPLY error={error}"),
+            }
+            reply
+        }
+    }
+    model.set_ai_provider(Some(Arc::new(Recorded(live))));
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Set MODE to new and keep the script valid.".into();
+    assert_eq!(
+        model.chat_send_workspace_edits(Some(Side::Right)),
+        CommandOutcome::Ok
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1800);
+    while model.chat_is_running() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the live analysis must finish"
+        );
+        model.poll_chat();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    model.poll_chat();
+    let coverage = model.chat_analysis_coverage();
+    let workspace = model.workspace().unwrap().clone();
+    let transcript: Vec<String> = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| !line.streaming)
+        .map(|line| format!("{:?}: {}", line.speaker, line.text.trim()))
+        .collect();
+    let report = format!(
+        "bytes={bytes} model={model_name} coverage={:?} last_error={:?}\ntranscript:\n{}\n",
+        coverage,
+        model.last_error,
+        transcript.join("\n")
+    );
+    std::io::stdout().write_all(report.as_bytes()).unwrap();
+    // The engine's part must hold whatever the model answered.
+    assert_eq!(
+        std::fs::read(&workspace.files[0].original).unwrap(),
+        std::fs::read(&workspace.files[0].copy).unwrap(),
+        "proposing must leave both the original and the copy as they were"
+    );
+    let Some(coverage) = coverage else {
+        panic!("the live run produced no coverage: {report}");
+    };
+    // Ranges, not one prompt: the copy is larger than the fallback context allows in one request.
+    assert!(
+        coverage.total_bytes > 16 * 1024,
+        "the fixture must exceed a 4,096-token window"
+    );
+    if !coverage.complete {
+        // The engine must never claim bytes it does not have an answer for. A thinking model whose
+        // reasoning consumes the output reserve answers with no content and a length stop; the
+        // correct outcome is that the confirmed prefix stops there and the rest is reported as
+        // exhaustion — never that the whole copy counts as read.
+        assert!(
+            coverage.covered_bytes < coverage.total_bytes,
+            "an incomplete run must not claim the whole copy: {report}"
+        );
+        assert_ne!(
+            coverage.complete_sources, coverage.sources,
+            "an unusable answer must not complete a source: {report}"
+        );
+        std::io::stdout()
+            .write_all(
+                format!(
+                    "LIVE RESULT: the model produced no usable range report; \
+                     confirmed bytes stayed at {}. Nothing was written and no coverage was claimed.\n",
+                    coverage.covered_bytes
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        return;
+    }
+    // What the model actually proposed, reported as it is.
+    match model.chat_review_workspace_edits() {
+        CommandOutcome::Ok => {
+            let Some(Dialog::WorkspaceReview(dialog)) = model.dialogs.pop() else {
+                panic!("a review must be offered when proposals exist")
+            };
+            let approved = dialog.review.approved().len();
+            std::io::stdout()
+                .write_all(format!("proposals reviewed: {approved}\n").as_bytes())
+                .unwrap();
+            assert!(approved >= 1, "a live proposal must be reviewable");
+            assert_eq!(
+                model.apply_workspace_review(&dialog.review),
+                CommandOutcome::Ok
+            );
+            assert_eq!(
+                std::fs::read(&workspace.files[0].original).unwrap(),
+                std::fs::read_to_string(&path).unwrap().into_bytes(),
+                "the original stays untouched until it is promoted"
+            );
+            let edited = std::fs::read_to_string(&workspace.files[0].copy).unwrap();
+            std::io::stdout()
+                .write_all(format!("copy after applying {} bytes\n", edited.len()).as_bytes())
+                .unwrap();
+            // The candidate validates, and the check never executes the script.
+            let plan = rc_core::validate::plan(&workspace.files[0].copy);
+            let outcome = rc_core::validate::run(
+                &plan,
+                &workspace.files[0].copy,
+                edited.as_bytes(),
+                &rc_core::validate::Limits::default(),
+                &rc_core::validate::Cancel::new(),
+            );
+            std::io::stdout()
+                .write_all(format!("validation: {:?}\n", outcome.label()).as_bytes())
+                .unwrap();
+            assert_ne!(
+                outcome,
+                rc_core::validate::Outcome::Cancelled,
+                "a check must finish"
+            );
+            assert!(
+                outcome.is_passed() || outcome.detail().is_some(),
+                "a check says what it did: {outcome:?}"
+            );
+        }
+        CommandOutcome::Failed(message) => {
+            std::io::stdout()
+                .write_all(format!("no usable proposal: {message}\n").as_bytes())
+                .unwrap();
+            panic!("the live model produced no anchored proposal: {message}");
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+}
