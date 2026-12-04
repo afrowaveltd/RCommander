@@ -49,6 +49,11 @@ pub fn run(action: &Action) -> Result<Started, String> {
 
 /// Start one candidate, resolving the `$TERMINAL` placeholder the Linux plan uses.
 fn spawn(plan: &Plan) -> Result<(), String> {
+    spawn_with_console(plan, false)
+}
+
+/// Background notifications must not create a visible console window on Windows.
+fn spawn_with_console(plan: &Plan, background: bool) -> Result<(), String> {
     let program = if plan.program == "$TERMINAL" {
         // The user's own terminal, when the environment names one.
         std::env::var("TERMINAL")
@@ -60,6 +65,14 @@ fn spawn(plan: &Plan) -> Result<(), String> {
     };
     let mut command = std::process::Command::new(&program);
     command.args(&plan.args);
+    #[cfg(windows)]
+    if background {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = background;
     // A desktop action should inherit the environment (DISPLAY, WAYLAND_DISPLAY, DBUS…), which is
     // the default; nothing is cleared on purpose.
     command
@@ -89,7 +102,7 @@ pub fn run_plan(plan: &Plan) -> Result<Started, String> {
 /// a missing `paplay` must not turn a successful operation into an error dialog.
 pub fn play_sound(sound: rc_core::desktop::Sound) {
     for plan in rc_core::desktop::sound_plan(sound, Platform::current()) {
-        if spawn(&plan).is_ok() {
+        if spawn_with_console(&plan, true).is_ok() {
             return;
         }
     }
