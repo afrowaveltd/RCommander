@@ -66,6 +66,51 @@ fn reviewed_inference_uses_only_its_own_request_budget() {
     remote.assert_no_connection();
 }
 
+#[test]
+fn explicit_inference_review_satisfies_network_question_but_not_policy_denial() {
+    use rc_core::policy::{Grant, Operation};
+
+    let remote = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", 1);
+    let destination = LogicalDestination::parse(&remote.url()).unwrap();
+    let broker = Arc::new(EgressBroker::new(
+        Policy::restrictive(),
+        Arc::new(crate::dns::SystemResolver),
+    ));
+    let access = broker
+        .approve_inference(destination.clone(), "fixture", 1)
+        .unwrap();
+    assert_eq!(remote.connections(), 0);
+    let control = StreamControl::default();
+    let body = r#"{"model":"fixture"}"#;
+    assert_eq!(
+        access
+            .post(
+                ProxySettings::Direct,
+                &control,
+                body,
+                &RequestOptions::new(),
+            )
+            .unwrap()
+            .complete_limited(8)
+            .unwrap()
+            .status,
+        200
+    );
+    access.revoke();
+    assert_eq!(remote.connections(), 1);
+
+    // Explicit revocation is a denial, not a question the new Yes can satisfy.
+    let mut denied = Policy::restrictive();
+    denied.grant(Grant::new("network", "revoked network", &[Operation::Network]).any_root());
+    denied.revoke("network");
+    let broker = Arc::new(EgressBroker::new(
+        denied,
+        Arc::new(crate::dns::SystemResolver),
+    ));
+    assert!(broker.approve_inference(destination, "fixture", 1).is_err());
+    remote.assert_no_connection();
+}
+
 // ------------------------------------------------------------------ fixtures
 
 /// A one-thread HTTP server that answers every connection with `response`.
