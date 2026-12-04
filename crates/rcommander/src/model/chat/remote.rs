@@ -8,7 +8,7 @@ use rc_runtime::analysis_sources::SourceId;
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Target {
+pub(crate) struct Target {
     pub connection: ProviderConnection,
     pub model: String,
     pub resolved: Option<ResolvedModel>,
