@@ -229,7 +229,8 @@ impl Model {
                 .connections
                 .iter()
                 .find(|connection| connection.id == resolved.connection_id)?;
-            if resolved.local && connection.looks_local() && !cloud_label(&resolved.provider_model) {
+            if resolved.local && connection.looks_local() && !cloud_label(&resolved.provider_model)
+            {
                 return None;
             }
             Some(id)
@@ -273,7 +274,10 @@ impl Model {
         };
         let workspace = if workspace_mode {
             match self.workspace_prompt(&input) {
-                Ok(prompt) => self.workspace().cloned().map(|workspace| (workspace, prompt)),
+                Ok(prompt) => self
+                    .workspace()
+                    .cloned()
+                    .map(|workspace| (workspace, prompt)),
                 Err(message) => {
                     self.report_error(&message);
                     return CommandOutcome::Failed(message);
@@ -311,27 +315,29 @@ impl Model {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        Some(self.tf(
-            "ai.remote.review",
-            &[
-                ("target", &review.target.label()),
-                ("sources", &sources),
-                ("question", &review.input),
-                (
-                    "minutes",
-                    &(rc_network::egress::INFERENCE_GRANT_SECONDS / 60).to_string(),
-                ),
-                (
-                    "exchanges",
-                    &if review.workspace.is_some() {
-                        1
-                    } else {
-                        REVIEW_EXCHANGES
-                    }
-                    .to_string(),
-                ),
-            ],
-        ))
+        Some(
+            self.tf(
+                "ai.remote.review",
+                &[
+                    ("target", &review.target.label()),
+                    ("sources", &sources),
+                    ("question", &review.input),
+                    (
+                        "minutes",
+                        &(rc_network::egress::INFERENCE_GRANT_SECONDS / 60).to_string(),
+                    ),
+                    (
+                        "exchanges",
+                        &if review.workspace.is_some() {
+                            1
+                        } else {
+                            REVIEW_EXCHANGES
+                        }
+                        .to_string(),
+                    ),
+                ],
+            ),
+        )
     }
 
     pub(crate) fn chat_cancel_remote_review(&mut self) {

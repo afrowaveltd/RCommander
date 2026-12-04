@@ -6041,7 +6041,11 @@ mod tests {
             local_weights: false,
             tool_support: false,
         })));
-        marked_panel(&mut model, profile.path(), &[("README.md", "PUBLIC-README")]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[("README.md", "PUBLIC-README")],
+        );
         assert_eq!(model.analyze_original(), CommandOutcome::Ok);
         model.chat().input = "Analyze the README".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
@@ -6078,7 +6082,11 @@ mod tests {
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
         settle(&mut model);
         assert!(wire.count() > 0);
-        assert!(wire.bodies().iter().any(|body| body.contains("PUBLIC-README")));
+        assert!(
+            wire.bodies()
+                .iter()
+                .any(|body| body.contains("PUBLIC-README"))
+        );
         assert!(!model.settings.agent.allow_remote_models);
     }
 
@@ -6104,7 +6112,9 @@ mod tests {
             let copy = model.workspace().unwrap().files[0].copy.clone();
             std::fs::write(&copy, "APPROVED-COPY").unwrap();
             model.chat().system = "UNREVIEWED-SYSTEM".into();
-            model.chat().push(super::Speaker::Model, "UNREVIEWED-HISTORY");
+            model
+                .chat()
+                .push(super::Speaker::Model, "UNREVIEWED-HISTORY");
             model.chat().input = "Review the copy".into();
             assert_eq!(model.chat_send(), CommandOutcome::Ok);
             assert!(model.chat_remote_review().unwrap().contains("README.md"));
