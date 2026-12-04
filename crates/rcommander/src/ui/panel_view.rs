@@ -1155,6 +1155,18 @@ fn row_menu_items(model: &Model, side: Side, entry: &Entry) -> Vec<MenuItem> {
             Some(Icon::Sync),
             false,
         );
+        push(
+            model.t("workspace.edit"),
+            "cm_EditWorkspace",
+            Some(Icon::Robot),
+            false,
+        );
+        push(
+            model.t("workspace.edits.review"),
+            "cm_ReviewWorkspaceEdits",
+            Some(Icon::Sync),
+            false,
+        );
     }
     items
 }

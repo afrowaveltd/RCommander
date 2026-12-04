@@ -93,9 +93,49 @@ impl ReviewItem {
     }
 }
 
+/// What a review is about to change.
+///
+/// The same review serves two decisions: sending the working copies back to their originals, and
+/// writing the model's proposals into the working copies. They differ in what the user is told and
+/// what the audit records, so the review carries which one it is rather than the caller guessing
+/// from the paths.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReviewKind {
+    /// Copies are sent back over the originals.
+    #[default]
+    Promotion,
+    /// Proposed edits are written into the copies; the originals are untouched.
+    Edits,
+}
+
+impl ReviewKind {
+    /// The operation name recorded in the audit log and the backup manifest.
+    pub fn origin(self) -> &'static str {
+        match self {
+            ReviewKind::Promotion => "process with agent",
+            ReviewKind::Edits => "workspace edit",
+        }
+    }
+
+    /// The message key shown once the review has been applied.
+    fn applied_key(self) -> &'static str {
+        match self {
+            ReviewKind::Promotion => "workspace.applied",
+            ReviewKind::Edits => "workspace.edits.applied",
+        }
+    }
+}
+
 /// The review of one workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceReview {
+    /// What approving this review changes.
+    pub kind: ReviewKind,
+    /// What the review rests on, in the owner's language.
+    ///
+    /// A proposal made from a partly read copy must say so here rather than let the reader assume
+    /// the whole file was considered.
+    pub note: String,
     pub items: Vec<ReviewItem>,
 }
 
@@ -129,8 +169,28 @@ impl WorkspaceReview {
     }
 }
 
+/// One comparison a review has to make: the file that would be replaced, and the version that
+/// would replace it.
+///
+/// Promotion compares an original with its working copy; applying a proposed edit compares a
+/// working copy with the text the model assembled for it. Both are the same question — "replace
+/// this file with those bytes?" — so both go through the same review.
+pub struct ReviewPair {
+    /// Name inside the workspace.
+    pub relative: String,
+    /// The file the write would replace.
+    pub target: std::path::PathBuf,
+    /// The bytes that would replace it.
+    pub proposed: std::path::PathBuf,
+    /// The version of `target` this review is about, when the caller knows which one it means.
+    ///
+    /// A target that is no longer this version is refused instead of replaced: the review would
+    /// otherwise describe a file that does not exist any more.
+    pub expected: Option<String>,
+}
+
 impl Model {
-    /// Build the review of the open workspace.
+    /// Build the review of the open workspace: its originals against their working copies.
     ///
     /// Reading every original and every copy is exactly the work a review has to do: a diff that was
     /// computed an hour ago is not a review.
@@ -138,19 +198,39 @@ impl Model {
         let Some(state) = self.agent_workspace.clone() else {
             return WorkspaceReview::default();
         };
-        let mut review = WorkspaceReview::default();
-        for file in &state.workspace.files {
-            // Rule 2: a stale original is refused, not overwritten.
-            let current_hash = hash_file(&file.original);
-            let stale = current_hash.as_deref() != Some(file.original_hash.as_str());
-            let copy_bytes = std::fs::read(&file.copy).unwrap_or_default();
-            let binary = !is_text(&copy_bytes);
+        let pairs: Vec<ReviewPair> = state
+            .workspace
+            .files
+            .iter()
+            .map(|file| ReviewPair {
+                relative: file.relative.clone(),
+                target: file.original.clone(),
+                proposed: file.copy.clone(),
+                // Rule 2: the original the review is about is the one the workspace was made from.
+                expected: Some(file.original_hash.clone()),
+            })
+            .collect();
+        self.review_of(&pairs, ReviewKind::Promotion)
+    }
+
+    /// Build a review from the comparisons a caller has already decided on.
+    pub fn review_of(&self, pairs: &[ReviewPair], kind: ReviewKind) -> WorkspaceReview {
+        let mut review = WorkspaceReview {
+            kind,
+            ..WorkspaceReview::default()
+        };
+        for pair in pairs {
+            // Rule 2: a stale target is refused, not overwritten.
+            let current_hash = hash_file(&pair.target);
+            let stale = current_hash != pair.expected;
+            let proposed_bytes = std::fs::read(&pair.proposed).unwrap_or_default();
+            let binary = !is_text(&proposed_bytes);
             let diff = if binary {
                 Diff::default()
             } else {
-                let original_bytes = std::fs::read(&file.original).unwrap_or_default();
-                let old = String::from_utf8_lossy(&original_bytes).to_string();
-                let new = String::from_utf8_lossy(&copy_bytes).to_string();
+                let target_bytes = std::fs::read(&pair.target).unwrap_or_default();
+                let old = String::from_utf8_lossy(&target_bytes).to_string();
+                let new = String::from_utf8_lossy(&proposed_bytes).to_string();
                 diff_lines(&old, &new)
             };
             let blocked = if stale {
@@ -160,7 +240,7 @@ impl Model {
             } else {
                 None
             };
-            let syntax = rc_core::validate::check(&file.original, &copy_bytes);
+            let syntax = rc_core::validate::check(&pair.target, &proposed_bytes);
             // Every hunk starts ticked: the user asked for the change by opening the review, and
             // unticking is the deliberate act. A broken file is never ticked, because writing
             // syntax errors back is not a decision anybody makes on purpose.
@@ -183,11 +263,11 @@ impl Model {
                 });
             }
             review.items.push(ReviewItem {
-                relative: file.relative.clone(),
-                original: file.original.clone(),
-                copy: file.copy.clone(),
-                // A file that did not change is not pre-ticked: sending it back would be a write
-                // with no reason.
+                relative: pair.relative.clone(),
+                original: pair.target.clone(),
+                copy: pair.proposed.clone(),
+                // A file that did not change is not pre-ticked: writing it would be a write with
+                // no reason.
                 approved: !binary
                     && !diff.is_empty()
                     && blocked.is_none()
@@ -199,7 +279,7 @@ impl Model {
                 syntax,
                 blocked,
                 original_version: current_hash,
-                copy_version: Some(hash_bytes(&copy_bytes)),
+                copy_version: Some(hash_bytes(&proposed_bytes)),
             });
         }
         review
@@ -255,7 +335,7 @@ impl Model {
             "apply-{}",
             chrono::Local::now().format("%Y%m%d-%H%M%S")
         ));
-        let mut transaction = Transaction::new(&backups, "process with agent");
+        let mut transaction = Transaction::new(&backups, review.kind.origin());
         for change in changes {
             transaction.add(change);
         }
@@ -273,7 +353,7 @@ impl Model {
         // The audit entry: who did what, to which file, and that a backup exists.
         for item in &approved {
             self.audit().record(
-                "process with agent",
+                review.kind.origin(),
                 "write",
                 &item.original.display().to_string(),
                 "",
@@ -302,7 +382,7 @@ impl Model {
         self.refresh_all();
         let count = approved.len().to_string();
         let message = self.tf(
-            "workspace.applied",
+            review.kind.applied_key(),
             &[
                 ("count", &count),
                 ("backups", &backups.display().to_string()),

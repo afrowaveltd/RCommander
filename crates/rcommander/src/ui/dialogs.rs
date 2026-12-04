@@ -266,6 +266,13 @@ fn workspace_review(
     if state.review.is_clean() {
         ui.label(egui::RichText::new(model.t("workspace.review.clean")).color(palette.archive));
     }
+    if !state.review.note.is_empty() {
+        ui.label(
+            egui::RichText::new(&state.review.note)
+                .small()
+                .color(palette.hidden),
+        );
+    }
     ui.separator();
     let mut apply = false;
     let row = egui::vec2(

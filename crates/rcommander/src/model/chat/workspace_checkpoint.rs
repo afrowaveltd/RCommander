@@ -252,6 +252,12 @@ pub(super) struct LiveCheckpoint {
     record: Record,
 }
 
+/// One confirmed finding: the bytes it was made from and the answer about them.
+pub(super) struct ConfirmedRange {
+    pub span: rc_runtime::workspace_synthesis::RangeSpan,
+    pub report: String,
+}
+
 impl LiveCheckpoint {
     pub(super) fn remote_selection(&self) -> Option<Option<&str>> {
         Some(self.record.remote.as_ref()?.model_id.as_deref())
@@ -300,6 +306,31 @@ impl LiveCheckpoint {
     }
 
     pub(super) fn document_ranges(&self) -> Vec<Vec<rc_runtime::workspace_synthesis::RangeSpan>> {
+        self.findings()
+            .into_iter()
+            .map(|source| source.into_iter().map(|finding| finding.span).collect())
+            .collect()
+    }
+
+    /// True when this record is about the copies of `workspace`, in the same order.
+    ///
+    /// The findings are only meaningful for the copies they were made from: a record that names
+    /// other files must not be used to edit these ones, even when the counts happen to match.
+    pub(super) fn describes(&self, workspace: &Workspace) -> bool {
+        self.record.sources.len() == workspace.files.len()
+            && self
+                .record
+                .sources
+                .iter()
+                .zip(&workspace.files)
+                .all(|(source, file)| source.relative == file.relative && source.size == file.size)
+    }
+
+    /// What was confirmed, per source, with the byte span each finding covers.
+    ///
+    /// The span and the text travel together: a caller that pairs one source's range with
+    /// another source's answer would assemble an edit against the wrong bytes.
+    pub(super) fn findings(&self) -> Vec<Vec<ConfirmedRange>> {
         self.record
             .sources
             .iter()
@@ -307,9 +338,12 @@ impl LiveCheckpoint {
                 source
                     .findings
                     .iter()
-                    .map(|finding| rc_runtime::workspace_synthesis::RangeSpan {
-                        start: finding.start,
-                        end: finding.end,
+                    .map(|finding| ConfirmedRange {
+                        span: rc_runtime::workspace_synthesis::RangeSpan {
+                            start: finding.start,
+                            end: finding.end,
+                        },
+                        report: finding.text.clone(),
                     })
                     .collect()
             })

@@ -9,6 +9,7 @@
 //! through the policy layer (16.0) by way of an MCP tool.
 
 pub(crate) mod directory;
+mod edits;
 pub(crate) mod generation;
 mod progressive;
 mod remote;
@@ -153,6 +154,11 @@ pub struct ChatSession {
     pub(super) original_encoding: String,
     progressive: Option<ProgressiveSession>,
     workspace_checkpoint: Option<workspace_checkpoint::LiveCheckpoint>,
+    /// True for the turn that asks the model to propose edits of the working copies.
+    ///
+    /// It selects the instruction and the range-by-range reading, and is cleared as soon as the
+    /// request is composed: the composed prompt carries the instruction for the whole turn.
+    workspace_editing: bool,
     /// The draft of a new document composed from the sources (#58).
     pub(super) document: Option<document::DocumentState>,
     /// The composing job behind that draft, while it runs.
@@ -1010,6 +1016,20 @@ fn workspace_range_instruction(custom: &str, reviewed: bool) -> String {
     system
 }
 
+fn workspace_edit_instruction(custom: &str, reviewed: bool) -> String {
+    let mut system = workspace_range_instruction(custom, reviewed);
+    system.push_str(
+        "\nThe owner asked for a scoped edit of these working copies. Answer each range with a \
+         short finding, or with a fenced ```workspace-edits block holding a JSON array of \
+         objects with \"before\" and \"after\" strings. Each \"before\" must be copied exactly \
+         from the range and must occur in that range only once. Small, well-chosen replacements \
+         are better than many; a range that needs no change needs no block. You never write a \
+         file yourself: the application shows every proposal to the owner for review, and only \
+         the working copies can be changed that way.",
+    );
+    system
+}
+
 fn routed_chat_workload(
     prompt_tokens: u64,
     read_original: bool,
@@ -1587,11 +1607,15 @@ impl Model {
             return self.remote_scope_error();
         }
         let mut workspace_read = if workspace_turn {
-            let prepared = if reviewed_ranges && !continuing {
-                self.workspace_range_read(&input, &mut progressive)
-            } else {
-                self.workspace_read(&input, reviewed_prompt, &mut progressive)
-            };
+            // An edit pass always reads ranges: a proposal is anchored in a confirmed range, so
+            // there is nothing to verify an anchor against when the whole workspace arrives as one
+            // prompt.
+            let prepared =
+                if self.chat_session.workspace_editing || (reviewed_ranges && !continuing) {
+                    self.workspace_range_read(&input, &mut progressive)
+                } else {
+                    self.workspace_read(&input, reviewed_prompt, &mut progressive)
+                };
             match prepared {
                 Ok(read) => read,
                 Err(message) => {
@@ -1814,7 +1838,11 @@ impl Model {
         let mut messages: Vec<Message> = Vec::new();
         let mut local_only = std::collections::BTreeSet::new();
         let mut system = if workspace_turn && progressive.is_some() {
-            workspace_range_instruction(&self.chat_session.system, remote.is_some())
+            if self.chat_session.workspace_editing {
+                workspace_edit_instruction(&self.chat_session.system, remote.is_some())
+            } else {
+                workspace_range_instruction(&self.chat_session.system, remote.is_some())
+            }
         } else {
             chat_system_instruction(&self.chat_session.system, remote.is_some(), workspace_turn)
         };
@@ -4043,6 +4071,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     mod remote_workspace;
+    mod workspace_editing;
 
     use super::{MAX_RETRY_OUTPUT, OUTPUT_RESERVE, source_reference};
     use crate::model::Model;
