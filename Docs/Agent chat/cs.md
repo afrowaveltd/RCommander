@@ -139,7 +139,11 @@ zruší aktuální požadavek a zachová poslední potvrzený úsek. Volbou
 **Pokračovat v analýze** navážete po pozastavení, zastavení nebo přerušení
 spojení s poskytovatelem. Pokud se kopie změní, spusťte analýzu znovu.
 Volba **Vytvořit dokument** spojí výsledky z pracovních kopií do jednoho
-návrhu. Před uložením zkontrolujte návrh, pokrytí zdrojů a cíl.
+návrhu. Sestaví výsledky pro jednotlivé soubory, zpracuje vztahy mezi nimi
+a připraví souhrn projektu v požadavcích odpovídajících kapacitě místního
+modelu. Návrh uvádí potvrzené rozsahy bajtů, podle kterých můžete ověřit
+závěry a domněnky modelu. Před uložením zkontrolujte návrh, pokrytí zdrojů
+a cíl.
 
 Průběžná analýza pracovního prostoru ukládá každý potvrzený rozsah. Po
 opětovném spuštění zvolte **Agent → Obnovit analýzu pracovního prostoru**.

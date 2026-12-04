@@ -462,6 +462,14 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                 model.chat_document_cancel();
             }
         }
+        DocumentStage::Failed => {
+            if let Some(problem) = &document.problem {
+                ui.add(egui::Label::new(RichText::new(problem).color(palette.warning)).wrap());
+            }
+            if ui.small_button(model.t("ai.document.cancel")).clicked() {
+                model.chat_document_cancel();
+            }
+        }
         DocumentStage::Created(path) => {
             ui.add(
                 egui::Label::new(model.tf(

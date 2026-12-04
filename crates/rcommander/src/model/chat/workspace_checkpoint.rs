@@ -233,6 +233,55 @@ pub(super) struct LiveCheckpoint {
 }
 
 impl LiveCheckpoint {
+    pub(super) fn verify_document_sources(
+        &self,
+        progress: &ProgressiveSession,
+        policy: &Policy,
+        now: i64,
+    ) -> Result<(), (String, String)> {
+        let sources = &self.record.sources;
+        if progress.sources.len() != sources.len() {
+            return Err((
+                String::new(),
+                "The saved workspace source set changed.".into(),
+            ));
+        }
+        for (source, saved) in progress.sources.iter().zip(sources) {
+            if source.reports.is_empty() {
+                continue;
+            }
+            let (digest, prefix) = source
+                .target
+                .checkpoint_identity(policy, now, saved.confirmed())
+                .map_err(|error| (source.name.clone(), error))?;
+            if saved.changed
+                || saved.relative != source.name
+                || digest != saved.fingerprint
+                || &prefix != source.checkpoint.fingerprint()
+            {
+                return Err((source.name.clone(), rc_core::content_identity::changed()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn document_ranges(&self) -> Vec<Vec<rc_runtime::workspace_synthesis::RangeSpan>> {
+        self.record
+            .sources
+            .iter()
+            .map(|source| {
+                source
+                    .findings
+                    .iter()
+                    .map(|finding| rc_runtime::workspace_synthesis::RangeSpan {
+                        start: finding.start,
+                        end: finding.end,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     fn begin(
         profile: &Path,
         workspace: &Workspace,

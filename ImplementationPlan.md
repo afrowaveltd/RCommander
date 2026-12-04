@@ -1929,6 +1929,11 @@ Stop cancels the active request and preserves only work already confirmed.
 Provider errors suspend the analysis at that checkpoint so the owner can
 choose whether to send another request.
 
+Document composition combines confirmed range reports into file findings,
+cross-file relationships, project synthesis and a reviewed draft. Every stage
+fits the model's context and carries source citations. The application's
+coverage record remains distinct from the model's findings and assumptions.
+
 ### Phase 16.16–16.21 — Prompt library, workload packs and reusable agent runtime
 
 Related extensions: Phase 32 reusable workflow graphs, Phase 34 typed directory provisioning templates, and Phase 36 developer toolchains. All reuse these prompt/workload/runtime contracts.

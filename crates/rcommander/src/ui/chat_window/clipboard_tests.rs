@@ -758,7 +758,8 @@ fn a_workspace_document_uses_both_analysed_copies_and_is_reviewed_before_creatio
     assert!(!document.partial);
     let destination = document.destination();
     assert!(!destination.exists());
-    assert_eq!(*calls.lock().unwrap(), analysis_calls + 1);
+    // Two file summaries, relationships, project synthesis and the document.
+    assert_eq!(*calls.lock().unwrap(), analysis_calls + 5);
     click(&mut harness, "ai.document.create");
     let markdown = std::fs::read_to_string(destination).unwrap();
     assert!(markdown.contains("alpha.txt") && markdown.contains("beta.txt"));

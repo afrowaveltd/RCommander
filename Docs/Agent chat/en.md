@@ -143,8 +143,11 @@ it finishes and pauses before starting another. **Stop** cancels the active
 request and keeps the last confirmed range. Use **Continue analysis** to
 resume after a pause, stop or provider interruption. If a copy changes,
 restart the analysis to review the new version. **Create a document** brings
-findings from the workspace copies into one draft. Review the draft, its
-source coverage and the destination before saving it.
+findings from the workspace copies into one draft. It combines reports by
+file, checks relationships across files and prepares a project summary in
+requests sized for the local model. The draft lists confirmed byte ranges
+so you can check the model's findings and assumptions against the copies.
+Review the draft, its source coverage and the destination before saving it.
 
 Progressive workspace analysis saves each confirmed range. After reopening
 RCommander, choose **Agent → Recover workspace analysis** to inspect saved

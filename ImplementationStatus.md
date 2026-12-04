@@ -13,6 +13,30 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.2 increment: hierarchical workspace documents
+
+The existing document action now sends every confirmed workspace range
+report through context-bounded file summaries, cross-file work, project
+synthesis and final composition. It retains source numbers and appends the
+confirmed byte intervals to the reviewable draft. The application measures
+coverage. The model generates the observations, relationships and assumptions
+that the owner can review against those intervals. Each contributing copy
+is revalidated against its full saved digest and confirmed prefix before
+composition. Other document workflows keep the existing single-request
+pipeline.
+
+The red test finished reading two nested copies but the flat document
+request failed its context check. The new synthetic test uses a 2,048-token
+local model and checks that every range report reaches a bounded stage.
+It interrupts the project stage, confirms no draft was offered for creation,
+then recomposes from the saved findings and reviews the resulting document
+before saving. Both originals remain intact.
+
+Linux x86_64 Rust 1.97.1 passed formatting, compilation of app, core and runtime
+targets, 150 chat and document tests, 13 headless chat UI tests and four
+content-identity tests. Logs are in `target/workspace-synthesis-evidence/`.
+The next step is a reviewed remote scope for all the ranges of one task.
+
 ## 2026-12-04 — Phase 16.10c.3 increment: record the requested range
 
 The progressive worker waits for the application to publish the next range

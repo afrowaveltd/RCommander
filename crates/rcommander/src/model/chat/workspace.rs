@@ -140,6 +140,17 @@ impl Model {
         }
         let now = chrono::Utc::now().timestamp();
         let policy = self.workspace_text_policy(workspace, now)?;
+        if let Some(checkpoint) = &self.chat_session.workspace_checkpoint {
+            checkpoint
+                .verify_document_sources(progress, &policy, now)
+                .map_err(|(name, reason)| {
+                    self.tf(
+                        "workspace.read_source_failed",
+                        &[("name", &name), ("reason", &reason)],
+                    )
+                })?;
+            return Ok(true);
+        }
         let mut complete = true;
         for source in progress
             .sources

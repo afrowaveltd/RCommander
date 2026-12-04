@@ -98,7 +98,7 @@ pub(crate) struct Block {
 ///
 /// Kept per [`VERIFY_CHUNK`] block, so a verification compares exactly the blocks it re-reads. It
 /// holds no handle and no file data: only digests and counts.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ContentFingerprint {
     blocks: Vec<Block>,
     /// Bytes of the block in progress, kept only until that block is complete.

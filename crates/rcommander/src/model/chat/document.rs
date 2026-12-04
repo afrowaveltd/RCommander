@@ -13,15 +13,21 @@ use rc_core::error::CoreError;
 use rc_core::policy::{Decision, Operation, Request};
 use rc_core::staged_output::Directory;
 use rc_llm::ChatRequest;
-use rc_runtime::document_draft::{DocumentDraft, DraftSource, suggested_name};
+use rc_runtime::document_draft::{DocumentDraft, DraftSource, SynthesisRequest, suggested_name};
+use rc_runtime::workspace_synthesis::WorkspaceSynthesis;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+#[cfg(test)]
+mod workspace_tests;
 
 /// Where one document draft stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentStage {
     /// Waiting for the model to compose the body.
     Composing,
+    /// Composition ended without a reviewable answer.
+    Failed,
     /// The body is ready and shows the exact target before anything is written.
     Review,
     /// The destination exists and the owner must choose what happens.
@@ -79,6 +85,15 @@ pub struct DocumentJob {
     receiver: std::sync::mpsc::Receiver<Result<String, String>>,
     control: rc_llm::StreamControl,
     pub partial: bool,
+}
+
+enum Composition {
+    Single(SynthesisRequest),
+    Workspace {
+        synthesis: WorkspaceSynthesis,
+        instructions: String,
+        context: u64,
+    },
 }
 
 impl Drop for DocumentJob {
@@ -216,7 +231,10 @@ impl Model {
                         .unwrap_or_else(|| name.to_string());
                     document.problem = None;
                     // A new name is a new collision question.
-                    if document.stage != DocumentStage::Composing {
+                    if !matches!(
+                        document.stage,
+                        DocumentStage::Composing | DocumentStage::Failed
+                    ) {
                         document.stage = DocumentStage::Review;
                     }
                 }
@@ -284,6 +302,23 @@ impl Model {
         }
         let guarded = Directory::open_diagnosed(directory).map_err(DraftRefusal::Folder)?;
         let context = self.document_context_budget();
+        if let Some(checkpoint) = &self.chat_session.workspace_checkpoint {
+            let synthesis = WorkspaceSynthesis::new(draft, checkpoint.document_ranges())
+                .map_err(|error| DraftRefusal::WorkspaceSource(error.to_string()))?;
+            let note = (!fully_verified).then(|| self.t("workspace.read_verified_partial"));
+            return self.start_composition(
+                guarded,
+                name,
+                destination,
+                objective,
+                note,
+                Composition::Workspace {
+                    synthesis,
+                    instructions: self.chat_session.system.clone(),
+                    context,
+                },
+            );
+        }
         let mut synthesis = rc_runtime::document_draft::synthesis_request(
             &draft,
             &self.chat_session.system,
@@ -301,7 +336,14 @@ impl Model {
                 .provenance
                 .push_str(&self.t("workspace.read_verified_partial"));
         }
-        self.start_composition(guarded, name, destination, objective, None, synthesis)
+        self.start_composition(
+            guarded,
+            name,
+            destination,
+            objective,
+            None,
+            Composition::Single(synthesis),
+        )
     }
 
     /// Compose a document that describes a directory the owner explicitly selected.
@@ -404,7 +446,7 @@ impl Model {
             destination,
             objective,
             Some(note),
-            synthesis,
+            Composition::Single(synthesis),
         )
     }
 
@@ -416,7 +458,7 @@ impl Model {
         destination: PathBuf,
         objective: String,
         survey: Option<String>,
-        request: rc_runtime::document_draft::SynthesisRequest,
+        composition: Composition,
     ) -> Result<(), DraftRefusal> {
         // Private evidence stays local: the composing provider must have local weights.
         let provider = self
@@ -431,8 +473,16 @@ impl Model {
         {
             return Err(DraftRefusal::NotLocal(self.t("ai.privacy.local_only")));
         }
-        let partial = request.partial;
-        let provenance = request.provenance;
+        let (partial, provenance) = match &composition {
+            Composition::Single(request) => (request.partial, request.provenance.clone()),
+            Composition::Workspace { synthesis, .. } => {
+                let mut provenance = synthesis.provenance();
+                if let Some(note) = &survey {
+                    provenance.push_str(&format!("\n{note}\n"));
+                }
+                (synthesis.partial() || survey.is_some(), provenance)
+            }
+        };
         let model = self.settings.agent.model.clone();
         let control = rc_llm::StreamControl::default();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -441,16 +491,42 @@ impl Model {
             if worker_control.is_cancelled() {
                 return;
             }
-            let answer = provider.chat_stream_controlled(
-                &ChatRequest::new(model, request.messages),
-                &worker_control,
-                &mut |_| {},
-            );
-            let _ = sender.send(match answer {
-                Ok(reply) if !reply.content.trim().is_empty() => Ok(reply.content),
-                Ok(_) => Err("document.compose.empty".to_string()),
-                Err(error) => Err(error.to_string()),
-            });
+            let ask =
+                |request| provider.chat_stream_controlled(&request, &worker_control, &mut |_| {});
+            let result = match composition {
+                Composition::Single(request) => {
+                    match ask(ChatRequest::new(model, request.messages)) {
+                        Ok(reply) if !reply.content.trim().is_empty() => Ok(reply.content),
+                        Ok(_) => Err("document.compose.empty".to_string()),
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+                Composition::Workspace {
+                    synthesis,
+                    instructions,
+                    context,
+                } => {
+                    let context = provider
+                        .model_context_tokens(&model)
+                        .ok()
+                        .flatten()
+                        .filter(|&value| value > 0)
+                        .map_or(context, |actual| actual.min(context));
+                    synthesis.compose(&instructions, context, |messages, output| {
+                        if worker_control.is_cancelled() {
+                            return Err(rc_llm::LlmError::new("Workspace composition was cancelled."));
+                        }
+                        let reply = ask(ChatRequest::new(&model, messages).max_output_tokens(output))?;
+                        if matches!(reply.done_reason.as_deref(), Some("length" | "max_tokens" | "max_output_tokens"))
+                            || reply.wants_tools()
+                        {
+                            return Err(rc_llm::LlmError::new("The model stopped before completing the workspace synthesis stage."));
+                        }
+                        Ok(reply.content)
+                    }).map_err(|error| error.to_string())
+                }
+            };
+            let _ = sender.send(result);
         });
         self.chat_session.document = Some(DocumentState {
             objective,
@@ -561,8 +637,12 @@ impl Model {
         let Some(job) = self.chat_session.document_job.as_ref() else {
             return false;
         };
-        let Ok(outcome) = job.receiver.try_recv() else {
-            return false;
+        let outcome = match job.receiver.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("The composing provider stopped before returning a document.".into())
+            }
         };
         let partial = job.partial;
         self.chat_session.document_job = None;
@@ -586,6 +666,7 @@ impl Model {
                 };
                 if let Some(document) = &mut self.chat_session.document {
                     document.problem = Some(message.clone());
+                    document.stage = DocumentStage::Failed;
                 }
                 self.report_error(&message);
                 true
