@@ -13,6 +13,73 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.4 increment: scoped editing of the working copies
+
+`feature/progressive-workspace-analysis`, commit `948aa4a` plus this increment.
+This is the second half of 16.10c.4: the model's proposals now reach the working
+copies through a review, and the originals remain a separate promotion.
+
+**What was implemented.** `rc-runtime::workspace_edits` (declared and verified in
+the previous increment) turns a model's `workspace-edits` block into a candidate
+text without writing anything. The application side is
+`model::chat::edits`: `chat_send_workspace_edits` asks for proposals over the
+confirmed ranges — it always reads ranges, never the whole-workspace prompt,
+because an anchor can only be checked against the range it came from — and
+`chat_review_workspace_edits` assembles one candidate per copy and opens the
+*existing* review dialog over it.
+
+Assembly reuses `workspace_edits::candidate`, which refuses an anchor that is not
+inside its own range, an anchor that occurs twice, overlapping proposals, an
+unterminated block and a block that changes nothing. Each candidate is written to
+a staging file under the profile, never over a copy; a manifest name that climbs
+out of the staging directory is refused. A copy in a non-UTF-8 encoding is refused
+with a reason instead of being round-tripped into corruption. Before assembling,
+the findings are revalidated against the copies (`verify_workspace_findings`) and
+against the workspace identity (`LiveCheckpoint::describes`), so stale evidence
+cannot be turned into an edit of different bytes.
+
+Approving the review writes only the working copies, through the same
+version-checked transaction as the previous increment; the review carries
+`ReviewKind::Edits`, which selects the message ("updated in the working copies;
+the originals are unchanged") and the audit origin (`workspace edit`) instead of
+the promotion wording. The review also states the coverage it rests on, so a
+proposal assembled from part of a file says so. The ordinary promotion review then
+shows the changed copies against the originals and remains the only way anything
+reaches an original. The row menu offers both steps
+(`cm_EditWorkspace`, `cm_ReviewWorkspaceEdits`).
+
+**What was tested.** The interrupted session's test-first file
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` is now compiled and
+passes unmodified: it drives the whole path with a synthetic provider — analysis
+of two copies, proposals, review of both files, a refused first review that
+leaves the copies equal to the originals, then the promotion review writing the
+originals — and is the acceptance evidence for "originals unchanged until they are
+promoted separately". New tests cover four `rc-runtime` refusals and two
+application guards (no workspace / no confirmed findings, and a manifest name that
+escapes the staging directory). The review builder was refactored onto one
+`ReviewPair`-driven implementation shared by promotion and edits, and all thirteen
+existing review tests still pass.
+
+Linux x86_64, Rust 1.97.1, `cargo fmt --all --check` clean;
+`cargo test --locked --workspace --all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR` passed 2,672 tests with 0 failures and 10 ignored;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean. Logs:
+`target/workspace-edit-evidence/green-workspace-final.log` and
+`green-clippy-final.log`. No live local-model run and no native Windows runtime run
+were performed for this increment, so "a small model can propose a coherent edit
+of a large script" remains unproven outside the synthetic provider.
+
+**What remains unfinished.** Optional approved *validation* of an edited copy (a
+linter or parser pass the owner approves separately from analysis) is not
+implemented; the review shows the existing syntax verdict and runs nothing. The
+edit review is not reachable from the chat panel itself, only from the panel row
+menu and the commands. Native Windows runtime acceptance and one live local-model
+end-to-end run remain pending for 16.10c.4 and 16.10c.5.
+
+**Exact next step.** Add an approved validation step to the edit review (run the
+existing validator for the file type on the staged candidate, show its verdict,
+and never execute the file), then record the live local-model and Windows runs.
+
 ## 2026-12-04 — Phase 16.10c.4 increment: the review decides what is written
 
 `feature/progressive-workspace-analysis`, commit `8570222` on top of
