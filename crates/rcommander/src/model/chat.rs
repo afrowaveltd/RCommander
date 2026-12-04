@@ -1020,21 +1020,21 @@ impl Model {
             return Err("Workspace text review supports at most eight files per request. Select a smaller set.".into());
         }
         let now = chrono::Utc::now().timestamp();
-        let mut round = self.tool_round();
-        // This is a private, temporary round, never a change to the user's live policy.
-        // The owner explicitly chose these copies; the broker label and exact files
-        // are the only additional read grants. Existing denials and approvals win.
-        round.model = "workspace-context".into();
+        let mut policy = self.policy.clone();
+        // Owner-initiated context preparation, not a model tool call. The temporary
+        // read grants cover only the exact manifest copies and are never published
+        // to the live policy. Existing denials and approval requirements still win.
         let mut grant = Grant::new(
             "workspace-context-read",
             "owner-selected workspace copies",
             &[Operation::Read],
-        )
-        .root("rcommander_builtin/read_selected_text");
+        );
         for file in &workspace.files {
             let relative = Path::new(&file.relative);
             if relative.as_os_str().is_empty()
-                || !relative.components().all(|part| matches!(part, Component::Normal(_)))
+                || !relative
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
                 || workspace.directory.join(relative) != file.copy
                 || file.copy == file.original
             {
@@ -1051,16 +1051,23 @@ impl Model {
             }
             grant = grant.root(file.copy.clone());
         }
-        round.policy.grant(grant);
+        policy.grant(grant);
         let mut files = Vec::new();
         let mut remaining = MAX_TEXT_BYTES;
-        let control = StreamControl::default();
         for file in &workspace.files {
-            let target = std::sync::Arc::new(TextTarget::capture(&file.copy, &round.policy, now)?);
+            let target = TextTarget::capture(&file.copy, &policy, now)?;
             if target.total_bytes() > remaining as u64 || remaining < 4 {
                 return Err("Workspace text exceeds the 8192-byte review budget. Use a smaller selection or analyze the original in bounded batches.".into());
             }
-            let read = round.read_original_range(&target, 0, remaining, None, &control)?;
+            let read = target.read_range(&policy, now, 0, remaining)?;
+            let _ = self.audit().record(
+                "ui:workspace-context",
+                "read",
+                &file.copy.display().to_string(),
+                "local model context",
+                rc_core::audit::Verdict::Approved,
+                "owner-selected copy; bounded text read",
+            );
             if !read.eof || read.start_offset != 0 || read.next_offset != read.total_bytes {
                 return Err("Workspace text could not be read completely. Use original analysis for larger files.".into());
             }
@@ -1618,10 +1625,8 @@ impl Model {
             && !self.chat_session.context_free
             && original_round.is_none();
         let private_conversation = self.chat_is_private();
-        let private_turn = private_conversation
-            || clipboard_turn
-            || original_round.is_some()
-            || workspace_turn;
+        let private_turn =
+            private_conversation || clipboard_turn || original_round.is_some() || workspace_turn;
         let routed = self.routing_enabled();
         let panel_aware = !clipboard_turn
             && ((!self.chat_session.context_free && !self.has_workspace())
@@ -4199,8 +4204,57 @@ mod tests {
         assert!(prompt.contains("DeleteTemps.ps1"));
         assert!(!prompt.contains("Write-Output 'original'"));
         assert!(!prompt.contains(&source.path().display().to_string()));
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "Write-Output 'original'");
-        assert_eq!(std::fs::read_to_string(copy).unwrap(), "Write-Output 'working-copy'");
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "Write-Output 'original'"
+        );
+        assert_eq!(
+            std::fs::read_to_string(copy).unwrap(),
+            "Write-Output 'working-copy'"
+        );
+    }
+
+    #[test]
+    fn routed_workspace_chat_reads_the_copy_without_tool_calling() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (mut model, calls, _profile) = routed_model(true, 100_000);
+        let source = tempfile::tempdir().unwrap();
+        std::fs::write(source.path().join("script.ps1"), "Write-Output 'workspace'").unwrap();
+        model.left = Panel::new(Location::local(source.path()), &model.settings);
+        model.focus = Side::Left;
+        model.left.selection.toggle("script.ps1");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        model.chat().input = "Optimize".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("Write-Output 'workspace'"));
+        assert!(calls[0].contains("script.ps1"));
+        assert!(model.chat_is_private());
+    }
+
+    #[test]
+    fn oversized_workspace_text_fails_before_inference() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["unexpected"], None);
+        let source = tempfile::tempdir().unwrap();
+        std::fs::write(source.path().join("large.ps1"), "x".repeat(8193)).unwrap();
+        model.left = Panel::new(Location::local(source.path()), &model.settings);
+        model.focus = Side::Left;
+        model.left.selection.toggle("large.ps1");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        model.chat().input = "Optimize".into();
+        assert!(matches!(
+            model.chat_send_from(Some(Side::Right)),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(model.chat().input, "Optimize");
     }
 
     #[test]
