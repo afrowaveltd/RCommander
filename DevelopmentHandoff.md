@@ -10,7 +10,7 @@ section below, which is kept for the recovery record.
 | --- | --- |
 | Branch | `feature/progressive-workspace-analysis` (5 commits ahead of `origin` at the start) |
 | Start | `dcdc7b1`, dirty tree from an interrupted session |
-| Commits | `8570222` review obeys the displayed selection · `06885e1` its record · `948aa4a` edit-proposal module · `95b518c` scoped editing · `2808082` its record |
+| Commits | `8570222` review obeys the displayed selection · `06885e1` its record · `948aa4a` edit-proposal module · `95b518c` scoped editing · `2808082` its record · `ee99aa2` handover · `16cc946` refusal-path tests · `178de42` their record |
 | Tree | clean; nothing pushed |
 | Verified on | Linux x86_64, Rust 1.97.1 |
 
@@ -49,11 +49,14 @@ three locales.
 ### Verification actually run
 
 `cargo fmt --all --check` clean; `cargo test --locked --workspace --all-targets`
-with an isolated `RCOMMANDER_CONFIG_DIR` → 2,672 passed, 0 failed, 10 ignored;
-`cargo clippy --locked --workspace --all-targets -- -D warnings` clean. Logs are in
-`target/workspace-edit-evidence/green-*.log`, next to the red logs from the
-interrupted session. **Not run:** a live local-model end-to-end edit, native
-Windows runtime acceptance, and the hosted CI gate.
+with an isolated `RCOMMANDER_CONFIG_DIR` → 2,674 passed, 0 failed, 10 ignored;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+`cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 (compile check only). Logs are in `target/workspace-edit-evidence/green-*.log`,
+next to the red logs from the interrupted session. **Not run:** a live local-model
+end-to-end edit, native Windows runtime acceptance, and the hosted CI gate (nothing
+was pushed).
 
 ### What is still open, in dependency order
 
