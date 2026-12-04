@@ -220,10 +220,16 @@ impl Store {
             ));
         }
         let previous = regular_entry(&self.path())?;
-        let mut stage = self.directory.stage()?;
-        stage.file().write_all(&bytes)?;
-        stage.file().sync_all()?;
-        self.directory.commit(&mut stage, &self.name, previous)?;
+        {
+            let mut stage = self.directory.stage()?;
+            stage.file().write_all(&bytes)?;
+            stage.file().sync_all()?;
+            self.directory.commit(&mut stage, &self.name, previous)?;
+            // The staged handle is closed here, deliberately: the commit publishes the staged file
+            // under the record's name, and Windows refuses to open a name while a handle to that
+            // file is still open without delete sharing (`ERROR_SHARING_VIOLATION`, os error 32).
+            // The verification below therefore reads the record only after the stage is gone.
+        }
         if read_bytes(&self.path())? != bytes {
             return Err(invalid("The workspace checkpoint could not be verified."));
         }
@@ -318,6 +324,8 @@ pub(super) fn probe(profile: &Path, id: &str) -> Vec<(&'static str, Result<(), S
                 .commit(&mut stage, &target, false)
                 .map_err(|error| error.to_string());
             steps.push(("commit the record", committed));
+            // Drop the staged handle before reading, exactly as `Store::save` does.
+            drop(stage);
             steps.push((
                 "read the record back",
                 std::fs::read(folder.join(&target))
