@@ -5,6 +5,9 @@ use crate::model::{CommandOutcome, Model, ResetScope};
 use egui::{Context, RichText};
 use rc_core::config::SavedConnection;
 
+#[cfg(test)]
+mod workspace_tests;
+
 /// What the dialog layer wants the application to do next.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DialogAction {
@@ -236,6 +239,11 @@ fn workspace_recovery(
     DialogAction::None
 }
 
+/// Height the file list and the diff share. A vertical separator inside a horizontal layout takes
+/// the whole height it is offered, so the row must be given a bounded one: an unbounded row pushes
+/// the Apply/Cancel buttons out of the dialog, which is exactly what a review must never do.
+const REVIEW_ROW_HEIGHT: f32 = 340.0;
+
 /// The review dialog: the changed files on the left, their diff on the right.
 ///
 /// The diff is the point. "This file differs" is not a review; `+ one line, - one line, here they
@@ -260,7 +268,11 @@ fn workspace_review(
     }
     ui.separator();
     let mut apply = false;
-    ui.horizontal_top(|ui| {
+    let row = egui::vec2(
+        ui.available_width(),
+        ui.available_height().min(REVIEW_ROW_HEIGHT),
+    );
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::TOP), |ui| {
         // The list: a tick per file, plus what changed about it.
         ui.vertical(|ui| {
             ui.set_min_width(300.0);
@@ -272,22 +284,17 @@ fn workspace_review(
                         ui.horizontal(|ui| {
                             let mut tick = item.approved;
                             let enabled = item.blocked.is_none() && item.changed();
-                            if ui
-                                .add_enabled(enabled, egui::Checkbox::without_text(&mut tick))
-                                .changed()
-                            {
+                            let checkbox =
+                                ui.add_enabled(enabled, egui::Checkbox::without_text(&mut tick));
+                            if checkbox.changed() {
                                 item.approved = tick;
                             }
-                            let label = if ui
-                                .selectable_label(state.selected == index, &item.relative)
-                                .clicked()
-                            {
+                            let label =
+                                ui.selectable_label(state.selected == index, &item.relative);
+                            checkbox.labelled_by(label.id);
+                            if label.clicked() {
                                 state.selected = index;
-                                true
-                            } else {
-                                false
-                            };
-                            let _ = label;
+                            }
                             let summary = if item.binary {
                                 model.t("workspace.review.binary").to_string()
                             } else {
@@ -347,21 +354,20 @@ fn workspace_review(
                                 let mut taken = item.hunks[hunk_index].taken;
                                 let header = item.hunks[hunk_index].header.clone();
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .add_enabled(
-                                            !blocked,
-                                            egui::Checkbox::without_text(&mut taken),
-                                        )
-                                        .changed()
-                                    {
+                                    let checkbox = ui.add_enabled(
+                                        !blocked,
+                                        egui::Checkbox::without_text(&mut taken),
+                                    );
+                                    if checkbox.changed() {
                                         toggled = true;
                                     }
-                                    ui.label(
+                                    let heading = ui.label(
                                         egui::RichText::new(&header)
                                             .monospace()
                                             .small()
                                             .color(palette.accent),
                                     );
+                                    checkbox.labelled_by(heading.id);
                                 });
                                 if toggled {
                                     item.hunks[hunk_index].taken = taken;
@@ -420,7 +426,7 @@ fn workspace_review(
         return DialogAction::Close;
     }
     if apply {
-        match model.apply_workspace_approved() {
+        match model.apply_workspace_review(&state.review) {
             crate::model::CommandOutcome::Ok => return DialogAction::Close,
             crate::model::CommandOutcome::Failed(message) => state.status = message,
             _ => {}

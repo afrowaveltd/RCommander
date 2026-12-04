@@ -18,6 +18,7 @@
 //! feature instead of a promise.
 
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// One file the transaction will change.
@@ -30,6 +31,7 @@ pub struct Change {
     /// True when the file does not exist yet (creation is recorded so it can be removed
     /// on rollback).
     pub is_new: bool,
+    required_version: Option<String>,
 }
 
 impl Change {
@@ -38,6 +40,7 @@ impl Change {
             target: target.into(),
             content: content.into(),
             is_new: false,
+            required_version: None,
         }
     }
 
@@ -46,7 +49,14 @@ impl Change {
             target: target.into(),
             content: content.into(),
             is_new: true,
+            required_version: None,
         }
+    }
+
+    /// Require the exact bytes shown in a workspace review.
+    pub fn require_version(mut self, digest: String) -> Self {
+        self.required_version = Some(digest);
+        self
     }
 }
 
@@ -200,14 +210,12 @@ impl Transaction {
 
     /// Run prepare → backup → validate. Nothing on disk changes here.
     pub fn prepare(&mut self) -> Result<(), TransactionError> {
-        std::fs::create_dir_all(&self.directory).map_err(|error| {
-            TransactionError::new(format!(
-                "cannot create {}: {error}",
-                self.directory.display()
-            ))
-        })?;
+        create_private_directory(&self.directory)?;
         let mut records = Vec::with_capacity(self.changes.len());
         for (index, change) in self.changes.iter().enumerate() {
+            if let Some(expected) = &change.required_version {
+                verify_version(&change.target, Some(expected))?;
+            }
             let exists = change.target.is_file();
             let original = if exists {
                 Some(std::fs::read(&change.target).map_err(|error| {
@@ -220,6 +228,11 @@ impl Transaction {
                 None
             };
             let original_hash = original.as_ref().map(|bytes| hash_bytes(bytes));
+            if change.required_version.is_some()
+                && original_hash.as_ref() != change.required_version.as_ref()
+            {
+                return Err(changed_target(&change.target));
+            }
 
             // The backup is the whole point: copy, then verify the copy before going on.
             let backup = match &original {
@@ -307,65 +320,105 @@ impl Transaction {
         if self.manifest.files.len() != self.changes.len() {
             self.prepare()?;
         }
-        let mut failure: Option<TransactionError> = None;
-        for (index, change) in self.changes.iter().enumerate() {
-            let temporary = change.target.with_extension(format!(
-                "{}.rcommander-tmp",
-                change
-                    .target
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            ));
-            if let Some(parent) = change.target.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Err(error) = std::fs::write(&temporary, &change.content) {
-                failure = Some(TransactionError::new(format!(
-                    "cannot write {}: {error}",
-                    temporary.display()
-                )));
-                break;
-            }
-            // A rename is atomic on every platform we support, so a crash cannot leave a
-            // half-written target.
-            if let Err(error) = std::fs::rename(&temporary, &change.target) {
-                let _ = std::fs::remove_file(&temporary);
-                failure = Some(TransactionError::new(format!(
-                    "cannot replace {}: {error}",
-                    change.target.display()
-                )));
-                break;
-            }
-            // Verify what is on disk now.
-            match std::fs::read(&change.target) {
-                Ok(written) => {
-                    let expected = &self.manifest.files[index].new_hash;
-                    if &hash_bytes(&written) != expected {
-                        failure = Some(TransactionError::new(format!(
-                            "{} does not match what was written; the change was rolled back",
-                            change.target.display()
-                        )));
-                        break;
-                    }
-                }
-                Err(error) => {
-                    failure = Some(TransactionError::new(format!(
-                        "cannot read back {}: {error}",
-                        change.target.display()
-                    )));
-                    break;
-                }
-            }
+        // Check the whole set before the first write, so a transaction whose targets moved on is
+        // refused as a whole instead of being half applied and then unwound.
+        for record in &self.manifest.files {
+            verify_version(&record.target, record.original_hash.as_deref())?;
         }
-        if let Some(failure) = failure {
-            self.restore();
-            return Err(failure);
+        let reviewed = self
+            .changes
+            .iter()
+            .any(|change| change.required_version.is_some());
+        if reviewed {
+            // A reviewed replacement promises that a crash is recoverable, so the backups and the
+            // record pointing at them are on stable storage before the first original is touched.
+            for record in &self.manifest.files {
+                if let Some(backup) = &record.backup {
+                    sync_file(backup)?;
+                }
+            }
+            self.save_manifest()?;
+        }
+        for index in 0..self.changes.len() {
+            let record = &self.manifest.files[index];
+            // Each placement re-checks the version it is replacing, so the window between the
+            // check above and the rename cannot turn into an overwrite of somebody else's edit.
+            let publish = publish_target(
+                &record.target,
+                &self.changes[index].content,
+                record.original_hash.as_deref(),
+            );
+            if let Err(failure) = publish {
+                return Err(self.rollback(index, failure));
+            }
+            if let Err(failure) = verify_version(&record.target, Some(&record.new_hash)) {
+                return Err(self.rollback(index + 1, failure));
+            }
         }
         self.manifest.finished = Some(chrono::Local::now().timestamp());
-        let _ = std::fs::write(self.manifest_path(), self.manifest.to_text());
+        if reviewed {
+            if let Err(failure) = self.save_manifest() {
+                return Err(self.rollback(self.changes.len(), failure));
+            }
+        } else {
+            let _ = std::fs::write(self.manifest_path(), self.manifest.to_text());
+        }
         self.applied = true;
         Ok(&self.manifest)
+    }
+
+    /// Publish the manifest through the guarded placement.
+    ///
+    /// The manifest lives in the transaction's own private directory, so the guard's rules are
+    /// this code's to satisfy — and the record of a replacement deserves the same atomic
+    /// publication as the replacement itself.
+    fn save_manifest(&self) -> Result<(), TransactionError> {
+        let path = self.manifest_path();
+        let previous = hash_file(&path);
+        publish_guarded(
+            &path,
+            self.manifest.to_text().as_bytes(),
+            previous.as_deref(),
+        )
+    }
+
+    /// Put back everything already written and report what could not be put back.
+    ///
+    /// A restore that cannot be verified is never reported as one: the targets that failed stay
+    /// listed with the backup directory the owner has to look at.
+    fn rollback(&self, applied: usize, failure: TransactionError) -> TransactionError {
+        let mut unresolved = Vec::new();
+        for record in self.manifest.files[..applied].iter().rev() {
+            let restore = || -> Result<(), TransactionError> {
+                verify_version(&record.target, Some(&record.new_hash))?;
+                if record.created {
+                    return std::fs::remove_file(&record.target)
+                        .map_err(|error| TransactionError::new(error.to_string()));
+                }
+                let backup = record
+                    .backup
+                    .as_ref()
+                    .ok_or_else(|| TransactionError::new("Backup is missing"))?;
+                let contents = std::fs::read(backup)
+                    .map_err(|error| TransactionError::new(error.to_string()))?;
+                if record.original_hash.as_deref() != Some(&hash_bytes(&contents)) {
+                    return Err(changed_target(backup));
+                }
+                publish_target(&record.target, &contents, Some(&record.new_hash))
+            };
+            if restore().is_err() {
+                unresolved.push(record.target.display().to_string());
+            }
+        }
+        if unresolved.is_empty() {
+            failure
+        } else {
+            TransactionError::new(format!(
+                "{failure}\nReview the backups at {} for: {}",
+                self.directory.display(),
+                unresolved.join(", ")
+            ))
+        }
     }
 
     /// Path of the manifest inside the transaction directory.
@@ -417,6 +470,157 @@ impl Transaction {
     pub fn is_applied(&self) -> bool {
         self.applied
     }
+}
+
+fn changed_target(path: &Path) -> TransactionError {
+    TransactionError::new(format!("{} changed after it was reviewed.", path.display()))
+}
+
+fn verify_version(path: &Path, expected: Option<&str>) -> Result<(), TransactionError> {
+    match (expected, std::fs::symlink_metadata(path)) {
+        (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        (Some(expected), Ok(metadata))
+            if metadata.is_file()
+                && !metadata.is_symlink()
+                && hash_file(path).as_deref() == Some(expected) =>
+        {
+            Ok(())
+        }
+        _ => Err(changed_target(path)),
+    }
+}
+
+/// Create the transaction's own directory so the guarded placement will accept it.
+///
+/// The guard refuses a folder its group or other users may write in, which is the right rule for
+/// the record of a private file: a directory created under a permissive umask would fail it and,
+/// worse, would let somebody else read the backup of a private document.
+fn create_private_directory(path: &Path) -> Result<(), TransactionError> {
+    std::fs::create_dir_all(path).map_err(|error| {
+        TransactionError::new(format!("cannot create {}: {error}", path.display()))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(
+            |error| {
+                TransactionError::new(format!(
+                    "cannot restrict the permissions of {}: {error}",
+                    path.display()
+                ))
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Flush a file to stable storage, so a record of a replacement survives a crash.
+fn sync_file(path: &Path) -> Result<(), TransactionError> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| TransactionError::new(format!("Cannot flush {}: {error}", path.display())))
+}
+
+/// Publish a file inside a directory this code owns, through the guarded placement.
+fn publish_guarded(
+    path: &Path,
+    contents: &[u8],
+    expected: Option<&str>,
+) -> Result<(), TransactionError> {
+    let publish = || -> std::io::Result<()> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("Missing target directory"))?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| std::io::Error::other("Invalid target name"))?;
+        let directory = crate::staged_output::Directory::open(parent)?;
+        let mut stage = directory.stage()?;
+        stage.file().write_all(contents)?;
+        #[cfg(unix)]
+        if expected.is_some() {
+            stage
+                .file()
+                .set_permissions(std::fs::metadata(path)?.permissions())?;
+        }
+        stage.file().sync_all()?;
+        verify_version(path, expected).map_err(std::io::Error::other)?;
+        directory.commit(&mut stage, name, expected.is_some())
+    };
+    publish().map_err(|error| {
+        TransactionError::new(format!("Cannot publish {}: {error}", path.display()))
+    })
+}
+
+/// Replace one original with the reviewed bytes.
+///
+/// The staged copy is written and flushed first, the version being replaced is checked again, and
+/// only then is the staged file renamed over the target — so a crash or a refusal leaves the
+/// original intact rather than half written. The placement is deliberately not the guarded one:
+/// that guard also refuses a folder the group may write in, and this feature must not start
+/// refusing a destination the plain replacement it replaces could write.
+fn publish_target(
+    target: &Path,
+    contents: &[u8],
+    expected: Option<&str>,
+) -> Result<(), TransactionError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| TransactionError::new(format!("{} has no directory", target.display())))?;
+    std::fs::create_dir_all(parent).map_err(|error| {
+        TransactionError::new(format!("cannot create {}: {error}", parent.display()))
+    })?;
+    let mut stage = tempfile::Builder::new()
+        .prefix(".rc-replace-")
+        .suffix(".partial")
+        .tempfile_in(parent)
+        .map_err(|error| {
+            TransactionError::new(format!(
+                "cannot write next to {}: {error}",
+                target.display()
+            ))
+        })?;
+    stage.write_all(contents).map_err(|error| {
+        TransactionError::new(format!("cannot write {}: {error}", target.display()))
+    })?;
+    // Replacing a file must not silently change what its permissions were.
+    #[cfg(unix)]
+    if let Ok(metadata) = std::fs::metadata(target) {
+        stage
+            .as_file()
+            .set_permissions(metadata.permissions())
+            .map_err(|error| {
+                TransactionError::new(format!(
+                    "cannot keep the permissions of {}: {error}",
+                    target.display()
+                ))
+            })?;
+    }
+    stage.as_file().sync_all().map_err(|error| {
+        TransactionError::new(format!("cannot flush {}: {error}", target.display()))
+    })?;
+    verify_version(target, expected)?;
+    let placed = if expected.is_some() {
+        stage.persist(target)
+    } else {
+        // Nothing was there when it was prepared, so a file that appeared in the meantime is
+        // somebody else's and is not replaced.
+        stage.persist_noclobber(target)
+    };
+    placed.map_err(|error| {
+        TransactionError::new(format!(
+            "cannot replace {}: {}",
+            target.display(),
+            error.error
+        ))
+    })?;
+    // The bytes are flushed; the name now lives in the directory, and syncing it is what makes
+    // the replacement survive a crash rather than only a clean shutdown.
+    crate::staged_output::sync_directory(parent);
+    Ok(())
 }
 
 /// SHA-256 of `bytes`, hex encoded.
@@ -529,6 +733,26 @@ mod tests {
             std::fs::read_to_string(&first).unwrap(),
             "original",
             "the first file was rolled back"
+        );
+    }
+
+    #[test]
+    fn a_prepared_transaction_preserves_a_target_changed_before_apply() {
+        let directory = temp();
+        let first = directory.path().join("first.txt");
+        let second = directory.path().join("second.txt");
+        std::fs::write(&first, "first original").unwrap();
+        std::fs::write(&second, "second original").unwrap();
+        let mut transaction = Transaction::new(directory.path().join("tx"), "workspace review");
+        transaction.add(Change::write(&first, "first reviewed"));
+        transaction.add(Change::write(&second, "second reviewed"));
+        transaction.prepare().unwrap();
+        std::fs::write(&second, "owner's newer version").unwrap();
+        assert!(transaction.apply().is_err());
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "first original");
+        assert_eq!(
+            std::fs::read_to_string(second).unwrap(),
+            "owner's newer version"
         );
     }
 
