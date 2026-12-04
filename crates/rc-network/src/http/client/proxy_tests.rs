@@ -9,6 +9,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 fn proxy(reply: impl Into<String>) -> (SocketAddr, std::thread::JoinHandle<String>) {
+    proxy_with_delay(reply, Duration::ZERO)
+}
+
+fn proxy_with_delay(
+    reply: impl Into<String>,
+    delay: Duration,
+) -> (SocketAddr, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let reply = reply.into();
@@ -27,6 +34,7 @@ fn proxy(reply: impl Into<String>) -> (SocketAddr, std::thread::JoinHandle<Strin
                 break;
             }
         }
+        std::thread::sleep(delay);
         socket.write_all(reply.as_bytes()).unwrap();
         head
     });
@@ -61,6 +69,23 @@ fn an_http_proxy_receives_absolute_form_and_the_approved_host() {
         "{wire:?}"
     );
     assert!(wire.contains("\r\nHost: origin.invalid:8081\r\n"));
+}
+
+#[test]
+fn a_delayed_proxy_response_still_completes_within_the_request_budget() {
+    let (address, peer) = proxy_with_delay(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK",
+        Duration::from_millis(100),
+    );
+    let response = routed("http://origin.invalid", address)
+        .get(
+            "/",
+            Budget::new(Duration::from_secs(2)),
+            &StreamControl::default(),
+        )
+        .unwrap();
+    assert_eq!(response.body, "OK");
+    assert!(peer.join().unwrap().starts_with("GET http://origin.invalid/ "));
 }
 
 #[test]
