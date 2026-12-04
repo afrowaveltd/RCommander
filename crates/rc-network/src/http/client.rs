@@ -291,7 +291,12 @@ impl Client {
             control,
         )?;
         let guard = control.attach(&socket)?;
-        let mut socket = BudgetSocket::new(socket, expires);
+        let mut socket = BudgetSocket::new(socket, expires, control).map_err(|_| {
+            HttpError::classified(
+                HttpErrorKind::Connection,
+                "could not configure the HTTP socket",
+            )
+        })?;
         if via_proxy && target.is_tls() {
             connect_tunnel(&mut socket, target)?;
         }
