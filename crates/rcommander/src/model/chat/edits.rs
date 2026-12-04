@@ -40,6 +40,26 @@ impl Model {
         outcome
     }
 
+    /// True when the confirmed findings could become a reviewed edit.
+    ///
+    /// The predicate is cheap on purpose: it is asked once per frame by the chat panel, so it must
+    /// not stage, validate or diff anything. It answers only "is there evidence to assemble from".
+    pub fn workspace_edits_available(&self) -> bool {
+        let Some(workspace) = self.workspace() else {
+            return false;
+        };
+        self.chat_session
+            .workspace_checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| {
+                checkpoint.describes(workspace)
+                    && checkpoint
+                        .findings()
+                        .iter()
+                        .any(|source| !source.is_empty())
+            })
+    }
+
     /// The review of the edits the confirmed findings propose, or a refusal saying why there is
     /// nothing to review.
     ///

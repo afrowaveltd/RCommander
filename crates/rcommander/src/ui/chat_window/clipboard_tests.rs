@@ -1061,3 +1061,49 @@ fn generation_editor_lists_verified_controls_and_applies_one_turn() {
         assert!(harness.state().0.chat_generation_override().is_none());
     }
 }
+
+/// The chat surface shows the three copy-workflow steps, in order, in every language.
+#[test]
+fn the_chat_surface_offers_the_workspace_edit_workflow_in_every_language() {
+    for language in ["en", "cs", "ar"] {
+        let (mut harness, _) = fixture(language, false, Vec::new());
+        let model = &mut harness.state_mut().0;
+        model.chat().input = "Make the script cheaper.".into();
+        let dir = model.left.location().as_path().unwrap().to_path_buf();
+        std::fs::write(dir.join("deploy.sh"), "echo one\n").unwrap();
+        model.left = crate::model::Panel::new(Location::local(&dir), &model.settings);
+        model.left.selection.toggle("deploy.sh");
+        model.focus = crate::Side::Left;
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), crate::model::CommandOutcome::Ok);
+        harness.run();
+        let model = &harness.state().0;
+        // The three steps are on the surface and say what they do.
+        for key in [
+            "workspace.edits.propose",
+            "workspace.edits.review",
+            "workspace.promote",
+        ] {
+            let label = model.t(key);
+            assert!(
+                harness.get_all_by_label(&label).count() > 0,
+                "{language}: {key} is offered"
+            );
+        }
+        // Nothing has been analysed yet, so reviewing a proposal is disabled: the step exists but
+        // cannot be taken, and the strip says what to do first.
+        let review = model.t("workspace.edits.review");
+        assert!(
+            harness.get_by_label(&review).accesskit_node().is_disabled(),
+            "{language}: reviewing needs confirmed findings first"
+        );
+        assert!(
+            harness
+                .get_all_by_label(&model.t("workspace.edits.pending_hint"))
+                .count()
+                > 0,
+            "{language}: the strip says what is missing"
+        );
+    }
+}

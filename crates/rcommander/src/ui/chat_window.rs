@@ -265,7 +265,9 @@ fn body(
                 .on_hover_text(analysis::privacy_hint(model));
                 analysis::public_action(ui, model, running);
             }
-            if model.chat_workspace_is_progressive() && !model.chat_session.context_free {
+            // An open workspace is local evidence even before anything has been read, and its
+            // owner needs the propose/review/promote steps on this surface from the start.
+            if model.has_workspace() && !model.chat_session.context_free {
                 resume_analysis = analysis::controls(ui, model, ui_state, palette, running);
             }
         }

@@ -45,6 +45,13 @@ pub(super) fn controls(
     if ui.small_button(model.t(details_key)).clicked() {
         state.analysis_details_open = !state.analysis_details_open;
     }
+    if !running {
+        // The three steps of working on the copies, in the order they are taken. They are on the
+        // chat surface because that is where the owner already is when the analysis finishes; the
+        // row menu keeps the same commands for the panel workflow. This is drawn before the
+        // progress enquiry, because a workspace with no analysis yet still needs the workflow.
+        workspace_editing_actions(ui, model, palette);
+    }
     let Some((_, processed, total)) = model.chat_original_progress() else {
         return false;
     };
@@ -117,6 +124,54 @@ pub(super) fn controls(
                 egui::Button::new(model.t("workspace.read_continue")).small(),
             )
             .clicked()
+}
+
+/// Propose, review, promote: the copy workflow in one strip.
+///
+/// Each button runs the command the panel row menu already uses, so there is one implementation of
+/// each step rather than a second path from the chat surface.
+fn workspace_editing_actions(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    if !model.has_workspace() {
+        return;
+    }
+    let available = model.workspace_edits_available();
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Button::new(model.t("workspace.edits.propose")).small())
+            .on_hover_text(model.t("workspace.edits.propose_hint"))
+            .clicked()
+        {
+            model.execute("cm_EditWorkspace");
+        }
+        if ui
+            .add_enabled(
+                available,
+                egui::Button::new(model.t("workspace.edits.review")).small(),
+            )
+            .on_hover_text(model.t("workspace.edits.review_hint"))
+            .clicked()
+        {
+            model.execute("cm_ReviewWorkspaceEdits");
+        }
+        if ui
+            .add(egui::Button::new(model.t("workspace.promote")).small())
+            .on_hover_text(model.t("workspace.promote_hint"))
+            .clicked()
+        {
+            model.execute("cm_ReviewWorkspace");
+        }
+    });
+    // What is ready right now, so the next step is visible without opening a dialog.
+    let status = if available {
+        Some("workspace.edits.ready")
+    } else if model.has_workspace() {
+        Some("workspace.edits.pending_hint")
+    } else {
+        None
+    };
+    if let Some(key) = status {
+        ui.label(RichText::new(model.t(key)).small().color(palette.hidden));
+    }
 }
 
 pub(super) fn remote(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
