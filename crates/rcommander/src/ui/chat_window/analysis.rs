@@ -81,12 +81,12 @@ pub(super) fn remote(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, ru
         ui.add(egui::Label::new(RichText::new(message).color(palette.warning)).wrap());
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(!running, egui::Button::new(model.t("ai.remote.send")))
+                .add_enabled(!running, egui::Button::new(model.t("dialog.yes")))
                 .clicked()
             {
                 model.chat_confirm_remote_review();
             }
-            if ui.button(model.t("dialog.cancel")).clicked() {
+            if ui.button(model.t("dialog.no")).clicked() {
                 model.chat_cancel_remote_review();
             }
         });
