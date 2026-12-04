@@ -523,18 +523,31 @@ impl Target {
     }
 }
 
-/// Reset the socket timeout to the remaining request deadline on every I/O.
+/// Enforce the remaining request deadline on every I/O.
+/// Windows cannot reliably interrupt a blocking receive by shutting down a
+/// duplicated socket on another thread. Keep that platform's socket nonblocking
+/// and wait in short, cancellable intervals, presenting blocking semantics to
+/// HTTP framing and TLS. Other platforms retain the blocking fast path.
 struct BudgetSocket {
     socket: TcpStream,
     expires: Instant,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl BudgetSocket {
-    fn new(socket: TcpStream, expires: Instant) -> Self {
-        Self { socket, expires }
+    fn new(socket: TcpStream, expires: Instant, control: &StreamControl) -> std::io::Result<Self> {
+        socket.set_nonblocking(cfg!(windows))?;
+        Ok(Self {
+            socket,
+            expires,
+            cancelled: control.cancelled.clone(),
+        })
     }
 
     fn remaining(&self) -> std::io::Result<Duration> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
         let wait = self.expires.saturating_duration_since(Instant::now());
         if wait.is_zero() {
             Err(std::io::ErrorKind::TimedOut.into())
@@ -542,19 +555,50 @@ impl BudgetSocket {
             Ok(wait)
         }
     }
+
+    #[cfg(windows)]
+    fn poll_io(
+        &mut self,
+        mut operation: impl FnMut(&mut TcpStream) -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        loop {
+            let remaining = self.remaining()?;
+            match operation(&mut self.socket) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
 }
 
 impl Read for BudgetSocket {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        self.socket.set_read_timeout(Some(self.remaining()?))?;
-        self.socket.read(bytes)
+        #[cfg(windows)]
+        {
+            self.poll_io(|socket| socket.read(bytes))
+        }
+        #[cfg(not(windows))]
+        {
+            self.socket.set_read_timeout(Some(self.remaining()?))?;
+            self.socket.read(bytes)
+        }
     }
 }
 
 impl Write for BudgetSocket {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.socket.set_write_timeout(Some(self.remaining()?))?;
-        self.socket.write(bytes)
+        #[cfg(windows)]
+        {
+            self.poll_io(|socket| socket.write(bytes))
+        }
+        #[cfg(not(windows))]
+        {
+            self.socket.set_write_timeout(Some(self.remaining()?))?;
+            self.socket.write(bytes)
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
