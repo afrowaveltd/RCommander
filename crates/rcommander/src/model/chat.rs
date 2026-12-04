@@ -1042,7 +1042,10 @@ impl Model {
             }
             // Copying to another directory must not evade an explicit original-path denial.
             for path in [&file.original, &file.copy] {
-                match self.policy.check(&Request::read(path, "workspace context"), now) {
+                match self
+                    .policy
+                    .check(&Request::read(path, "workspace context"), now)
+                {
                     Decision::Allow { .. } => {}
                     Decision::Deny(denial) if denial.reason == DenialReason::NoGrant => {}
                     Decision::Deny(denial) => return Err(denial.message),
@@ -1785,7 +1788,8 @@ impl Model {
             }
         }
         messages.push(Message::user(outgoing_input));
-        self.chat_session.push_streaming(clipboard_turn || workspace_turn);
+        self.chat_session
+            .push_streaming(clipboard_turn || workspace_turn);
         self.chat_session.model = model.clone();
         self.chat_session.last_usage = None;
         self.chat_session.last_receipt = None;
