@@ -1,4 +1,4 @@
-//! Reviewed disclosure for one original-analysis objective and its continuations.
+//! Reviewed disclosure for one file-analysis objective and its continuations.
 
 use super::{CommandOutcome, Model};
 use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url, resolve};
@@ -8,7 +8,7 @@ use rc_runtime::analysis_sources::SourceId;
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Target {
+pub(crate) struct Target {
     pub connection: ProviderConnection,
     pub model: String,
     pub resolved: Option<ResolvedModel>,
@@ -31,11 +31,13 @@ pub(super) struct Review {
     target: Target,
     sources: Vec<SourceId>,
     input: String,
+    workspace: Option<(rc_core::workspace::Workspace, String)>,
 }
 
 pub(super) struct RemoteRun {
     pub target: Target,
     pub access: InferenceAccess,
+    pub workspace_prompt: Option<String>,
 }
 
 /// Keeps the existing routed dispatcher and quota ledger on the reviewed binding.
@@ -72,6 +74,12 @@ impl rc_runtime::Backend for ReviewedBackend {
 /// number rather than a hand-copied one.
 pub(super) const REVIEW_EXCHANGES: u64 = 128;
 
+/// A cloud name is a reason to require disclosure consent, never proof of local weights.
+fn cloud_label(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
 impl Model {
     /// The reviewed-remote binding for one catalogue choice, or the reason it cannot be one.
     ///
@@ -79,9 +87,8 @@ impl Model {
     /// owner reads come from the same conditions instead of drifting apart.
     fn remote_decision(&self, id: Option<&str>) -> Result<Target, &'static str> {
         let settings = &self.settings.agent;
-        if !settings.allow_remote_models {
-            return Err("ai.remote.need_setting");
-        }
+        // The global switch controls unattended remote routing. This path requires
+        // a separate owner decision for the exact file request regardless of that switch.
         if self.routing_enabled() != id.is_some() {
             return Err("ai.remote.need_catalog");
         }
@@ -110,12 +117,12 @@ impl Model {
         if model.trim().is_empty() {
             return Err("ai.remote.need_model");
         }
-        if connection.looks_local() && !cfg!(test) {
-            return Err("ai.remote.need_remote");
-        }
+        // A loopback server can forward inference. A failed local-weight check
+        // may therefore lead to explicit consent even for an unfamiliar alias;
+        // it must never be treated as proof of local execution.
         let destination = rc_llm::inference_destination(connection.kind, &connection.base_url)
             .map_err(|_| "ai.remote.need_connection")?;
-        if !destination.is_tls() && !(cfg!(test) && destination.host().is_localhost()) {
+        if !destination.is_tls() && !destination.host().is_localhost() {
             return Err("ai.remote.need_https");
         }
         Ok(Target {
@@ -155,9 +162,7 @@ impl Model {
         }
         // Name the obstacle the owner can actually act on, most specific first.
         let key = [
-            "ai.remote.need_setting",
             "ai.remote.need_https",
-            "ai.remote.need_remote",
             "ai.remote.need_model",
             "ai.remote.need_connection",
         ]
@@ -187,9 +192,85 @@ impl Model {
             .collect()
     }
 
+    /// Decide whether the normal Send action needs a disclosure review. This
+    /// uses configured bindings/route admission only; it performs no inference.
+    pub(super) fn automatic_remote_review(
+        &mut self,
+        input: &str,
+        workspace_prompt: Option<&str>,
+    ) -> Option<CommandOutcome> {
+        if self.chat_session.has_clipboard_draft()
+            || (!self.chat_session.read_original && workspace_prompt.is_none())
+        {
+            return None;
+        }
+        let id = if self.routing_enabled() {
+            let agent = &self.settings.agent;
+            let catalogue =
+                rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+            let messages = [
+                rc_llm::Message::system(super::chat_system_instruction(
+                    "",
+                    true,
+                    workspace_prompt.is_some(),
+                )),
+                rc_llm::Message::user(workspace_prompt.unwrap_or(input)),
+            ];
+            let prompt_tokens = if workspace_prompt.is_some() {
+                rc_runtime::chat_context::framed_prompt_tokens(&messages)
+            } else {
+                super::estimate_prompt_tokens(&messages)
+            };
+            let original = self.chat_session.read_original;
+            let mut workload = super::routed_chat_workload(prompt_tokens, original, original, true);
+            let ledger = self.quota_ledger().ok()??;
+            let decision = self
+                .choose_routed_chat(&catalogue, &ledger, &mut workload, original, true, None)
+                .ok()?;
+            let Some(id) = decision.model_id() else {
+                if workspace_prompt.is_some() {
+                    let message = self.routing_decision_message(&decision);
+                    self.report_error(&message);
+                    return Some(CommandOutcome::Failed(message));
+                }
+                return None;
+            };
+            let resolved = resolve(&catalogue, id).ok()?;
+            let connection = catalogue
+                .connections
+                .iter()
+                .find(|connection| connection.id == resolved.connection_id)?;
+            if resolved.local && connection.looks_local() && !cloud_label(&resolved.provider_model)
+            {
+                return None;
+            }
+            Some(id.to_owned())
+        } else {
+            let agent = &self.settings.agent;
+            let connection = ProviderConnection::new("default", &agent.provider_url);
+            if connection.looks_local() && !cloud_label(&agent.model) {
+                return None;
+            }
+            None
+        };
+        // A known remote choice is never silently replaced by a different model.
+        Some(self.prepare_remote_review(id.as_deref(), workspace_prompt))
+    }
+
     pub(crate) fn chat_begin_remote_review(&mut self, id: Option<&str>) -> CommandOutcome {
+        self.prepare_remote_review(id, None)
+    }
+
+    fn prepare_remote_review(
+        &mut self,
+        id: Option<&str>,
+        workspace_prompt: Option<&str>,
+    ) -> CommandOutcome {
+        let workspace_mode = self.has_workspace()
+            && !self.chat_session.context_free
+            && !self.chat_session.read_original;
         if self.chat_is_running()
-            || !self.chat_session.read_original
+            || (!self.chat_session.read_original && !workspace_mode)
             || self.chat_session.has_clipboard_draft()
         {
             return CommandOutcome::None;
@@ -197,47 +278,89 @@ impl Model {
         let input = self.chat_session.input.trim().to_owned();
         let sources = self.chat_session.sources.active_ids();
         if input.is_empty()
-            || sources.is_empty()
-            || sources.len() != self.chat_session.sources.len()
+            || (!workspace_mode
+                && (sources.is_empty() || sources.len() != self.chat_session.sources.len()))
         {
             return self.remote_scope_error();
         }
-        let Some(target) = self.remote_target(id) else {
-            return self.remote_scope_error();
+        let target = match self.remote_decision(id) {
+            Ok(target) => target,
+            Err(key) => {
+                let message = self.t(key);
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let workspace = if workspace_mode {
+            let prompt = match workspace_prompt {
+                Some(prompt) => Ok(prompt.to_owned()),
+                None => self.workspace_prompt(&input),
+            };
+            match prompt {
+                Ok(prompt) => self
+                    .workspace()
+                    .cloned()
+                    .map(|workspace| (workspace, prompt)),
+                Err(message) => {
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            }
+        } else {
+            None
         };
         self.chat_session.pending_consent = None;
         self.chat_session.pending_remote = Some(Review {
             target,
             sources,
             input,
+            workspace,
         });
         CommandOutcome::Ok
     }
 
     pub(crate) fn chat_remote_review(&self) -> Option<String> {
         let review = self.chat_session.pending_remote.as_ref()?;
-        let sources = self
-            .chat_session
-            .sources
-            .sources()
-            .iter()
-            .filter(|source| review.sources.contains(&source.id()))
-            .map(|source| source.path().display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        Some(self.tf(
-            "ai.remote.review",
-            &[
-                ("target", &review.target.label()),
-                ("sources", &sources),
-                ("question", &review.input),
-                (
-                    "minutes",
-                    &(rc_network::egress::INFERENCE_GRANT_SECONDS / 60).to_string(),
-                ),
-                ("exchanges", &REVIEW_EXCHANGES.to_string()),
-            ],
-        ))
+        let sources = if let Some((workspace, _)) = &review.workspace {
+            workspace
+                .files
+                .iter()
+                .map(|file| file.relative.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            self.chat_session
+                .sources
+                .sources()
+                .iter()
+                .filter(|source| review.sources.contains(&source.id()))
+                .map(|source| source.path().display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        Some(
+            self.strings.format(
+                "ai.remote.review",
+                &[
+                    ("target", &review.target.label()),
+                    ("sources", &sources),
+                    ("question", &review.input),
+                    (
+                        "minutes",
+                        &(rc_network::egress::INFERENCE_GRANT_SECONDS / 60).to_string(),
+                    ),
+                    (
+                        "exchanges",
+                        &if review.workspace.is_some() {
+                            1
+                        } else {
+                            REVIEW_EXCHANGES
+                        }
+                        .to_string(),
+                    ),
+                ],
+            ),
+        )
     }
 
     pub(crate) fn chat_cancel_remote_review(&mut self) {
@@ -251,16 +374,36 @@ impl Model {
         if self.chat_is_running()
             || self.chat_session.has_clipboard_draft()
             || self.chat_session.input.trim() != review.input
-            || self.chat_session.sources.active_ids() != review.sources
-            || self.chat_session.sources.len() != review.sources.len()
             || !self.remote_target_current(&review.target)
         {
             return self.remote_scope_error();
         }
+        let workspace_prompt = if let Some((workspace, prompt)) = review.workspace {
+            if self.chat_session.context_free
+                || self.chat_session.read_original
+                || self.workspace() != Some(&workspace)
+                || self.workspace_prompt(&review.input).as_ref() != Ok(&prompt)
+            {
+                return self.remote_scope_error();
+            }
+            Some(prompt)
+        } else {
+            if !self.chat_session.read_original
+                || self.chat_session.sources.active_ids() != review.sources
+                || self.chat_session.sources.len() != review.sources.len()
+            {
+                return self.remote_scope_error();
+            }
+            None
+        };
         let access = match self.egress_broker().approve_inference(
             review.target.destination.clone(),
             &review.target.model,
-            REVIEW_EXCHANGES,
+            if workspace_prompt.is_some() {
+                1
+            } else {
+                REVIEW_EXCHANGES
+            },
         ) {
             Ok(access) => access,
             Err(error) => {
@@ -277,6 +420,7 @@ impl Model {
             Some(Arc::new(RemoteRun {
                 target: review.target,
                 access,
+                workspace_prompt,
             })),
         )
     }

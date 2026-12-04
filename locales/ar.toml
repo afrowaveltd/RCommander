@@ -886,7 +886,7 @@ authors = ["RCommander contributors"]
 "ai.chat.metered" = "أجاب {model} عبر {connection} · احتُسب {tokens} رمزاً"
 "ai.chat.metered_reserved" = "أجاب {model} عبر {connection} · احتُسب {tokens} رمزاً محجوزاً (لم يبلّغ المزوّد عن الاستخدام)"
 "dialog.config.models" = "النماذج والتوجيه"
-"ai.route.allow_remote" = "يجوز إرسال بيانات الطلب إلى مزوّدين لا يستضيفهم هذا الجهاز"
+"ai.route.allow_remote" = "السماح بالمزودين البعيدين للطلبات التي لا تتطلب تأكيدًا منفصلًا للإفصاح"
 "ai.route.connections" = "الاتصالات"
 "ai.route.add_connection" = "إضافة اتصال"
 "ai.route.remove" = "إزالة"
@@ -1325,7 +1325,7 @@ authors = ["RCommander contributors"]
 "ai.remote.send" = "إرسال إلى هذا المزود"
 "ai.remote.revoke" = "إلغاء إذن التحليل البعيد"
 "ai.remote.active" = "التحليل البعيد المعتمد · {target}"
-"ai.remote.review" = "هل تريد إرسال السؤال ومقتطفات من هذه الملفات إلى {target}؟ قد يحتفظ المزود بالبيانات أو يفرض رسومًا على الاستدلال. يسري الإذن على هذا السؤال ومتابعاته لمدة تصل إلى {minutes} دقيقة و{exchanges} تبادلًا.\n\nالسؤال: {question}\n\nالملفات:\n{sources}"
+"ai.remote.review" = "سيُرسل محتوى الملفات المحددة عبر الإنترنت. إذا كانت الملفات لا تحتوي على معلومات خاصة، يمكنك المتابعة. إذا لم تكن متأكدًا، ارفض هذا الطلب.\n\nالمزود: {target}\nالملفات:\n{sources}\nالسؤال: {question}\nالحد الأقصى للطلبات: {exchanges}. المهلة: {minutes} دقيقة."
 "ai.remote.scope_changed" = "تغير السؤال أو الملفات المحددة أو المزود، أو لم تعد متاحة. راجع التحديد الحالي واطلب التحليل البعيد مرة أخرى."
 
 "ai.remote.need_setting" = "اسمح بالنماذج البعيدة في إعدادات الوكيل لتحليل أصل عبر مزود بعيد."

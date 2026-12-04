@@ -272,8 +272,13 @@ fn body(
     }
     // Document creation is a primary action, so it is not hidden inside the collapsible
     // details panel where a long source list could scroll it out of reach.
-    if model.chat_session.read_original {
+    if model.chat_session.read_original
+        || model.has_workspace()
+        || model.chat_remote_review().is_some()
+    {
         analysis::remote(ui, model, palette, running);
+    }
+    if model.chat_session.read_original {
         analysis::document(ui, model, palette, running);
     }
     if ui_state.analysis_details_open {
@@ -355,7 +360,9 @@ fn body(
             if input.changed() && model.chat().reset_empty_draft_privacy() {
                 ui_state.clipboard_feedback = None;
             }
+            let awaiting_disclosure = model.chat_remote_review().is_some();
             if !running
+                && !awaiting_disclosure
                 && input.has_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter) && !input.modifiers.shift)
             {
@@ -363,7 +370,7 @@ fn body(
             }
             row(ui, rtl, |ui| {
                 let button = ui.add_enabled(
-                    !running && !model.chat().input.trim().is_empty(),
+                    !running && !awaiting_disclosure && !model.chat().input.trim().is_empty(),
                     egui::Button::new(&label_send),
                 );
                 if button.clicked() {

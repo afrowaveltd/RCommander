@@ -78,18 +78,32 @@ pub(super) fn controls(
 
 pub(super) fn remote(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
     if let Some(message) = model.chat_remote_review() {
-        ui.add(egui::Label::new(RichText::new(message).color(palette.warning)).wrap());
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!running, egui::Button::new(model.t("ai.remote.send")))
-                .clicked()
-            {
-                model.chat_confirm_remote_review();
-            }
-            if ui.button(model.t("dialog.cancel")).clicked() {
-                model.chat_cancel_remote_review();
-            }
-        });
+        egui::Window::new(model.t("ai.remote.choose"))
+            .id(egui::Id::unique("remote_file_disclosure"))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(message).color(palette.warning)).wrap(),
+                        );
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!running, egui::Button::new(model.t("dialog.yes")))
+                        .clicked()
+                    {
+                        model.chat_confirm_remote_review();
+                    }
+                    if ui.button(model.t("dialog.no")).clicked() {
+                        model.chat_cancel_remote_review();
+                    }
+                });
+            });
         return;
     }
     if model.chat_remote_destination().is_some()

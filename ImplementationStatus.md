@@ -13,6 +13,84 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — PR #72 follow-up on `fix/simple-remote-file-consent`
+
+Starting revision `b8e89fc41fb12cdd783e267d004dad6eb9ca336d`. The Linux
+retry in [run 47354575468](https://github.com/afrowaveltd/RCommander/actions/runs/47354575468)
+installed all native packages and reached workspace tests. The Windows job
+and Linux retry both failed the unverified-loopback review assertion. Its fixture used
+`KeyEchoStrings`, so the review rendered as `ai.remote.review` with no
+filename on either platform. The regression now uses the shipped English
+pack and a question that cannot itself satisfy the filename assertion.
+The Linux workspace retry also reproduced a document UI test failure: the
+test clicked a position from the old layout after replacing the draft.
+It now renders the draft and its controls before clicking, and still checks
+review, creation and preservation of both original files.
+
+Automatic workspace disclosure prepares the guarded copies once. Preflight
+and reviewed admission use the same instructions, complete serialized copy
+contents, message framing, output limits and quota route. The review pins
+the destination selected for that workload; if it no longer fits, the send
+stops and another destination requires a fresh Yes. The application reloads
+the workspace snapshot before accepting consent. Tests cover insufficient
+context, insufficient quota, exact complete copy delivery to a fallback,
+and a provider that loses capacity before confirmation. The pre-change
+reproduction had three routing failures and one passing existing disclosure
+test. The separate locale reproduction showed `file missing from
+"ai.remote.review"`.
+
+The English, Czech and Arabic packs use the same Yes/No flow and show the
+destination, selected files and question. A headless UI test exercises
+declining the review with the draft and file selection intact. The dialog
+uses the same globally unique egui ID through the supported constructor.
+The Windows gate launches a synthetic child using the notification process
+settings and checks its console window handle. [Windows creation flags](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)
+
+Reusable pre-push checks are in `.github/scripts/check-local.py`. The
+script runs formatting, compiles test targets, and uses an isolated
+RCommander profile for focused and workspace tests.
+
+Local verification on Linux x86_64 with Rust 1.97.1:
+
+| Check | Result |
+| --- | --- |
+| `python3 .github/scripts/check-local.py -p rcommander -t model::chat::tests -t ui::chat_window::clipboard_tests --workspace-tests` | Exit 0. `cargo fmt --all` and its check, all-target app compilation, 102 chat tests, 11 chat UI tests, and workspace all-targets tests passed. The workspace run had 2,634 passes, zero failures, and 10 ignored opt-in tests. |
+| `cargo test --locked --workspace` with a separate temporary profile | Exit 0. 2,657 passes including doctests, zero failures, 10 ignored. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets --target-dir target/windows-chat62` | Exit 0. Compile-only with the existing Windows `rc-network` proxy helper warning. |
+| English, Czech and Arabic TOML comparison | Both copies of each confirmation and Yes/No label agree. All five confirmation placeholders are present. |
+
+Logs are in `target/pr72-evidence/`. The ignored tests are opt-in Strata,
+SFTP, GitHub and screenshot checks. The native Windows console check and
+hosted release build are pending. Phase 16.10c remains separate and begins
+after PR #72's hosted quality gates pass.
+
+## 2026-12-04 — Explicit remote file consent and Windows notification (verification pending)
+
+Owner request: selected ordinary files must be analyzable with remote/cloud
+models after a simple Yes/No disclosure question, not an unconditional
+privacy refusal. The proposed change opens the question from normal Send
+for a remote original or workspace-copy analysis, including cloud aliases
+behind a loopback provider. Failed local-weight verification offers the
+same review for the explicit file operation. The review names the model,
+destination, files, question and bounded consent scope. No preserves the
+draft; Yes uses the existing reviewed inference broker. A single explicit
+approval does not require enabling unattended remote routing. Explicit
+policy denials still apply. No unrelated private history or tool schemas
+are included; workspace contents are captured and revalidated before
+approval. The initial workspace size limit remains Phase 16.10c work.
+
+The Windows sound plan invokes PowerShell to play a notification beep.
+The proposed change hides that helper console without changing manually
+opened terminals. This explains the reported flash, but has not been
+reproduced on the owner's machine.
+
+Added synthetic direct and routed cloud consent tests, cancellation and
+changed-copy rejection checks, an unverified-locality case, and scoped
+network-approval/explicit-denial coverage. No real provider requests or
+local Rust tests were run in this session. Hosted same-revision gates and
+owner UI verification are pending.
+
 ## 2026-12-04 — PR #71 protected workspace source review (verification pending)
 
 Accepted the Codex P2 review finding: a protected ancestor such as

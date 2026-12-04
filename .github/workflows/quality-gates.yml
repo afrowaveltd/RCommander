@@ -111,6 +111,8 @@ jobs:
           New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
           cargo test --locked -p rcommander --lib model::chat::tests
           if ($LASTEXITCODE -ne 0) { throw 'Windows chat model tests failed' }
+          cargo test --locked -p rcommander --lib system_open::tests::background_helper_has_no_console
+          if ($LASTEXITCODE -ne 0) { throw 'Windows notification helper started with a console' }
 
   sftp:
     name: Real SFTP (opt-in)

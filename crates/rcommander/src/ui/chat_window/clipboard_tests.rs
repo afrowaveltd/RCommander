@@ -181,6 +181,44 @@ fn settle(harness: &mut Harness<'_, (Model, ChatUi)>) {
 }
 
 #[test]
+fn remote_file_confirmation_shows_the_destination_and_preserves_a_declined_draft() {
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, Vec::new());
+        let model = &mut harness.state_mut().0;
+        original(model);
+        let question = model.chat_session.input.clone();
+        model.settings.agent.provider_url = "https://disclosure.fixture.invalid".into();
+        model.settings.agent.model = "fixture:cloud".into();
+        harness.run();
+        click(&mut harness, "ai.chat.send");
+        harness.run();
+
+        let model = &harness.state().0;
+        let review = model.chat_remote_review().expect("file confirmation");
+        assert!(review.contains("disclosure.fixture.invalid"), "{review}");
+        assert!(review.contains("synthetic.log"), "{review}");
+        assert!(review.contains(&question), "{review}");
+        assert!(model.egress_broker().grants().is_empty(), "{language}");
+        harness.get_by_label(&review);
+        assert!(
+            !harness
+                .get_by_label(&model.t("dialog.yes"))
+                .accesskit_node()
+                .is_disabled()
+        );
+        click(&mut harness, "dialog.no");
+        harness.run();
+
+        let model = &harness.state().0;
+        assert!(model.chat_remote_review().is_none(), "{language}");
+        assert_eq!(model.chat_session.input, question, "{language}");
+        assert_eq!(model.chat_analysis_sources().len(), 1, "{language}");
+        assert!(model.egress_broker().grants().is_empty(), "{language}");
+        assert!(!model.chat_is_running(), "{language}");
+    }
+}
+
+#[test]
 fn clipboard_advisor_flow_uses_exact_copy_and_explicit_send_in_both_surfaces() {
     for embedded in [false, true] {
         let (mut harness, reads) = fixture(
@@ -619,6 +657,9 @@ fn a_new_document_is_reviewed_and_created_without_touching_the_sources() {
                 let model = &mut harness.state_mut().0;
                 model.chat().input = "Write one report about both files".into();
             }
+            // The new draft reveals the remote destination menu above the document action.
+            // Draw the new layout before clicking the action's position.
+            harness.run();
             click(&mut harness, "ai.document.title");
             // The compose runs on a worker thread; the interface polls it.
             let deadline = Instant::now() + Duration::from_secs(8);

@@ -22,6 +22,11 @@ fn message_tokens(message: &Message) -> u64 {
     message_chars(message).div_ceil(4) + FRAMING_PER_MESSAGE
 }
 
+/// Estimate the space messages occupy in the model's context, including message framing.
+pub fn framed_prompt_tokens<'a>(messages: impl IntoIterator<Item = &'a Message>) -> u64 {
+    messages.into_iter().map(message_tokens).sum()
+}
+
 fn message_chars(message: &Message) -> u64 {
     let calls = message
         .tool_calls
@@ -57,7 +62,7 @@ pub fn project(
         let serialized = serde_json::to_string(tools).ok()?;
         (serialized.chars().count() as u64).div_ceil(4) + TOOL_RESULT_RESERVE.min(context / 8)
     };
-    let mandatory = message_tokens(system) + active.iter().map(message_tokens).sum::<u64>();
+    let mandatory = framed_prompt_tokens(std::iter::once(system).chain(active));
     let mut remaining =
         context.checked_sub(output.saturating_add(schema).saturating_add(mandatory))?;
     let prior = messages.get(1..current)?;

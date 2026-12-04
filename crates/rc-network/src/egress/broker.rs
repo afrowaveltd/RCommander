@@ -1622,7 +1622,14 @@ fn check_caller_policy(
             });
         }
         policy_request.operation = Operation::Network;
-        let network = policy_grant(&inner.policy, &policy_request, now)?;
+        // This session exists only after the owner approved the exact inference
+        // destination. That answer satisfies a Network question as well as a
+        // Publish question; it never overrides an explicit policy denial.
+        let network = match policy_grant(&inner.policy, &policy_request, now) {
+            Ok(network) => network,
+            Err(DenialReason::ApprovalRequired { .. }) => "scoped owner network approval".into(),
+            Err(error) => return Err(error),
+        };
         policy_request.operation = Operation::Publish;
         return match policy_grant(&inner.policy, &policy_request, now) {
             Ok(publish) => Ok(format!("{network} + {publish}")),
