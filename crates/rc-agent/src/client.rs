@@ -802,6 +802,14 @@ impl IoChannel {
             ));
         }
         let mut process = Command::new(command);
+        // This is a background protocol server with all three streams piped,
+        // not an interactive terminal requested by the user.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            process.creation_flags(CREATE_NO_WINDOW);
+        }
         process
             .args(args)
             .stdin(Stdio::piped())
