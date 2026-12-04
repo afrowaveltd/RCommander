@@ -13,6 +13,37 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — PR #71 protected workspace source review (verification pending)
+
+Accepted the Codex P2 review finding: a protected ancestor such as
+`.ssh` or `.aws` can disappear from the path spelling when a file is
+copied into a workspace. A user-profile read grant is not equivalent to the
+guarded original-text reader's protected-source checks.
+
+The proposed correction shares the original-text path validator and applies
+it to the original spelling, its current resolved location, and the
+resolved source recorded when the workspace copy was created. Original
+contents are not opened for this validation. Copy creation records resolved
+source provenance for single files and recursive trees, and uses that
+resolved path as the copy source. A retargeted alias cannot make previously
+copied protected content eligible. Existing manifests remain readable,
+but missing provenance requires preparing a new workspace before agent
+text analysis. This does not forbid ordinary manual file-manager operations
+or claim that the source-copy operation is an atomic identity transaction.
+
+Tests added for synthetic files in protected directories (including
+case-insensitive names), a protected alias before and after retargeting,
+recursive-copy provenance and legacy manifest parsing. All test data is
+synthetic; no actual credentials or provider calls are required.
+The earlier Windows CI run
+[228](https://github.com/afrowaveltd/RCommander/actions/runs/47307014262)
+passed all 92 chat tests at the previous revision; Linux stopped at
+rustfmt, corrected in `f492f9f`. The new review changes invalidate that
+acceptance evidence for the final revision. No local Rust toolchain is
+available in this session; await same-revision hosted gates before merge.
+Full race-resistant source capture and workspace identity validation remain
+part of the existing Phase 16.10c follow-up.
+
 ## 2026-12-04 — Phase 16.10a/c: real workspace chat context (partial)
 
 Owner's Windows report after PR #70: Process with agent created a copy of
