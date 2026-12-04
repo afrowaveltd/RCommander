@@ -211,6 +211,17 @@ fn oversized_and_malformed_proxy_responses_fail_explicitly() {
 
 #[test]
 fn cancellation_closes_an_inflight_proxy_exchange() {
+    assert_cancellation_closes_proxy_exchange(true);
+}
+
+#[cfg(windows)]
+#[test]
+fn cancellation_does_not_depend_on_interrupting_a_blocking_windows_socket() {
+    // Exercise the fallback independently of shutdown on a duplicated socket.
+    assert_cancellation_closes_proxy_exchange(false);
+}
+
+fn assert_cancellation_closes_proxy_exchange(shutdown_socket: bool) {
     use std::io::Read as _;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -241,7 +252,13 @@ fn cancellation_closes_an_inflight_proxy_exchange() {
         )
     });
     wait.recv_timeout(Duration::from_secs(3)).unwrap();
-    control.cancel();
+    if shutdown_socket {
+        control.cancel();
+    } else {
+        control
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     assert_eq!(
         worker.join().unwrap().unwrap_err().kind,
         HttpErrorKind::Cancelled
