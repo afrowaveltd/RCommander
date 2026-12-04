@@ -1,4 +1,78 @@
-# RCommander development handoff
+
+## 2026-12-04 Phase 16.10c.4 completion and 16.10c.5 integration
+
+| State | Detail |
+| --- | --- |
+| Branch | `feature/progressive-workspace-analysis`, local == `origin` at `fcd97c6` on entry |
+| Start | clean tree; nothing to reconcile |
+| Commits | `3f6b467` validation core · `dc785b2` validation in the review · `05b4523` chat surface · `c59b473` Phase 25.11 roadmap · `8a13d51` live acceptance · plus the record commit ending this section |
+| Verified on | Linux x86_64, Rust 1.97.1 |
+
+### 1. Approved candidate validation (the recorded next step, now done)
+
+`rc_core::validate` grew a plan/outcome contract beside the existing in-process
+parsers: `plan()` says whether a file gets a parser, a syntax-only program, or an
+explicit "no check" with its reason; `run()` executes it with a deadline and a
+cancellation flag. The external table is fixed in code (bash -n, node --check, a
+Python compile), never read from configuration or the project, because a project
+that can name the validator can make validation run its code. The runner is
+`env_clear`ed, shell-free, scratch-directory-bound, output-bounded, and checks the
+candidate digest before and after. A real `bash -n` over a script containing
+`touch` is in the suite and proves the marker never appears.
+
+In the review the owner asks for one check, sees the command first, and confirms a
+program check separately; the result is bound to the candidate digest and stops
+applying when the ticks change what would be written.
+
+### 2. Chat-surface integration (16.10c.5)
+
+The chat panel now carries propose → review → send-back, each running the existing
+command, with the review step disabled until confirmed findings exist and a line
+saying why. Tested on the real surface in en/cs/ar.
+
+### 3. Roadmap: Phase 25.11 recorded (not implemented)
+
+Interchangeable providers, capacity handover, rescue worker, recovery without any
+model, reuse map and ten failure scenarios. The Codex part is verified against the
+**installed** `codex-cli 0.174.0` protocol schema rather than documentation alone.
+Nothing in 25.11 is implemented and no test asserts it.
+
+### Verification actually run
+
+`cargo fmt --all --check` clean · workspace `--all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR`: see the record commit for the exact count · workspace
+clippy `-D warnings` clean · release build exit 0 · Windows GNU `--all-targets`
+check exit 0 (compile only) · live local-model run recorded. Logs:
+`target/workspace-validation-evidence/`.
+
+### Live acceptance result, stated plainly
+
+The opt-in live test ran against the installed local model for 231 s and produced
+**no usable range report**: the model spent the whole output reserve on hidden
+reasoning (`content=0, done=length` at both 768 and 2048 output tokens), so the
+engine confirmed 0 of 46,249 bytes and reported exhaustion. Nothing was written.
+A direct HTTP probe with a larger budget answers, so the model and transport work
+and the gap is the reserve. The defect is in the plan backlog with its
+reproduction; it is not claimed as fixed.
+
+### Still open, in order
+
+1. **Reasoning-aware output reserve** — the live blocker above. Reproduce the
+   empty-length reply in a test, then size the reserve from the declared reasoning
+   budget (or grow it past `context/2` when a model stops on length with no
+   content).
+2. **Native Windows runtime acceptance** for the review, validation and edit
+   paths; only a cross-compile check exists.
+3. **PowerShell candidate validation** — no `pwsh` row in the external table yet,
+   so `.ps1` honestly reports "no check".
+4. **Hosted CI** on the pushed branch, then the pull request against `main`.
+
+### Exact next step
+
+Implement 1: a failing test that replays `content=0, done=length` for a model
+whose capability evidence says it thinks, then a reserve that accounts for that
+reasoning, with the live test re-run against `flint:latest` to see whether a
+proposal appears.
 
 ## 2026-12-04 Phase 16.10c.4 — scoped workspace editing (continuation)
 

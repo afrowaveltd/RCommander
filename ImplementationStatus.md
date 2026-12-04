@@ -13,6 +13,76 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.4 complete: approved candidate validation, and 16.10c.5 integration
+
+Branch `feature/progressive-workspace-analysis`, commits `3f6b467`, `dc785b2`,
+`05b4523`, `8a13d51` on top of `fcd97c6`.
+
+**Validation of a staged candidate (16.10c.4, the recorded next step).**
+`rc_core::validate` now describes *what* can check a file and can run exactly
+that: a parser this application runs in-process (JSON, TOML), a syntax-only child
+process from a table fixed in code (`bash -n`, `node --check`, a Python
+`compile()` rather than an import) — or an explicit "no check for this type"
+carrying the reason, including "bash would parse this, but bash is not installed".
+A parser always wins; a program is offered only when that program is installed.
+
+The external tier runs one program with one fixed argv in a parse-only mode. The
+module documents and tests why that is safe enough to offer: no shell (the
+candidate is substituted into a fixed argument position, so `;` or `$(…)` in a
+path stays one argument), `env_clear` so no `BASH_ENV`/`ENV`/`PYTHONSTARTUP`/
+`NODE_OPTIONS` can be sourced into the run, a scratch working directory with
+output redirected to files, the reviewed digest checked before *and* after the
+run, and a deadline plus cancellation that kill and reap the child. Output is
+bounded. A test runs a real `bash -n` over a script containing `touch` and proves
+the marker never appears: the candidate is parsed, never executed.
+
+In the review, the owner asks for one check of the selected candidate; what would
+run is displayed first, and a program waits for a second, explicit confirmation
+that names the exact command and says it is a separate approval that does not
+apply the change. Results are kept against the digest of the candidate that was
+read and are only shown while they still describe what the ticks would write, so
+unticking a hunk turns the verdict into "the checked text is no longer what these
+ticks would write". Unsupported, unavailable, cancelled, timed out, stale and
+failed are all distinct from passed, and a pass is described as "the text parses",
+never as proof of correctness.
+
+**Chat-surface integration (16.10c.5).** The chat panel carries the workflow in
+order — propose edits, review the proposals, send changes back — each running the
+command the row menu already uses, so no step has a second implementation. The
+strip appears as soon as a workspace is open, disables reviewing until confirmed
+findings exist and says why. Tests drive the real surface in English, Czech and
+Arabic.
+
+**Verification.** Linux x86_64, Rust 1.97.1: `cargo fmt --all --check` clean;
+`cargo test --locked --workspace --all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR` → 2,695 passed, 0 failed, 11 ignored (before the live
+test was added; see below); `cargo clippy --locked --workspace --all-targets -- -D
+warnings` clean; `cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 — a compile check, never reported as Windows execution. Logs:
+`target/workspace-validation-evidence/green-*.log`.
+
+**Live local-model acceptance (recorded, partial).** An ignored test
+(`live_local_model_edits_a_script_larger_than_its_context`) drives the real
+provider through a 46 KiB script past the 4,096-token fallback context and prints
+the exact request/reply shapes. Against the installed `flint:latest` (39.8 B,
+Ollama on loopback, 231 s) the run produced **no usable range report**: the model
+is a thinking model whose hidden reasoning consumed the entire output reserve
+(`max_output=768` → `content=0 done=length answer_tokens=768`; retry at `2048` →
+`content=0 done=length answer_tokens=2048`). The engine refused the empty reports,
+confirmed **0 of 46,249 bytes** and reported `workspace.read_output_exhausted`;
+nothing was written to a copy or an original. A direct HTTP probe of the same
+endpoint with a larger budget does answer (`done=stop`, 100 chars of content), so
+the model works and the gap is the reserve. The defect is recorded as a backlog
+item in the plan; it is **not** part of the completed claim. The live test asserts
+what holds in both outcomes: an incomplete run never claims the copy, never
+completes the source, and proposing or checking writes nothing.
+
+**Still open.** The reasoning-aware output reserve above (blocking a full live
+proposal run); native Windows runtime acceptance (compile check only); native
+PowerShell candidate validation (the external table has no `pwsh` row yet, so
+`.ps1` reports "no check" honestly); and the hosted CI gate after the push.
+
 ## 2026-12-04 — Phase 25.11 recorded (planned, not implemented)
 
 The owner approved an architectural requirement — interchangeable AI providers
