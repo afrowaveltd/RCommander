@@ -17,6 +17,7 @@
 //!   is no workspace, rather than a half-prepared one.
 //! * **Discarding is the default end.** Closing the workspace removes it; keeping it is explicit.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,10 @@ use crate::error::{CoreError, CoreResult};
 pub struct WorkspaceFile {
     /// The file the user pointed at (absolute).
     pub original: PathBuf,
+    /// Resolved source used to make the copy. Older manifests lack this provenance
+    /// and must not silently acquire agent text-analysis permission.
+    #[serde(default)]
+    pub source_canonical: Option<PathBuf>,
     /// The copy the agent works on (inside the workspace).
     pub copy: PathBuf,
     /// Name inside the workspace (`report.txt`, or `sub/report.txt` for a folder).
@@ -178,14 +183,16 @@ impl Workspace {
 /// Copy one file into the workspace and hash it.
 fn copy_one(source: &Path, directory: &Path, name: &str) -> Result<WorkspaceFile, String> {
     let copy = directory.join(name);
-    std::fs::copy(source, &copy).map_err(|error| error.to_string())?;
-    let hash = crate::transaction::hash_file(source)
+    let canonical = std::fs::canonicalize(source).map_err(|error| error.to_string())?;
+    std::fs::copy(&canonical, &copy).map_err(|error| error.to_string())?;
+    let hash = crate::transaction::hash_file(&canonical)
         .ok_or_else(|| "cannot hash the original".to_string())?;
     let size = std::fs::metadata(&copy)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
     Ok(WorkspaceFile {
         original: source.to_path_buf(),
+        source_canonical: Some(canonical),
         copy,
         relative: name.to_string(),
         original_hash: hash,
@@ -210,6 +217,7 @@ fn copy_directory(
     // business following one forever.
     const MAX_DEPTH: usize = 24;
     let mut stack: Vec<(PathBuf, usize)> = vec![(source.to_path_buf(), 0)];
+    let mut copied_sources = BTreeMap::new();
     while let Some((current, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
             skipped.push(Skipped {
@@ -241,11 +249,20 @@ fn copy_directory(
                     continue;
                 }
                 stack.push((child, depth + 1));
-            } else if let Err(error) = std::fs::copy(&child, &target) {
-                skipped.push(Skipped {
-                    path: child,
-                    reason: error.to_string(),
+            } else {
+                let copied = std::fs::canonicalize(&child).and_then(|canonical| {
+                    std::fs::copy(&canonical, &target)?;
+                    Ok(canonical)
                 });
+                match copied {
+                    Ok(canonical) => {
+                        copied_sources.insert(target, canonical);
+                    }
+                    Err(error) => skipped.push(Skipped {
+                        path: child,
+                        reason: error.to_string(),
+                    }),
+                }
             }
         }
     }
@@ -254,7 +271,11 @@ fn copy_directory(
             continue;
         };
         let original = source.join(relative_to_root);
-        let Some(hash) = crate::transaction::hash_file(&original) else {
+        // Only files actually copied in this operation may enter the manifest.
+        let Some(canonical) = copied_sources.remove(&file) else {
+            continue;
+        };
+        let Some(hash) = crate::transaction::hash_file(&canonical) else {
             skipped.push(Skipped {
                 path: original,
                 reason: "cannot hash the original".to_string(),
@@ -266,6 +287,7 @@ fn copy_directory(
             .unwrap_or(0);
         workspace.files.push(WorkspaceFile {
             original,
+            source_canonical: Some(canonical),
             copy: file.clone(),
             relative: format!(
                 "{name}/{}",
@@ -340,6 +362,10 @@ mod tests {
         assert_eq!(workspace.files.len(), 1);
         let copy = &workspace.files[0].copy;
         assert!(copy.is_file());
+        assert_eq!(
+            workspace.files[0].source_canonical,
+            Some(file.canonicalize().unwrap())
+        );
         assert_eq!(std::fs::read_to_string(copy).unwrap(), "the original");
         // The original is untouched and the hashes match.
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "the original");
@@ -413,7 +439,77 @@ mod tests {
         // The copies exist where the manifest says.
         for file in &workspace.files {
             assert!(file.copy.is_file(), "{:?}", file.copy);
+            assert_eq!(
+                file.source_canonical,
+                Some(file.original.canonicalize().unwrap())
+            );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copied_tree_records_the_source_before_an_alias_is_retargeted() {
+        let originals = tempfile::tempdir().unwrap();
+        let workspace_dir = tempfile::tempdir().unwrap();
+        let folder = originals.path().join("project");
+        let protected = originals.path().join(".aws");
+        let ordinary = originals.path().join("ordinary");
+        for directory in [&folder, &protected, &ordinary] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let original = protected.join("config");
+        std::fs::write(&original, b"synthetic fixture only").unwrap();
+        std::fs::write(ordinary.join("config"), b"ordinary text").unwrap();
+        let alias = folder.join("linked");
+        std::os::unix::fs::symlink(&protected, &alias).unwrap();
+        let (workspace, skipped) = Workspace::prepare(
+            workspace_dir.path().join("work"),
+            "project",
+            &[dir_entry(&folder)],
+        )
+        .unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(workspace.files.len(), 1);
+        let file = &workspace.files[0];
+        assert_eq!(file.original, alias.join("config"));
+        assert_eq!(
+            file.source_canonical,
+            Some(original.canonicalize().unwrap())
+        );
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&ordinary, &alias).unwrap();
+        let loaded = Workspace::load(&workspace.directory).unwrap();
+        let recorded = loaded.files[0].source_canonical.as_deref().unwrap();
+        assert_ne!(recorded, loaded.files[0].original.canonicalize().unwrap());
+        assert!(crate::original_text::validate_text_source_path(recorded).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&loaded.files[0].copy).unwrap(),
+            "synthetic fixture only"
+        );
+    }
+
+    #[test]
+    fn old_manifests_do_not_invent_source_provenance() {
+        let originals = tempfile::tempdir().unwrap();
+        let workspace_dir = tempfile::tempdir().unwrap();
+        let original = originals.path().join("report.txt");
+        std::fs::write(&original, b"ordinary text").unwrap();
+        let (workspace, _) = Workspace::prepare(
+            workspace_dir.path().join("work"),
+            "report.txt",
+            &[entry(&original)],
+        )
+        .unwrap();
+        let manifest = workspace.manifest_path();
+        let legacy = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("source_canonical ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(manifest, legacy).unwrap();
+        let loaded = Workspace::load(&workspace.directory).unwrap();
+        assert!(loaded.files[0].source_canonical.is_none());
     }
 
     #[test]

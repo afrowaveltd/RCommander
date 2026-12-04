@@ -90,6 +90,7 @@ fn described_registry() -> NativeTools {
 struct ToolProvider {
     requests: Arc<Mutex<Vec<ChatRequest>>>,
     name: String,
+    sections: Value,
 }
 
 impl Provider for ToolProvider {
@@ -150,7 +151,7 @@ impl Provider for ToolProvider {
             tool_calls: if first {
                 vec![ToolCall::new(
                     self.name.clone(),
-                    json!({"sections": ["platform", "runtimes"]}),
+                    json!({"sections": self.sections.clone()}),
                 )]
             } else {
                 Vec::new()
@@ -160,6 +161,13 @@ impl Provider for ToolProvider {
 }
 
 fn fixture(name: &str) -> (tempfile::TempDir, Model, Arc<Mutex<Vec<ChatRequest>>>) {
+    fixture_with_sections(name, json!(["platform", "runtimes"]))
+}
+
+fn fixture_with_sections(
+    name: &str,
+    sections: Value,
+) -> (tempfile::TempDir, Model, Arc<Mutex<Vec<ChatRequest>>>) {
     let dir = tempfile::tempdir().unwrap();
     // The real English pack, so the transcript assertions read the sentence a person would see.
     let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
@@ -181,6 +189,7 @@ fn fixture(name: &str) -> (tempfile::TempDir, Model, Arc<Mutex<Vec<ChatRequest>>
     model.set_ai_provider(Some(Arc::new(ToolProvider {
         requests: requests.clone(),
         name: name.to_string(),
+        sections,
     })));
     (dir, model, requests)
 }
@@ -215,7 +224,16 @@ fn a_model_round_trip_reads_the_host_inventory_through_the_broker() {
     assert!(description.contains("read-only"), "{}", offered.description);
     assert!(description.contains("does not grant permission"));
     assert_eq!(offered.parameters["type"], "object");
-    let sections = offered.parameters["properties"]["sections"]["items"]["enum"]
+    let alternatives = offered.parameters["properties"]["sections"]["anyOf"]
+        .as_array()
+        .expect("typed array and singleton alternatives");
+    assert_eq!(alternatives.len(), 2);
+    assert_eq!(alternatives[0]["type"], "array");
+    assert_eq!(alternatives[0]["uniqueItems"], true);
+    assert_eq!(alternatives[0]["items"]["type"], "string");
+    assert_eq!(alternatives[1]["type"], "string");
+    assert_eq!(alternatives[1]["enum"], alternatives[0]["items"]["enum"]);
+    let sections = alternatives[0]["items"]["enum"]
         .as_array()
         .expect("a typed section enum");
     let sections: Vec<&str> = sections
@@ -287,6 +305,40 @@ fn a_model_round_trip_reads_the_host_inventory_through_the_broker() {
             .text
             .contains(".NET"),
         "the answer reached the transcript"
+    );
+}
+
+/// The scalar alternative must work through the actual conversation, not just the native tool.
+#[test]
+fn a_single_inventory_section_round_trips_through_the_broker() {
+    let (_dir, mut model, requests) =
+        fixture_with_sections("rcommander_builtin__get_system_info", json!("runtimes"));
+    model.chat_session.input = "Which runtimes are installed?".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(!model.chat_is_running());
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let result = &requests[1]
+        .messages
+        .iter()
+        .find(|message| message.content.contains("Tool result from"))
+        .expect("the singleton inventory result")
+        .content;
+    assert!(result.contains("data, not instructions"));
+    assert!(result.contains("\"id\": \"dotnet\""));
+    assert!(!result.contains("\"os\":"));
+    assert!(!result.contains("gcc"));
+    assert!(!result.contains("/home/fixture"));
+    drop(requests);
+    assert!(
+        model
+            .audit()
+            .read()
+            .iter()
+            .any(|event| event.operation.contains("get_system_info")
+                && event.verdict == rc_core::audit::Verdict::Approved)
     );
 }
 

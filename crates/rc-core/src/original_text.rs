@@ -103,6 +103,29 @@ fn supported(path: &Path) -> bool {
     })
 }
 
+/// Check the path-based text-analysis restrictions without opening or reading a file.
+/// Both the selected spelling and its resolved target must be eligible. A workspace
+/// must check this for the original as well as for the copy: copying a file does
+/// not remove restrictions inherited from its original directory.
+pub fn validate_text_source_path(path: &Path) -> Result<PathBuf, String> {
+    check_text_path(path)?;
+    let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    if !supported(&canonical) {
+        return Err("The resolved original is not an allowed text target.".into());
+    }
+    Ok(canonical)
+}
+
+fn check_text_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() || path.to_str().is_none() {
+        return Err("Select one ordinary local file with a valid absolute path.".into());
+    }
+    if !supported(path) {
+        return Err("The selected file is protected from agent text analysis.".into());
+    }
+    Ok(())
+}
+
 fn regular_metadata(path: &Path) -> Result<Metadata, String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !metadata.is_file() || is_link(&metadata) {
@@ -164,18 +187,10 @@ impl TextTarget {
         if !label.is_empty() && from_label(label).is_none() {
             return Err("Unknown original text encoding.".into());
         }
-        if !path.is_absolute() || path.to_str().is_none() {
-            return Err("Select one ordinary local file with a valid absolute path.".into());
-        }
-        if !supported(path) {
-            return Err("The selected file is protected from agent text analysis.".into());
-        }
+        check_text_path(path)?;
         permitted(policy, path, now)?;
         let metadata = regular_metadata(path)?;
-        let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-        if !supported(&canonical) {
-            return Err("The resolved original is not an allowed text target.".into());
-        }
+        let canonical = validate_text_source_path(path)?;
         permitted(policy, &canonical, now)?;
         // A linked parent is not an implicit grant to a different target.
         for parent in path.ancestors().skip(1) {
