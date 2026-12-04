@@ -13,6 +13,34 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 25.11 recorded (planned, not implemented)
+
+The owner approved an architectural requirement — interchangeable AI providers
+with capacity handover — and asked for it in the roadmap without delaying Phase
+16.10c. It is recorded as Phase 25.11 in
+[ImplementationPlan.md](ImplementationPlan.md) with the provider-neutral capacity
+contract, the controlled-handover protocol, the local rescue-worker limits,
+recovery without any model, the reuse map (25.6–25.8, 32, 16.0f–16.0h, 16.10) and
+ten acceptance/failure scenarios.
+
+One part is evidence rather than intent: the Codex App Server claims were checked
+against **the installed** `codex-cli 0.174.0` by generating its protocol schema
+(`codex app-server generate-json-schema --out <dir>`). That schema contains
+`account/rateLimits/read`, `account/rateLimits/updated`,
+`account/usage/read`, `account/read` and `thread/resume`, and the rate-limit
+payload really does carry `primary`/`secondary` windows with `usedPercent`,
+`windowDurationMins`, `resetsAt` plus a `credits` snapshot. It also contains
+`account/rateLimitResetCredit/consume`, which this application will not call: the
+plan says so explicitly, along with the prohibition on top-up nudges and
+marketplace calls.
+
+**Nothing here is implemented**, and no test asserts it yet. The compatibility
+check that will guard it — regenerate the schema, assert the methods and fields
+this code uses, report the version — is described in the plan as a future test,
+not claimed as done.
+
+---
+
 ## 2026-12-04 — Phase 16.10c.4 increment: scoped editing of the working copies
 
 `feature/progressive-workspace-analysis`, commit `948aa4a` plus this increment.
