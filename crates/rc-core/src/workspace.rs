@@ -446,6 +446,72 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn copied_tree_records_the_source_before_an_alias_is_retargeted() {
+        let originals = tempfile::tempdir().unwrap();
+        let workspace_dir = tempfile::tempdir().unwrap();
+        let folder = originals.path().join("project");
+        let protected = originals.path().join(".aws");
+        let ordinary = originals.path().join("ordinary");
+        for directory in [&folder, &protected, &ordinary] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let original = protected.join("config");
+        std::fs::write(&original, b"synthetic fixture only").unwrap();
+        std::fs::write(ordinary.join("config"), b"ordinary text").unwrap();
+        let alias = folder.join("linked");
+        std::os::unix::fs::symlink(&protected, &alias).unwrap();
+        let (workspace, skipped) = Workspace::prepare(
+            workspace_dir.path().join("work"),
+            "project",
+            &[dir_entry(&folder)],
+        )
+        .unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(workspace.files.len(), 1);
+        let file = &workspace.files[0];
+        assert_eq!(file.original, alias.join("config"));
+        assert_eq!(
+            file.source_canonical,
+            Some(original.canonicalize().unwrap())
+        );
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&ordinary, &alias).unwrap();
+        let loaded = Workspace::load(&workspace.directory).unwrap();
+        let recorded = loaded.files[0].source_canonical.as_deref().unwrap();
+        assert_ne!(recorded, loaded.files[0].original.canonicalize().unwrap());
+        assert!(crate::original_text::validate_text_source_path(recorded).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&loaded.files[0].copy).unwrap(),
+            "synthetic fixture only"
+        );
+    }
+
+    #[test]
+    fn old_manifests_do_not_invent_source_provenance() {
+        let originals = tempfile::tempdir().unwrap();
+        let workspace_dir = tempfile::tempdir().unwrap();
+        let original = originals.path().join("report.txt");
+        std::fs::write(&original, b"ordinary text").unwrap();
+        let (workspace, _) = Workspace::prepare(
+            workspace_dir.path().join("work"),
+            "report.txt",
+            &[entry(&original)],
+        )
+        .unwrap();
+        let manifest = workspace.manifest_path();
+        let legacy = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("source_canonical ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(manifest, legacy).unwrap();
+        let loaded = Workspace::load(&workspace.directory).unwrap();
+        assert!(loaded.files[0].source_canonical.is_none());
+    }
+
     #[test]
     fn an_empty_selection_is_refused_rather_than_opening_a_chat_about_nothing() {
         let workspace_dir = tempfile::tempdir().unwrap();
