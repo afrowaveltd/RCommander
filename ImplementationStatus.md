@@ -54,20 +54,31 @@ passes unmodified: it drives the whole path with a synthetic provider — analys
 of two copies, proposals, review of both files, a refused first review that
 leaves the copies equal to the originals, then the promotion review writing the
 originals — and is the acceptance evidence for "originals unchanged until they are
-promoted separately". New tests cover four `rc-runtime` refusals and two
-application guards (no workspace / no confirmed findings, and a manifest name that
-escapes the staging directory). The review builder was refactored onto one
+promoted separately". It also asserts the review kind and the coverage note, so
+that approving an edit cannot be mistaken for promoting the originals. Two further
+tests in that file cover the two failure paths the plan names: a proposal anchored
+outside its own range is refused with a message that names the file and the reason
+and reaches no copy, and a copy that changed after the review is refused while the
+hand edit survives.
+
+Four `rc-runtime` tests cover the proposal refusals themselves, and two
+application guards cover "no workspace / no confirmed findings" and a manifest
+name that escapes the staging directory. The review builder was refactored onto one
 `ReviewPair`-driven implementation shared by promotion and edits, and all thirteen
 existing review tests still pass.
 
 Linux x86_64, Rust 1.97.1, `cargo fmt --all --check` clean;
 `cargo test --locked --workspace --all-targets` under an isolated
-`RCOMMANDER_CONFIG_DIR` passed 2,672 tests with 0 failures and 10 ignored;
-`cargo clippy --locked --workspace --all-targets -- -D warnings` clean. Logs:
-`target/workspace-edit-evidence/green-workspace-final.log` and
-`green-clippy-final.log`. No live local-model run and no native Windows runtime run
-were performed for this increment, so "a small model can propose a coherent edit
-of a large script" remains unproven outside the synthetic provider.
+`RCOMMANDER_CONFIG_DIR` passed 2,674 tests with 0 failures and 10 ignored;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+`cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 (a compile check, not a runtime run). Logs:
+`target/workspace-edit-evidence/green-workspace-final.log`,
+`green-clippy-final.log`, `green-release.log`, `green-windows-check.log`.
+No live local-model run and no native Windows runtime run were performed for this
+increment, so "a small model can propose a coherent edit of a large script"
+remains unproven outside the synthetic provider.
 
 **What remains unfinished.** Optional approved *validation* of an edited copy (a
 linter or parser pass the owner approves separately from analysis) is not
