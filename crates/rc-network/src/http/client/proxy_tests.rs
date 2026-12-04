@@ -85,7 +85,8 @@ fn a_delayed_proxy_response_still_completes_within_the_request_budget() {
         )
         .unwrap();
     assert_eq!(response.body, "OK");
-    assert!(peer.join().unwrap().starts_with("GET http://origin.invalid/ "));
+    let wire = peer.join().unwrap();
+    assert!(wire.starts_with("GET http://origin.invalid:80/ HTTP/1.1\r\n"));
 }
 
 #[test]
