@@ -205,23 +205,32 @@ impl NativeTool for SystemInfoTool {
                 "type": "object",
                 "properties": {
                     "sections": {
-                        "type": "array",
                         "description": concat!(
-                            "Parts of the inventory to return. Omit for platform, privilege, ",
+                            "Parts of the inventory to return. Example: [\"platform\", \"shells\"]. ",
+                            "A single section name is also accepted. Omit for platform, privilege, ",
                             "runtimes and capabilities."
                         ),
-                        "items": {
-                            "type": "string",
-                            "enum": names,
-                        },
-                        "maxItems": names.len(),
-                        "uniqueItems": true,
+                        "anyOf": [
+                            {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "enum": names,
+                                },
+                                "maxItems": names.len(),
+                                "uniqueItems": true,
+                            },
+                            {
+                                "type": "string",
+                                "enum": names,
+                            }
+                        ],
                     }
                 },
                 "additionalProperties": false
             })
             .to_string(),
-            fingerprint: "builtin-system-info-v1".into(),
+            fingerprint: "builtin-system-info-v2".into(),
         }
     }
 
@@ -245,8 +254,17 @@ fn parse_sections(arguments: &Value) -> Result<Vec<Section>, String> {
     let Some(value) = object.get("sections") else {
         return Ok(Section::DEFAULT.to_vec());
     };
-    let Some(list) = value.as_array() else {
-        return Err("“sections” must be an array of section names.".into());
+    let list = match value {
+        Value::Array(list) => list.as_slice(),
+        // Smaller models often use a scalar for a single enum value. This is the
+        // exact same read-only request as a one-element array, not a broader grant.
+        Value::String(_) => std::slice::from_ref(value),
+        _ => {
+            return Err(
+                "“sections” must be a section name or an array of section names; example: [\"platform\", \"shells\"]."
+                    .into(),
+            );
+        }
     };
     if list.is_empty() {
         // A model that sends an empty list wants the defaults, not an empty answer.
@@ -507,16 +525,20 @@ mod tests {
         assert_eq!(schema["type"], "object");
         let properties = schema["properties"].as_object().unwrap();
         assert_eq!(properties.len(), 1, "only sections is accepted");
-        let allowed: BTreeSet<&str> = properties["sections"]["items"]["enum"]
+        let alternatives = properties["sections"]["anyOf"].as_array().unwrap();
+        assert_eq!(alternatives.len(), 2);
+        let allowed: BTreeSet<&str> = alternatives[0]["items"]["enum"]
             .as_array()
             .unwrap()
             .iter()
             .map(|value| value.as_str().unwrap())
             .collect();
         assert_eq!(allowed, Section::ALL.iter().map(|s| s.name()).collect());
-        assert_eq!(properties["sections"]["uniqueItems"], true);
+        assert_eq!(alternatives[0]["uniqueItems"], true);
+        assert_eq!(alternatives[1]["type"], "string");
+        assert_eq!(alternatives[1]["enum"], alternatives[0]["items"]["enum"]);
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(definition.fingerprint, "builtin-system-info-v1");
+        assert_eq!(definition.fingerprint, "builtin-system-info-v2");
         let encoded = serde_json::to_string(&schema).unwrap();
         for forbidden in ["location", "path", "executable", "hostname", "user"] {
             assert!(
@@ -585,11 +607,22 @@ mod tests {
         for section in Section::ALL {
             assert!(unknown.contains(section.name()), "{unknown}");
         }
-        assert!(
-            tool.call(&json!({"sections": "platform"}))
-                .unwrap_err()
-                .contains("must be an array")
+        assert_eq!(
+            tool.call(&json!({"sections": "platform"})).unwrap(),
+            tool.call(&json!({"sections": ["platform"]})).unwrap()
         );
+        assert!(
+            tool.call(&json!({"sections": "networking"}))
+                .unwrap_err()
+                .contains("Unknown section")
+        );
+        for malformed in [json!(null), json!(7), json!({"platform": true})] {
+            assert!(
+                tool.call(&json!({"sections": malformed}))
+                    .unwrap_err()
+                    .contains("section name")
+            );
+        }
         assert!(
             tool.call(&json!({"sections": [7]}))
                 .unwrap_err()
