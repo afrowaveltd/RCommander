@@ -914,6 +914,7 @@ fn private_turn_message_key(
 }
 
 struct OutgoingHistory {
+    reviewed: Option<std::sync::Arc<remote::RemoteRun>>,
     workspace_turn: bool,
     messages: Vec<Message>,
     local_only: std::collections::BTreeSet<usize>,
@@ -1519,6 +1520,11 @@ impl Model {
         if !continuing {
             self.chat_session.pending_consent = None;
             self.chat_cancel_remote_review();
+            if remote.is_none()
+                && let Some(outcome) = self.automatic_remote_review(&input)
+            {
+                return outcome;
+            }
         }
         // A clipboard draft takes precedence over both analysis modes: its data
         // stays local and no reader is offered. An unfinished analysis keeps its
@@ -1701,7 +1707,18 @@ impl Model {
         };
         // The complete bounded source is part of the current question, so context
         // projection cannot quietly discard it as old conversation history.
-        let outgoing_input = if workspace_turn {
+        let outgoing_input = if let Some(prompt) = remote
+            .as_ref()
+            .and_then(|run| run.workspace_prompt.as_ref())
+        {
+            if !workspace_turn {
+                return self.remote_scope_error();
+            }
+            self.chat_session
+                .privacy
+                .note(super::privacy::PrivateEvidence::LocalFile);
+            prompt.clone()
+        } else if workspace_turn {
             match self.workspace_prompt(&input) {
                 Ok(prompt) => {
                     self.chat_session
@@ -1755,7 +1772,7 @@ impl Model {
             .chat_session
             .lines
             .iter()
-            .filter(|_| progressive.is_none())
+            .filter(|_| progressive.is_none() && remote.is_none())
         {
             match line.speaker {
                 Speaker::User => {
@@ -1815,6 +1832,7 @@ impl Model {
         let worker_control = control.clone();
         let started = Instant::now();
         let history = OutgoingHistory {
+            reviewed: remote.clone(),
             workspace_turn,
             messages,
             local_only,
@@ -2420,7 +2438,7 @@ impl Model {
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<String, String> {
         let (original_round, progressive) = original;
-        let reviewed = progressive.as_ref().and_then(|pass| pass.remote.clone());
+        let reviewed = history.reviewed.clone();
         let agent = &self.settings.agent;
         let mut catalogue =
             rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
@@ -6036,11 +6054,11 @@ mod tests {
         marked_panel(&mut model, root.path(), &[("alpha.log", "ALPHA")]);
         assert_eq!(model.analyze_original(), CommandOutcome::Ok);
         model.chat().input = "Review the original".into();
-        // Remote models are off by default, so the choice is absent and says why.
+        // The global setting controls unreviewed traffic, not a one-off owner approval.
         model.settings.agent.allow_remote_models = false;
-        assert!(model.chat_remote_targets().is_empty());
-        let reason = model.chat_remote_unavailable().unwrap();
-        assert!(reason.contains("Allow remote models"), "reason: {reason}");
+        model.settings.agent.provider_url = "https://models.example.invalid".into();
+        assert!(!model.chat_remote_targets().is_empty());
+        assert!(model.chat_remote_unavailable().is_none());
         // Plain HTTP carries approved file content in the clear, so it is not offered.
         model.settings.agent.allow_remote_models = true;
         model.settings.agent.provider_url = "http://models.example.invalid".into();
