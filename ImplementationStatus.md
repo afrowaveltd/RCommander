@@ -13,6 +13,74 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.4 increment: the review decides what is written
+
+`feature/progressive-workspace-analysis`, commit `8570222` on top of
+`dcdc7b1`. This resumes the interrupted 16.10c.4 work and finishes its first
+half: the review dialog now applies exactly the selection it displays.
+
+**What was implemented.** The dialog keeps its own review state (file ticks and
+hunk ticks) after the review is built, but the model applied a freshly built
+review and ignored both. `Model::apply_workspace_review(&WorkspaceReview)` takes
+the displayed review as the only source of truth: an unticked file is not
+written, an untaken hunk is not part of the bytes, and a partial selection is
+assembled from the two versions that were displayed rather than re-derived from
+disk. `apply_workspace_approved` remains as the wrapper that applies the
+pre-ticked review and now delegates.
+
+Two independent defects produced one red test. The second was layout: a vertical
+separator inside a horizontal layout takes the whole height offered, so the
+review row grew to the full available height and drew Apply/Cancel below the
+dialog. The row now has a bounded height, and each tick box carries the file name
+or the hunk header as its accessible name (the headless harness refuses a widget
+without one).
+
+Version checks now cover the reviewed path end to end. `ReviewItem` records the
+hash of the original and of the copy exactly as displayed; `Change::require_version`
+carries the reviewed version into the transaction, which re-checks it in `prepare`
+and again immediately before the rename. A copy or original that changed after the
+review is refused with a message and nothing is written. `Diff::apply_selected_preserving`
+replays the source line endings, so a partially accepted CRLF file stays CRLF.
+
+Durability: the transaction directory is created mode 0700 (a backup of a private
+file must not be group readable), its manifest is published through the guarded
+placement after the backups are flushed, and a target replacement stages the bytes
+beside the target, flushes them, re-checks the version and renames. The guarded
+placement is deliberately not used for the target itself: it also refuses a folder
+the group may write in, and a umask-0002 desktop would lose the ability to send
+edits back. Replacement preserves the permissions of an existing file, which the
+previous temp-file rename did not.
+
+**What was tested.** The interrupted command
+`cargo test --locked -p rcommander --lib applying_the_workspace_review_obeys_the_displayed_file_selection`
+failed before this change and passes now. Four new model tests cover an unticked
+file, a partial hunk selection, CRLF preservation through a partial selection, and
+a refusal when the original or the copy changed after the review. Four new
+`rc-core` diff tests cover the preserving assembly, the mismatch refusals and the
+no-final-newline case. Existing transaction, review and UI tests are unchanged and
+pass.
+
+Linux x86_64, Rust toolchain 1.97.1, on `8570222`: `cargo fmt --all --check`
+clean; `cargo test --locked -p rc-core --lib transaction` 8 passed;
+`--lib diff` 24 passed; `cargo test --locked -p rcommander --lib workspacereview`
+13 passed; the targeted UI test 1 passed; `cargo test --locked -p rcommander --lib`
+742 passed, 0 failed; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean. Logs are in `target/workspace-edit-evidence/green-*.log` (the red runs from
+the interrupted session are kept beside them).
+
+**What remains unfinished.** 16.10c.4 needs the other half: model-proposed edits
+applied to the working copies through this review, with the original promotion
+still a separate reviewed action. `crates/rc-runtime/src/workspace_edits.rs`
+(candidate assembly from an edit block) and
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` exist as unwired
+drafts from the interrupted session; neither is in the module tree, so neither is
+compiled or verified. Native Windows runtime verification of this increment is
+pending; only the Linux run above was performed.
+
+**Exact next step.** Declare `pub mod workspace_edits;` in `rc-runtime`, make its
+two unit tests pass, then connect `chat_send_workspace_edits` /
+`chat_review_workspace_edits` to the progressive workspace ranges and this review.
+
 ## 2026-12-04 — Phase 16.10c.5 increment: reviewed remote workspace ranges
 
 The existing Yes/No disclosure covers multiple progressive requests for

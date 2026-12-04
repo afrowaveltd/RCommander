@@ -1,5 +1,95 @@
 # RCommander development handoff
 
+## 2026-12-04 Phase 16.10c.4 (first half) — the review decides what is written
+
+The previous agent was interrupted by a usage limit mid-implementation. Its
+uncommitted work was preserved, inspected and completed rather than reset; the
+recovery copy of the pre-work tree is described at the end of this section.
+
+| State | Detail |
+| --- | --- |
+| Branch | `feature/progressive-workspace-analysis` |
+| Start | `dcdc7b1`, working tree dirty (3 modified, 3 untracked) |
+| Commit added | `8570222` (code + its verification section), documentation follows in the next commit |
+| Tree | clean; the two unwired drafts named below remain untracked on purpose |
+
+### The interruption and what it hid
+
+The failing command was
+`cargo test --locked -p rcommander --lib applying_the_workspace_review_obeys_the_displayed_file_selection`,
+failing at `assert_eq!(ui.state().2, DialogAction::Close)` with
+`left: None, right: Close` and an empty status. The recorded log is
+`target/workspace-edit-evidence/red-ui-selection.log`.
+
+Two separate defects produced that one symptom, and the status line implied
+neither:
+
+1. **The click never reached the button.** A vertical separator inside a
+   horizontal layout takes the whole height it is offered
+   (`egui::Separator` uses `available_size_before_wrap().y`), so the review row
+   grew to the entire remaining height and drew Apply/Cancel at y=804 in an
+   800-pixel harness — below the dialog. Diagnosed by dumping the accessibility
+   tree with bounding boxes: the button was present, named, and off screen.
+2. **Even a successful click would have written the wrong thing.**
+   `apply_workspace_approved` rebuilt the review inside the model and ignored the
+   file and hunk ticks the dialog owns, so unticking a file changed nothing.
+
+The earlier red log `red-ui.log` shows a third issue the previous agent had
+already fixed and this increment keeps: the tick boxes had no accessible name, so
+the harness refused the frame before the test could interact.
+
+### What changed
+
+- `Model::apply_workspace_review(&WorkspaceReview)` — the displayed review is the
+  only source of truth. `apply_workspace_approved` is now the wrapper that applies
+  the pre-ticked review.
+- `ReviewItem::original_version` / `copy_version` — the hashes the review saw, so
+  `Change::require_version` can refuse a file that moved on between review and
+  click. `assembled_bytes` refuses rather than guesses.
+- `Diff::apply_selected_preserving` — a partial selection is replayed from the
+  source bytes, so CRLF stays CRLF; `apply_selected` stays for text-only callers.
+- Transaction: private (0700) transaction directory, flushed backups, guarded
+  publication of the manifest, staged-and-flushed target replacement that
+  re-checks the version before the rename and preserves the target's permissions.
+  The guarded placement is deliberately not used for user targets (the commit
+  message records the umask-0002 reasoning).
+- `ui::dialogs::workspace_review` — bounded review row (`REVIEW_ROW_HEIGHT`) and
+  accessible names on the tick boxes.
+
+### Verification actually run
+
+Linux x86_64, Rust 1.97.1, revision `8570222`: `cargo fmt --all --check` clean;
+`rc-core` transaction 8 passed, diff 24 passed; `rcommander` workspace review 13
+passed; the targeted UI test 1 passed; `cargo test --locked -p rcommander --lib`
+742 passed / 0 failed; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean. Logs: `target/workspace-edit-evidence/green-*.log`. No native Windows
+runtime run was performed for this increment; the code paths used (`tempfile`
+persist, `sync_all`, guarded placement) are already exercised on Windows by other
+suites, but that is an argument, not evidence.
+
+### Still unfinished in 16.10c.4
+
+`crates/rc-runtime/src/workspace_edits.rs` and
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` are drafts from the
+interrupted session. Neither is declared in a module tree, so neither is compiled:
+they are test-first material for the next half of 16.10c.4, not delivered
+functionality. `chat_send_workspace_edits` and `chat_review_workspace_edits` do not
+exist yet.
+
+### Exact next step
+
+Declare `pub mod workspace_edits;` in `rc-runtime`, run its two unit tests, then
+wire `chat_send_workspace_edits` / `chat_review_workspace_edits` to the existing
+progressive workspace ranges and the review completed in `8570222`.
+
+### Recovery note
+
+The interrupted tree was copied to `/tmp/rc-recovery-1796416127` (patch, status,
+the three untracked files and the evidence logs) before any edit. Nothing was
+reset, discarded or overwritten.
+
+---
+
 ## 2026-12-04 assignment V — executor hardening and real runtime integration
 
 Starting revision `e6b144a674469aa06cd6944cb2cbc55685da8618`, clean tree, equal to `origin`.
