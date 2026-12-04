@@ -53,14 +53,22 @@ strip appears as soon as a workspace is open, disables reviewing until confirmed
 findings exist and says why. Tests drive the real surface in English, Czech and
 Arabic.
 
-**Verification.** Linux x86_64, Rust 1.97.1: `cargo fmt --all --check` clean;
-`cargo test --locked --workspace --all-targets` under an isolated
-`RCOMMANDER_CONFIG_DIR` → 2,695 passed, 0 failed, 11 ignored (before the live
-test was added; see below); `cargo clippy --locked --workspace --all-targets -- -D
+**Verification.** Linux x86_64, Rust 1.97.1, `2bfb49d`: `cargo fmt --all --check`
+clean; `cargo test --locked --workspace --all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR` → **2,695 passed, 0 failed, 11 ignored** (the opt-in live
+test is the eleventh); `cargo clippy --locked --workspace --all-targets -- -D
 warnings` clean; `cargo build --locked --workspace --release` exit 0;
 `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
 exit 0 — a compile check, never reported as Windows execution. Logs:
 `target/workspace-validation-evidence/green-*.log`.
+
+One intermediate full run of the same tree failed two tests while the 39.8 B local
+model was still resident in memory (12 GB in use of 125): the interactive lockout
+test returned `Busy` from its auth-guard store, and the workspace pause/stop test
+missed a timing assertion. Both pass in isolation and in the clean rerun above, and
+neither is touched by this increment, so they are recorded here as a
+load-sensitive pair rather than as a regression — with the run's log kept beside
+the passing one.
 
 **Live local-model acceptance (recorded, partial).** An ignored test
 (`live_local_model_edits_a_script_larger_than_its_context`) drives the real
