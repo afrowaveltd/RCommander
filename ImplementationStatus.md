@@ -13,6 +13,32 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Explicit remote file consent and Windows notification (verification pending)
+
+Owner request: selected ordinary files must be analyzable with remote/cloud
+models after a simple Yes/No disclosure question, not an unconditional
+privacy refusal. The proposed change opens the question from normal Send
+for a remote original or workspace-copy analysis, including cloud aliases
+behind a loopback provider. Failed local-weight verification offers the
+same review for the explicit file operation. The review names the model,
+destination, files, question and bounded consent scope. No preserves the
+draft; Yes uses the existing reviewed inference broker. A single explicit
+approval does not require enabling unattended remote routing. Explicit
+policy denials still apply. No unrelated private history or tool schemas
+are included; workspace contents are captured and revalidated before
+approval. The initial workspace size limit remains Phase 16.10c work.
+
+The Windows sound plan invokes PowerShell to play a notification beep.
+The proposed change hides that helper console without changing manually
+opened terminals. This explains the reported flash, but has not been
+reproduced on the owner's machine.
+
+Added synthetic direct and routed cloud consent tests, cancellation and
+changed-copy rejection checks, an unverified-locality case, and scoped
+network-approval/explicit-denial coverage. No real provider requests or
+local Rust tests were run in this session. Hosted same-revision gates and
+owner UI verification are pending.
+
 ## 2026-12-04 — PR #71 protected workspace source review (verification pending)
 
 Accepted the Codex P2 review finding: a protected ancestor such as
