@@ -419,6 +419,51 @@ impl std::fmt::Debug for ChatSession {
     }
 }
 
+/// Attach safe connection metadata to a local, application-owned failure note.
+/// Never echo a URL path, userinfo, query, credentials, or request contents.
+/// The typed transport error distinguishes a network failure from a policy refusal.
+fn provider_failure_context(
+    message: &str,
+    transport: Option<&rc_llm::http::HttpErrorKind>,
+    provider: &str,
+    model: &str,
+    base_url: &str,
+) -> String {
+    use rc_llm::http::HttpErrorKind;
+    let code = match transport {
+        Some(HttpErrorKind::Connection) => "net.connection",
+        Some(HttpErrorKind::ProxyConnection) => "net.proxy_connection",
+        Some(HttpErrorKind::ProxyConfiguration(_)) => "net.proxy_configuration",
+        Some(HttpErrorKind::ProxyAuthentication { .. }) => "net.proxy_authentication",
+        Some(HttpErrorKind::Dns) => "net.dns",
+        Some(HttpErrorKind::TimedOut) => "net.timeout",
+        Some(HttpErrorKind::Tls) => "net.tls",
+        _ => return message.to_owned(),
+    };
+    let endpoint = rc_llm::http::Target::parse(base_url).map_or_else(
+        |_| "[invalid endpoint]".to_string(),
+        |target| {
+            let scheme = if target.is_tls() { "https" } else { "http" };
+            let host = if target.host.contains(':') {
+                format!("[{}]", target.host)
+            } else {
+                target.host.clone()
+            };
+            format!("{scheme}://{host}:{}", target.port)
+        },
+    );
+    let route = match transport {
+        Some(HttpErrorKind::Connection) if message == "cannot reach the approved destination" => {
+            " | TCP direct"
+        }
+        Some(HttpErrorKind::ProxyConnection | HttpErrorKind::ProxyAuthentication { .. }) => {
+            " | HTTP proxy"
+        }
+        _ => "",
+    };
+    format!("{message}\n[{provider} / {model} | {endpoint} | {code}{route}]")
+}
+
 /// Report a routed round that produced no answer, as events the window already knows.
 ///
 /// The sentences come from the UI thread (that is where the translator is), so the worker reports
@@ -427,6 +472,7 @@ fn report_dispatch_outcome(
     sender: &std::sync::mpsc::Sender<ChatEvent>,
     outcome: &DispatchOutcome,
     now: i64,
+    catalogue: &rc_core::model_catalog::ModelCatalog,
 ) {
     match outcome {
         DispatchOutcome::Answered { .. } => {}
@@ -472,10 +518,31 @@ fn report_dispatch_outcome(
                 ChatRoutingFailure::NotPersisted(error.clone()),
             )));
         }
-        DispatchOutcome::Failed { error, receipt, .. } => {
+        DispatchOutcome::Failed {
+            error,
+            transport,
+            receipt,
+            ..
+        } => {
+            let message = catalogue
+                .connections
+                .iter()
+                .find(|connection| connection.id == receipt.connection_id)
+                .map_or_else(
+                    || error.clone(),
+                    |connection| {
+                        provider_failure_context(
+                            error,
+                            transport.as_ref(),
+                            &connection.kind.to_string(),
+                            &receipt.provider_model,
+                            &connection.base_url,
+                        )
+                    },
+                );
             let _ = sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
             let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
-                ChatRoutingFailure::Failed(error.clone()),
+                ChatRoutingFailure::Failed(message),
             )));
         }
     }
@@ -1966,7 +2033,13 @@ impl Model {
                                 ));
                             })
                             .map_err(|error| {
-                                super::toolchat::RoundError::Message(error.to_string())
+                                super::toolchat::RoundError::Message(provider_failure_context(
+                                    &error.to_string(),
+                                    error.transport.as_ref(),
+                                    provider.kind(),
+                                    &request_model,
+                                    provider.base_url(),
+                                ))
                             })
                     },
                 );
@@ -2689,7 +2762,7 @@ impl Model {
                             })
                         }
                         other => {
-                            report_dispatch_outcome(&worker_sender, &other, now);
+                            report_dispatch_outcome(&worker_sender, &other, now, &catalogue);
                             Err(super::toolchat::RoundError::Reported)
                         }
                     }
@@ -3588,6 +3661,43 @@ mod tests {
     use rc_core::location::Location;
     use rc_llm::{ChatReply, ChatRequest, LlmError, Model as LlmModel, Provider};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn connection_failure_names_the_actual_endpoint_without_url_secrets() {
+        use rc_llm::http::HttpErrorKind;
+
+        let message = super::provider_failure_context(
+            "cannot reach the approved destination",
+            Some(&HttpErrorKind::Connection),
+            "ollama",
+            "fixture:1b",
+            "http://127.0.0.1:11434/private-path",
+        );
+        assert!(message.contains("ollama / fixture:1b"));
+        assert!(message.contains("http://127.0.0.1:11434"));
+        assert!(message.contains("net.connection | TCP direct"));
+        assert!(!message.contains("private-path"));
+
+        let malformed = super::provider_failure_context(
+            "proxy failed",
+            Some(&HttpErrorKind::ProxyConnection),
+            "strata",
+            "fixture",
+            "http://user:secret@example.invalid/?key=secret",
+        );
+        assert!(malformed.contains("[invalid endpoint]"));
+        assert!(malformed.contains("net.proxy_connection | HTTP proxy"));
+        assert!(!malformed.contains("secret"));
+
+        let refusal = super::provider_failure_context(
+            "denied",
+            Some(&HttpErrorKind::Denied),
+            "ollama",
+            "fixture",
+            "http://127.0.0.1:11434",
+        );
+        assert_eq!(refusal, "denied");
+    }
 
     /// A provider that streams a fixed answer in pieces.
     struct StreamingProvider {
