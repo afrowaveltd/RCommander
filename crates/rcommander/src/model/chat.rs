@@ -1040,6 +1040,9 @@ impl Model {
             {
                 return Err("Invalid workspace copy manifest.".into());
             }
+            // Copying to another directory must not erase protected-source restrictions.
+            // Check the original spelling and resolved path without reading its contents.
+            rc_core::original_text::validate_text_source_path(&file.original)?;
             // Copying to another directory must not evade an explicit original-path denial.
             for path in [&file.original, &file.copy] {
                 match self
