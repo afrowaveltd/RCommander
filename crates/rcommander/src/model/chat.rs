@@ -1042,7 +1042,15 @@ impl Model {
             }
             // Copying to another directory must not erase protected-source restrictions.
             // Check the original spelling and resolved path without reading its contents.
-            rc_core::original_text::validate_text_source_path(&file.original)?;
+            let recorded = file
+                .source_canonical
+                .as_deref()
+                .ok_or("Workspace source provenance is missing; prepare a new workspace.")?;
+            rc_core::original_text::validate_text_source_path(recorded)?;
+            let resolved = rc_core::original_text::validate_text_source_path(&file.original)?;
+            if resolved != recorded {
+                return Err("Workspace original location changed; prepare a new workspace.".into());
+            }
             // Copying to another directory must not evade an explicit original-path denial.
             for path in [&file.original, &file.copy] {
                 match self
@@ -4299,6 +4307,17 @@ mod tests {
         model.refresh_policy();
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         model.chat().input = "Review this file".into();
+        assert!(matches!(
+            model.chat_send_from(Some(Side::Right)),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(seen.lock().unwrap().is_empty());
+        // Retargeting the alias must not make already-copied protected content eligible.
+        let ordinary = source.path().join("public");
+        std::fs::create_dir(&ordinary).unwrap();
+        std::fs::write(ordinary.join("config"), "ordinary text").unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&ordinary, &alias).unwrap();
         assert!(matches!(
             model.chat_send_from(Some(Side::Right)),
             CommandOutcome::Failed(_)
