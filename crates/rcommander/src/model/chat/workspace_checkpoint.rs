@@ -247,6 +247,92 @@ fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Walk the store's own steps and report the first failure of each.
+///
+/// This exists because the checkpoint path is the one part of the analysis that touches the
+/// filesystem in a platform-specific way, and a failing test only ever says "could not be saved".
+/// The steps are the real calls, in the real order, with their own error text kept.
+#[cfg(test)]
+pub(super) fn probe(profile: &Path, id: &str) -> Vec<(&'static str, Result<(), String>)> {
+    let mut steps: Vec<(&'static str, Result<(), String>)> = Vec::new();
+    let folder = profile.join(DIRECTORY);
+    let mut create = std::fs::DirBuilder::new();
+    create.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        create.mode(0o700);
+    }
+    steps.push((
+        "create the store directory",
+        create.create(&folder).map_err(|error| error.to_string()),
+    ));
+    let opened = Directory::open(&folder).map_err(|error| error.to_string());
+    let lock_name = format!("{id}.lock");
+    steps.push((
+        "join_within for the lock name",
+        join_within(&folder, &lock_name)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+    ));
+    steps.push((
+        "guarded directory open",
+        opened.as_ref().map(|_| ()).map_err(|error| error.clone()),
+    ));
+    let lock_path = folder.join(&lock_name);
+    steps.push((
+        "regular_entry for the lock",
+        regular_entry(&lock_path)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+    ));
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| error.to_string());
+    steps.push((
+        "open the lock file",
+        lock.as_ref().map(|_| ()).map_err(|error| error.clone()),
+    ));
+    if let Ok(lock) = &lock {
+        steps.push((
+            "try_lock the store",
+            lock.try_lock().map_err(|error| error.to_string()),
+        ));
+    }
+    if let Ok(directory) = &opened {
+        let bytes = b"{\"probe\":true}".to_vec();
+        let staged = directory.stage().map_err(|error| error.to_string());
+        if let Ok(mut stage) = staged {
+            let written = stage
+                .file()
+                .write_all(&bytes)
+                .and_then(|()| stage.file().sync_all())
+                .map_err(|error| error.to_string());
+            steps.push(("stage and flush the record", written));
+            let target = format!("{id}.json");
+            let committed = directory
+                .commit(&mut stage, &target, false)
+                .map_err(|error| error.to_string());
+            steps.push(("commit the record", committed));
+            steps.push((
+                "read the record back",
+                std::fs::read(folder.join(&target))
+                    .map(|read| {
+                        assert_eq!(read, bytes, "the record round-trips");
+                    })
+                    .map_err(|error| error.to_string()),
+            ));
+        } else if let Err(error) = staged {
+            steps.push(("stage and flush the record", Err(error)));
+        }
+    }
+    steps
+}
+
 pub(super) struct LiveCheckpoint {
     store: Arc<Store>,
     record: Record,
@@ -574,7 +660,15 @@ impl Model {
     }
 
     pub(super) fn workspace_checkpoint_error(&self, reason: &str) -> String {
-        self.tf("workspace.checkpoint.error", &[("reason", reason)])
+        let message = self.tf("workspace.checkpoint.error", &[("reason", reason)]);
+        // The reason is the useful half of this sentence: it names the file, the path or the
+        // platform refusal. A pack (or a test build) that drops the placeholder must not turn a
+        // diagnosis into "something went wrong", so the reason is appended when it is missing.
+        if reason.is_empty() || message.contains(reason) {
+            message
+        } else {
+            format!("{message}: {reason}")
+        }
     }
 
     pub(crate) fn workspace_pending_range_notice(&self) -> Option<String> {

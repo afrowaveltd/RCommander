@@ -4073,6 +4073,28 @@ mod tests {
     mod remote_workspace;
     mod workspace_editing;
 
+    /// The checkpoint store is the one part of the analysis that writes through the platform's
+    /// guarded placement. A test that only sees "could not be saved" hides which step failed, so
+    /// this one walks the real steps and reports every failure with its own text.
+    #[test]
+    fn the_workspace_checkpoint_store_works_in_the_profile_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let steps = super::workspace_checkpoint::probe(dir.path(), "20261204-120000-000001-4242");
+        let failures: Vec<String> = steps
+            .iter()
+            .filter_map(|(name, result)| {
+                result
+                    .as_ref()
+                    .err()
+                    .map(|error| format!("{name}: {error}"))
+            })
+            .collect();
+        assert!(
+            failures.is_empty(),
+            "the checkpoint store failed at: {failures:#?}"
+        );
+    }
+
     use super::{MAX_RETRY_OUTPUT, OUTPUT_RESERVE, source_reference};
     use crate::model::Model;
     use rc_core::config::Settings;
