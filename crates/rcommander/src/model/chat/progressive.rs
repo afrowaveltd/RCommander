@@ -8,7 +8,7 @@
 //! before opening the second makes that impossible for a model that only ever sees one
 //! source at a time.
 
-use super::ChatEvent;
+use super::{ChatEvent, RangeCommit};
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
@@ -85,6 +85,8 @@ pub(super) struct ProgressiveSession {
     pub objective: String,
     pub preferred_output_tokens: Option<u64>,
     pub response_id: u64,
+    /// Full saved versions to recheck before a continued workspace pass.
+    pub resume_fingerprints: Option<Vec<String>>,
 }
 
 impl ProgressiveSession {
@@ -127,6 +129,7 @@ impl ProgressiveSession {
             objective,
             preferred_output_tokens: None,
             response_id,
+            resume_fingerprints: None,
         }
     }
 
@@ -214,8 +217,14 @@ impl ProgressivePass {
             .preferred_output_tokens
             .unwrap_or(initial_output)
             .clamp(initial_output, max_range_output);
-        let mut completed = 0;
-        while completed < RANGES_PER_PASS {
+        let mut completed: usize = 0;
+        let automatic =
+            self.session.workspace.is_some() && super::workspace_checkpoint::supported();
+        let mut paused = false;
+        while !paused && (automatic || completed < RANGES_PER_PASS) {
+            if automatic && completed != 0 && completed.is_multiple_of(RANGES_PER_PASS) {
+                self.verify_checkpoints(round, control, emit)?;
+            }
             let Some(position) = self.next_pending() else {
                 break;
             };
@@ -224,7 +233,7 @@ impl ProgressivePass {
                 let source = &mut self.session.sources[position];
                 let total = source.target.total_bytes();
                 let prompt_ref = source.prompt_ref();
-                let mut failed = |error| {
+                let failed = |emit: &mut dyn FnMut(ChatEvent), error| {
                     emit(ChatEvent::AnalysisError(error));
                     RoundError::Reported
                 };
@@ -242,11 +251,11 @@ impl ProgressivePass {
                         // over-budget request. Try the smallest output reserve that still
                         // has room before giving up.
                         if retried {
-                            return Err(failed(error));
+                            return Err(failed(emit, error));
                         }
                         let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
                         if smaller >= output_tokens {
-                            return Err(failed(error));
+                            return Err(failed(emit, error));
                         }
                         output_tokens = smaller;
                         retried = true;
@@ -275,6 +284,12 @@ impl ProgressivePass {
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
+                if automatic {
+                    emit(ChatEvent::WorkspaceRangeStarted {
+                        name: source.name.clone(),
+                        bytes: range.next_offset - range.start_offset,
+                    });
+                }
                 let mut reply = call_once(&messages, &[], Some(output_tokens))?.into().reply;
                 round
                     .admit(control)
@@ -312,21 +327,19 @@ impl ProgressivePass {
                         });
                         return Err(RoundError::Reported);
                     }
-                    return Err(failed(AnalysisError::InvalidReport));
+                    return Err(failed(emit, AnalysisError::InvalidReport));
                 }
                 if reply.wants_tools() {
-                    return Err(failed(AnalysisError::InvalidReport));
+                    return Err(failed(emit, AnalysisError::InvalidReport));
                 }
                 source
                     .checkpoint
                     .accept(&range, total, &reply.content)
-                    .map_err(failed)?;
+                    .map_err(|error| failed(emit, error))?;
                 let end = source.checkpoint.next_offset();
                 // A workspace range is confirmed only when its journal write succeeds.
                 // Do not bill another range while the application still owes this one a commit.
-                let (commit, committed) = if self.session.workspace.is_some()
-                    && super::workspace_checkpoint::supported()
-                {
+                let (commit, committed) = if automatic {
                     let (send, receive) = std::sync::mpsc::channel();
                     (Some(send), Some(receive))
                 } else {
@@ -353,7 +366,10 @@ impl ProgressivePass {
                             return Err(RoundError::Reported);
                         }
                         match committed.recv_timeout(std::time::Duration::from_millis(50)) {
-                            Ok(()) => break,
+                            Ok(decision) => {
+                                paused = matches!(decision, RangeCommit::Pause);
+                                break;
+                            }
                             Err(RecvTimeoutError::Disconnected) => {
                                 return Err(RoundError::Reported);
                             }
@@ -404,18 +420,39 @@ impl ProgressivePass {
         control: &StreamControl,
         emit: &mut dyn FnMut(ChatEvent),
     ) -> Result<(), RoundError> {
-        for source in &mut self.session.sources {
-            if !source.checkpoint.has_coverage() {
+        let resume_fingerprints = self.session.resume_fingerprints.take();
+        for (index, source) in self.session.sources.iter_mut().enumerate() {
+            let expected = resume_fingerprints.as_ref().map(|digests| &digests[index]);
+            if source.failed.is_some() || (expected.is_none() && !source.checkpoint.has_coverage())
+            {
                 continue;
             }
             round
                 .admit(control)
                 .map_err(|denial| RoundError::Message(denial.message))?;
-            match source.target.verify_content(
-                source.checkpoint.fingerprint(),
-                &round.policy,
-                chrono::Utc::now().timestamp(),
-            ) {
+            let now = chrono::Utc::now().timestamp();
+            if let Some(expected) = expected {
+                let delivered = source.checkpoint.next_offset();
+                let verified = source
+                    .target
+                    .checkpoint_identity(&round.policy, now, delivered);
+                if !verified.is_ok_and(|(digest, _)| &digest == expected) {
+                    source.invalidate(emit);
+                } else if delivered > 0 {
+                    emit(ChatEvent::AnalysisVerified {
+                        source: source.id,
+                        path: source.path.clone(),
+                        delivered,
+                        compared: delivered,
+                        complete: true,
+                    });
+                }
+                continue;
+            }
+            match source
+                .target
+                .verify_content(source.checkpoint.fingerprint(), &round.policy, now)
+            {
                 Ok(coverage) => {
                     emit(ChatEvent::AnalysisVerified {
                         source: source.id,

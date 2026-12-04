@@ -420,7 +420,7 @@ impl Model {
 
     pub(super) fn begin_workspace_checkpoint(
         &mut self,
-        pass: &ProgressiveSession,
+        pass: &mut ProgressiveSession,
         continuing: bool,
         model: &str,
     ) -> Result<(), String> {
@@ -428,12 +428,30 @@ impl Model {
             return Ok(());
         };
         if continuing {
-            return self
+            let checkpoint = self
                 .chat_session
                 .workspace_checkpoint
                 .as_mut()
-                .ok_or("The saved workspace analysis is unavailable.")?
-                .set_state(State::Running);
+                .ok_or("The saved workspace analysis is unavailable.")?;
+            if manifest_digest(workspace)? != checkpoint.record.manifest
+                || pass.sources.iter().map(|source| &source.name).ne(checkpoint
+                    .record
+                    .sources
+                    .iter()
+                    .map(|source| &source.relative))
+            {
+                return Err("The workspace manifest changed.".into());
+            }
+            checkpoint.set_state(State::Running)?;
+            pass.resume_fingerprints = Some(
+                checkpoint
+                    .record
+                    .sources
+                    .iter()
+                    .map(|source| source.fingerprint.clone())
+                    .collect(),
+            );
+            return Ok(());
         }
         let policy = self.workspace_text_policy(workspace, chrono::Utc::now().timestamp())?;
         let profile = self.config_dir();

@@ -136,13 +136,15 @@ require a fresh review. **Stop** cancels the running pass. **Revoke remote
 analysis access** ends approval for further requests.
 
 Large workspaces can be analyzed with a verified local model. RCommander
-reads the working copies in batches sized for that model. The analysis shows
-how many bytes were reviewed. Choose **Continue analysis** after a batch to
-pick up at the last confirmed position while the workspace is open. If a copy
-changes, its earlier coverage is discarded and you can send a new question
-to review the new version. **Create a document** brings findings from the
-workspace copies into one draft. Review the draft, its source coverage and
-the destination before saving it.
+reads the working copies in ranges sized for that model. On Linux and
+Windows it advances automatically and shows confirmed bytes, the range in
+progress and the bytes still waiting. **Pause** saves the active range when
+it finishes and pauses before starting another. **Stop** cancels the active
+request and keeps the last confirmed range. Use **Continue analysis** to
+resume after a pause, stop or provider interruption. If a copy changes,
+restart the analysis to review the new version. **Create a document** brings
+findings from the workspace copies into one draft. Review the draft, its
+source coverage and the destination before saving it.
 
 Progressive workspace analysis saves each confirmed range. After reopening
 RCommander, choose **Agent → Recover workspace analysis** to inspect saved

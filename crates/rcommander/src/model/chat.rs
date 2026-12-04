@@ -657,6 +657,18 @@ struct ChatJob {
     /// How many transcript lines existed before this turn added its own.
     turn_lines: usize,
     usage: ChatUsage,
+    workspace: Option<WorkspaceProcessing>,
+}
+
+#[derive(Default)]
+struct WorkspaceProcessing {
+    active_range: Option<(String, u64)>,
+    pause_requested: bool,
+}
+
+pub(crate) enum RangeCommit {
+    Continue,
+    Pause,
 }
 
 impl Drop for ChatJob {
@@ -790,7 +802,11 @@ pub(crate) enum ChatEvent {
         report: String,
         model: String,
         output_tokens: u64,
-        commit: Option<std::sync::mpsc::Sender<()>>,
+        commit: Option<std::sync::mpsc::Sender<RangeCommit>>,
+    },
+    WorkspaceRangeStarted {
+        name: String,
+        bytes: u64,
     },
     /// Every byte of one source now has a committed report.
     AnalysisSourceComplete {
@@ -1118,6 +1134,34 @@ impl Model {
             .progressive
             .as_ref()
             .is_some_and(|pass| pass.workspace.is_some())
+    }
+
+    pub(crate) fn chat_workspace_active_range(&self) -> Option<(&str, u64)> {
+        let progress = self.chat_session.job.as_ref()?.workspace.as_ref()?;
+        let (source, bytes) = progress.active_range.as_ref()?;
+        Some((source, *bytes))
+    }
+
+    pub(crate) fn chat_workspace_pause_pending(&self) -> Option<bool> {
+        Some(
+            self.chat_session
+                .job
+                .as_ref()?
+                .workspace
+                .as_ref()?
+                .pause_requested,
+        )
+    }
+
+    pub(crate) fn chat_pause_workspace(&mut self) {
+        if let Some(progress) = self
+            .chat_session
+            .job
+            .as_mut()
+            .and_then(|job| job.workspace.as_mut())
+        {
+            progress.pause_requested = true;
+        }
     }
 
     /// The question held back by a changed selection, if any.
@@ -1720,7 +1764,7 @@ impl Model {
             }
         };
         if workspace_checkpoint::supported()
-            && let Some(pass) = &progressive
+            && let Some(pass) = &mut progressive
             && let Err(reason) = self.begin_workspace_checkpoint(pass, continuing, &model)
         {
             let message = self.workspace_checkpoint_error(&reason);
@@ -2229,6 +2273,9 @@ impl Model {
         if progressive.is_some() {
             self.chat_session.progressive = progressive;
         }
+        let active_workspace = workspace_turn
+            && self.chat_workspace_is_progressive()
+            && workspace_checkpoint::supported();
         let estimate = self
             .settings
             .agent
@@ -2254,6 +2301,7 @@ impl Model {
             clipboard_turn,
             turn_lines: turn_start,
             usage: ChatUsage::default(),
+            workspace: active_workspace.then(WorkspaceProcessing::default),
         });
         CommandOutcome::Ok
     }
@@ -3200,6 +3248,12 @@ impl Model {
                     }
                     changed = true;
                 }
+                Ok(ChatEvent::WorkspaceRangeStarted { name, bytes }) => {
+                    if let Some(progress) = &mut job.workspace {
+                        progress.active_range = Some((name, bytes));
+                        changed = true;
+                    }
+                }
                 Ok(ChatEvent::AnalysisRange {
                     source,
                     source_index,
@@ -3228,7 +3282,15 @@ impl Model {
                             job.control.cancel();
                             break;
                         }
-                        let _ = commit.send(());
+                        let pause = job.workspace.as_mut().is_some_and(|progress| {
+                            progress.active_range = None;
+                            progress.pause_requested
+                        });
+                        let _ = commit.send(if pause {
+                            RangeCommit::Pause
+                        } else {
+                            RangeCommit::Continue
+                        });
                     }
                     self.chat_session.record_answering_model(&model);
                     // The range is accepted, so its provisional text is gone: showing both
@@ -3304,6 +3366,9 @@ impl Model {
                 }) => {
                     // One source stopping must not silently shrink the answer: the rest
                     // keep reading and the transcript names what was dropped.
+                    if let Some(progress) = &mut job.workspace {
+                        progress.active_range = None;
+                    }
                     if let Some(progress) = &mut self.chat_session.progressive
                         && let Some(entry) =
                             progress.sources.iter_mut().find(|entry| entry.id == source)
@@ -4385,6 +4450,88 @@ mod tests {
     }
 
     #[test]
+    fn workspace_analysis_automatically_keeps_reading_after_the_first_batch() {
+        let (root, mut model, calls) = chat_model(vec!["One range reviewed."], None);
+        let body = "A workspace record\n".repeat(10_000) + "FINAL WORKSPACE MARKER";
+        marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert!(coverage.complete, "{coverage:?}");
+        assert_eq!(coverage.covered_bytes, body.len() as u64);
+        let requests = calls.lock().unwrap();
+        assert!(requests.len() > rc_runtime::original_analysis::RANGES_PER_PASS);
+        assert!(
+            requests
+                .last()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .contains("FINAL WORKSPACE MARKER")
+        );
+    }
+
+    #[test]
+    fn workspace_analysis_pause_and_stop_preserve_the_correct_safe_point() {
+        for pause in [true, false] {
+            let (mut model, calls, root) = routed_model(true, 100_000);
+            let (entered, pending) = std::sync::mpsc::channel();
+            let (release, resume) = std::sync::mpsc::channel();
+            model.ai_backend = Some(Arc::new(RoutedBackend {
+                content: "An accepted finding.".into(),
+                calls: calls.clone(),
+                second_call: Some((entered, Mutex::new(resume))),
+            }));
+            let body = "A range with data\n".repeat(7_500);
+            marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+            assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+            assert_eq!(model.chat_send(), CommandOutcome::Ok);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while pending.try_recv().is_err() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "second request did not begin"
+                );
+                model.poll_chat();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            model.poll_chat();
+            let confirmed = model.chat_analysis_coverage().unwrap().covered_bytes;
+            let (name, in_progress) = model.chat_workspace_active_range().unwrap();
+            assert_eq!(name, "selected.txt");
+            assert!(in_progress > 0);
+            assert!(confirmed + in_progress < body.len() as u64);
+            if pause {
+                model.chat_pause_workspace();
+                assert_eq!(model.chat_workspace_pause_pending(), Some(true));
+            } else {
+                assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+            }
+            release.send(()).unwrap();
+            settle(&mut model);
+            let saved = model.chat_analysis_coverage().unwrap().covered_bytes;
+            assert_eq!(
+                saved,
+                if pause {
+                    confirmed + in_progress
+                } else {
+                    confirmed
+                }
+            );
+            assert_eq!(calls.lock().unwrap().len(), 2);
+            assert_eq!(model.workspace_recoveries().unwrap()[0].confirmed, saved);
+            assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+            settle(&mut model);
+            let requests = calls.lock().unwrap();
+            assert!(requests[2].contains(&format!("New bytes start at {saved}")));
+            assert!(model.chat_analysis_coverage().unwrap().complete);
+        }
+    }
+
+    #[test]
     fn a_completed_workspace_batch_survives_dropping_the_application() {
         let (root, mut model, _) = chat_model(vec!["A confirmed finding."], None);
         let body = "A workspace record\n".repeat(10_000);
@@ -4392,6 +4539,7 @@ mod tests {
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         model.chat().input = "Review every workspace record".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat_pause_workspace();
         settle(&mut model);
         let covered = model.chat_analysis_coverage().unwrap().covered_bytes;
         assert!((1..body.len() as u64).contains(&covered));
@@ -4466,6 +4614,7 @@ mod tests {
         marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat_pause_workspace();
         settle(&mut model);
         let copy = model.workspace().unwrap().files[0].copy.clone();
         let covered = model.chat_analysis_coverage().unwrap().covered_bytes as usize;
@@ -4638,6 +4787,7 @@ mod tests {
         std::fs::write(&copy, &selected).unwrap();
         model.chat().input = "Review the entire working copy".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat_pause_workspace();
         settle(&mut model);
         let (path, processed, total) = model.chat_original_progress().expect("workspace progress");
         assert_eq!(path, copy);
@@ -4673,6 +4823,7 @@ mod tests {
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         let copy = model.workspace().unwrap().files[0].copy.clone();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat_pause_workspace();
         settle(&mut model);
         let coverage = model.chat_analysis_coverage().unwrap();
         assert!((1..coverage.total_bytes).contains(&coverage.covered_bytes));
@@ -4692,6 +4843,41 @@ mod tests {
     }
 
     #[test]
+    fn workspace_resume_detects_a_changed_unread_tail_with_the_same_metadata() {
+        let (root, mut model, calls) = chat_model(vec!["Read a range."], None);
+        let body = "first version\n".repeat(10_000) + "ORIGINAL END";
+        marked_panel(&mut model, root.path(), &[("selected.txt", &body)]);
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        let copy = model.workspace().unwrap().files[0].copy.clone();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat_pause_workspace();
+        settle(&mut model);
+        let covered = model.chat_analysis_coverage().unwrap().covered_bytes as usize;
+        assert!((1..body.len() - "ORIGINAL END".len()).contains(&covered));
+        let sent = calls.lock().unwrap().len();
+        let modified = std::fs::metadata(&copy).unwrap().modified().unwrap();
+        let changed = body.replace("ORIGINAL END", "MODIFIED END");
+        assert_eq!(changed.len(), body.len());
+        std::fs::write(&copy, changed).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&copy).unwrap().modified().unwrap(),
+            modified
+        );
+
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(calls.lock().unwrap().len(), sent);
+        assert!(!model.chat_analysis_coverage().unwrap().complete);
+        assert!(!model.chat_can_continue_analysis());
+    }
+
+    #[test]
     fn progressive_workspace_chat_covers_more_than_eight_nested_copies_directly() {
         let (root, mut model, requests) = chat_model(vec!["Read the selected copy."], None);
         let project = root.path().join("project");
@@ -4708,8 +4894,6 @@ mod tests {
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         model.chat().input = "Read all working copies".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
-        settle(&mut model);
-        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
         settle(&mut model);
         let coverage = model.chat_analysis_coverage().unwrap();
         assert!(coverage.complete);
@@ -8352,6 +8536,7 @@ mod tests {
                 clipboard_turn: false,
                 turn_lines: 0,
                 usage: ChatUsage::default(),
+                workspace: None,
             });
             sender.send(ChatEvent::Chunk("partial".into())).unwrap();
             if limited {
@@ -8405,6 +8590,7 @@ mod tests {
             clipboard_turn: false,
             turn_lines: 0,
             usage: ChatUsage::default(),
+            workspace: None,
         });
         assert!(model.chat_waiting().unwrap().ask);
         model.chat_continue_waiting();

@@ -131,12 +131,15 @@ nové potvrzení. Volba **Zastavit** ukončí aktuální průchod. Volba **Odebr
 oprávnění ke vzdálené analýze** ukončí platnost souhlasu pro další požadavky.
 
 Velké pracovní prostory lze analyzovat ověřeným místním modelem. RCommander
-čte pracovní kopie po dávkách odpovídajících kapacitě modelu. Analýza ukazuje
-počet zpracovaných bajtů. Dokud je pracovní prostor otevřený, volba
-**Pokračovat v analýze** naváže po dávce na poslední potvrzené místo. Pokud
-se kopie změní, její dosavadní pokrytí se zruší. Novou verzi můžete prověřit
-odesláním nové otázky. Volba **Vytvořit dokument** spojí výsledky z pracovních
-kopií do jednoho návrhu. Před uložením zkontrolujte návrh, pokrytí zdrojů a cíl.
+čte pracovní kopie po úsecích odpovídajících kapacitě modelu. V Linuxu
+a Windows postupuje automaticky a ukazuje počet potvrzených, právě
+zpracovávaných a zbývajících bajtů. Volba **Pozastavit** po dokončení uloží
+právě zpracovávaný úsek a počká před zahájením dalšího. Volba **Zastavit**
+zruší aktuální požadavek a zachová poslední potvrzený úsek. Volbou
+**Pokračovat v analýze** navážete po pozastavení, zastavení nebo přerušení
+spojení s poskytovatelem. Pokud se kopie změní, spusťte analýzu znovu.
+Volba **Vytvořit dokument** spojí výsledky z pracovních kopií do jednoho
+návrhu. Před uložením zkontrolujte návrh, pokrytí zdrojů a cíl.
 
 Průběžná analýza pracovního prostoru ukládá každý potvrzený rozsah. Po
 opětovném spuštění zvolte **Agent → Obnovit analýzu pracovního prostoru**.

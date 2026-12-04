@@ -13,6 +13,37 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.3 increment: automatic workspace processing
+
+On `feature/progressive-workspace-analysis` after `65a2615`, the worker
+advances workspace ranges automatically on Linux and Windows. Each accepted
+range waits for verified checkpoint publication before the next request.
+The chat shows confirmed bytes, the active range and remaining bytes.
+Pause finishes the active range. Stop keeps the preceding confirmed range.
+Provider errors suspend the run with its confirmed work available.
+Continuing within the same session also checks full source digests, including
+any bytes that have yet to be processed. Original-file passes keep their
+existing explicit batch controls.
+
+The initial test stopped after 15,468 of 190,022 bytes. The fixed version
+reaches the tail without another click. A blocking synthetic provider
+verifies both pause and cancellation during its second request, including
+the exact resume offset and zero further calls before resume. Another test
+changes the unread tail while restoring file size and modification time.
+Linux already caught that change via inode change time. Full digest
+comparison also covers platforms without that metadata, including Windows.
+
+Linux x86_64 Rust 1.97.1 passed formatting, application and test compilation,
+114 chat tests, 13 headless chat UI tests, and workspace all-targets tests
+(2,648 passed, zero failures, 10 ignored). Clippy passed with warnings
+denied. Windows GNU app and test targets compiled with the existing proxy
+helper warning. Native Windows runtime evidence remains pending. Logs are in
+`target/workspace-progression-evidence/`.
+
+Next, preserve a pending exchange before dispatch so an interruption can be
+distinguished from a never-started range, then compose a hierarchical
+document from all confirmed range reports.
+
 ## 2026-12-04 — Phase 16.10c.3 increment: recover confirmed workspace ranges
 
 Starting point `e5257006529f1407e6fa53e78bbb0b55473528d9` on

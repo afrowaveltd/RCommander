@@ -7,7 +7,7 @@ use egui::RichText;
 
 pub(super) fn controls(
     ui: &mut egui::Ui,
-    model: &Model,
+    model: &mut Model,
     state: &mut ChatUi,
     palette: &Palette,
     running: bool,
@@ -48,13 +48,32 @@ pub(super) fn controls(
     let Some((_, processed, total)) = model.chat_original_progress() else {
         return false;
     };
-    let progress = model.tf(
-        "ai.chat.analysis_coverage",
-        &[
-            ("processed", &processed.to_string()),
-            ("total", &total.to_string()),
-        ],
-    );
+    let active = model.chat_workspace_active_range();
+    let progress = if model.chat_workspace_is_progressive() {
+        let processing = active.map_or(0, |(_, bytes)| bytes);
+        model.tf(
+            "workspace.checkpoint.progress",
+            &[
+                ("confirmed", &processed.to_string()),
+                ("processing", &processing.to_string()),
+                (
+                    "remaining",
+                    &total
+                        .saturating_sub(processed)
+                        .saturating_sub(processing)
+                        .to_string(),
+                ),
+            ],
+        )
+    } else {
+        model.tf(
+            "ai.chat.analysis_coverage",
+            &[
+                ("processed", &processed.to_string()),
+                ("total", &total.to_string()),
+            ],
+        )
+    };
     let description = if model
         .chat_analysis_coverage()
         .is_some_and(|coverage| coverage.complete)
@@ -69,8 +88,24 @@ pub(super) fn controls(
             ],
         )
     };
+    let detail = active.map_or(description.clone(), |(name, _)| {
+        format!("{name}\n{description}")
+    });
     ui.label(RichText::new(progress).small())
-        .on_hover_text(description);
+        .on_hover_text(detail);
+    if let Some(pending) = model.chat_workspace_pause_pending() {
+        let key = if pending {
+            "workspace.checkpoint.pausing"
+        } else {
+            "workspace.checkpoint.pause"
+        };
+        if ui
+            .add_enabled(!pending, egui::Button::new(model.t(key)).small())
+            .clicked()
+        {
+            model.chat_pause_workspace();
+        }
+    }
     !running
         && model.chat_can_continue_analysis()
         && ui

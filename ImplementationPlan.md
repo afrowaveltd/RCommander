@@ -1923,6 +1923,12 @@ obtain fresh remote consent when necessary. Confirm ranges only after their
 findings and scope have been published atomically. Record uncertain in-flight
 work separately from confirmed coverage.
 
+Automatic progression displays confirmed bytes, the active range and the
+bytes waiting. Pause finishes the active range at its next durable checkpoint.
+Stop cancels the active request and preserves only work already confirmed.
+Provider errors suspend the analysis at that checkpoint so the owner can
+choose whether to send another request.
+
 ### Phase 16.16–16.21 — Prompt library, workload packs and reusable agent runtime
 
 Related extensions: Phase 32 reusable workflow graphs, Phase 34 typed directory provisioning templates, and Phase 36 developer toolchains. All reuse these prompt/workload/runtime contracts.
