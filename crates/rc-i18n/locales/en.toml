@@ -938,7 +938,7 @@ authors = ["RCommander contributors"]
 "ai.chat.metered" = "{model} answered via {connection} · {tokens} tokens charged"
 "ai.chat.metered_reserved" = "{model} answered via {connection} · reserved {tokens} tokens charged (the provider reported no usage)"
 "dialog.config.models" = "Models and routing"
-"ai.route.allow_remote" = "May send request data to providers this machine does not host"
+"ai.route.allow_remote" = "Allow remote providers for requests without a separate disclosure confirmation"
 "ai.route.connections" = "Connections"
 "ai.route.add_connection" = "Add connection"
 "ai.route.remove" = "Remove"
@@ -1382,7 +1382,7 @@ authors = ["RCommander contributors"]
 "ai.remote.send" = "Send to this provider"
 "ai.remote.revoke" = "Revoke remote analysis access"
 "ai.remote.active" = "Approved remote analysis · {target}"
-"ai.remote.review" = "Send the question and excerpts from these files to {target}? The provider may retain the data or charge for inference. This permission covers this question and its continuations for up to {minutes} minutes and {exchanges} exchanges.\n\nQuestion: {question}\n\nFiles:\n{sources}"
+"ai.remote.review" = "File data and your question will be sent over the Internet (possibly through a local model server). Continue only if they contain no private or confidential data. If you are unsure, choose No. The provider may retain the data or charge for inference.\n\nProvider: {target}\nFiles:\n{sources}\nQuestion: {question}\nPermission: {minutes} minutes, up to {exchanges} exchanges."
 "ai.remote.scope_changed" = "The question, selected files or provider changed or are unavailable. Review the current selection and request remote analysis again."
 
 "ai.remote.need_setting" = "Allow remote models in Agent settings to analyze an original with a remote provider."
