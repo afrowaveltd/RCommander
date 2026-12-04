@@ -73,7 +73,7 @@ fn explicit_inference_review_satisfies_network_question_but_not_policy_denial() 
     let remote = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", 1);
     let destination = LogicalDestination::parse(&remote.url()).unwrap();
     let broker = Arc::new(EgressBroker::new(
-        Policy::restrictive(),
+        Arc::new(Policy::restrictive()),
         Arc::new(crate::dns::SystemResolver),
     ));
     let access = broker
@@ -104,7 +104,7 @@ fn explicit_inference_review_satisfies_network_question_but_not_policy_denial() 
     denied.grant(Grant::new("network", "revoked network", &[Operation::Network]).any_root());
     denied.revoke("network");
     let broker = Arc::new(EgressBroker::new(
-        denied,
+        Arc::new(denied),
         Arc::new(crate::dns::SystemResolver),
     ));
     assert!(broker.approve_inference(destination, "fixture", 1).is_err());
