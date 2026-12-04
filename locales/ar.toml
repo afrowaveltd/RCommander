@@ -302,6 +302,7 @@ authors = ["RCommander contributors"]
 "workspace.read_verified_partial" = "في البادئات الكبيرة جدًا تُعاد قراءة البداية والنهاية فقط؛ والتغيير في الوسط لن يُكتشف."
 "workspace.read_changed" = "لم يبقَ المصدر يحتوي على البايتات التي جرى تحليلها. تم التخلي عن الموضع المحفوظ وملخصه."
 "workspace.read_local_only" = "يتطلب تحليل الأصل نموذجًا محليًا موثوقًا يدعم الأدوات."
+"workspace.progressive_local_only" = "يحتاج هذا المجلد إلى التحليل على دفعات. اختر نموذجًا محليًا تم التحقق منه."
 "workspace.show" = "عرض نسخة الوكيل"
 "workspace.close" = "إغلاق مساحة عمل الوكيل"
 "workspace.opened" = "لدى الوكيل نسخة: {files}"

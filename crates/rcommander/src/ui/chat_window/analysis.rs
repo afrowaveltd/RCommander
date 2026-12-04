@@ -24,7 +24,9 @@ pub(super) fn controls(
         // owner to guess why the choice is missing. The reason rides on the existing hover
         // text so the primary document action keeps its place on the surface.
         let mut hint = privacy_hint(model);
-        if let Some(reason) = model.chat_remote_unavailable() {
+        if !model.chat_workspace_is_progressive()
+            && let Some(reason) = model.chat_remote_unavailable()
+        {
             hint.push('\n');
             hint.push_str(&reason);
         }
@@ -53,7 +55,10 @@ pub(super) fn controls(
             ("total", &total.to_string()),
         ],
     );
-    let description = if processed == total {
+    let description = if model
+        .chat_analysis_coverage()
+        .is_some_and(|coverage| coverage.complete)
+    {
         model.tf("workspace.read_complete", &[("total", &total.to_string())])
     } else {
         model.tf(
@@ -67,7 +72,7 @@ pub(super) fn controls(
     ui.label(RichText::new(progress).small())
         .on_hover_text(description);
     !running
-        && processed < total
+        && model.chat_can_continue_analysis()
         && ui
             .add_enabled(
                 !model.chat_session.has_clipboard_draft(),
@@ -143,10 +148,15 @@ pub(super) fn details(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             sources(ui, model, palette, running, rtl);
-            ui.add(egui::Label::new(model.t("workspace.read_limit")).wrap());
-            encoding(ui, model, running, rtl);
+            if model.chat_session.read_original {
+                ui.add(egui::Label::new(model.t("workspace.read_limit")).wrap());
+                encoding(ui, model, running, rtl);
+            }
             if let Some((_, processed, total)) = model.chat_original_progress() {
-                let key = if processed == total {
+                let key = if model
+                    .chat_analysis_coverage()
+                    .is_some_and(|coverage| coverage.complete)
+                {
                     "workspace.read_complete"
                 } else {
                     "workspace.read_progress"
@@ -160,12 +170,13 @@ pub(super) fn details(
                 ));
             }
             row(ui, rtl, |ui| {
-                if ui
-                    .add_enabled(
-                        !running,
-                        egui::Button::new(model.t("workspace.read_back_to_chat")),
-                    )
-                    .clicked()
+                if model.chat_session.read_original
+                    && ui
+                        .add_enabled(
+                            !running,
+                            egui::Button::new(model.t("workspace.read_back_to_chat")),
+                        )
+                        .clicked()
                 {
                     model.chat_return_from_original();
                 }
@@ -220,7 +231,8 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
             }
             ui.add(egui::Label::new(RichText::new(source_progress(model, source)).small()).wrap())
                 .on_hover_text(model.t("ai.chat.source_bytes_hint"));
-            if listed.len() > 1
+            if model.chat_session.read_original
+                && listed.len() > 1
                 && !running
                 && ui
                     .add_enabled(
@@ -238,7 +250,8 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
         model.chat_remove_analysis_source(&path);
     }
     row(ui, rtl, |ui| {
-        if !running
+        if model.chat_session.read_original
+            && !running
             && ui
                 .add_enabled(
                     !running,

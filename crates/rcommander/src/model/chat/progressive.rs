@@ -12,7 +12,7 @@ use super::ChatEvent;
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
-use rc_runtime::analysis_sources::SourceId;
+use rc_runtime::analysis_sources::{SourceId, SourceSnapshot};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS, SourceRef,
 };
@@ -76,6 +76,7 @@ impl ProgressiveSource {
 #[derive(Clone)]
 pub(super) struct ProgressiveSession {
     pub remote: Option<Arc<super::remote::RemoteRun>>,
+    pub workspace: Option<rc_core::workspace::Workspace>,
     /// Frozen at the explicit action that started this turn. A later selection change
     /// never rebinds it, which is why a running turn cannot start reading a new file.
     pub sources: Vec<ProgressiveSource>,
@@ -87,6 +88,48 @@ pub(super) struct ProgressiveSession {
 }
 
 impl ProgressiveSession {
+    pub fn new(
+        snapshot: SourceSnapshot,
+        objective: String,
+        response_id: u64,
+        remote: Option<Arc<super::remote::RemoteRun>>,
+        workspace: Option<rc_core::workspace::Workspace>,
+    ) -> Self {
+        let count = snapshot.len();
+        let sources = snapshot
+            .sources()
+            .iter()
+            .map(|frozen| ProgressiveSource {
+                id: frozen.id,
+                index: frozen.index,
+                count,
+                name: workspace
+                    .as_ref()
+                    .and_then(|workspace| frozen.path.strip_prefix(&workspace.directory).ok())
+                    .map_or_else(
+                        || frozen.name.clone(),
+                        |relative| relative.display().to_string(),
+                    ),
+                path: frozen.path.clone(),
+                target: frozen.handle.clone(),
+                checkpoint: AnalysisCheckpoint::default(),
+                failed: None,
+                completed: false,
+                reads: 0,
+                reports: Vec::new(),
+            })
+            .collect();
+        Self {
+            remote,
+            workspace,
+            sources,
+            cursor: 0,
+            objective,
+            preferred_output_tokens: None,
+            response_id,
+        }
+    }
+
     pub fn pending(&self) -> bool {
         self.sources.iter().any(ProgressiveSource::pending)
     }

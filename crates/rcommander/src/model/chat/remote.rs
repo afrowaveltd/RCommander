@@ -75,7 +75,7 @@ impl rc_runtime::Backend for ReviewedBackend {
 pub(super) const REVIEW_EXCHANGES: u64 = 128;
 
 /// A cloud name is a reason to require disclosure consent, never proof of local weights.
-fn cloud_label(model: &str) -> bool {
+pub(super) fn cloud_label(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     model.ends_with(":cloud") || model.ends_with("-cloud")
 }

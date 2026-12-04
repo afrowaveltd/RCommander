@@ -130,6 +130,13 @@ a počet požadavků, které pokrývá. Při změně souborů, otázky nebo cíl
 nové potvrzení. Volba **Zastavit** ukončí aktuální průchod. Volba **Odebrat
 oprávnění ke vzdálené analýze** ukončí platnost souhlasu pro další požadavky.
 
+Velké pracovní prostory lze analyzovat ověřeným místním modelem. RCommander
+čte pracovní kopie po dávkách odpovídajících kapacitě modelu. Analýza ukazuje
+počet zpracovaných bajtů. Dokud je pracovní prostor otevřený, volba
+**Pokračovat v analýze** naváže po dávce na poslední potvrzené místo. Pokud
+se kopie změní, její dosavadní pokrytí se zruší. Novou verzi můžete prověřit
+odesláním nové otázky.
+
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy
 úryvků. Návrat ukončí možnost pokračovat v rozpracované analýze. Pro novou

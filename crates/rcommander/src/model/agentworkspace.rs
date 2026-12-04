@@ -245,6 +245,10 @@ impl Model {
         let Some(state) = self.agent_workspace.take() else {
             return CommandOutcome::None;
         };
+        if self.chat_workspace_is_progressive() {
+            self.chat_stop();
+            self.exit_original_analysis();
+        }
         let side = state.side;
         if self.panel_shows_chat(side) {
             self.set_panel_chat(side, false);

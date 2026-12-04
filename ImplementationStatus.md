@@ -13,6 +13,52 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.1 first increment: local workspace ranges
+
+`feature/progressive-workspace-analysis` starts from merge
+`fceec4a710f223f32bcb4029c3e6dc10e893885b`. [PR #72's verification run](https://github.com/afrowaveltd/RCommander/actions/runs/47400504297)
+passed on the exact head `ab835ef0bb73d769dbe7e3ddd839bf27e02bf34f`.
+Hosted Linux Rust 1.100.1 passed formatting, 2,657 workspace tests, Clippy
+and release build with 10 ignored opt-in tests. Native Windows passed 99
+chat tests and the separate notification child test. The child had no
+console window handle. Owner desktop sound playback was not exercised.
+The two hosted opt-in jobs were skipped. Local release build on Rust 1.97.1
+also completed successfully. Logs are in `target/pr72-evidence/`.
+
+The existing complete workspace-copy prompt remains available for a small
+set. When a workspace exceeds that prompt's aggregate byte or file-count
+limit, direct and routed chat can read its working copies with the existing
+local progressive range engine. The file names use manifest-relative paths.
+The source checks still validate original provenance and open only working
+copies. Every batch uses the chosen model's context and output reserve,
+keeps per-copy coverage and lets the owner continue from the last confirmed
+range. A changed copy loses its earlier coverage. Closing the workspace
+stops the analysis and releases its captured sources.
+
+The pre-change tests reproduced two independent refusals for a large
+working copy and for ten nested copies. The new fixtures also exercise a
+multi-MiB working copy and a replacement between batches. They use local
+synthetic providers and assert coverage and delivery through the source tail.
+
+Linux x86_64 with Rust 1.97.1 passed formatting, compilation of all
+`rcommander` targets, 106 chat tests, 11 chat UI tests and workspace
+all-targets tests (2,638 passed, zero failed, 10 ignored). These ran via
+`python3 .github/scripts/check-local.py -p rcommander -t model::chat::tests -t ui::chat_window::clipboard_tests --workspace-tests`.
+`cargo test --locked --workspace` with a separate temporary profile passed
+2,661 tests including doctests, with zero failures and 10 ignored.
+`cargo clippy --locked --workspace --all-targets -- -D warnings` passed.
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets --target-dir target/windows-chat62`
+passed with the existing Windows proxy-helper warning. Native Windows tests
+for this increment, opt-in live tests and owner UI acceptance are pending.
+Logs are in `target/workspace-analysis-evidence/`.
+
+The ability to split a small workspace when it exceeds a model's context,
+persistent recovery across restarts, automatic batch progression, synthesis,
+reviewed workspace edits and remote consent across workspace batches are
+follow-on work. The bounded remote consent flow remains the verified PR #72
+path. See the Phase 16.10c acceptance criteria for remaining encoding,
+resource-limit and native UI evidence.
+
 ## 2026-12-04 — PR #72 follow-up on `fix/simple-remote-file-consent`
 
 Starting revision `b8e89fc41fb12cdd783e267d004dad6eb9ca336d`. The Linux

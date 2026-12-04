@@ -135,6 +135,13 @@ and how many requests it covers. Changes to the files, question or destination
 require a fresh review. **Stop** cancels the running pass. **Revoke remote
 analysis access** ends approval for further requests.
 
+Large workspaces can be analyzed with a verified local model. RCommander
+reads the working copies in batches sized for that model. The analysis shows
+how many bytes were reviewed. Choose **Continue analysis** after a batch to
+pick up at the last confirmed position while the workspace is open. If a copy
+changes, its earlier coverage is discarded and you can send a new question
+to review the new version.
+
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source
 path and excerpt spans. Returning closes the continuation for that analysis.
