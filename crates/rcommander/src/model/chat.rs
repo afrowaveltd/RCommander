@@ -4241,6 +4241,73 @@ mod tests {
     }
 
     #[test]
+    fn protected_original_paths_are_not_disclosed_through_workspace_copies() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        for (directory, name) in [(".ssh", "id_rsa"), (".aws", "config"), (".GIT", "config")] {
+            let (_profile, mut model, seen) = chat_model(vec!["unexpected"], None);
+            let source = tempfile::tempdir().unwrap();
+            let folder = source.path().join(directory);
+            std::fs::create_dir(&folder).unwrap();
+            let original = folder.join(name);
+            std::fs::write(&original, "synthetic fixture only").unwrap();
+            model.left = Panel::new(Location::local(&folder), &model.settings);
+            model.focus = Side::Left;
+            model.left.selection.toggle(name);
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+            let copy = model.workspace().unwrap().files[0].copy.clone();
+            assert!(copy.is_file());
+            assert_eq!(
+                std::fs::read_to_string(&copy).unwrap(),
+                "synthetic fixture only"
+            );
+            model.chat().input = "Review this file".into();
+            let outcome = model.chat_send_from(Some(Side::Right));
+            assert!(
+                matches!(outcome, CommandOutcome::Failed(ref reason) if reason.contains("protected")),
+                "{directory}/{name}: {outcome:?}"
+            );
+            assert!(seen.lock().unwrap().is_empty());
+            assert_eq!(
+                std::fs::read_to_string(original).unwrap(),
+                "synthetic fixture only"
+            );
+            assert_eq!(model.chat().input, "Review this file");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolved_protected_original_is_not_disclosed_through_a_workspace_alias() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["unexpected"], None);
+        let source = tempfile::tempdir().unwrap();
+        let folder = source.path().join(".aws");
+        std::fs::create_dir(&folder).unwrap();
+        let original = folder.join("config");
+        std::fs::write(&original, "synthetic fixture only").unwrap();
+        let alias = source.path().join("ordinary");
+        std::os::unix::fs::symlink(&folder, &alias).unwrap();
+        model.left = Panel::new(Location::local(&alias), &model.settings);
+        model.focus = Side::Left;
+        model.left.selection.toggle("config");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        model.chat().input = "Review this file".into();
+        assert!(matches!(
+            model.chat_send_from(Some(Side::Right)),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(original).unwrap(),
+            "synthetic fixture only"
+        );
+    }
+
+    #[test]
     fn oversized_workspace_text_fails_before_inference() {
         use crate::model::{CommandOutcome, Panel, Side};
         let (_profile, mut model, seen) = chat_model(vec!["unexpected"], None);
