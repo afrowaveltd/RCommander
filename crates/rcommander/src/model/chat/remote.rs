@@ -92,13 +92,12 @@ impl Model {
         if self.routing_enabled() != id.is_some() {
             return Err("ai.remote.need_catalog");
         }
-        let (mut connection, model, resolved, declared_remote) = if let Some(id) = id {
+        let (mut connection, model, resolved) = if let Some(id) = id {
             let catalogue = rc_core::ai_configuration::effective_chat_catalogue(
                 settings,
                 &settings.model_catalog,
             );
             let mut resolved = resolve(&catalogue, id).map_err(|_| "ai.remote.need_catalog")?;
-            let declared_remote = !resolved.local;
             resolved.local = false;
             let connection = catalogue
                 .connections
@@ -106,29 +105,21 @@ impl Model {
                 .find(|item| item.id == resolved.connection_id)
                 .ok_or("ai.remote.need_connection")?
                 .clone();
-            (
-                connection,
-                resolved.provider_model.clone(),
-                Some(resolved),
-                declared_remote,
-            )
+            (connection, resolved.provider_model.clone(), Some(resolved))
         } else {
             let mut connection = ProviderConnection::new("default", &settings.provider_url);
             connection.kind = rc_core::providers::ProviderKind::parse(&settings.provider_kind)
                 .ok_or("ai.remote.need_connection")?;
-            (connection, settings.model.clone(), None, false)
+            (connection, settings.model.clone(), None)
         };
         connection.base_url =
             normalize_base_url(&connection.base_url).map_err(|_| "ai.remote.need_connection")?;
         if model.trim().is_empty() {
             return Err("ai.remote.need_model");
         }
-        // A loopback Ollama instance can forward a cloud model. Permit a
-        // reviewed loopback exchange for a named cloud model or an explicitly
-        // nonlocal catalogue binding; never treat it as verified local inference.
-        if connection.looks_local() && !declared_remote && !cloud_label(&model) && !cfg!(test) {
-            return Err("ai.remote.need_remote");
-        }
+        // A loopback server can forward inference. A failed local-weight check
+        // may therefore lead to explicit consent even for an unfamiliar alias;
+        // it must never be treated as proof of local execution.
         let destination = rc_llm::inference_destination(connection.kind, &connection.base_url)
             .map_err(|_| "ai.remote.need_connection")?;
         if !destination.is_tls() && !destination.host().is_localhost() {
@@ -172,7 +163,6 @@ impl Model {
         // Name the obstacle the owner can actually act on, most specific first.
         let key = [
             "ai.remote.need_https",
-            "ai.remote.need_remote",
             "ai.remote.need_model",
             "ai.remote.need_connection",
         ]
@@ -227,18 +217,19 @@ impl Model {
             workload.allow_remote = true;
             let ledger = self.quota_ledger().ok()??;
             let guard = ledger.try_lock().ok()?;
-            let decision =
-                rc_core::routing::choose(&catalogue, &guard, &workload, chrono::Utc::now().timestamp());
+            let decision = rc_core::routing::choose(
+                &catalogue,
+                &guard,
+                &workload,
+                chrono::Utc::now().timestamp(),
+            );
             let id = decision.model_id()?.to_owned();
             let resolved = resolve(&catalogue, &id).ok()?;
             let connection = catalogue
                 .connections
                 .iter()
                 .find(|connection| connection.id == resolved.connection_id)?;
-            if resolved.local
-                && connection.looks_local()
-                && !cloud_label(&resolved.provider_model)
-            {
+            if resolved.local && connection.looks_local() && !cloud_label(&resolved.provider_model) {
                 return None;
             }
             Some(id)
