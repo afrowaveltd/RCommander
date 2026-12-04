@@ -274,7 +274,48 @@ fn workspace_review(
         );
     }
     ui.separator();
+    // A finished check is collected before the review is borrowed, so the record can be stored
+    // without holding a borrow of the items it describes.
+    if state.job.relative().is_some() {
+        state.finish_validation();
+    }
+    if state.job.relative().is_some() {
+        // Keep drawing while a check runs, so "checking…" becomes its result without the owner
+        // having to move the mouse.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
     let mut apply = false;
+    // Optional validation is requested from the row, but started after the review borrow ends:
+    // starting one needs the state, and the row is reading the items.
+    let mut validation_request: Option<(String, rc_core::validate::ValidationPlan)> = None;
+    let mut cancel_check = false;
+    let mut approve_check = false;
+    let mut decline_check = false;
+    // Everything the row needs to know about validation, gathered before the borrow.
+    let validation = {
+        let current = state.review.items.get(state.selected);
+        let plan = current.map_or_else(
+            || rc_core::validate::ValidationPlan::Unsupported {
+                reason: String::new(),
+            },
+            |item| rc_core::validate::plan(&item.original),
+        );
+        let record = current
+            .and_then(|item| state.validation_for(&item.relative, item))
+            .cloned();
+        let stale = record.is_none()
+            && current.is_some_and(|item| state.validation.contains_key(&item.relative));
+        let running =
+            current.is_some_and(|item| state.job.relative() == Some(item.relative.as_str()));
+        ValidationView {
+            plan,
+            record,
+            stale,
+            running,
+            pending: state.pending.is_some(),
+        }
+    };
     let row = egui::vec2(
         ui.available_width(),
         ui.available_height().min(REVIEW_ROW_HEIGHT),
@@ -321,6 +362,7 @@ fn workspace_review(
         // The diff of the selected file.
         // The current file is taken mutably: the ticks are the whole point of the view.
         let selected_index = state.selected;
+
         ui.vertical(|ui| match state.review.items.get_mut(selected_index) {
             Some(item) => {
                 if let Some(reason) = &item.blocked {
@@ -347,6 +389,91 @@ fn workspace_review(
                             ui.label(egui::RichText::new(message).small().color(palette.warning));
                         }
                         rc_core::validate::Verdict::Unknown => {}
+                    }
+                    // Optional validation: one check of this candidate, asked for explicitly. What
+                    // would run is shown before it runs, and a program waits for its own approval.
+                    match &validation.plan {
+                        rc_core::validate::ValidationPlan::Unsupported { reason } => {
+                            ui.label(
+                                egui::RichText::new(
+                                    model.tf(
+                                        "workspace.validate.unsupported",
+                                        &[("reason", reason)],
+                                    ),
+                                )
+                                .small()
+                                .color(palette.hidden),
+                            );
+                        }
+                        plan => {
+                            ui.horizontal(|ui| {
+                                if validation.running {
+                                    ui.label(
+                                        egui::RichText::new(model.t("workspace.validate.running"))
+                                            .small()
+                                            .color(palette.accent),
+                                    );
+                                    if ui.button(model.t("workspace.validate.cancel")).clicked() {
+                                        cancel_check = true;
+                                    }
+                                } else if ui
+                                    .add_enabled(
+                                        !validation.pending,
+                                        egui::Button::new(model.t("workspace.validate.run")),
+                                    )
+                                    .clicked()
+                                {
+                                    validation_request =
+                                        Some((item.relative.clone(), plan.clone()));
+                                }
+                                if let Some(command) = plan.command_line() {
+                                    ui.label(
+                                        egui::RichText::new(model.tf(
+                                            "workspace.validate.would_run",
+                                            &[("command", &command)],
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(palette.hidden),
+                                    );
+                                }
+                            });
+                            // The result, or why it no longer applies.
+                            if let Some(record) = &validation.record {
+                                let colour = if record.outcome.is_passed() {
+                                    palette.archive
+                                } else {
+                                    palette.warning
+                                };
+                                ui.label(
+                                    egui::RichText::new(model.tf(
+                                        "workspace.validate.result",
+                                        &[("label", record.outcome.label())],
+                                    ))
+                                    .small()
+                                    .color(colour),
+                                );
+                                if let Some(detail) = record.outcome.detail() {
+                                    ui.label(
+                                        egui::RichText::new(detail)
+                                            .small()
+                                            .monospace()
+                                            .color(palette.foreground),
+                                    );
+                                }
+                                ui.label(
+                                    egui::RichText::new(model.t("workspace.validate.note"))
+                                        .small()
+                                        .color(palette.hidden),
+                                );
+                            } else if validation.stale {
+                                ui.label(
+                                    egui::RichText::new(model.t("workspace.validate.stale"))
+                                        .small()
+                                        .color(palette.warning),
+                                );
+                            }
+                        }
                     }
                     // The blocked state is read before the loop: the loop borrows the hunks
                     // mutably, and `item.blocked` would borrow all of `item`.
@@ -410,6 +537,62 @@ fn workspace_review(
             }
         });
     });
+    // Starting a program check needs the owner's second, explicit approval. The request is
+    // recorded first, then the approval is drawn, then the answer is acted on — in one frame, so
+    // the owner sees the command they are approving immediately.
+    if let Some(request) = validation_request {
+        if request.1.needs_approval() {
+            state.pending = Some(crate::model::dialogs::PendingValidation {
+                relative: request.0,
+                plan: request.1,
+            });
+        } else {
+            // An in-process parse starts no program, so there is nothing to approve separately.
+            start_workspace_check(model, state, &request.0, request.1);
+        }
+    }
+    if let Some(pending) = state.pending.clone() {
+        ui.separator();
+        ui.label(
+            egui::RichText::new(
+                model.tf("workspace.validate.approve", &[("file", &pending.relative)]),
+            )
+            .color(palette.warning),
+        );
+        if let Some(command) = pending.command() {
+            ui.label(
+                egui::RichText::new(command)
+                    .monospace()
+                    .small()
+                    .color(palette.foreground),
+            );
+        }
+        if let Some(reason) = pending.reason() {
+            ui.label(egui::RichText::new(reason).small().color(palette.hidden));
+        }
+        ui.label(
+            egui::RichText::new(model.t("workspace.validate.separate"))
+                .small()
+                .color(palette.hidden),
+        );
+        ui.horizontal(|ui| {
+            if ui.button(model.t("workspace.validate.confirm")).clicked() {
+                approve_check = true;
+            }
+            if ui.button(model.t("workspace.validate.decline")).clicked() {
+                decline_check = true;
+            }
+        });
+    }
+    if decline_check {
+        state.pending = None;
+    }
+    if approve_check && let Some(pending) = state.pending.take() {
+        start_workspace_check(model, state, &pending.relative, pending.plan);
+    }
+    if cancel_check {
+        state.job.cancel();
+    }
     if !state.status.is_empty() {
         ui.separator();
         ui.label(egui::RichText::new(&state.status).color(palette.warning));
@@ -440,6 +623,57 @@ fn workspace_review(
         }
     }
     DialogAction::None
+}
+
+/// What the review row needs to know about the selected candidate's check.
+struct ValidationView {
+    plan: rc_core::validate::ValidationPlan,
+    record: Option<crate::model::dialogs::ValidationRecord>,
+    /// A record exists but describes a different candidate, or a partial selection.
+    stale: bool,
+    running: bool,
+    /// A program check is waiting for its own approval.
+    pending: bool,
+}
+
+/// Start one check of the staged candidate.
+///
+/// An external check is a side effect, so it is written to the audit log with the approval that
+/// allowed it; the in-process parse is not.
+fn start_workspace_check(
+    model: &mut Model,
+    state: &mut WorkspaceReviewState,
+    relative: &str,
+    plan: rc_core::validate::ValidationPlan,
+) {
+    let Some(item) = state
+        .review
+        .items
+        .iter()
+        .find(|item| item.relative == relative)
+        .cloned()
+    else {
+        return;
+    };
+    if plan.needs_approval() {
+        model.audit().record(
+            "workspace candidate check",
+            "execute",
+            &item.original.display().to_string(),
+            "",
+            rc_core::audit::Verdict::Allowed,
+            "approved in the workspace review",
+        );
+    }
+    state.drop_validation(relative);
+    state.job = crate::model::dialogs::ValidationJob::start(
+        relative.to_string(),
+        &item,
+        plan,
+        rc_core::validate::Limits::default(),
+    );
+    // The first frame after starting must not wait for the owner to move the mouse.
+    // (`workspace_review` requests a repaint while a job is in flight.)
 }
 
 /// The "open with" chooser: a searchable list of the desktop's applications.

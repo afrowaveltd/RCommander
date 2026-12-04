@@ -183,6 +183,14 @@ impl ValidationPlan {
         matches!(self, ValidationPlan::External(_))
     }
 
+    /// Why the offered check parses rather than runs, shown beside the approval.
+    pub fn parse_only_reason(&self) -> Option<&'static str> {
+        match self {
+            ValidationPlan::External(check) => Some(check.reason),
+            _ => None,
+        }
+    }
+
     /// The operation the owner is asked to approve, or `None` for an in-process parse.
     pub fn command_line(&self) -> Option<String> {
         match self {

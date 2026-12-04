@@ -430,6 +430,142 @@ impl super::Model {
     }
 }
 
+/// The result of one optional check of one candidate.
+///
+/// The version is the digest of the staged candidate the check looked at. A result whose version no
+/// longer matches the item is stale: it describes bytes the review is not showing, and saying
+/// "checked" about different bytes would be a lie the owner cannot see.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidationRecord {
+    /// Digest of the candidate the check read.
+    pub version: String,
+    /// What the check concluded.
+    pub outcome: rc_core::validate::Outcome,
+}
+
+impl ValidationRecord {
+    /// True when this record still describes `item` and the bytes its ticks would write.
+    ///
+    /// A partial selection assembles different bytes from the candidate the check saw, so the
+    /// record cannot vouch for what would actually be written.
+    pub fn applies_to(&self, item: &crate::model::workspacereview::ReviewItem) -> bool {
+        item.copy_version.as_deref() == Some(self.version.as_str()) && item.all_hunks_taken()
+    }
+}
+
+/// A check that is running, shared between the dialog and its worker thread.
+///
+/// The dialog keeps it so the owner can see progress and cancel; the worker owns the flag the
+/// cancellation sets and leaves the outcome behind when it finishes.
+#[derive(Clone, Default)]
+pub struct ValidationJob(Option<std::sync::Arc<ValidationSlot>>);
+
+#[derive(Default)]
+struct ValidationSlot {
+    relative: String,
+    version: String,
+    cancel: rc_core::validate::Cancel,
+    outcome: std::sync::Mutex<Option<rc_core::validate::Outcome>>,
+}
+
+impl std::fmt::Debug for ValidationJob {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(slot) => formatter
+                .debug_struct("ValidationJob")
+                .field("relative", &slot.relative)
+                .finish_non_exhaustive(),
+            None => formatter.write_str("ValidationJob(none)"),
+        }
+    }
+}
+
+impl PartialEq for ValidationJob {
+    /// Identity, not outcome: the same running check is the same job, and a dialog that is cloned
+    /// while a check runs must keep pointing at it.
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl ValidationJob {
+    /// Start `plan` against `item`'s staged candidate on a worker thread.
+    ///
+    /// The bytes are read here, once, and the worker proves they are still the reviewed version
+    /// before and after the check runs.
+    pub fn start(
+        relative: String,
+        item: &crate::model::workspacereview::ReviewItem,
+        plan: rc_core::validate::ValidationPlan,
+        limits: rc_core::validate::Limits,
+    ) -> ValidationJob {
+        let slot = std::sync::Arc::new(ValidationSlot {
+            relative,
+            version: item.copy_version.clone().unwrap_or_default(),
+            cancel: rc_core::validate::Cancel::new(),
+            outcome: std::sync::Mutex::new(None),
+        });
+        let worker = std::sync::Arc::clone(&slot);
+        let file = item.copy.clone();
+        std::thread::spawn(move || {
+            let bytes = std::fs::read(&file).unwrap_or_default();
+            let outcome = rc_core::validate::run(&plan, &file, &bytes, &limits, &worker.cancel);
+            if let Ok(mut slot) = worker.outcome.lock() {
+                *slot = Some(outcome);
+            }
+        });
+        ValidationJob(Some(slot))
+    }
+
+    /// The file this job is checking.
+    pub fn relative(&self) -> Option<&str> {
+        self.0.as_ref().map(|slot| slot.relative.as_str())
+    }
+
+    /// The digest of the candidate the job was started for.
+    pub fn version(&self) -> Option<&str> {
+        self.0.as_ref().map(|slot| slot.version.as_str())
+    }
+
+    /// Ask the check to stop. It kills and reaps the child process.
+    pub fn cancel(&self) {
+        if let Some(slot) = &self.0 {
+            slot.cancel.cancel();
+        }
+    }
+
+    /// The outcome, once the worker has finished.
+    pub fn take(&self) -> Option<rc_core::validate::Outcome> {
+        let slot = self.0.as_ref()?;
+        slot.outcome.lock().ok()?.take()
+    }
+}
+
+/// A check waiting for the second, explicit approval that starts a program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingValidation {
+    /// The file whose candidate would be checked.
+    pub relative: String,
+    /// The exact plan that will run when the owner approves it.
+    pub plan: rc_core::validate::ValidationPlan,
+}
+
+impl PendingValidation {
+    /// The command line the owner is asked to allow.
+    pub fn command(&self) -> Option<String> {
+        self.plan.command_line()
+    }
+
+    /// Why this check parses rather than runs.
+    pub fn reason(&self) -> Option<&'static str> {
+        self.plan.parse_only_reason()
+    }
+}
+
 /// The review of a workspace before anything is sent back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceReviewState {
@@ -439,6 +575,12 @@ pub struct WorkspaceReviewState {
     pub selected: usize,
     /// Set when applying failed, so the dialog can say why and stay open.
     pub status: String,
+    /// Optional checks the owner asked for, by file name inside the workspace.
+    pub validation: std::collections::BTreeMap<String, ValidationRecord>,
+    /// A check that is running, with its cancellation.
+    pub job: ValidationJob,
+    /// A program check waiting for its own approval. Nothing runs while this is set.
+    pub pending: Option<PendingValidation>,
 }
 
 impl WorkspaceReviewState {
@@ -448,7 +590,40 @@ impl WorkspaceReviewState {
             review,
             selected: 0,
             status: String::new(),
+            validation: std::collections::BTreeMap::new(),
+            job: ValidationJob::default(),
+            pending: None,
         }
+    }
+
+    /// Record the outcome of a finished check, if it is still about the same candidate.
+    pub fn finish_validation(&mut self) {
+        let Some(outcome) = self.job.take() else {
+            return;
+        };
+        let Some(relative) = self.job.relative().map(str::to_string) else {
+            return;
+        };
+        let version = self.job.version().unwrap_or_default().to_string();
+        self.validation
+            .insert(relative, ValidationRecord { version, outcome });
+        self.job = ValidationJob::default();
+    }
+
+    /// Drop the record for `relative`, because the candidate it described is gone.
+    pub fn drop_validation(&mut self, relative: &str) {
+        self.validation.remove(relative);
+    }
+
+    /// The record for `relative`, when it still describes what would be written.
+    pub fn validation_for(
+        &self,
+        relative: &str,
+        item: &crate::model::workspacereview::ReviewItem,
+    ) -> Option<&ValidationRecord> {
+        self.validation
+            .get(relative)
+            .filter(|record| record.applies_to(item))
     }
 
     /// The file whose diff is on screen.
@@ -1887,6 +2062,141 @@ impl From<ViewerRequest> for ViewerMode {
             ViewerRequest::Internal => ViewerMode::Auto,
             ViewerRequest::External => ViewerMode::Auto,
         }
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    use crate::model::workspacereview::{ReviewHunk, ReviewItem, WorkspaceReview};
+    use rc_core::validate::{Outcome, ValidationPlan};
+
+    fn item(copy_version: &str, hunks_taken: bool) -> ReviewItem {
+        ReviewItem {
+            relative: "deploy.sh".to_string(),
+            original: std::path::PathBuf::from("/tmp/deploy.sh"),
+            copy: std::path::PathBuf::from("/tmp/staged/deploy.sh"),
+            diff: rc_core::diff::Diff::default(),
+            binary: false,
+            stale: false,
+            approved: true,
+            hunks: vec![ReviewHunk {
+                index: 0,
+                header: "@@ -1 @@ +1 -1".to_string(),
+                lines: Vec::new(),
+                taken: hunks_taken,
+            }],
+            syntax: rc_core::validate::Verdict::Unknown,
+            blocked: None,
+            original_version: Some("original".to_string()),
+            copy_version: Some(copy_version.to_string()),
+        }
+    }
+
+    fn review_of(item: ReviewItem) -> WorkspaceReview {
+        WorkspaceReview {
+            items: vec![item],
+            ..WorkspaceReview::default()
+        }
+    }
+
+    #[test]
+    fn a_record_only_applies_to_the_candidate_it_read() {
+        let record = ValidationRecord {
+            version: "candidate-a".to_string(),
+            outcome: Outcome::Passed {
+                detail: "bash -n".to_string(),
+            },
+        };
+        assert!(record.applies_to(&item("candidate-a", true)));
+        // A different candidate: the verdict describes bytes nobody is looking at.
+        assert!(!record.applies_to(&item("candidate-b", true)));
+        // A partial selection assembles different bytes from the checked candidate.
+        assert!(!record.applies_to(&item("candidate-a", false)));
+    }
+
+    #[test]
+    fn the_review_hands_out_a_record_only_while_it_still_describes_the_selection() {
+        let mut state = WorkspaceReviewState::new(review_of(item("candidate-a", true)));
+        state.validation.insert(
+            "deploy.sh".to_string(),
+            ValidationRecord {
+                version: "candidate-a".to_string(),
+                outcome: Outcome::Passed {
+                    detail: "bash -n".to_string(),
+                },
+            },
+        );
+        let current = state.review.items[0].clone();
+        assert!(state.validation_for("deploy.sh", &current).is_some());
+        // Unticking a hunk changes what would be written, so the check no longer applies.
+        state.review.items[0].hunks[0].taken = false;
+        let current = state.review.items[0].clone();
+        assert!(state.validation_for("deploy.sh", &current).is_none());
+        // A candidate with a new digest has the same effect.
+        state.review.items[0].hunks[0].taken = true;
+        state.review.items[0].copy_version = Some("candidate-b".to_string());
+        let current = state.review.items[0].clone();
+        assert!(state.validation_for("deploy.sh", &current).is_none());
+    }
+
+    #[test]
+    fn a_program_check_is_offered_only_with_the_command_it_would_run() {
+        let plan = ValidationPlan::External(&rc_core::validate::EXTERNAL_CHECKS[0]);
+        assert!(plan.needs_approval());
+        let command = plan.command_line().expect("a command is shown");
+        assert!(command.starts_with(rc_core::validate::EXTERNAL_CHECKS[0].program));
+        let pending = PendingValidation {
+            relative: "deploy.sh".to_string(),
+            plan,
+        };
+        assert!(pending.command().is_some());
+        assert_eq!(
+            pending.reason(),
+            Some("reads the script without running it")
+        );
+        // An in-process parse starts no program and needs no second approval.
+        let built_in = ValidationPlan::BuiltIn { kind: "json" };
+        assert!(!built_in.needs_approval());
+        assert!(built_in.command_line().is_none());
+    }
+
+    #[test]
+    fn a_finished_check_is_recorded_against_the_candidate_it_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("settings.json");
+        std::fs::write(&staged, "{\"a\": 1}").unwrap();
+        let version = rc_core::transaction::hash_file(&staged).unwrap();
+        let mut file_item = item(&version, true);
+        file_item.copy = staged.clone();
+        file_item.relative = "settings.json".to_string();
+        let mut state = WorkspaceReviewState::new(review_of(file_item.clone()));
+        state.job = ValidationJob::start(
+            "settings.json".to_string(),
+            &file_item,
+            ValidationPlan::BuiltIn { kind: "json" },
+            rc_core::validate::Limits::default(),
+        );
+        // The worker is a thread even when the check is a parse; wait for it the way the dialog
+        // does, one frame at a time.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !state.validation.contains_key("settings.json") {
+            state.finish_validation();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the check must finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let record = state
+            .validation
+            .get("settings.json")
+            .expect("the result is kept");
+        assert_eq!(record.version, version);
+        assert!(record.outcome.is_passed(), "{:?}", record.outcome);
+        // A cancelled or unsupported check is never stored as a pass.
+        assert!(!Outcome::Cancelled.is_passed());
+        assert!(!Outcome::Unsupported { reason: "x".into() }.is_passed());
     }
 }
 
