@@ -1,5 +1,85 @@
 # RCommander development handoff
 
+## 2026-12-04 Phase 16.10c.4 — scoped workspace editing (continuation)
+
+Session that resumed the interrupted agent. Three increments, each committed and
+verified on its own; this section supersedes the "still unfinished" list of the
+section below, which is kept for the recovery record.
+
+| State | Detail |
+| --- | --- |
+| Branch | `feature/progressive-workspace-analysis` (5 commits ahead of `origin` at the start) |
+| Start | `dcdc7b1`, dirty tree from an interrupted session |
+| Commits | `8570222` review obeys the displayed selection · `06885e1` its record · `948aa4a` edit-proposal module · `95b518c` scoped editing · `2808082` its record |
+| Tree | clean; nothing pushed |
+| Verified on | Linux x86_64, Rust 1.97.1 |
+
+### Increment 1 — the review decides what is written (`8570222`)
+
+The red test `applying_the_workspace_review_obeys_the_displayed_file_selection`
+had two independent causes: the Apply button was drawn below the dialog (a
+vertical separator inside a horizontal layout takes the whole height offered), and
+`apply_workspace_approved` rebuilt its own review, ignoring the dialog's ticks.
+Both are fixed; `apply_workspace_review(&review)` is now the only path, and
+`ReviewItem` carries the hashes it displayed so a file that moved on is refused.
+`Diff::apply_selected_preserving` keeps CRLF through a partial hunk selection. The
+transaction now uses a private (0700) directory, flushed backups, a guarded
+manifest publication and a staged, flushed, version-rechecked target replacement
+that preserves the file's permissions. Details and the reasoning about umask 0002
+destinations are in the commit message.
+
+### Increment 2 — the edit-proposal module (`948aa4a`)
+
+`crates/rc-runtime/src/workspace_edits.rs` existed as an unwired draft and needed
+serde's derives, which rc-runtime did not depend on. Declared, verified, and
+extended with two tests for the refusal paths the draft had not covered.
+
+### Increment 3 — scoped editing of the copies (`95b518c`)
+
+`chat_send_workspace_edits` runs the analysis as ranges with an edit instruction;
+`chat_review_workspace_edits` assembles candidates and opens the existing review
+over them. Approving writes the **working copies**; the originals stay a separate
+promotion review, which is what the plan requires. `ReviewKind` keeps the two
+messages and audit origins apart. Findings are revalidated against the copies and
+the workspace identity before use, candidates are staged (never written over a
+copy), manifest names that escape the staging directory are refused, and non-UTF-8
+copies are refused rather than corrupted. The row menu exposes both steps in all
+three locales.
+
+### Verification actually run
+
+`cargo fmt --all --check` clean; `cargo test --locked --workspace --all-targets`
+with an isolated `RCOMMANDER_CONFIG_DIR` → 2,672 passed, 0 failed, 10 ignored;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean. Logs are in
+`target/workspace-edit-evidence/green-*.log`, next to the red logs from the
+interrupted session. **Not run:** a live local-model end-to-end edit, native
+Windows runtime acceptance, and the hosted CI gate.
+
+### What is still open, in dependency order
+
+1. **Optional approved validation of an edited copy.** The review shows the
+   existing syntax verdict and runs nothing; a separately approved linter/parser
+   pass on the staged candidate does not exist yet. This is the next step the plan
+   names for 16.10c.4.
+2. **Live local-model run.** Every claim here is from synthetic providers. A small
+   model proposing a coherent edit of a large script, and a large script crossing
+   several ranges, is still unproven outside the fixtures.
+3. **Native Windows runtime acceptance** for the review, transaction and edit
+   paths. The cross-compiled check is not a runtime run.
+4. **16.10c.5 integration polish:** the edit review is reachable only from the row
+   menu and the commands, not from the chat panel; localized coverage is shown in
+   the review but the chat panel does not summarize an edit pass.
+5. **Hosted gate.** No push was made, so the authoritative CI run is pending.
+
+### Exact next step
+
+Implement the approved validation step for an edited copy: offer the existing
+`rc_core::validate` verdict for the file type on the staged candidate, let the
+owner approve the pass explicitly, show its output in the review, and never execute
+the file. Then record the live local-model and Windows runs.
+
+---
+
 ## 2026-12-04 Phase 16.10c.4 (first half) — the review decides what is written
 
 The previous agent was interrupted by a usage limit mid-implementation. Its
