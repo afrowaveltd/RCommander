@@ -13,6 +13,41 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Native Windows CI socket failures (fix pending verification)
+
+The native Windows jobs at `cca17ebe8167d0873556793f9acfe60bd8568234`
+failed in two distinct loopback tests. Neither requires Ollama, Strata,
+DeepSeek, an API key, or any running inference engine.
+
+- [Quality gates run 219](https://github.com/afrowaveltd/RCommander/actions/runs/47272504902),
+  Windows authentication guard: `http::client::proxy_tests::cancellation_closes_an_inflight_proxy_exchange`
+  failed at the peer read with Winsock 10060 (TimedOut). Linux workspace passed.
+- [Windows portable test build 24](https://github.com/afrowaveltd/RCommander/actions/runs/47272556280):
+  `model::chat::tests::reviewed_originals_use_the_broker_for_direct_and_routed_progressive_calls`
+  failed at a mock-server read with Winsock 10035 (WouldBlock), then the
+  assertion that continuation sent additional requests failed.
+
+The proposed correction restores blocking I/O on accepted fixture sockets
+whose listener is nonblocking, in both reviewed-original-analysis fixtures.
+The shared HTTP transport now uses deadline-bounded cancellable nonblocking
+I/O on Windows, so cancellation does not rely exclusively on a different
+thread interrupting a blocking receive through a duplicate socket handle.
+Other platforms retain their blocking timeout path. The existing typed
+cancellation and exact wire/privacy assertions remain mandatory. A new
+Windows regression exercises cancellation without the shutdown shortcut;
+a delayed-response fixture checks that waiting for data still succeeds.
+
+No CI tests were removed, ignored, or made dependent on a real model.
+The original native CI failures are reproduced in hosted logs; the new
+regression was written before the transport correction, but was not run
+locally (no Rust toolchain or native Windows environment available here).
+Formatting, Linux workspace/Clippy, the Windows proxy/provider gates and
+the Windows portable chat suite are **pending** on the corrected revision.
+Do not declare a successful Windows build or publish a release until the
+appropriate native acceptance has passed. The portable workflow requires
+a new run on the corrected revision; rerunning the old failed revision
+would not verify the fix.
+
 ## Summary
 
 | Phase | Area | State |

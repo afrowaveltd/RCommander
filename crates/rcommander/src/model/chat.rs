@@ -5220,6 +5220,9 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
                     };
+                    // Winsock accept inherits the listener's nonblocking mode.
+                    // Restore blocking I/O before using BufReader and read timeouts.
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(2)))
                         .unwrap();
@@ -5453,6 +5456,9 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                         continue;
                     };
+                    // Winsock accept inherits the listener's nonblocking mode.
+                    // Restore blocking I/O before using BufReader and read timeouts.
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                         .unwrap();

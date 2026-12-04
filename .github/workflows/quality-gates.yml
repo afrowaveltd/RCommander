@@ -68,7 +68,7 @@ jobs:
   windows-auth-guard:
     name: Windows authentication guard
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
@@ -104,6 +104,13 @@ jobs:
           New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
           cargo test --locked -p rc-agent -p rc-research
           if ($LASTEXITCODE -ne 0) { throw 'MCP and research transport tests failed' }
+
+      - name: Test isolated chat and mock inference on Windows
+        run: |
+          $env:RCOMMANDER_CONFIG_DIR = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
+          cargo test --locked -p rcommander --lib model::chat::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Windows chat model tests failed' }
 
   sftp:
     name: Real SFTP (opt-in)

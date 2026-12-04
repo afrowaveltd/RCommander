@@ -9,6 +9,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 fn proxy(reply: impl Into<String>) -> (SocketAddr, std::thread::JoinHandle<String>) {
+    proxy_with_delay(reply, Duration::ZERO)
+}
+
+fn proxy_with_delay(
+    reply: impl Into<String>,
+    delay: Duration,
+) -> (SocketAddr, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let reply = reply.into();
@@ -27,6 +34,7 @@ fn proxy(reply: impl Into<String>) -> (SocketAddr, std::thread::JoinHandle<Strin
                 break;
             }
         }
+        std::thread::sleep(delay);
         socket.write_all(reply.as_bytes()).unwrap();
         head
     });
@@ -61,6 +69,24 @@ fn an_http_proxy_receives_absolute_form_and_the_approved_host() {
         "{wire:?}"
     );
     assert!(wire.contains("\r\nHost: origin.invalid:8081\r\n"));
+}
+
+#[test]
+fn a_delayed_proxy_response_still_completes_within_the_request_budget() {
+    let (address, peer) = proxy_with_delay(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK",
+        Duration::from_millis(100),
+    );
+    let response = routed("http://origin.invalid", address)
+        .get(
+            "/",
+            Budget::new(Duration::from_secs(2)),
+            &StreamControl::default(),
+        )
+        .unwrap();
+    assert_eq!(response.body, "OK");
+    let wire = peer.join().unwrap();
+    assert!(wire.starts_with("GET http://origin.invalid:80/ HTTP/1.1\r\n"));
 }
 
 #[test]
@@ -211,6 +237,17 @@ fn oversized_and_malformed_proxy_responses_fail_explicitly() {
 
 #[test]
 fn cancellation_closes_an_inflight_proxy_exchange() {
+    assert_cancellation_closes_proxy_exchange(true);
+}
+
+#[cfg(windows)]
+#[test]
+fn cancellation_does_not_depend_on_interrupting_a_blocking_windows_socket() {
+    // Exercise the fallback independently of shutdown on a duplicated socket.
+    assert_cancellation_closes_proxy_exchange(false);
+}
+
+fn assert_cancellation_closes_proxy_exchange(shutdown_socket: bool) {
     use std::io::Read as _;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -241,7 +278,13 @@ fn cancellation_closes_an_inflight_proxy_exchange() {
         )
     });
     wait.recv_timeout(Duration::from_secs(3)).unwrap();
-    control.cancel();
+    if shutdown_socket {
+        control.cancel();
+    } else {
+        control
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     assert_eq!(
         worker.join().unwrap().unwrap_err().kind,
         HttpErrorKind::Cancelled
