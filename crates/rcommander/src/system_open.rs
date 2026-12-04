@@ -12,6 +12,7 @@
 //!   strings, so quoting bugs are impossible by construction.
 
 use rc_core::desktop::{self, Action, Plan, Platform};
+use std::process::{Command, Stdio};
 
 /// Where an action was started from, for the status line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +55,16 @@ fn spawn(plan: &Plan) -> Result<(), String> {
 
 /// Background notifications must not create a visible console window on Windows.
 fn spawn_with_console(plan: &Plan, background: bool) -> Result<(), String> {
+    let mut command = desktop_command(plan, background)?;
+    command
+        .spawn()
+        .map(|_child| {
+            // The child is intentionally not waited for: it may outlive the request by hours.
+        })
+        .map_err(|error| format!("{}: {error}", command.get_program().to_string_lossy()))
+}
+
+fn desktop_command(plan: &Plan, background: bool) -> Result<Command, String> {
     let program = if plan.program == "$TERMINAL" {
         // The user's own terminal, when the environment names one.
         std::env::var("TERMINAL")
@@ -63,7 +74,7 @@ fn spawn_with_console(plan: &Plan, background: bool) -> Result<(), String> {
     } else {
         plan.program.clone()
     };
-    let mut command = std::process::Command::new(&program);
+    let mut command = Command::new(program);
     command.args(&plan.args);
     #[cfg(windows)]
     if background {
@@ -76,14 +87,10 @@ fn spawn_with_console(plan: &Plan, background: bool) -> Result<(), String> {
     // A desktop action should inherit the environment (DISPLAY, WAYLAND_DISPLAY, DBUS…), which is
     // the default; nothing is cleared on purpose.
     command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_child| {
-            // The child is intentionally not waited for: it may outlive the request by hours.
-        })
-        .map_err(|error| format!("{program}: {error}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
 }
 
 /// Run one already-built plan (used by the "open with" dialog, where the application's own
@@ -119,6 +126,40 @@ pub fn open(path: &std::path::Path) -> Result<Started, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn background_helper_has_no_console() {
+        const CHILD: &str = "RCOMMANDER_TEST_NOTIFICATION_CHILD";
+        const NO_CONSOLE: i32 = 17;
+        if std::env::var_os(CHILD).is_some() {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetConsoleWindow() -> *mut std::ffi::c_void;
+            }
+            // SAFETY: this parameterless query returns a handle we never dereference.
+            let window = unsafe { GetConsoleWindow() };
+            std::process::exit(if window.is_null() { NO_CONSOLE } else { 18 });
+        }
+        let plan = Plan {
+            program: std::env::current_exe()
+                .unwrap()
+                .into_os_string()
+                .into_string()
+                .unwrap(),
+            args: vec![
+                "--exact".into(),
+                "system_open::tests::background_helper_has_no_console".into(),
+            ],
+            shell_helper: false,
+        };
+        let status = desktop_command(&plan, true)
+            .unwrap()
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(NO_CONSOLE), "child status: {status}");
+    }
 
     #[test]
     fn a_missing_program_is_reported_with_its_name() {

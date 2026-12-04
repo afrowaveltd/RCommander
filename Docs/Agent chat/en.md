@@ -111,7 +111,7 @@ confirmed byte. You can navigate elsewhere while it runs. The source stays
 pinned and continuation keeps the current chat draft. A changed, replaced,
 deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
-session. The original stays read-only, and regular Send uses local analysis.
+session. The original stays read-only.
 
 Marks take precedence over the highlighted file. When you select a new source
 and send another question, the chat shows the exact paths for **Add** or
@@ -121,16 +121,19 @@ selection. Removing a source from Analysis details removes it from future
 requests and document composition. You can still continue the other sources
 from their confirmed byte positions.
 
-For an explicitly reviewed remote analysis, enable remote models in Agent
-settings, configure an HTTPS provider and model, and select **Analyze with
-a remote model** in the analysis controls. Review the provider, endpoint,
-model, question and file paths before choosing **Send to this provider**.
-The provider receives the question, selected file excerpts, their names and
-the reports from earlier excerpts in that analysis. The grant covers one
-question and its continuations for up to 30 minutes and has a request and
-response budget. After changing the question, source set, selected model or
-endpoint, request a new review. **Stop** cancels the running pass. **Revoke
-remote analysis access** closes the grant and stops further transmissions.
+Choose **Send** to analyze the selected files. A verified local model can
+start immediately. When the selected model is remote or its location cannot
+be verified, the confirmation shows the destination, selected files and
+question. Choose **Yes** to send them to that destination or **No** to keep
+the selection and question in the draft. You can also choose a specific
+configured destination using **Analyze with a remote model**.
+
+For original analysis, the provider receives file excerpts and the findings
+needed to continue the same analysis. A workspace review sends the selected
+copies in one request. The confirmation shows how long the approval lasts
+and how many requests it covers. Changes to the files, question or destination
+require a fresh review. **Stop** cancels the running pass. **Revoke remote
+analysis access** ends approval for further requests.
 
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source

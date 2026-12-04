@@ -79,7 +79,7 @@ pub(super) fn controls(
 pub(super) fn remote(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
     if let Some(message) = model.chat_remote_review() {
         egui::Window::new(model.t("ai.remote.choose"))
-            .id(egui::Id::new("remote_file_disclosure"))
+            .id(egui::Id::unique("remote_file_disclosure"))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)

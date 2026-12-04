@@ -1382,7 +1382,7 @@ authors = ["RCommander contributors"]
 "ai.remote.send" = "Send to this provider"
 "ai.remote.revoke" = "Revoke remote analysis access"
 "ai.remote.active" = "Approved remote analysis · {target}"
-"ai.remote.review" = "File data and your question will be sent over the Internet (possibly through a local model server). Continue only if they contain no private or confidential data. If you are unsure, choose No. The provider may retain the data or charge for inference.\n\nProvider: {target}\nFiles:\n{sources}\nQuestion: {question}\nPermission: {minutes} minutes, up to {exchanges} exchanges."
+"ai.remote.review" = "The contents of the selected files will be sent over the Internet. If they do not contain private information, you may continue. If you are unsure, decline this request.\n\nProvider: {target}\nFiles:\n{sources}\nQuestion: {question}\nMaximum requests: {exchanges}. Time limit: {minutes} minutes."
 "ai.remote.scope_changed" = "The question, selected files or provider changed or are unavailable. Review the current selection and request remote analysis again."
 
 "ai.remote.need_setting" = "Allow remote models in Agent settings to analyze an original with a remote provider."

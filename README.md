@@ -508,6 +508,13 @@ repository.
 4. Update [`ImplementationStatus.md`](ImplementationStatus.md) when a step of
    [`ImplementationPlan.md`](ImplementationPlan.md) is finished.
 
+Before pushing, run `python .github/scripts/check-local.py` (or `python3` on
+Linux) and review the diff before committing. The script formats the
+workspace, checks formatting, compiles all targets, and runs tests in a
+temporary RCommander profile. For a focused pass, use `-p rcommander -t
+model::chat::tests`. Add `--workspace-tests` when the change affects shared
+behavior. GitHub Actions also runs the hosted quality gates.
+
 ---
 
 ## Licence

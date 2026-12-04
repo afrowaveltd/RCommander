@@ -1378,7 +1378,7 @@ authors = ["RCommander contributors"]
 "ai.remote.send" = "Odeslat tomuto poskytovateli"
 "ai.remote.revoke" = "Odebrat oprávnění ke vzdálené analýze"
 "ai.remote.active" = "Schválená vzdálená analýza · {target}"
-"ai.remote.review" = "Data souborů a váš dotaz budou odeslány přes internet (případně prostřednictvím místního serveru AI). Pokud neobsahují soukromé ani důvěrné údaje, pokračujte. Pokud si nejste jisti, zvolte Ne. Poskytovatel může data uchovat nebo účtovat poplatek.\n\nPoskytovatel: {target}\nSoubory:\n{sources}\nDotaz: {question}\nSouhlas: {minutes} minut, nejvýše {exchanges} výměn."
+"ai.remote.review" = "Obsah vybraných souborů bude odeslán přes internet. Pokud soubory neobsahují soukromé informace, můžete pokračovat. Pokud si nejste jisti, požadavek odmítněte.\n\nPoskytovatel: {target}\nSoubory:\n{sources}\nOtázka: {question}\nNejvyšší počet požadavků: {exchanges}. Časový limit: {minutes} minut."
 "ai.remote.scope_changed" = "Otázka, vybrané soubory nebo poskytovatel se změnili nebo nejsou dostupní. Zkontrolujte výběr a znovu požádejte o vzdálenou analýzu."
 
 "ai.remote.need_setting" = "Povolte vzdálené modely v nastavení agenta, aby šlo analyzovat originál vzdáleným poskytovatelem."

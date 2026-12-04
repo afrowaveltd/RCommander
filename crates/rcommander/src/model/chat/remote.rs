@@ -194,10 +194,13 @@ impl Model {
 
     /// Decide whether the normal Send action needs a disclosure review. This
     /// uses configured bindings/route admission only; it performs no inference.
-    pub(super) fn automatic_remote_review(&mut self, input: &str) -> Option<CommandOutcome> {
+    pub(super) fn automatic_remote_review(
+        &mut self,
+        input: &str,
+        workspace_prompt: Option<&str>,
+    ) -> Option<CommandOutcome> {
         if self.chat_session.has_clipboard_draft()
-            || (!self.chat_session.read_original
-                && (!self.has_workspace() || self.chat_session.context_free))
+            || (!self.chat_session.read_original && workspace_prompt.is_none())
         {
             return None;
         }
@@ -205,26 +208,34 @@ impl Model {
             let agent = &self.settings.agent;
             let catalogue =
                 rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
-            let mut workload = rc_core::routing::Workload::text(
-                "chat",
-                super::estimate_prompt_tokens(&[rc_llm::Message::user(input)]),
-                if self.chat_session.read_original {
-                    super::OUTPUT_RESERVE
-                } else {
-                    rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS
-                },
-            );
-            workload.allow_remote = true;
+            let messages = [
+                rc_llm::Message::system(super::chat_system_instruction(
+                    "",
+                    true,
+                    workspace_prompt.is_some(),
+                )),
+                rc_llm::Message::user(workspace_prompt.unwrap_or(input)),
+            ];
+            let prompt_tokens = if workspace_prompt.is_some() {
+                rc_runtime::chat_context::framed_prompt_tokens(&messages)
+            } else {
+                super::estimate_prompt_tokens(&messages)
+            };
+            let original = self.chat_session.read_original;
+            let mut workload = super::routed_chat_workload(prompt_tokens, original, original, true);
             let ledger = self.quota_ledger().ok()??;
-            let guard = ledger.try_lock().ok()?;
-            let decision = rc_core::routing::choose(
-                &catalogue,
-                &guard,
-                &workload,
-                chrono::Utc::now().timestamp(),
-            );
-            let id = decision.model_id()?.to_owned();
-            let resolved = resolve(&catalogue, &id).ok()?;
+            let decision = self
+                .choose_routed_chat(&catalogue, &ledger, &mut workload, original, true, None)
+                .ok()?;
+            let Some(id) = decision.model_id() else {
+                if workspace_prompt.is_some() {
+                    let message = self.routing_decision_message(&decision);
+                    self.report_error(&message);
+                    return Some(CommandOutcome::Failed(message));
+                }
+                return None;
+            };
+            let resolved = resolve(&catalogue, id).ok()?;
             let connection = catalogue
                 .connections
                 .iter()
@@ -233,7 +244,7 @@ impl Model {
             {
                 return None;
             }
-            Some(id)
+            Some(id.to_owned())
         } else {
             let agent = &self.settings.agent;
             let connection = ProviderConnection::new("default", &agent.provider_url);
@@ -243,10 +254,18 @@ impl Model {
             None
         };
         // A known remote choice is never silently replaced by a different model.
-        Some(self.chat_begin_remote_review(id.as_deref()))
+        Some(self.prepare_remote_review(id.as_deref(), workspace_prompt))
     }
 
     pub(crate) fn chat_begin_remote_review(&mut self, id: Option<&str>) -> CommandOutcome {
+        self.prepare_remote_review(id, None)
+    }
+
+    fn prepare_remote_review(
+        &mut self,
+        id: Option<&str>,
+        workspace_prompt: Option<&str>,
+    ) -> CommandOutcome {
         let workspace_mode = self.has_workspace()
             && !self.chat_session.context_free
             && !self.chat_session.read_original;
@@ -273,7 +292,11 @@ impl Model {
             }
         };
         let workspace = if workspace_mode {
-            match self.workspace_prompt(&input) {
+            let prompt = match workspace_prompt {
+                Some(prompt) => Ok(prompt.to_owned()),
+                None => self.workspace_prompt(&input),
+            };
+            match prompt {
                 Ok(prompt) => self
                     .workspace()
                     .cloned()
@@ -316,7 +339,7 @@ impl Model {
                 .join("\n")
         };
         Some(
-            self.tf(
+            self.strings.format(
                 "ai.remote.review",
                 &[
                     ("target", &review.target.label()),
