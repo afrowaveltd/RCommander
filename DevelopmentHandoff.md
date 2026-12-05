@@ -1,4 +1,116 @@
 
+## 2026-12-06 — Provider ecosystem completion and practical acceptance
+
+### Original goal
+
+Eight priorities: record the external-contractor architecture (0); complete the Capacity & Billing view
+(1); connect the declarative provider definitions (2); add Ollama Cloud as an independent connection
+(3); make the Providers view a practical management entry point (4); walk the whole application
+workflow and review it for integration defects (5); prepare a bounded, opt-in live acceptance (6); and
+extend native Windows verification with a downloadable test build (7). The stated objective was
+practical usability and trustworthy verification.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `49119c2`, equal to `origin` |
+| Working tree | clean |
+| Baseline suite | `cargo test --locked --workspace -j 16` → **2943 passed, 0 failed, 13 ignored** |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+| Disk | `/dev/sdb2`; the failed USB volume was not used and no second checkout was created |
+
+### Commits in this continuation
+
+| Revision | Scope |
+| --- | --- |
+| `e9782a2` | Priority 0: the external-contractor decision as a roadmap section and Phase 41; the recorded intermittent fixed at its cause |
+| `6f29746` | Priority 1: the Capacity & Billing view, the durable usage split, the bounded balance read |
+| `705a4f7` | Priority 3: Ollama Cloud as an independent hosted connection with its documented reads |
+| `be0b099` | Priorities 4 and 5: the Providers view as a management entry point, the practical-acceptance workflow, two integration-defect tests |
+| `70641bf` | Priority 7: native Windows verification of the new surface and a dispatch-only test build artifact |
+| `8b40ad4` | Priorities 2 and 6: integration levels for declarative definitions, and the bounded live-acceptance procedure |
+
+All are pushed to the development branch; the verified code revision is recorded in
+ImplementationStatus together with the CI result.
+
+### The two decisions worth reading
+
+**The Capacity & Billing view decides what a number *is* before it is drawn.** Measured tokens come from
+the durable ledger; an estimated cost comes from those tokens at the owner's configured prices and is
+labelled an estimate with its basis beside it; a provider balance is quoted in the provider's own
+currency and never becomes a share. Closing the accounting gap was a prerequisite: the ledger booked a
+total only, so a charge now carries the token split the provider reported, and a total without a split
+is measured but never priced — with the reason displayed rather than a number invented.
+
+**Ollama Cloud was investigated before it was implemented.** The provider's current documentation
+places direct cloud inference at `https://ollama.com/api` behind a bearer key, says a local server needs
+none, and documents `/api/balance` and `/api/usage`. The cloud is therefore its own connection kind
+speaking the native protocol, and its legacy plans report *real* percentage windows, which become a
+capacity snapshot the executor's threshold can act on. The locality rule is enforced: a model name
+carrying the documented `-cloud` marker is never local, because a loopback endpoint is not a locality
+proof.
+
+### What the acceptance workflow actually proves
+
+`crates/rcommander/tests/practical_acceptance.rs` runs the whole sequence in an isolated profile with a
+scripted model backend and a temporary workspace: configure, discover, select, describe, review,
+approve, start, answer the artifact question, verify the file and the journal, close, reopen, and check
+that the finished workload is neither offered nor executed again and that the artifact was written
+exactly once. The denied branch is walked in a second test. Two integration defects the assignment named
+are now pinned by tests: a target that became a symbolic link is refused by the placement guard instead
+of being written through, and a redirect is refused by the transport, so a bearer token cannot be moved
+to a destination the owner did not approve.
+
+### The recorded intermittent, resolved
+
+`compare_directories_marks_differences` was not flaky in the product: the comparison is size-and-mtime,
+`mtime` has one-second granularity, and the fixture wrote two "identical" files whenever the machine got
+round to it. Under load the two writes straddled a second boundary and the comparison correctly reported
+a difference. The fixture now pins both modification times, a new test states the semantics explicitly
+(equal size with a different time is a difference), and five consecutive runs pass. Nothing was
+suppressed and no assertion was weakened.
+
+### What is not done, and is not claimed
+
+- **No live provider request was made.** The live acceptance is prepared (`Docs/LiveProviderAcceptance.md`
+  plus the opt-in `rc_llm::live_acceptance`) and pending: no provider, credential, destination or budget
+  was authorized in this session. Fixture and live evidence stay separate.
+- **Priority 0 is a recorded decision.** No external agent system is integrated; Phase 41 is a contract.
+- **Upstream definition data was not imported.** The integration levels and the definition→connection
+  path are verified with definitions written in the upstream *format*; bringing the pinned upstream files
+  in with their Apache-2.0 attribution is a separate, license-reviewed step.
+- **The Providers view reaches the options page; it does not edit connections itself.**
+- **The Windows jobs are automated tests and a packaged binary**, not an interactive desktop session.
+  The artifact job's first result is reported when it exists.
+
+### Verification at the end of this continuation
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2980 passed, 0 failed, 14 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2957 passed, 0 failed, 14 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+The 14 ignored tests are the 13 previous opt-in live tests plus the new bounded live acceptance. None
+was run. Cross-compilation is not native Windows verification; the hosted Windows jobs are recorded
+separately with their own result and their own scope.
+
+### Next executable step
+
+1. **A live acceptance**, when the owner authorizes it: the exact command is in
+   `Docs/LiveProviderAcceptance.md`, it makes three bounded requests and costs a fraction of a cent.
+2. **The rest of Phase 39's views** (Model Library, Performance, Routing, Activity, AI Setup) on the
+   pattern now used twice: a headless view model that decides what may be shown, one drawing function
+   for three hosts, and a test that an unsupported capability is absent.
+3. **Phase 41's delegation contract**, when the owner wants external agent systems integrated: start
+   with the contract and one fixture contractor, and state each boundary's enforcement level.
+
+
 ## 2026-12-05 — Owner approval, workload creation, rescue review and native DeepSeek
 
 ### Original goal

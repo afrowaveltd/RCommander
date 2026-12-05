@@ -13,6 +13,146 @@ cargo test --workspace
 
 ---
 
+## 2026-12-06 — Provider ecosystem completion and practical acceptance
+
+The assignment asked for eight priorities: record the external-contractor architecture (0), complete
+the Capacity & Billing view (1), connect the declarative provider definitions honestly (2), add Ollama
+Cloud as an independent connection (3), make the Providers view a management entry point (4), walk the
+whole application workflow and review it for integration defects (5), prepare a bounded live acceptance
+(6), and extend native Windows verification with a downloadable test build (7). This section records
+what reached the application, with its evidence, and what did not.
+
+### Verified starting state
+
+Branch `development/saturday-workspace-followup`, HEAD `49119c2` (equal to `origin`), working tree
+clean, no new checkout. Baseline re-measured before any change: `cargo test --locked --workspace -j 16`
+→ **2943 passed, 0 failed, 13 ignored**, exactly the count the previous handoff recorded.
+
+### Commits in this continuation
+
+| Revision | Scope |
+| --- | --- |
+| `e9782a2` | Priority 0 (the external-contractor decision, Phase 41) and the deterministic fix for the recorded intermittent |
+| `6f29746` | Priority 1: the Capacity & Billing view, plus the durable usage split it needs |
+| `705a4f7` | Priority 3: Ollama Cloud as an independent hosted connection, with the documented balance and usage reads |
+| `be0b099` | Priority 4 and 5: the Providers view as a management entry point, the practical-acceptance workflow, and two integration-defect tests |
+| `70641bf` | Priority 7: native Windows verification of the new surface, plus a dispatch-only downloadable test build |
+| `8b40ad4` | Priority 2 and 6: the integration levels for declarative definitions, and the bounded live-acceptance procedure |
+
+### What is implemented and verified
+
+**Priority 0 — recorded, not implemented.** The owner's decision that RCommander must work with
+complete external agent systems — DeepSeek Harness, Codex, Goose, other compatible systems, human
+specialists — is a roadmap section and Phase 41 with step IDs 41.1–41.4: one delegation contract, no
+borrowed authority, honest enforcement boundaries (enforced / advisory / unenforceable, declared per
+boundary), and reuse without privileged status. Nothing of it is implemented, and no second
+orchestration framework was introduced.
+
+**The recorded intermittent is fixed at its cause.** The directory comparison is a size-and-mtime
+comparison and `mtime` has one-second granularity, so a fixture that wrote two "identical" files
+whenever the machine got round to it could straddle a second boundary and the comparison would
+correctly report a difference. The fixture now pins both modification times, and a new test states the
+semantics explicitly (equal size with a different time is a difference), so a future change to the
+comparison fails there rather than flaking elsewhere. No assertion was weakened, and five consecutive
+runs of the fixed test pass.
+
+**Priority 1 — the Capacity & Billing view.** One headless view model and one drawing implementation
+for the left panel, the right panel and the detached window. The model makes the epistemic decisions:
+measured and estimated figures are different rows and the estimate carries its basis; money is never
+turned into an allowance and no percentage is derived from a balance; two currencies stay two lines; a
+shared group is reported once; unsupported capability is absent (a local server gets no balance row);
+and unknown, unavailable, stale, exhausted and unconfigured are five states with five sentences. A
+reading's age and source are printed with it. The one action is a bounded balance read on a worker
+thread — never on the GUI thread — and nothing polls a provider on its own initiative.
+
+The accounting gap had to close first: the durable ledger booked only a total, so no estimate could be
+separated from the measurement. A charge now carries the split the provider reported, the dispatcher
+passes it, and a total without a split is measured but never priced, with the reason stated.
+
+**Priority 3 — Ollama Cloud.** Investigated before implementing: Ollama's current documentation places
+direct cloud inference at `https://ollama.com/api` behind a bearer key, states that a local server needs
+none, and documents `/api/balance` and `/api/usage`. The cloud is therefore its own `ProviderKind` that
+speaks the same native protocol as a local server, with its own endpoint, credential, account and
+routing entry. The native client gained the credential path and the two documented reads. Both balance
+shapes are parsed: a current plan's monetary balance and allowance, kept in dollars and never summed
+into a figure the provider did not state, and a legacy plan's session/weekly percent windows, which
+become a real capacity snapshot the executor's threshold may act on. The locality distinction is
+enforced rather than documented: a provider model name carrying the documented `-cloud` marker is never
+local, whatever the owner's classification says.
+
+**Priority 4 — configuration usability.** The Providers view now offers Configure connections (the
+existing models page), Discover models (the existing discovery on the live catalogue) and Read balance
+(the existing bounded read). A capability the connection does not declare gets no control, and a
+connection whose credential is missing says so in words. There is no second configuration path and no
+decorative control.
+
+**Priority 5 — practical acceptance and integration review.** `crates/rcommander/tests/practical_acceptance.rs`
+walks the whole sequence headless and isolated: configure a provider, discover and select a model,
+describe an objective, review and approve the assignment, start the work, answer the artifact approval
+question, verify the file and the journal, close the application, reopen it, and confirm that the
+finished workload is neither offered nor executed again and that the artifact was written exactly once.
+A second test walks the denied branch. Two integration defects the review named are pinned by tests
+rather than by reading code: a target directory that became a symbolic link is refused by the placement
+guard instead of being written through, and a redirect is refused by the transport with its own
+outcome, so a bearer token cannot be moved to a destination the owner did not approve.
+
+**Priority 7 — native Windows verification.** The Windows job now also runs the approval channel, the
+run loop, workload creation and the assignment review, the Providers and Capacity & Billing view
+models, the application-side workload model, the drawing tests, the practical acceptance workflow and
+both hosted adapters. A separate dispatch-only job builds the application on Windows and uploads
+`rcommander.exe` as a downloadable test artifact with its licence and a `BUILD.txt` naming the
+revision and stating that it is a test build, not a release. Neither job is an interactive desktop
+test.
+
+**Priority 2 — declarative definitions, connected honestly.** `rc_core::provider_definition` now
+states an integration level per definition — protocol missing, configurable, or fixture-tested — and
+turns a definition into a catalogue connection when its engine maps to a kind this build implements. No
+level claims a live verification, an Anthropic definition is read and not used, and a definition cannot
+set the account, the billing group or the capacity group: those stay the owner's.
+
+**Priority 6 — a bounded live acceptance, prepared and not run.** `Docs/LiveProviderAcceptance.md`
+carries the procedure and `rc_llm::live_acceptance` is the opt-in test it describes: exactly three
+bounded requests (one discovery, one completion with a 32-token limit, one balance read), no retries,
+triggered only by the owner naming the provider and supplying a credential in the environment of one
+command, and skipped with a printed line otherwise so a green suite never reads as live evidence.
+
+### What is *not* implemented — stated plainly
+
+- **No live provider request was made in this session.** The live acceptance is prepared and pending:
+  no provider, credential, destination or budget was authorized. Nothing in the fixture suites is live
+  evidence, and the status document keeps them separate.
+- **Priority 0 is recorded, not implemented.** No external agent system is integrated, and Phase 41's
+  delegation contract does not exist in code.
+- **Upstream definition *data* was not imported.** Priority 2 verifies that a definition in the
+  upstream format becomes a working connection for the engines this build implements; bringing the
+  upstream definition files in with their Apache-2.0 attribution is a separate, license-reviewed step
+  that this increment did not take. The pinned revision recorded by the investigation is unchanged.
+- **The Providers view is a status and entry point, not a full editor.** Creating, editing and removing
+  a connection still happen on the options page; the view reaches that page rather than duplicating it.
+- **The Capacity & Billing view shows no estimated cost for usage booked before this increment**, because
+  those charges carry no split. The reason is displayed instead of a number.
+- **The Windows artifact job's first result is recorded when it exists.** A cross-check is not a
+  Windows build, and the artifact is a test build rather than a release.
+
+### Verification at the end of this continuation
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2980 passed, 0 failed, 14 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2957 passed, 0 failed, 14 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | see the handoff table |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | see the handoff table |
+
+The 14 ignored tests are the 13 previous opt-in live tests plus the new bounded live acceptance; none
+was run. Focused suites added here: `billing_view` 10 · `ollama_cloud` 6 · `deepseek` +1 (redirect) ·
+`workload_exec` +1 (symlink target) · `provider_view` +2 (management) · `provider_definition` +3 ·
+`workloadrun::billing_tests` 4 · `practical_acceptance` 3 · `ui_smoke` +1 (Capacity & Billing). The
+recorded intermittent is fixed and its semantics are pinned by a new test.
+
 ## 2026-12-05 — Owner approval, workload creation, rescue review and the native DeepSeek connection
 
 The assignment asked for eight priorities: record the owner's 2030 architectural decisions (0), a
