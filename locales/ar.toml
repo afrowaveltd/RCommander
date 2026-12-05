@@ -1716,3 +1716,8 @@ authors = ["RCommander contributors"]
 
 "ai.ollama_cloud.add_connection" = "إضافة اتصال Ollama Cloud"
 "ai.ollama_cloud.key" = "مفتاح Ollama Cloud (يُحفظ في المخزن المشفر ويُرسل عبر HTTPS فقط)"
+
+"providers.action.configure" = "تهيئة الاتصالات"
+"providers.action.discover" = "اكتشاف النماذج"
+"providers.action.balance" = "قراءة الرصيد"
+"providers.hint.credential" = "لا توجد بيانات اعتماد محفوظة لهذا الاتصال بعد. أضفها من صفحة الإعدادات."

@@ -1769,3 +1769,8 @@ authors = ["RCommander contributors"]
 
 "ai.ollama_cloud.add_connection" = "Přidat připojení Ollama Cloud"
 "ai.ollama_cloud.key" = "Klíč API Ollama Cloud (uložen v šifrovaném úložišti, odesílán jen přes HTTPS)"
+
+"providers.action.configure" = "Nastavit připojení"
+"providers.action.discover" = "Zjistit modely"
+"providers.action.balance" = "Načíst zůstatek"
+"providers.hint.credential" = "Pro toto připojení zatím není uloženo pověření. Přidejte ho na stránce nastavení."

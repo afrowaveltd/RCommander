@@ -286,3 +286,28 @@ fn discovery_without_an_api_key_still_reads_what_the_provider_offers() {
         headers[0]
     );
 }
+
+#[test]
+fn a_redirect_is_refused_and_never_carries_the_credential_further() {
+    // The transport refuses a redirect ("HTTP redirect requires new destination authorization"), so a
+    // provider or a proxy cannot use one to move a bearer token to a destination the owner never
+    // approved. The refusal names the location and does not carry the credential.
+    let server = FakeServer::start(vec![("/chat/completions".to_string(), 302, String::new())]);
+    let provider = provider(&server, Some("sk-secret"));
+    let error = provider.chat(&request()).unwrap_err();
+    assert_eq!(
+        error.transport,
+        Some(http::HttpErrorKind::Redirect),
+        "a redirect is its own transport outcome: {error:?}"
+    );
+    // The refusal's own words say a new destination authorization is needed, and the message never
+    // carries the credential.
+    assert!(
+        error.message.to_lowercase().contains("redirect"),
+        "{}",
+        error.message
+    );
+    assert!(!error.message.contains("sk-secret"), "{}", error.message);
+    // Only one request left this process: the client did not follow the redirect itself.
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+}

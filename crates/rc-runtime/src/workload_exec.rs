@@ -3077,3 +3077,159 @@ mod approval_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod integration_defect_tests {
+    use super::*;
+    use rc_core::workload::{Journal, Session, StepState, Workload};
+    use std::time::Duration;
+
+    const NOON: i64 = 1_795_780_800;
+
+    /// A backend that answers one artifact operation into `directory`.
+    struct OneArtifact {
+        plan: String,
+    }
+
+    impl crate::dispatch::Backend for OneArtifact {
+        fn chat(
+            &self,
+            _resolved: &rc_core::providers::ResolvedModel,
+            _request: &rc_llm::ChatRequest,
+        ) -> Result<rc_llm::ChatReply, rc_llm::LlmError> {
+            Ok(rc_llm::ChatReply {
+                content: self.plan.clone(),
+                model: "tiny:1b".into(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(10),
+                answer_tokens: Some(5),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    fn spec(dir: &std::path::Path, workload: &str) -> RunSpec {
+        let catalogue = ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection::new(
+                "local",
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "tiny".into(),
+                connection_id: "local".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                context_tokens: Some(8_192),
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                ..rc_core::model_catalog::ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let ledger = Arc::new(Mutex::new(
+            rc_core::quota::QuotaLedger::load(dir.join("quota.toml"), &[]).unwrap(),
+        ));
+        let agent = rc_core::config::Settings::default().agent;
+        let policy = Policy::from_settings(&agent, &[dir.to_path_buf()]);
+        let mut spec = RunSpec::new(dir, workload, "tiny", catalogue, ledger, policy)
+            .with_clock(Arc::new(|| NOON));
+        spec.allow_external_effects = true;
+        spec.plan_steps = false;
+        spec.approval_timeout = Duration::from_secs(10);
+        spec
+    }
+
+    fn workload(dir: &std::path::Path, id: &str) {
+        let journal = Journal::in_profile(dir);
+        let mut record = Workload::new(id, "write the report", NOON);
+        {
+            let mut session = Session::open(&mut record, &journal, NOON).unwrap();
+            session.resume_with("tiny", NOON).unwrap();
+            session
+                .add(
+                    rc_core::workload::StepSpec::new("write", "write it")
+                        .accepting("artifact.created"),
+                )
+                .unwrap();
+        }
+    }
+
+    /// Answer the first question with approval, polling as the GUI does.
+    fn approve_first_question(registry: &mut RunRegistry, id: &str) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if let Some(handle) = registry.handle_mut(id) {
+                for event in handle.poll() {
+                    if let RunEvent::NeedsApproval { id: question, .. } = event {
+                        return handle.answer_approval(
+                            question,
+                            crate::workload_approval::ApprovalDecision::Approve(
+                                crate::workload_approval::ApprovalScope::Once,
+                            ),
+                        );
+                    }
+                }
+                if handle.finished() {
+                    return false;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn a_target_that_became_a_symlink_is_refused_rather_than_followed() {
+        // The placement guard refuses a directory whose components that process does not own or that
+        // is a link, so a target that changed after planning cannot be written through. This is the
+        // "target resolution and symlink changes" case from the acceptance review.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("real");
+            std::fs::create_dir_all(&real).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let link = dir.path().join("linked");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            workload(dir.path(), "report");
+            let plan = format!(
+                "{{\"operations\": [{{\"id\": \"write\", \"capability\": \"runtime.artifact\", \
+                  \"intent\": \"write it\", \"external_effect\": true, \
+                  \"input\": \"directory={}\\nname=report.md\\nbody=x\"}}]}}",
+                link.display()
+            );
+            let mut registry = RunRegistry::new();
+            registry
+                .start(spec(dir.path(), "report"), OneArtifact { plan })
+                .unwrap();
+            assert!(approve_first_question(&mut registry, "report"));
+            let stop = registry
+                .handle_mut("report")
+                .and_then(|handle| handle.wait(Duration::from_secs(10)))
+                .expect("the run ends");
+            // The run stops with the refusal rather than writing through the link.
+            assert!(!real.join("report.md").exists(), "{stop:?}");
+            let stored = Journal::in_profile(dir.path()).load("report").unwrap();
+            assert_ne!(
+                stored.steps[0].state,
+                StepState::Completed,
+                "a refused placement is never recorded as completed"
+            );
+            assert!(
+                stored.steps[0]
+                    .errors
+                    .iter()
+                    .any(|error| error.contains("artifact.placement")),
+                "{:?}",
+                stored.steps[0].errors
+            );
+        }
+    }
+}

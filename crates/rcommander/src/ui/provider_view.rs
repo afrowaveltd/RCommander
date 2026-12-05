@@ -58,17 +58,63 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         ui.label(RichText::new(model.t("providers.empty")).color(palette.hidden));
         return;
     }
+    let mut action: Option<ProviderViewAction> = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for row in &rows {
-                draw_row(ui, model, palette, row);
+                draw_row(ui, model, palette, row, &mut action);
             }
         });
+    if let Some(action) = action {
+        apply(model, action);
+    }
+}
+
+/// Perform the action the view collected.
+fn apply(model: &mut Model, action: ProviderViewAction) {
+    match action {
+        ProviderViewAction::Configure => {
+            let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
+        }
+        // The same discovery the models page runs, on the live catalogue: a view is not a second
+        // configuration path, it is a way to the one that exists.
+        ProviderViewAction::Discover(id) => {
+            let _ = model.discover_models(&id);
+        }
+        ProviderViewAction::Balance => match model.start_balance_refresh() {
+            Ok(()) => {
+                let text = model.t("billing.refreshing");
+                model.report(text);
+            }
+            Err(reason) => model.report(reason),
+        },
+    }
+}
+
+/// What the view asks the model to do after it has drawn.
+///
+/// Every action here is a real one: it opens the existing configuration page, runs the existing
+/// discovery for one connection, or starts the existing bounded balance read. The view never invents a
+/// second configuration path, and it never edits a connection itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderViewAction {
+    /// Open the models page, where a connection is created, edited and given a key.
+    Configure,
+    /// Run discovery for this connection, exactly as the models page does.
+    Discover(String),
+    /// Read this connection's documented balance, on a worker thread.
+    Balance,
 }
 
 /// Draw one connection.
-fn draw_row(ui: &mut egui::Ui, model: &Model, palette: &Palette, row: &ProviderRow) {
+fn draw_row(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    row: &ProviderRow,
+    action: &mut Option<ProviderViewAction>,
+) {
     egui::CollapsingHeader::new(RichText::new(&row.id).strong())
         .id_salt(("provider", &row.id))
         .default_open(true)
@@ -131,7 +177,52 @@ fn draw_row(ui: &mut egui::Ui, model: &Model, palette: &Palette, row: &ProviderR
             });
             ui.separator();
             draw_capabilities(ui, model, palette, row);
+            ui.separator();
+            draw_management(ui, model, palette, row, action);
         });
+}
+
+/// The management controls this connection actually supports.
+///
+/// Each button opens functionality that exists: the models page for configuration, the existing
+/// discovery for a listing, and the existing bounded read for a balance. A control whose capability
+/// this connection does not have is absent rather than disabled.
+fn draw_management(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    row: &ProviderRow,
+    action: &mut Option<ProviderViewAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("providers.action.configure")).clicked() {
+            *action = Some(ProviderViewAction::Configure);
+        }
+        // Discovery is a read of what the provider lists; it is offered when the connection could
+        // answer at all, which is what the capability line already decided.
+        if row
+            .capability(rc_runtime::provider_view::CAPABILITY_DISCOVERY)
+            .is_some()
+            && ui.button(model.t("providers.action.discover")).clicked()
+        {
+            *action = Some(ProviderViewAction::Discover(row.id.clone()));
+        }
+        // A balance read is offered only for a connection that documents one.
+        if row
+            .capability(rc_runtime::provider_view::CAPABILITY_BALANCE)
+            .is_some()
+            && ui.button(model.t("providers.action.balance")).clicked()
+        {
+            *action = Some(ProviderViewAction::Balance);
+        }
+    });
+    if row.credential == rc_runtime::provider_view::Credential::Missing {
+        ui.label(
+            RichText::new(model.t("providers.hint.credential"))
+                .small()
+                .color(palette.warning),
+        );
+    }
 }
 
 /// Draw the capabilities this connection actually offers.
@@ -306,6 +397,101 @@ mod tests {
         );
         assert_eq!(
             rows[1].credential,
+            rc_runtime::provider_view::Credential::Missing
+        );
+    }
+}
+
+#[cfg(test)]
+mod management_tests {
+    use super::*;
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    fn model(fixture: &std::path::Path) -> Model {
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![
+                ProviderConnection::new("local", "http://127.0.0.1:11434"),
+                ProviderConnection {
+                    id: "cloud".into(),
+                    kind: ProviderKind::OllamaCloud,
+                    base_url: "https://ollama.com".into(),
+                    ..ProviderConnection::default()
+                },
+            ],
+            models: vec![ModelProfile {
+                id: "tiny".into(),
+                connection_id: "local".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(fixture),
+            Location::local(fixture),
+        );
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model
+    }
+
+    #[test]
+    fn every_offered_action_reaches_real_functionality() {
+        // The view's rule is that no control is decorative. Configuring opens the one configuration
+        // page, reading a balance starts the one bounded read, and an action the connection does not
+        // support is not offered at all.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path());
+        apply(&mut model, ProviderViewAction::Configure);
+        assert!(
+            matches!(model.dialogs.last(), Some(crate::model::Dialog::Options(_))),
+            "configure opens the existing options page"
+        );
+        model.dialogs.clear();
+        // A balance read is a worker-thread job; a catalogue with a documented connection starts one.
+        apply(&mut model, ProviderViewAction::Balance);
+        // It either started or refused for a stated reason, never silently.
+        assert!(
+            model.balance_read_running() || !model.status.is_empty(),
+            "the action reports an outcome"
+        );
+    }
+
+    #[test]
+    fn the_management_controls_follow_the_declared_capabilities() {
+        // A local server documents no balance, so its row has no balance line and the view offers no
+        // balance action for it; the cloud connection does.
+        let fixture = tempfile::tempdir().unwrap();
+        let model = model(fixture.path());
+        let rows = model.provider_rows();
+        let local = rows.iter().find(|row| row.id == "local").unwrap();
+        assert!(
+            local
+                .capability(rc_runtime::provider_view::CAPABILITY_BALANCE)
+                .is_none(),
+            "no balance capability, no balance control"
+        );
+        let cloud = rows.iter().find(|row| row.id == "cloud").unwrap();
+        assert!(
+            cloud
+                .capability(rc_runtime::provider_view::CAPABILITY_BALANCE)
+                .is_some(),
+            "the documented balance earns the control"
+        );
+        // The cloud connection needs a credential it does not have, which the view says in words.
+        assert_eq!(
+            cloud.credential,
             rc_runtime::provider_view::Credential::Missing
         );
     }

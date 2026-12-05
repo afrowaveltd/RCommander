@@ -1773,3 +1773,8 @@ authors = ["RCommander contributors"]
 
 "ai.ollama_cloud.add_connection" = "Add Ollama Cloud connection"
 "ai.ollama_cloud.key" = "Ollama Cloud API key (kept in the encrypted store, sent only over HTTPS)"
+
+"providers.action.configure" = "Configure connections"
+"providers.action.discover" = "Discover models"
+"providers.action.balance" = "Read balance"
+"providers.hint.credential" = "No credential is stored for this connection yet. Open the configuration page to add one."
