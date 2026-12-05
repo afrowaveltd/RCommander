@@ -130,6 +130,7 @@ fn catalog(local: bool, pool_tokens: u64) -> ModelCatalog {
             base_url: "http://127.0.0.1:11434".into(),
             account: None,
             quota_group: None,
+            account_group: None,
             enabled: true,
         }],
         quotas: vec![TokenQuota {

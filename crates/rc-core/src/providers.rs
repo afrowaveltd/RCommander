@@ -116,6 +116,14 @@ pub struct ProviderConnection {
     /// which is not the same as independent, and is never presented as such.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_group: Option<String>,
+    /// The account or billing identity this connection belongs to, when the owner declared one.
+    ///
+    /// This is a *different fact* from the capacity group: two connections can bill to one account
+    /// while their allowances are separate, and they can draw on one allowance while billing
+    /// separately. It is an owner-entered label — never a provider-reported identifier, which this
+    /// build records separately and only when the provider officially states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_group: Option<String>,
     pub enabled: bool,
 }
 
@@ -127,6 +135,7 @@ impl Default for ProviderConnection {
             base_url: String::new(),
             account: None,
             quota_group: None,
+            account_group: None,
             // A connection the owner just configured is meant to be used; switching it off is an
             // explicit act.
             enabled: true,
@@ -147,6 +156,15 @@ impl ProviderConnection {
     /// Wallet key bound to this exact account and endpoint.
     pub fn provider_secret_id(&self) -> Result<String, ConnectionError> {
         normalize_base_url(&self.base_url).map(|url| provider_secret_id(self.kind, &self.id, &url))
+    }
+
+    /// The exact secret-store slot this connection's credential lives in.
+    ///
+    /// Credential identity is derived rather than declared: a credential belongs to one connection at
+    /// one endpoint, so two connections can never share a slot. Exposing it as a fact is what makes
+    /// "which credential is this" answerable instead of implied.
+    pub fn credential_slot(&self) -> Option<String> {
+        self.provider_secret_id().ok()
     }
 
     /// True when this connection reaches a provider the device does not host.
@@ -185,12 +203,13 @@ impl ProviderConnection {
         if self.base_url.trim().is_empty() {
             return Err(ConnectionError::NoUrl(self.id.clone()));
         }
-        if self
-            .quota_group
-            .as_deref()
-            .is_some_and(|group| group.trim().is_empty() || group.trim() != group)
+        for group in [self.quota_group.as_deref(), self.account_group.as_deref()]
+            .into_iter()
+            .flatten()
         {
-            return Err(ConnectionError::QuotaGroupMalformed(self.id.clone()));
+            if group.trim().is_empty() || group.trim() != group {
+                return Err(ConnectionError::QuotaGroupMalformed(self.id.clone()));
+            }
         }
         normalize_base_url(&self.base_url).map(|_| ())
     }
@@ -644,6 +663,7 @@ mod tests {
                     base_url: "http://models.example.com:11434".into(),
                     account: Some("work".into()),
                     quota_group: None,
+                    account_group: None,
                     enabled: true,
                 },
             ],

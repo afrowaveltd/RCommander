@@ -1680,3 +1680,5 @@ authors = ["RCommander contributors"]
 
 "ai.deepseek.balance_report" = "Balance for {id}: {balance}"
 "ai.deepseek.balance_unsupported" = "This connection does not offer a documented balance reading."
+
+"workload.independence.same_account" = "same account “{account}”, capacity not stated"

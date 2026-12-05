@@ -1623,3 +1623,5 @@ authors = ["RCommander contributors"]
 
 "ai.deepseek.balance_report" = "رصيد {id}: {balance}"
 "ai.deepseek.balance_unsupported" = "هذا الاتصال لا يوفّر قراءة موثّقة للرصيد."
+
+"workload.independence.same_account" = "الحساب نفسه «{account}»، والسعة غير مذكورة"

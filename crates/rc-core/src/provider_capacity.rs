@@ -656,8 +656,20 @@ pub fn independence_of(
                 Independence::Confirmed
             }
         }
-        // At least one side states nothing, so no relationship is established either way.
-        _ => Independence::Unknown,
+        // An account group says nothing about capacity, so it is reported instead of independence
+        // rather than as evidence for it: one account may hold separate allowances.
+        _ => match (
+            previous.account_group.as_deref(),
+            candidate.account_group.as_deref(),
+        ) {
+            (Some(left), Some(right))
+                if !left.trim().is_empty() && !right.trim().is_empty() && left == right =>
+            {
+                Independence::SameAccount(left.to_string())
+            }
+            // At least one side states nothing, so no relationship is established either way.
+            _ => Independence::Unknown,
+        },
     }
 }
 
@@ -750,6 +762,14 @@ pub enum Independence {
     Unknown,
     /// The two connections are known to draw on one shared-capacity group.
     Shared(String),
+    /// The two connections are known to bill to one account, without saying anything about capacity.
+    ///
+    /// This is a different fact from [`Independence::Shared`], and it is reported instead of
+    /// independence: one account may hold separate allowances, and one allowance may be billed to
+    /// separate accounts. Only the owner's declared account group is known here; a provider-reported
+    /// account identifier would be stronger evidence, and this build records one only when a provider
+    /// officially states it.
+    SameAccount(String),
 }
 
 impl Independence {
@@ -763,12 +783,18 @@ impl Independence {
         matches!(self, Independence::Shared(_))
     }
 
+    /// True when nothing establishes that this candidate's capacity is separate.
+    pub fn is_unconfirmed(&self) -> bool {
+        !matches!(self, Independence::Confirmed)
+    }
+
     /// Localisation key for a status surface.
     pub fn label_key(&self) -> &'static str {
         match self {
             Independence::Confirmed => "workload.independence.confirmed",
             Independence::Unknown => "workload.independence.unknown",
             Independence::Shared(_) => "workload.independence.shared",
+            Independence::SameAccount(_) => "workload.independence.same_account",
         }
     }
 }
@@ -1398,6 +1424,51 @@ mod tests {
                 .independence
                 .label_key()
                 .starts_with("workload.independence.")
+        );
+    }
+
+    #[test]
+    fn one_account_is_reported_as_one_account_and_not_as_independence() {
+        // The distinction the separation of identity asks for: billing identity is not capacity.
+        use crate::providers::ProviderConnection;
+        let connection = |account: Option<&str>, quota: Option<&str>| {
+            let mut connection = ProviderConnection::new("c", "https://example.test");
+            connection.account_group = account.map(str::to_string);
+            connection.quota_group = quota.map(str::to_string);
+            connection
+        };
+        // Two connections billed to one account, with no stated capacity relationship: this is
+        // reported as what it is, not as independent capacity.
+        assert_eq!(
+            independence_of(
+                &connection(Some("acme"), None),
+                &connection(Some("acme"), None)
+            ),
+            Independence::SameAccount("acme".into())
+        );
+        assert!(Independence::SameAccount("acme".into()).is_unconfirmed());
+        // Stated, different capacity groups outrank the account statement: the allowances are
+        // separate even though the bill is shared.
+        assert_eq!(
+            independence_of(
+                &connection(Some("acme"), Some("plan-a")),
+                &connection(Some("acme"), Some("plan-b"))
+            ),
+            Independence::Confirmed
+        );
+        assert!(!Independence::Confirmed.is_unconfirmed());
+        // A shared capacity group is never eligible, so the account statement cannot soften it.
+        assert_eq!(
+            independence_of(
+                &connection(Some("acme"), Some("plan-a")),
+                &connection(Some("acme"), Some("plan-a"))
+            ),
+            Independence::Shared("plan-a".into())
+        );
+        // Silence on both sides stays unknown.
+        assert_eq!(
+            independence_of(&connection(None, None), &connection(None, None)),
+            Independence::Unknown
         );
     }
 

@@ -541,6 +541,7 @@ mod tests {
             base_url: url.into(),
             account: None,
             quota_group: None,
+            account_group: None,
             enabled: true,
         };
         ModelCatalog {

@@ -617,7 +617,12 @@ fn describe_review(model: &Model, candidates: &[Replacement]) -> String {
             };
             // Whether the alternative's capacity is known to be separate is part of what the owner
             // is agreeing to, so it is printed beside the destination rather than left to be assumed.
-            let independence = model.t(candidate.independence.label_key());
+            let independence = match &candidate.independence {
+                rc_core::provider_capacity::Independence::SameAccount(account) => {
+                    model.tf(candidate.independence.label_key(), &[("account", account)])
+                }
+                _ => model.t(candidate.independence.label_key()),
+            };
             format!(
                 "{} ({locality}, {independence}, {})",
                 candidate.model_id, candidate.base_url

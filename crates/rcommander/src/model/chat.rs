@@ -5329,6 +5329,7 @@ mod tests {
                 base_url: "http://127.0.0.1:11434".into(),
                 account: None,
                 quota_group: None,
+                account_group: None,
                 enabled: true,
             }],
             quotas: vec![rc_core::model_catalog::TokenQuota {

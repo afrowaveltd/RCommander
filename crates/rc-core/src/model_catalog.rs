@@ -270,6 +270,30 @@ pub struct ModelCatalog {
     pub routes: Vec<RoutingPreference>,
 }
 
+/// One declared shared-capacity group, and whether its models book against one durable quota.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedQuotaGroup {
+    /// The owner's own name for the group.
+    pub group: String,
+    /// The connections in it, in catalogue order.
+    pub connections: Vec<String>,
+    /// Every model the group offers, with the quotas it books against.
+    pub models: Vec<SharedQuotaModel>,
+    /// True when every model in the group books against the same single quota.
+    ///
+    /// False means the group's usage would be accounted separately per model while the *provider*
+    /// counts it once: the same spend would appear twice in this application's own figures.
+    pub books_together: bool,
+}
+
+/// One model inside a shared-capacity group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedQuotaModel {
+    pub model_id: String,
+    pub connection_id: String,
+    pub quota_ids: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogError {
     MissingIdentity,
@@ -319,6 +343,7 @@ impl ModelCatalog {
             base_url: url,
             account: None,
             quota_group: None,
+            account_group: None,
             enabled: true,
         };
         connection
@@ -331,6 +356,64 @@ impl ModelCatalog {
     }
 
     /// Validate before any future use by a dispatcher. Does not imply authorization.
+    /// Connections that are declared to share one capacity group, with what each of their models
+    /// draws on.
+    ///
+    /// This is the accounting question the separation of identity asks: two connections that share an
+    /// allowance must book against the *same* durable quota, or the same tokens are counted twice and
+    /// the group looks twice as generous as it is. The function reports the group and the models that
+    /// would book separately; it changes nothing, because which quota a model draws on is the owner's
+    /// configuration and not something this build may quietly rewrite.
+    pub fn shared_quota_groups(&self) -> Vec<SharedQuotaGroup> {
+        let mut groups: std::collections::BTreeMap<String, Vec<&ProviderConnection>> =
+            std::collections::BTreeMap::new();
+        for connection in &self.connections {
+            if let Some(group) = connection
+                .quota_group
+                .as_deref()
+                .filter(|group| !group.trim().is_empty())
+            {
+                groups
+                    .entry(group.to_string())
+                    .or_default()
+                    .push(connection);
+            }
+        }
+        groups
+            .into_iter()
+            .filter(|(_, connections)| connections.len() > 1)
+            .map(|(group, connections)| {
+                let mut models: Vec<SharedQuotaModel> = Vec::new();
+                for connection in &connections {
+                    for model in self
+                        .models
+                        .iter()
+                        .filter(|model| model.connection_id == connection.id)
+                    {
+                        models.push(SharedQuotaModel {
+                            model_id: model.id.clone(),
+                            connection_id: connection.id.clone(),
+                            quota_ids: model.quota_ids.clone(),
+                        });
+                    }
+                }
+                let booked: std::collections::BTreeSet<String> = models
+                    .iter()
+                    .flat_map(|model| model.quota_ids.iter().cloned())
+                    .collect();
+                SharedQuotaGroup {
+                    group,
+                    connections: connections
+                        .iter()
+                        .map(|connection| connection.id.clone())
+                        .collect(),
+                    models,
+                    books_together: booked.len() <= 1,
+                }
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), CatalogError> {
         let mut connections = BTreeSet::new();
         for connection in &self.connections {
@@ -441,6 +524,53 @@ impl ModelCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_capacity_group_reports_whether_its_models_book_together() {
+        // The accounting question the identity separation asks: a group whose models book against
+        // different quotas would count one provider allowance twice in this application's figures.
+        use crate::providers::ProviderConnection;
+        let connection = |id: &str, group: &str| ProviderConnection {
+            id: id.into(),
+            kind: crate::providers::ProviderKind::DeepSeek,
+            base_url: "https://api.deepseek.com".into(),
+            quota_group: Some(group.into()),
+            ..ProviderConnection::default()
+        };
+        let model = |id: &str, connection: &str, quota: &str| ModelProfile {
+            id: id.into(),
+            connection_id: connection.into(),
+            model_id: id.into(),
+            enabled: true,
+            quota_ids: vec![quota.into()],
+            ..ModelProfile::default()
+        };
+        let catalogue = ModelCatalog {
+            connections: vec![
+                connection("a", "team"),
+                connection("b", "team"),
+                connection("c", "own"),
+            ],
+            models: vec![
+                model("one", "a", "pool"),
+                model("two", "b", "pool"),
+                model("three", "c", "other"),
+            ],
+            ..ModelCatalog::default()
+        };
+        let groups = catalogue.shared_quota_groups();
+        assert_eq!(groups.len(), 1, "a one-member group is not a shared group");
+        let group = &groups[0];
+        assert_eq!(group.group, "team");
+        assert_eq!(group.connections, vec!["a".to_string(), "b".to_string()]);
+        assert!(group.books_together, "both models book against one quota");
+        // Two different quotas inside one group is the state that duplicates accounting.
+        let mut split = catalogue.clone();
+        split.models[1].quota_ids = vec!["second".into()];
+        let groups = split.shared_quota_groups();
+        assert!(!groups[0].books_together);
+        assert_eq!(groups[0].models.len(), 2);
+    }
 
     fn fixture() -> ModelCatalog {
         ModelCatalog {
@@ -600,6 +730,7 @@ mod tests {
                 base_url: "http://127.0.0.1:11434".into(),
                 account: Some("home".into()),
                 quota_group: None,
+                account_group: None,
                 enabled: true,
             }],
             models: vec![ModelProfile {
