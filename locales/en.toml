@@ -984,6 +984,7 @@ authors = ["RCommander contributors"]
 "ai.refusal.quota_waiting" = "the quota “{quota}” is rate limited for another {seconds} s"
 "ai.refusal.quota" = "the quota “{quota}” has {remaining} tokens left and {wanted} are needed"
 "ai.refusal.unknown_quota" = "the remaining allowance of “{quota}” is unknown, and unknown is not unlimited"
+"ai.refusal.credit" = "The reported balance is {remaining} millionths of a US dollar. The request may cost {estimated}."
 "ai.chat.metered" = "{model} answered via {connection} · {tokens} tokens charged"
 "ai.chat.metered_reserved" = "{model} answered via {connection} · reserved {tokens} tokens charged (the provider reported no usage)"
 "dialog.config.models" = "Models and routing"

@@ -98,6 +98,10 @@ pub enum Refusal {
         quota_id: String,
         why: UnknownRemaining,
     },
+    InsufficientCredit {
+        remaining_microusd: u64,
+        estimated_microusd: u64,
+    },
 }
 
 impl std::fmt::Display for Refusal {
@@ -143,6 +147,13 @@ impl std::fmt::Display for Refusal {
                     write!(f, "the quota “{quota_id}” is no longer configured")
                 }
             },
+            Refusal::InsufficientCredit {
+                remaining_microusd,
+                estimated_microusd,
+            } => write!(
+                f,
+                "the current balance is {remaining_microusd} millionths of a US dollar and the estimated cost is {estimated_microusd}"
+            ),
         }
     }
 }
@@ -225,7 +236,7 @@ pub fn admit(
     if !model.local && !requirement.allow_remote {
         return Admission::Refused(Refusal::RemoteNotAuthorized);
     }
-    if let Some(context) = model.context_tokens {
+    if let Some(context) = model.effective_context_tokens() {
         let needed = requirement.reservation_tokens();
         if needed > context {
             return Admission::Refused(Refusal::ContextTooSmall {
@@ -233,6 +244,18 @@ pub fn admit(
                 available: context,
             });
         }
+    }
+    if let (Some(remaining_microusd), Some(estimated_microusd)) = (
+        model.remaining_credit(now),
+        model
+            .prices_at(now)
+            .estimate(requirement.prompt_tokens, 0, requirement.max_output_tokens),
+    ) && remaining_microusd < estimated_microusd
+    {
+        return Admission::Refused(Refusal::InsufficientCredit {
+            remaining_microusd,
+            estimated_microusd,
+        });
     }
     if let Some(until) = ledger.wait_until(&model_scope(&model.id), now) {
         return Admission::Refused(Refusal::ModelWaiting { until });

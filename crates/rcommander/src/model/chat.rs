@@ -2612,7 +2612,7 @@ impl Model {
                 self,
                 binding,
                 generation_task,
-                candidate.context_tokens,
+                candidate.effective_context_tokens(),
                 candidate.max_output_tokens,
             );
             let requested = plan.requested_output().unwrap_or(baseline_output);
@@ -2749,7 +2749,7 @@ impl Model {
             self,
             GenerationBinding::routed(&resolved),
             generation_task,
-            entry.context_tokens,
+            entry.effective_context_tokens(),
             hard_output,
         );
         let max_output = generation_plan
@@ -2841,7 +2841,7 @@ impl Model {
         let context_too_small = self.t("ai.chat.context_too_small");
         let pass = progressive.map(|session| ProgressivePass {
             session,
-            context_tokens: entry.context_tokens,
+            context_tokens: entry.effective_context_tokens(),
             output_tokens: max_output.min(baseline_output),
             retry_output_tokens: generation::analysis_ceiling(entry.max_output_tokens),
             minimum_output_tokens: 0,
@@ -2994,15 +2994,16 @@ impl Model {
                     if let Some(output) = output {
                         one.max_output_tokens = output;
                     }
-                    let projected = match (&generation, entry.context_tokens, progressive) {
-                        (Some(generation), _, false) => {
-                            generation.project(messages, current, tools)
-                        }
-                        (None, Some(context), false) => rc_runtime::chat_context::project(
-                            messages, current, context, max_output, tools,
-                        ),
-                        _ => Some(messages.to_vec()),
-                    };
+                    let projected =
+                        match (&generation, entry.effective_context_tokens(), progressive) {
+                            (Some(generation), _, false) => {
+                                generation.project(messages, current, tools)
+                            }
+                            (None, Some(context), false) => rc_runtime::chat_context::project(
+                                messages, current, context, max_output, tools,
+                            ),
+                            _ => Some(messages.to_vec()),
+                        };
                     let Some(projected) = projected else {
                         if generation.is_some() && messages.len() == current + 1 {
                             let _ = worker_sender
@@ -3185,6 +3186,16 @@ impl Model {
             Refusal::UnknownRemaining { quota_id, .. } => {
                 self.tf("ai.refusal.unknown_quota", &[("quota", quota_id)])
             }
+            Refusal::InsufficientCredit {
+                remaining_microusd,
+                estimated_microusd,
+            } => self.tf(
+                "ai.refusal.credit",
+                &[
+                    ("remaining", &remaining_microusd.to_string()),
+                    ("estimated", &estimated_microusd.to_string()),
+                ],
+            ),
         }
     }
 

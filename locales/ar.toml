@@ -932,6 +932,7 @@ authors = ["RCommander contributors"]
 "ai.refusal.quota_waiting" = "تخضع الحصة «{quota}» لحد المعدل لمدة {seconds} ثانية أخرى"
 "ai.refusal.quota" = "تبقى في الحصة «{quota}» {remaining} رمزاً والمطلوب {wanted}"
 "ai.refusal.unknown_quota" = "الرصيد المتبقي في «{quota}» غير معروف، وغير المعروف لا يعني غير محدود"
+"ai.refusal.credit" = "الرصيد المبلّغ عنه هو {remaining} جزء من مليون من الدولار الأمريكي. قد يكلف الطلب {estimated}."
 "ai.chat.metered" = "أجاب {model} عبر {connection} · احتُسب {tokens} رمزاً"
 "ai.chat.metered_reserved" = "أجاب {model} عبر {connection} · احتُسب {tokens} رمزاً محجوزاً (لم يبلّغ المزوّد عن الاستخدام)"
 "dialog.config.models" = "النماذج والتوجيه"

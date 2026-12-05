@@ -7,8 +7,8 @@
 //! Three rules decide everything, and all three are the owner's:
 //!
 //! 1. **The route order is the ranking.** A candidate appears because the owner listed it for this
-//!    workload, and the first eligible one wins. Price class and locality never reorder the list:
-//!    they are shown in the reason and used when the owner wrote the order, not inferred here.
+//!    workload. Unless the owner opts into cost-aware ordering, the first eligible one wins.
+//!    Opt-in routes consider manual priority, locality and known prices among the same candidates.
 //! 2. **Eligibility is admission's job.** Every candidate goes through the same checks a single
 //!    model gets — enabled, capability, egress, context, waits, known allowance — so a routed
 //!    request and a direct one cannot disagree about what is allowed.
@@ -28,6 +28,7 @@
 
 use crate::admission::{self, Admission, Grant, Refusal, Requirement};
 use crate::model_catalog::{ExhaustedAction, ModelCatalog, ModelProfile, RoutingPreference};
+use crate::provider_fit::{self, CandidateFacts, Fit};
 use crate::quota::{QuotaLedger, Remaining};
 use std::collections::BTreeSet;
 
@@ -79,6 +80,10 @@ pub struct ChoiceReason {
     pub price_class: Option<u8>,
     /// True when the connection is on this machine.
     pub local: bool,
+    pub fit: Fit,
+    /// Quote for the full input at uncached rates and the reserved output.
+    pub estimated_cost_microusd: Option<u64>,
+    pub remaining_credit_microusd: Option<u64>,
     /// Set when the choice came from `prefer_equivalent`: the group that was honoured, and the
     /// model whose exhaustion caused the search.
     pub equivalent: Option<(String, String)>,
@@ -201,13 +206,47 @@ pub fn choose(
             fallback_task: None,
         };
     };
-    let order = candidate_order(catalog, route, ledger, workload, now);
+    let mut order = candidate_order(catalog, route, ledger, workload, now);
+    let estimate = |model: &ModelProfile| {
+        let request = candidate_requirement(model, workload);
+        model
+            .prices_at(now)
+            .estimate(request.prompt_tokens, 0, request.max_output_tokens)
+    };
+    if route.prefer_lower_cost {
+        order.sort_by_key(|candidate| {
+            let cost = estimate(candidate.model);
+            (
+                std::cmp::Reverse(candidate.model.priority),
+                candidate.equivalent.is_none(),
+                !candidate.model.local,
+                cost.is_none(),
+                cost,
+            )
+        });
+    }
     let mut skipped = Vec::new();
     let mut recoveries: Vec<i64> = Vec::new();
     for candidate in &order {
         let entry = candidate.model;
         match candidate_admission(catalog, ledger, entry, workload, now) {
             Admission::Admitted(grant) => {
+                let quota = entry
+                    .quota_ids
+                    .iter()
+                    .filter_map(|id| match ledger.remaining(id, now) {
+                        Remaining::Known { tokens, .. } => Some(tokens),
+                        Remaining::Unknown(_) => None,
+                    })
+                    .min();
+                let facts = CandidateFacts::from_profile(entry).with_quota(quota);
+                let fit = provider_fit::evaluate(
+                    &facts,
+                    &provider_fit::Requirement {
+                        tokens: Some(grant.reservation_tokens),
+                        ..provider_fit::Requirement::default()
+                    },
+                );
                 return Decision::Chosen {
                     model_id: entry.id.clone(),
                     grant,
@@ -215,6 +254,9 @@ pub fn choose(
                         preference: candidate.preference,
                         price_class: entry.price_class,
                         local: entry.local,
+                        fit,
+                        estimated_cost_microusd: estimate(entry),
+                        remaining_credit_microusd: entry.remaining_credit(now),
                         equivalent: candidate.equivalent.clone(),
                     },
                     skipped,
@@ -397,6 +439,98 @@ mod tests {
     use crate::providers::{ProviderConnection, ProviderKind};
 
     const NOON: i64 = 1_795_780_800;
+
+    #[test]
+    fn a_cost_aware_route_respects_scope_priority_and_the_active_rate() {
+        use crate::model_catalog::{PeakPricing, TokenPrices};
+        let mut catalog = catalog();
+        let now = 12 * 60 * 60;
+        catalog.routes[0].prefer_lower_cost = true;
+        catalog
+            .models
+            .iter_mut()
+            .for_each(|model| model.quota_ids.clear());
+        let remote = &mut catalog.models[1];
+        remote.prices = TokenPrices {
+            input: Some(5_000_000),
+            cached_input: Some(50_000),
+            output: Some(5_000_000),
+        };
+        remote.peak_prices = Some(PeakPricing {
+            start_minute_utc: 12 * 60,
+            end_minute_utc: 13 * 60,
+            prices: TokenPrices {
+                input: Some(15_000_000),
+                output: Some(15_000_000),
+                ..TokenPrices::default()
+            },
+        });
+        catalog.models[2].prices = TokenPrices {
+            input: Some(10_000_000),
+            output: Some(10_000_000),
+            ..TokenPrices::default()
+        };
+        let ledger = ledger(&catalog);
+        let mut workload = Workload::text("chat", 100, 100);
+        assert_eq!(
+            choose(&catalog, &ledger, &workload, now).model_id(),
+            Some("small-local")
+        );
+        workload.allow_remote = true;
+        catalog.models[0].enabled = false;
+        assert_eq!(
+            choose(&catalog, &ledger, &workload, now - 1).model_id(),
+            Some("small-remote")
+        );
+        assert_eq!(
+            choose(&catalog, &ledger, &workload, now).model_id(),
+            Some("other-remote")
+        );
+        catalog.models[1].priority = 5;
+        let Decision::Chosen { reason, .. } = choose(&catalog, &ledger, &workload, now) else {
+            panic!("a manually preferred provider should remain eligible");
+        };
+        assert_eq!(reason.preference, 2);
+        assert_eq!(reason.estimated_cost_microusd, Some(3_000));
+    }
+
+    #[test]
+    fn provider_capacity_and_current_credit_are_used_at_admission() {
+        use crate::model_catalog::{CreditBalance, TokenPrices};
+        let mut catalog = catalog();
+        let ledger = ledger(&catalog);
+        catalog.models[0].provider_context_tokens = Some(150);
+        let mut workload = chat();
+        workload.allow_remote = true;
+        assert!(matches!(
+            choose(&catalog, &ledger, &workload, NOON).skipped()[0].reason,
+            Refusal::ContextTooSmall { available: 150, .. }
+        ));
+        let model = &mut catalog.models[2];
+        model.prices = TokenPrices {
+            input: Some(5_000_000),
+            output: Some(5_000_000),
+            cached_input: Some(10_000),
+        };
+        assert_eq!(model.prices.estimate(100, 25, 100), Some(876));
+        model.credit = Some(CreditBalance {
+            remaining_microusd: 500,
+            observed_at: NOON,
+            valid_until: NOON + 60,
+        });
+        let decision = choose(&catalog, &ledger, &workload, NOON);
+        assert_eq!(decision.model_id(), Some("small-remote"));
+        assert!(matches!(
+            decision.skipped()[1].reason,
+            Refusal::InsufficientCredit { .. }
+        ));
+        let Decision::Chosen { reason, .. } = choose(&catalog, &ledger, &workload, NOON + 60)
+        else {
+            panic!("an expired balance is unknown");
+        };
+        assert_eq!(reason.estimated_cost_microusd, Some(1_000));
+        assert_eq!(reason.remaining_credit_microusd, None);
+    }
 
     /// A catalogue with a local small model, an equivalent remote binding and an unrelated remote
     /// model, all drawing on one hourly pool.

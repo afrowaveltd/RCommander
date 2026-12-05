@@ -334,9 +334,9 @@ pub(crate) fn refusal_failure(reason: &Refusal) -> VerificationError {
         Refusal::ModelWaiting { .. } | Refusal::QuotaWaiting { .. } => {
             VerificationError::RateLimited
         }
-        Refusal::QuotaExceeded { .. } | Refusal::UnknownRemaining { .. } => {
-            VerificationError::Quota
-        }
+        Refusal::QuotaExceeded { .. }
+        | Refusal::UnknownRemaining { .. }
+        | Refusal::InsufficientCredit { .. } => VerificationError::Quota,
     }
 }
 

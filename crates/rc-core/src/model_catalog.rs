@@ -57,6 +57,65 @@ pub struct ObservedMetadata {
     pub size_bytes: Option<u64>,
 }
 
+/// Rates in millionths of a US dollar per million tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokenPrices {
+    pub input: Option<u64>,
+    pub cached_input: Option<u64>,
+    pub output: Option<u64>,
+}
+
+impl TokenPrices {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Round the quoted maximum up to one millionth of a dollar. Absent rates
+    /// are immaterial only for categories with no tokens.
+    pub fn estimate(self, input: u64, cached: u64, output: u64) -> Option<u64> {
+        let cached = cached.min(input);
+        let charge = |tokens: u64, rate: Option<u64>| {
+            if tokens == 0 {
+                Some(0)
+            } else {
+                Some(u128::from(tokens) * u128::from(rate?))
+            }
+        };
+        let total = charge(input - cached, self.input)?
+            .saturating_add(charge(cached, self.cached_input)?)
+            .saturating_add(charge(output, self.output)?);
+        Some(u64::try_from(total.div_ceil(1_000_000)).unwrap_or(u64::MAX))
+    }
+}
+
+/// One daily peak window in UTC. The base rates apply outside this window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeakPricing {
+    pub start_minute_utc: u16,
+    pub end_minute_utc: u16,
+    pub prices: TokenPrices,
+}
+
+impl PeakPricing {
+    fn active(&self, now: i64) -> bool {
+        let minute = (now.rem_euclid(86_400) / 60) as u16;
+        if self.start_minute_utc <= self.end_minute_utc {
+            (self.start_minute_utc..self.end_minute_utc).contains(&minute)
+        } else {
+            minute >= self.start_minute_utc || minute < self.end_minute_utc
+        }
+    }
+}
+
+/// A time-bounded balance observed for the account used by this model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditBalance {
+    pub remaining_microusd: u64,
+    pub observed_at: i64,
+    pub valid_until: i64,
+}
+
 /// Unknown means unknown, not supported and not a zero cost.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,6 +134,17 @@ pub struct ModelProfile {
     pub price_class: Option<u8>,
     /// Effective context limit for this configured model, not parameter count.
     pub context_tokens: Option<u64>,
+    /// Separately recorded provider context capacity for this binding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_context_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "TokenPrices::is_empty")]
+    pub prices: TokenPrices,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_prices: Option<PeakPricing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit: Option<CreditBalance>,
+    /// Higher values are preferred by cost-aware routes. Explicit ordered routes keep their order.
+    pub priority: i32,
     pub max_output_tokens: Option<u64>,
     pub capabilities: BTreeSet<Capability>,
     /// Human-selected specialties; distinct from verified interface features.
@@ -88,6 +158,28 @@ pub struct ModelProfile {
 }
 
 impl ModelProfile {
+    /// Respect the smaller of the configured limit and the recorded provider capacity.
+    pub fn effective_context_tokens(&self) -> Option<u64> {
+        self.context_tokens
+            .into_iter()
+            .chain(self.provider_context_tokens)
+            .min()
+    }
+
+    pub fn prices_at(&self, now: i64) -> TokenPrices {
+        self.peak_prices
+            .as_ref()
+            .filter(|peak| peak.active(now))
+            .map_or(self.prices, |peak| peak.prices)
+    }
+
+    pub fn remaining_credit(&self, now: i64) -> Option<u64> {
+        self.credit
+            .as_ref()
+            .filter(|credit| (credit.observed_at..credit.valid_until).contains(&now))
+            .map(|credit| credit.remaining_microusd)
+    }
+
     /// Capabilities a workload may rely on: what the owner declared plus what the provider
     /// advertised. Advertised interface features are evidence; price, locality and quotas are not.
     pub fn effective_capabilities(&self) -> BTreeSet<Capability> {
@@ -152,6 +244,8 @@ pub struct RoutingPreference {
     pub task: String,
     /// Ordered catalogue IDs, never implicit cross-provider fallback.
     pub model_ids: Vec<String>,
+    /// Let task eligibility, owner priority, locality and measured rates order this route.
+    pub prefer_lower_cost: bool,
     pub on_exhausted: ExhaustedAction,
     /// Prefer a qualified, explicitly listed equivalent binding on fallback.
     pub prefer_equivalent: bool,
@@ -292,9 +386,21 @@ impl ModelCatalog {
             {
                 return Err(CatalogError::InvalidPrice);
             }
+            if model.peak_prices.as_ref().is_some_and(|peak| {
+                peak.start_minute_utc >= 1440
+                    || peak.end_minute_utc > 1440
+                    || peak.start_minute_utc == peak.end_minute_utc
+            }) || model
+                .credit
+                .as_ref()
+                .is_some_and(|credit| credit.observed_at >= credit.valid_until)
+            {
+                return Err(CatalogError::InvalidPrice);
+            }
             if model.context_tokens == Some(0)
+                || model.provider_context_tokens == Some(0)
                 || model.max_output_tokens == Some(0)
-                || matches!((model.context_tokens, model.max_output_tokens),
+                || matches!((model.effective_context_tokens(), model.max_output_tokens),
                     (Some(context), Some(output)) if output > context)
             {
                 return Err(CatalogError::InvalidContext);

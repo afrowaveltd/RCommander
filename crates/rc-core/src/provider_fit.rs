@@ -88,7 +88,7 @@ impl CandidateFacts {
             local: profile.local,
             enabled: profile.enabled,
             capabilities: profile.effective_capabilities().into_iter().collect(),
-            context_tokens: profile.context_tokens,
+            context_tokens: profile.effective_context_tokens(),
             price_class: profile.price_class,
             // The ledger is a separate fact, filled by the caller that has one.
             quota_remaining: None,
@@ -526,6 +526,7 @@ mod tests {
             specialties: Default::default(),
             quota_ids: Vec::new(),
             observed: None,
+            ..ModelProfile::default()
         };
         let facts = CandidateFacts::from_profile(&profile);
         assert_eq!(facts.model_id, "tiny");

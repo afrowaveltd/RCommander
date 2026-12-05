@@ -18,7 +18,13 @@ lost the scoped edit instructions. Both now pass, and the full Linux chat suite
 passed 126 tests with 1 ignored. The PowerShell 7.7.0 public parser consulted
 module availability during parsing, so no validator row was added.
 
-Next action: finish live router integration and Phase 25.11 capacity handover.
+Live routing now reads owner-entered context, prices, priority and a timed
+credit reading from the catalogue. The 13 focused routing tests passed.
+Configured route order remains the default. Actual provider balance adapters,
+cache forecasts and the settings wizard for the new fields remain open.
+
+Next action: verify the Phase 25.11 executor checkpoint and the Stop drain fix,
+then run and record the full gates.
 
 ## 2026-12-04 Phase 16.10c.4 completion and 16.10c.5 integration
 

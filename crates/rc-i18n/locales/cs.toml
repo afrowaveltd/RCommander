@@ -980,6 +980,7 @@ authors = ["RCommander contributors"]
 "ai.refusal.quota_waiting" = "kvóta „{quota}“ je omezena rychlostí ještě {seconds} s"
 "ai.refusal.quota" = "kvóta „{quota}“ má zbývajících {remaining} tokenů a je třeba {wanted}"
 "ai.refusal.unknown_quota" = "zbývající limit „{quota}“ není znám a neznámý neznamená neomezený"
+"ai.refusal.credit" = "Hlášený zůstatek je {remaining} miliontin amerického dolaru. Požadavek může stát {estimated}."
 "ai.chat.metered" = "{model} odpověděl přes {connection} · účtováno {tokens} tokenů"
 "ai.chat.metered_reserved" = "{model} odpověděl přes {connection} · účtována rezervace {tokens} tokenů (poskytovatel neuvedl spotřebu)"
 "dialog.config.models" = "Modely a směrování"

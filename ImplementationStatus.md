@@ -13,6 +13,29 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Provider fit in live routing
+
+The router keeps the owner's explicit order by default. Routes with
+`prefer_lower_cost = true` use the configured model priority, equivalent binding,
+locality and known request estimate in that order. Capability, context,
+disclosure, quota and connection eligibility still go through admission.
+The decision exposes provider-fit evidence, the uncached reservation estimate,
+current credit when available and the ledger's known reset time. Scoped remote
+reviews still pin their destination and model. The dispatcher checks admission
+again before sending.
+
+The catalogue accepts `provider_context_tokens` independently of
+`context_tokens`, per-million-token rates in millionths of a US dollar under
+`prices`, one daily UTC `peak_prices` window, and a time-bounded `credit` reading.
+The smaller known context applies. Unconfigured prices and expired balances stay
+unknown. The live router quotes the uncached input and full output reserve
+because it has no binding-specific cache-hit forecast. It keeps the cached input
+rate available for accounting with measured cached usage. No provider balance
+endpoint is polled by this increment.
+
+Linux route tests passed 13 of 13, including peak/off-peak boundaries, manual
+priority, private eligibility, capacity and credit expiration.
+
 ## 2026-12-05 — Phase 16.10c review and edit recovery
 
 Reviewed pinned range reads, checkpoint acknowledgement, recovery and pending
