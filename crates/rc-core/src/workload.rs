@@ -326,6 +326,79 @@ pub struct ChangedArtifact {
     pub recovery: Option<String>,
 }
 
+/// What the owner decided when the Manager reviewed the assignment (25.12.4).
+///
+/// The four decisions are the owner's, and the fourth one - "use the original despite the
+/// recommendations" - is recorded as a decision rather than as an absence of review: the
+/// application must not repeatedly re-argue a question the owner has answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignmentDecision {
+    /// The owner accepted the Manager's revised wording.
+    AcceptedRevision,
+    /// The owner edited the wording themselves.
+    Edited,
+    /// The owner kept their own original wording, having read the recommendations.
+    Original,
+}
+
+impl AssignmentDecision {
+    /// A stable identifier for the journal and the status surface.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssignmentDecision::AcceptedRevision => "accepted_revision",
+            AssignmentDecision::Edited => "edited",
+            AssignmentDecision::Original => "original",
+        }
+    }
+}
+
+/// One approved version of the assignment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentRevision {
+    /// What was agreed, verbatim.
+    pub assignment: String,
+    /// How the owner arrived at it.
+    pub decision: AssignmentDecision,
+    /// The concerns the owner was shown when they decided, in the record's own words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concerns: Vec<String>,
+    /// When the owner decided.
+    pub at: i64,
+}
+
+/// The owner's assignment decision and every revision it produced.
+///
+/// A change during execution creates a new revision rather than editing the old one, so completed
+/// work is neither silently invalidated nor silently kept (25.12.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentRecord {
+    /// The owner's own words, exactly as they first described the result they want.
+    pub original: String,
+    /// Every approved revision, oldest first. The last one is in force.
+    pub revisions: Vec<AssignmentRevision>,
+}
+
+impl AssignmentRecord {
+    /// A record with the owner's first decision.
+    pub fn new(original: impl Into<String>, revision: AssignmentRevision) -> Self {
+        Self {
+            original: original.into(),
+            revisions: vec![revision],
+        }
+    }
+
+    /// The assignment currently in force.
+    pub fn current(&self) -> Option<&AssignmentRevision> {
+        self.revisions.last()
+    }
+
+    /// Add a later revision, keeping every earlier one.
+    pub fn revise(&mut self, revision: AssignmentRevision) {
+        self.revisions.push(revision);
+    }
+}
+
 /// The recorded state of one step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepRecord {
@@ -495,6 +568,13 @@ pub struct Workload {
     /// written before it existed loads with no history rather than failing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handovers: Vec<HandoverRecord>,
+    /// The owner's assignment decision, when this workload was created from an objective (25.12.4).
+    ///
+    /// A workload that was not created through a review has none, and a record written before this
+    /// field existed loads without it. The original assignment is kept verbatim beside the approved
+    /// revision, so "what the owner asked for" and "what was agreed" can never be confused later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<AssignmentRecord>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
     /// What the last publication actually proved about crash durability.
@@ -517,6 +597,7 @@ impl Workload {
             provider: None,
             capacity_pause: None,
             handovers: Vec::new(),
+            assignment: None,
             steps: Vec::new(),
             last_durability: None,
             updated: now,

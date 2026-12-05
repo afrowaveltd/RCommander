@@ -287,6 +287,14 @@ impl<B: Backend> ModelPlanner<B> {
         self.model_id = model_id.into();
     }
 
+    /// Point the planner at different wording, as an assignment review requires.
+    ///
+    /// The plan is asked for against the assignment the owner is being offered, so the steps answer
+    /// the wording that would be agreed rather than the wording that was rejected.
+    pub fn set_objective(&mut self, objective: impl Into<String>) {
+        self.objective = objective.into();
+    }
+
     /// The catalogue model currently planned with.
     pub fn model_id(&self) -> &str {
         &self.model_id

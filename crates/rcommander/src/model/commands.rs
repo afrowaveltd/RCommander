@@ -642,6 +642,8 @@ impl Model {
                 outcome
             }
             "cm_workloadwindow" => self.open_workload_window(),
+            // Creating a workload from the owner's own words (priority 2).
+            "cm_newworkload" => self.open_new_workload(),
             "cm_chatfiles" | "cm_closechatpane" => {
                 let focus = self.focus;
                 let mut outcome = self.set_panel_chat(focus, false);

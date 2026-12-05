@@ -1591,6 +1591,12 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_workload_runs() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        if self.model.poll_workload_proposal() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        } else if self.model.proposing_workload() {
+            // A proposal is being written on a worker thread; a quiet frame is still a live one.
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
         if self.model.quit_requested {
             // An orderly shutdown asks every run to stop at its next safe point and record why, so
             // a restart finds work that says what happened instead of work that looks abandoned.

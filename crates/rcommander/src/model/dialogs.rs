@@ -88,6 +88,8 @@ pub enum Dialog {
     AgentApproval(AgentApprovalState),
     /// Ask the user to allow one consequential operation of a running workload (priority 1).
     WorkloadApproval(WorkloadApprovalState),
+    /// Describe the result the owner wants, then review the proposal (priority 2).
+    NewWorkload(NewWorkloadState),
     /// Pick the language model the agent talks to.
     AiModel(AiModelState),
     /// Encode a file as text (MIME/UUE/XXE).
@@ -263,6 +265,27 @@ pub struct AgentApprovalState {
     pub bridge_id: Option<u64>,
     /// Set when the question came from a chat worker waiting for a tool call (Phase 16.32).
     pub chat_tool: Option<u64>,
+}
+
+/// The New Workload dialog: the owner's objective, the proposal and the decision.
+///
+/// The two stages are deliberate. First the owner says what they want, in their own words. Then they
+/// see the review, the plan and what it would need, and choose one of four answers. Nothing is created
+/// before that second answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewWorkloadState {
+    /// What the owner typed.
+    pub objective: String,
+    /// The proposal, once the review has produced one.
+    pub proposal: Option<Box<rc_runtime::workload_proposal::Proposal>>,
+    /// The wording the owner is editing, when they chose "edit".
+    pub edited: String,
+    /// True while the owner is editing the assignment.
+    pub editing: bool,
+    /// What the last action said.
+    pub status: String,
+    /// The durable identifier of the workload this dialog created, once it did.
+    pub created: Option<String>,
 }
 
 /// One open question from a running workload, as the dialog shows it.

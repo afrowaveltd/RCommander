@@ -39,6 +39,7 @@ pub mod workload_approval;
 pub mod workload_board;
 pub mod workload_exec;
 pub mod workload_planner;
+pub mod workload_proposal;
 pub mod workload_rescue;
 pub mod workload_run;
 pub mod workspace_edits;

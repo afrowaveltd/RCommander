@@ -89,6 +89,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::GitClone(state) => git_clone(ui, model, state),
             Dialog::AgentApproval(state) => agent_approval(ui, model, state),
             Dialog::WorkloadApproval(state) => workload_approval(ui, model, state),
+            Dialog::NewWorkload(state) => new_workload(ui, model, state),
             Dialog::AiModel(state) => ai_model(ui, model, state),
             Dialog::Encode(state) => encode_dialog(ui, model, state),
             Dialog::Decode(state) => decode_dialog(ui, model, state),
@@ -827,6 +828,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::GitClone(_) => "git.clone.title",
         Dialog::AgentApproval(_) => "agent.approval.title",
         Dialog::WorkloadApproval(_) => "workload.approval.title",
+        Dialog::NewWorkload(_) => "workload.proposal.title",
         Dialog::AiModel(_) => "ai.model.title",
         Dialog::Encode(_) => "cmd.encode",
         Dialog::Decode(_) => "cmd.decode",
@@ -5011,6 +5013,226 @@ fn agent_approval(
         }
         if ui.button(model.t("agent.approval.refuse")).clicked() {
             model.refuse_pending();
+            action = DialogAction::Close;
+        }
+    });
+    action
+}
+
+/// Describe the result the owner wants, review the proposal, then decide (priority 2).
+///
+/// The review is the Manager's, and the four answers are the owner's: accept the revised assignment,
+/// edit it, use the original wording despite the recommendations, or cancel. The dialog shows the
+/// *complete* assignment rather than a list of diffs, and it never substitutes its own idea of the
+/// product: the owner's sentence is what the workload records as the original.
+fn new_workload(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::NewWorkloadState,
+) -> DialogAction {
+    let palette = crate::theme::Palette::for_model(model);
+    if let Some(id) = &state.created {
+        ui.label(
+            egui::RichText::new(
+                model.tf("workload.proposal.created", &[("id", id), ("count", "…")]),
+            )
+            .strong()
+            .color(palette.directory),
+        );
+        ui.label(model.t("workload.proposal.created_hint"));
+        ui.separator();
+        if ui.button(model.t("dialog.config.cancel")).clicked() {
+            return DialogAction::Close;
+        }
+        return DialogAction::None;
+    }
+    match state.proposal.clone() {
+        None => {
+            ui.label(model.t("workload.proposal.what"));
+            ui.add(
+                egui::TextEdit::multiline(&mut state.objective)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(model.t("workload.proposal.hint")),
+            );
+            if model.proposing_workload() {
+                ui.label(
+                    egui::RichText::new(model.t("workload.proposal.thinking"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            if !state.status.is_empty() {
+                ui.label(egui::RichText::new(&state.status).color(palette.warning));
+            }
+            ui.separator();
+            let mut action = DialogAction::None;
+            ui.horizontal(|ui| {
+                let ready = !state.objective.trim().is_empty() && !model.proposing_workload();
+                if ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(model.t("workload.proposal.review")).fill(palette.accent),
+                    )
+                    .clicked()
+                    && let Err(reason) = model.propose_workload(&state.objective)
+                {
+                    state.status = reason;
+                }
+                if ui.button(model.t("dialog.config.cancel")).clicked() {
+                    action = DialogAction::Close;
+                }
+            });
+            action
+        }
+        Some(proposal) => new_workload_proposal(ui, model, state, &proposal),
+    }
+}
+
+/// The review stage: what the plan is, what it needs, and the four answers.
+fn new_workload_proposal(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::NewWorkloadState,
+    proposal: &rc_runtime::workload_proposal::Proposal,
+) -> DialogAction {
+    use rc_core::workload::AssignmentDecision;
+    let palette = crate::theme::Palette::for_model(model);
+    egui::ScrollArea::vertical()
+        .max_height(360.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.label(model.t("workload.proposal.field.original"));
+            ui.label(egui::RichText::new(&proposal.original).italics());
+            ui.add_space(6.0);
+            if !proposal.review.concerns.is_empty() {
+                ui.label(
+                    egui::RichText::new(model.t("workload.proposal.field.concerns"))
+                        .strong()
+                        .color(palette.warning),
+                );
+                for concern in &proposal.review.concerns {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new("•").color(palette.warning));
+                        ui.label(
+                            egui::RichText::new(model.tf(
+                                "workload.proposal.concern",
+                                &[
+                                    ("kind", concern.kind.as_str()),
+                                    ("why", &concern.explanation),
+                                ],
+                            ))
+                            .small(),
+                        );
+                    });
+                    ui.label(
+                        egui::RichText::new(model.tf(
+                            "workload.proposal.concern_instead",
+                            &[("text", &concern.proposal)],
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.label(model.t("workload.proposal.field.assignment"));
+                ui.add(
+                    egui::TextEdit::multiline(&mut state.edited)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(
+                    egui::RichText::new(model.t("workload.proposal.edit_hint"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            ui.add_space(6.0);
+            ui.label(model.t("workload.proposal.field.plan"));
+            for step in &proposal.steps {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "workload.proposal.step",
+                        &[
+                            ("id", &step.id),
+                            ("objective", &step.objective),
+                            ("acceptance", &step.acceptance.join(", ")),
+                        ],
+                    ))
+                    .small(),
+                );
+            }
+            if !proposal.capabilities.is_empty() {
+                ui.label(model.t("workload.proposal.field.capabilities"));
+                ui.label(egui::RichText::new(proposal.capabilities.join(", ")).small());
+            }
+            if !proposal.prerequisites.is_empty() {
+                ui.label(model.t("workload.proposal.field.prerequisites"));
+                for item in &proposal.prerequisites {
+                    ui.label(egui::RichText::new(format!("• {item}")).small());
+                }
+            }
+            if !proposal.limits.is_empty() {
+                ui.label(model.t("workload.proposal.field.limits"));
+                for item in &proposal.limits {
+                    ui.label(egui::RichText::new(format!("• {item}")).small());
+                }
+            }
+            ui.label(
+                egui::RichText::new(model.t("workload.proposal.field.expected"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            ui.label(egui::RichText::new(&proposal.expected_result).small());
+        });
+    if !state.status.is_empty() {
+        ui.label(egui::RichText::new(&state.status).color(palette.warning));
+    }
+    ui.separator();
+    let mut action = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        let decided =
+            |model: &mut Model, decision: AssignmentDecision, edited: Option<&str>| match model
+                .create_workload(decision, edited)
+            {
+                Ok(id) => {
+                    if let Some(state) = model.new_workload_state_mut() {
+                        state.created = Some(id);
+                    }
+                    DialogAction::None
+                }
+                Err(reason) => {
+                    if let Some(state) = model.new_workload_state_mut() {
+                        state.status = reason;
+                    }
+                    DialogAction::None
+                }
+            };
+        if ui
+            .add(egui::Button::new(model.t("workload.proposal.accept")).fill(palette.accent))
+            .clicked()
+        {
+            let decision = if proposal.review.concerns.is_empty() {
+                // Nothing to revise: accepting is keeping the owner's own wording.
+                AssignmentDecision::Original
+            } else {
+                AssignmentDecision::AcceptedRevision
+            };
+            action = decided(model, decision, None);
+        }
+        if ui
+            .button(model.t("workload.proposal.use_original"))
+            .clicked()
+        {
+            action = decided(model, AssignmentDecision::Original, None);
+        }
+        if !proposal.review.concerns.is_empty() {
+            let edited = state.edited.clone();
+            if ui.button(model.t("workload.proposal.use_edited")).clicked() {
+                action = decided(model, AssignmentDecision::Edited, Some(&edited));
+            }
+        }
+        if ui.button(model.t("dialog.config.cancel")).clicked() {
             action = DialogAction::Close;
         }
     });

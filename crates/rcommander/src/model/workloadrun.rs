@@ -1462,3 +1462,469 @@ mod approval_tests {
         assert!(!out.join("report.md").exists());
     }
 }
+
+/// One proposal request, running on a worker thread.
+///
+/// The review asks a model for a plan, and a model call must never block the window: the owner's
+/// sentence is turned into a proposal off the GUI thread and collected by a poll, exactly like every
+/// other long operation in this application.
+pub struct ProposalJob {
+    receiver:
+        std::sync::mpsc::Receiver<Result<Box<rc_runtime::workload_proposal::Proposal>, String>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ProposalJob {
+    /// True once the worker has answered.
+    pub fn finished(
+        &mut self,
+    ) -> Option<Result<Box<rc_runtime::workload_proposal::Proposal>, String>> {
+        match self.receiver.try_recv() {
+            Ok(result) => {
+                if let Some(join) = self.join.take() {
+                    let _ = join.join();
+                }
+                Some(result)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("workload.proposal.thread_ended".to_string()))
+            }
+        }
+    }
+}
+
+impl Model {
+    /// The New Workload dialog's state, when that dialog is open.
+    pub fn new_workload_state(&self) -> Option<&crate::model::dialogs::NewWorkloadState> {
+        self.dialogs.iter().find_map(|dialog| match dialog {
+            crate::model::Dialog::NewWorkload(state) => Some(state),
+            _ => None,
+        })
+    }
+
+    /// The same, mutably.
+    pub fn new_workload_state_mut(
+        &mut self,
+    ) -> Option<&mut crate::model::dialogs::NewWorkloadState> {
+        self.dialogs.iter_mut().find_map(|dialog| match dialog {
+            crate::model::Dialog::NewWorkload(state) => Some(state),
+            _ => None,
+        })
+    }
+
+    /// Open the New Workload dialog.
+    pub fn open_new_workload(&mut self) -> CommandOutcome {
+        if self.new_workload_state().is_some() {
+            return CommandOutcome::None;
+        }
+        self.dialogs.push(crate::model::Dialog::NewWorkload(
+            crate::model::dialogs::NewWorkloadState::default(),
+        ));
+        CommandOutcome::Ok
+    }
+
+    /// Ask the routed model what this objective would take, without creating anything.
+    ///
+    /// The review of the wording is deterministic and always present; the plan is the model's. Nothing
+    /// is written to the journal here, and nothing is executed: a proposal is advisory data the owner
+    /// accepts, edits, overrides or cancels.
+    pub fn propose_workload(&mut self, objective: &str) -> Result<(), String> {
+        let objective = objective.trim();
+        if objective.is_empty() {
+            return Err(self.t("workload.proposal.no_objective"));
+        }
+        if self.proposal_job.is_some() {
+            return Err(self.t("workload.proposal.busy"));
+        }
+        let catalogue = self.settings.agent.model_catalog.clone();
+        let ledger = self.load_quota_ledger()?;
+        let model_id = self.workload_model(&catalogue, &ledger, None)?;
+        let allow_remote = self.remote_inference_allowed();
+        let backend = self.run_backend(&catalogue);
+        let offerings = rc_runtime::workload_exec::workload_offerings(true);
+        let objective = objective.to_string();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("workload-proposal".into())
+            .spawn(move || {
+                let mut planner = rc_runtime::workload_planner::ModelPlanner::new(
+                    backend, catalogue, ledger, model_id, offerings,
+                )
+                .for_workload("proposal", &objective)
+                .allowing_remote(allow_remote)
+                .allowing_external_effects(true);
+                let outcome = rc_runtime::workload_proposal::propose(&mut planner, &objective)
+                    .map(Box::new)
+                    .map_err(|error| error.reason());
+                let _ = sender.send(outcome);
+            })
+            .map_err(|_| self.t("workload.proposal.thread_ended"))?;
+        self.proposal_job = Some(ProposalJob {
+            receiver,
+            join: Some(join),
+        });
+        Ok(())
+    }
+
+    /// Collect a finished proposal, if one is ready.
+    ///
+    /// Returns true when something arrived, so the caller knows to redraw and to report it.
+    pub fn poll_workload_proposal(&mut self) -> bool {
+        let Some(job) = &mut self.proposal_job else {
+            return false;
+        };
+        let Some(result) = job.finished() else {
+            return false;
+        };
+        self.proposal_job = None;
+        match result {
+            Ok(proposal) => {
+                let review = proposal.review.concerns.len();
+                if let Some(state) = self.new_workload_state_mut() {
+                    state.proposal = Some(proposal);
+                    state.status = String::new();
+                    let _ = review;
+                }
+            }
+            Err(reason) => {
+                let text = self.tf("workload.error", &[("reason", &reason)]);
+                if let Some(state) = self.new_workload_state_mut() {
+                    state.status = text.clone();
+                }
+                self.report(text);
+            }
+        }
+        true
+    }
+
+    /// True when a proposal request is running.
+    pub fn proposing_workload(&self) -> bool {
+        self.proposal_job.is_some()
+    }
+
+    /// Create the durable workload from the proposal the dialog is showing.
+    ///
+    /// The owner's decision is recorded beside the plan, so "what was asked for" and "what was
+    /// agreed" stay separate facts. Nothing runs: the workload exists and waits for its Run.
+    pub fn create_workload(
+        &mut self,
+        decision: rc_core::workload::AssignmentDecision,
+        edited: Option<&str>,
+    ) -> Result<String, String> {
+        let Some(state) = self.new_workload_state() else {
+            return Err(self.t("workload.proposal.none"));
+        };
+        let Some(proposal) = state.proposal.clone() else {
+            return Err(self.t("workload.proposal.none"));
+        };
+        let edited = edited.map(str::to_string);
+        let id = create_workload_id(&proposal.original, self.workload_journal());
+        let journal = self.workload_journal();
+        rc_runtime::workload_proposal::create(
+            &journal,
+            &id,
+            &proposal,
+            decision,
+            edited.as_deref(),
+            chrono::Local::now().timestamp(),
+        )
+        .map_err(|error| error.to_string())?;
+        let steps = proposal.steps.len();
+        let text = self.tf(
+            "workload.proposal.created",
+            &[("id", &id), ("count", &steps.to_string())],
+        );
+        self.report(text);
+        Ok(id)
+    }
+}
+
+/// A durable, readable identifier for a workload created from `objective`.
+///
+/// The identifier is derived from the objective so the journal stays navigable, and made unique so two
+/// creations of the same sentence do not overwrite each other.
+fn create_workload_id(objective: &str, journal: rc_core::workload::Journal) -> String {
+    let mut slug: String = objective
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(24)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if slug.is_empty() {
+        slug = "workload".to_string();
+    }
+    let base = format!("{slug}-{}", id_suffix());
+    if journal.load(&base).is_err() {
+        return base;
+    }
+    format!("{base}-2")
+}
+
+/// A short unique suffix for a created workload identifier.
+fn id_suffix() -> u64 {
+    chrono::Local::now().timestamp_millis().unsigned_abs() % 1_000_000
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use crate::model::{CommandOutcome, Dialog, Model};
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    use rc_core::workload::AssignmentDecision;
+    use rc_llm::{ChatReply, ChatRequest, LlmError};
+    use std::time::Duration;
+
+    /// A backend that answers one step plan.
+    struct PlanBackend {
+        plan: String,
+    }
+
+    impl rc_runtime::Backend for PlanBackend {
+        fn chat(
+            &self,
+            _resolved: &rc_core::providers::ResolvedModel,
+            _request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            Ok(ChatReply {
+                content: self.plan.clone(),
+                model: "tiny:1b".into(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(40),
+                answer_tokens: Some(20),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    fn model(fixture: &std::path::Path, backend: std::sync::Arc<PlanBackend>) -> Model {
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![ProviderConnection::new("local", "http://127.0.0.1:11434")],
+            models: vec![ModelProfile {
+                id: "tiny".into(),
+                connection_id: "local".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                context_tokens: Some(8_192),
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            }],
+            // A route is what lets the router name a model for a new objective: no route means
+            // nothing may be sent implicitly, which the failure path covers separately.
+            routes: vec![rc_core::model_catalog::RoutingPreference {
+                task: "chat".into(),
+                model_ids: vec!["tiny".into()],
+                ..rc_core::model_catalog::RoutingPreference::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let home = tempfile::tempdir().unwrap();
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(fixture),
+            Location::local(home.path()),
+        );
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model.ai_backend = Some(backend);
+        model
+    }
+
+    fn backend(plan: &str) -> std::sync::Arc<PlanBackend> {
+        std::sync::Arc::new(PlanBackend {
+            plan: plan.to_string(),
+        })
+    }
+
+    fn plan() -> &'static str {
+        "{\"steps\": [{\"id\": \"survey\", \"objective\": \"measure the workspace\", \
+          \"acceptance\": [\"directory.measured\"]}]}"
+    }
+
+    /// Wait for the proposal the worker thread is preparing.
+    fn wait_for_proposal(model: &mut Model) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if model.poll_workload_proposal() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn a_routine_objective_becomes_a_durable_workload_without_a_review() {
+        // Proportionate review: a clear objective with a completion condition is not turned into a
+        // management meeting, and accepting keeps the owner's own wording.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path(), backend(plan()));
+        assert_eq!(model.open_new_workload(), CommandOutcome::Ok);
+        let objective = "List the files in the workspace and report the total size.";
+        model.new_workload_state_mut().unwrap().objective = objective.to_string();
+        model.propose_workload(objective).unwrap();
+        assert!(
+            model.proposing_workload(),
+            "the request runs off the GUI thread"
+        );
+        assert!(wait_for_proposal(&mut model), "the proposal arrived");
+        let state = model.new_workload_state().unwrap();
+        let proposal = state.proposal.clone().expect("a proposal");
+        assert!(proposal.is_routine(), "{:?}", proposal.review.concerns);
+        let id = model
+            .create_workload(AssignmentDecision::Original, None)
+            .unwrap();
+        // The durable record keeps the owner's sentence and the plan; nothing ran.
+        let record = model.workload_journal().load(&id).unwrap();
+        assert_eq!(record.objective, objective);
+        assert_eq!(record.steps.len(), 1);
+        assert!(
+            record.steps[0].state == rc_core::workload::StepState::Pending,
+            "creating a workload does not start it"
+        );
+        let assignment = record.assignment.expect("the decision is recorded");
+        assert_eq!(assignment.original, objective);
+        assert_eq!(
+            assignment.current().unwrap().decision,
+            AssignmentDecision::Original
+        );
+        // The board can see it, and it may be run.
+        let entry = model.workload_entry(&id).unwrap();
+        assert!(entry.options.can_start);
+        assert!(!entry.finished());
+    }
+
+    #[test]
+    fn a_reviewed_assignment_records_the_decision_the_owner_actually_made() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path(), backend(plan()));
+        model.open_new_workload();
+        // A deliberately unbounded objective: the review must say so before anything exists.
+        let objective = "Complete the migration at any cost.";
+        model.new_workload_state_mut().unwrap().objective = objective.to_string();
+        model.propose_workload(objective).unwrap();
+        assert!(wait_for_proposal(&mut model));
+        let proposal = model
+            .new_workload_state()
+            .unwrap()
+            .proposal
+            .clone()
+            .expect("a proposal");
+        assert!(!proposal.is_routine());
+        assert!(
+            proposal.review.concerns.iter().any(
+                |concern| concern.kind == rc_runtime::workload_proposal::ConcernKind::Unbounded
+            )
+        );
+        // Choosing "my original wording" records exactly that, with the concerns the owner saw.
+        let id = model
+            .create_workload(AssignmentDecision::Original, None)
+            .unwrap();
+        let record = model.workload_journal().load(&id).unwrap();
+        assert_eq!(record.objective, objective);
+        let assignment = record.assignment.expect("recorded");
+        let revision = assignment.current().unwrap();
+        assert_eq!(revision.decision, AssignmentDecision::Original);
+        assert_eq!(revision.assignment, objective);
+        assert!(
+            !revision.concerns.is_empty(),
+            "the concerns the owner read are recorded with the decision"
+        );
+    }
+
+    #[test]
+    fn accepting_the_revision_records_the_agreed_wording_and_keeps_the_original() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path(), backend(plan()));
+        model.open_new_workload();
+        let objective = "Whatever it takes, migrate the data.";
+        model.new_workload_state_mut().unwrap().objective = objective.to_string();
+        model.propose_workload(objective).unwrap();
+        assert!(wait_for_proposal(&mut model));
+        let id = model
+            .create_workload(AssignmentDecision::AcceptedRevision, None)
+            .unwrap();
+        let record = model.workload_journal().load(&id).unwrap();
+        let assignment = record.assignment.expect("recorded");
+        // The original sentence is kept verbatim beside the agreed wording, so a later reader can
+        // see that the product was not silently substituted.
+        assert_eq!(assignment.original, objective);
+        assert_eq!(record.objective, objective);
+        let revision = assignment.current().unwrap();
+        assert_eq!(revision.decision, AssignmentDecision::AcceptedRevision);
+        assert!(revision.assignment.starts_with(objective));
+        assert!(revision.assignment.contains("available resources"));
+    }
+
+    #[test]
+    fn an_edited_assignment_records_the_owners_own_words() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path(), backend(plan()));
+        model.open_new_workload();
+        let objective = "Do everything, perfectly.";
+        model.new_workload_state_mut().unwrap().objective = objective.to_string();
+        model.propose_workload(objective).unwrap();
+        assert!(wait_for_proposal(&mut model));
+        model.new_workload_state_mut().unwrap().edited = "Survey the workspace by Friday.".into();
+        let id = model
+            .create_workload(
+                AssignmentDecision::Edited,
+                Some("Survey the workspace by Friday."),
+            )
+            .unwrap();
+        let record = model.workload_journal().load(&id).unwrap();
+        let assignment = record.assignment.expect("recorded");
+        assert_eq!(assignment.original, objective);
+        assert_eq!(
+            assignment.current().unwrap().assignment,
+            "Survey the workspace by Friday."
+        );
+        assert_eq!(
+            assignment.current().unwrap().decision,
+            AssignmentDecision::Edited
+        );
+    }
+
+    #[test]
+    fn an_empty_objective_or_a_missing_proposal_creates_nothing() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path(), backend(plan()));
+        // No dialog at all.
+        assert!(
+            model
+                .create_workload(AssignmentDecision::Original, None)
+                .is_err()
+        );
+        model.open_new_workload();
+        // An empty objective is refused before any request is made.
+        assert!(model.propose_workload("   ").is_err());
+        assert!(!model.proposing_workload());
+        // A dialog with no proposal cannot create a workload.
+        assert!(
+            model
+                .create_workload(AssignmentDecision::Original, None)
+                .is_err()
+        );
+        let (entries, _) = model.workload_entries();
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn the_creation_entry_point_is_reachable_and_opens_once() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path(), backend(plan()));
+        assert_eq!(model.execute("cm_NewWorkload"), CommandOutcome::Ok);
+        assert!(matches!(model.dialogs.last(), Some(Dialog::NewWorkload(_))));
+        // Asking again while it is already open does nothing rather than stacking dialogs.
+        assert_eq!(model.execute("cm_NewWorkload"), CommandOutcome::None);
+        assert_eq!(model.dialogs.len(), 1);
+    }
+}

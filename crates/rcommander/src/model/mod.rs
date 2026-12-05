@@ -64,6 +64,7 @@ use rc_core::sorting::{SortField, SortSpec};
 use rc_core::tabs::TabBar;
 
 pub use dialogs::Dialog;
+pub use dialogs::NewWorkloadState;
 pub use dialogs::WorkloadApprovalState;
 pub use git::GitConfigGate;
 pub use reset::{ResetReport, ResetScope};
@@ -554,6 +555,8 @@ pub struct Model {
     pub workload_runs: rc_runtime::workload_exec::RunRegistry,
     /// Approval questions a running workload is waiting for (priority 1).
     pub workload_approvals: workloadrun::WorkloadApprovals,
+    /// A proposal request running on a worker thread (priority 2).
+    pub proposal_job: Option<workloadrun::ProposalJob>,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -818,6 +821,7 @@ impl Model {
             workload_handovers: std::collections::BTreeMap::new(),
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             workload_approvals: workloadrun::WorkloadApprovals::default(),
+            proposal_job: None,
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,
