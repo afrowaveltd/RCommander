@@ -183,6 +183,12 @@ fn a_capacity_warning_checkpoints_the_workload_and_the_fixed_plan_resumes_it() {
 }
 
 fn assert_workload_resumes(capacity_warning: bool) {
+    let settings = rc_core::config::Settings::from_toml(if capacity_warning {
+        "[agent]\ncapacity_warning_percent = 15"
+    } else {
+        ""
+    })
+    .unwrap();
     struct MeteredPlanner<'a> {
         plan: &'a mut DocumentationPlanner,
         checks: u8,
@@ -197,7 +203,7 @@ fn assert_workload_resumes(capacity_warning: bool) {
             assert_eq!(provider, "provider:local");
             self.checks += 1;
             rc_core::provider_capacity::Snapshot::new(
-                if self.checks == 3 { 1000 } else { 3500 },
+                if self.checks == 3 { 1200 } else { 3500 },
                 None,
             )
         }
@@ -263,6 +269,7 @@ fn assert_workload_resumes(capacity_warning: bool) {
             executor::Resources {
                 remaining_tokens: Some(1_000),
                 free_disk_bytes: Some(1_000_000),
+                capacity_warning: settings.agent.capacity_warning_percent,
             },
             "provider:local",
             if capacity_warning { 3 } else { 2 },

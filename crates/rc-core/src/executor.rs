@@ -350,12 +350,13 @@ impl Needs {
     }
 }
 
-/// What the machine has left. Every field is genuinely optional: an unknown balance stays
-/// unknown rather than being invented.
+/// Available resources and the owner's capacity threshold for this run.
+/// An unknown balance stays unknown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
     pub remaining_tokens: Option<u64>,
     pub free_disk_bytes: Option<u64>,
+    pub capacity_warning: crate::provider_capacity::WarningThreshold,
 }
 
 impl Resources {
@@ -789,6 +790,7 @@ fn uncertain(
 ///
 /// `max_steps` bounds one call so a long workload can be resumed between calls; it is not a
 /// work limit, it is how the caller stays in control.
+/// Capacity is checked before each step so active work can finish its verification and journal.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     session: &mut Session<'_>,
@@ -801,39 +803,6 @@ pub fn run(
     phase: &str,
     max_steps: u32,
     cancelled: &dyn Fn() -> bool,
-    ask: impl FnMut(&StepSpec, Option<&PlannedOperation>) -> Approval,
-) -> (Vec<StepOutcome>, StopReason) {
-    run_with_capacity(
-        session,
-        tools,
-        planner,
-        authorizer,
-        verifier,
-        mode,
-        resources,
-        phase,
-        max_steps,
-        cancelled,
-        Default::default(),
-        ask,
-    )
-}
-
-/// Run with the owner's chosen capacity threshold. The executor checks before
-/// admitting each step, so an active step can finish through its normal verifier and journal.
-#[allow(clippy::too_many_arguments)]
-pub fn run_with_capacity(
-    session: &mut Session<'_>,
-    tools: &mut [&mut dyn Tool],
-    planner: &mut dyn Planner,
-    authorizer: &mut dyn Authorizer,
-    verifier: &mut dyn Verifier,
-    mode: Mode,
-    resources: Resources,
-    phase: &str,
-    max_steps: u32,
-    cancelled: &dyn Fn() -> bool,
-    warning: crate::provider_capacity::WarningThreshold,
     mut ask: impl FnMut(&StepSpec, Option<&PlannedOperation>) -> Approval,
 ) -> (Vec<StepOutcome>, StopReason) {
     let mut outcomes = Vec::new();
@@ -859,7 +828,7 @@ pub fn run_with_capacity(
         }
         if let Some(snapshot) = planner
             .capacity(phase)
-            .filter(|sample| warning.reached(*sample))
+            .filter(|sample| resources.capacity_warning.reached(*sample))
         {
             let pause = crate::provider_capacity::Pause {
                 provider: phase.to_owned(),
@@ -1577,6 +1546,7 @@ mod tests {
         let resources = Resources {
             remaining_tokens: Some(10),
             free_disk_bytes: Some(16),
+            ..Resources::default()
         };
         let (outcomes, stop) = run(
             &mut session,
@@ -1936,6 +1906,7 @@ mod tests {
         let resources = Resources {
             remaining_tokens: Some(60),
             free_disk_bytes: None,
+            ..Resources::default()
         };
         let (outcomes, stop) = run(
             &mut session,
@@ -1995,6 +1966,7 @@ mod tests {
         let refused = Resources {
             remaining_tokens: Some(10),
             free_disk_bytes: None,
+            ..Resources::default()
         };
         assert_eq!(
             refused.refuses(Needs {

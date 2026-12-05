@@ -29,6 +29,10 @@ Use the hosted workflows to verify actual Windows execution for this code
 revision. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47510313101),
 [Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47510313132).
 
+The owner threshold follow-up passes the settings value through the existing
+executor resource input. The fixture loads 15 percent and suspends the run at
+12 percent. All nine focused runtime and replacement tests passed.
+
 The reasoning fixture reproduced two empty length stops at 768 and 2,048
 tokens. The Ollama fixture reproduced dropped reasoning. Both focused suites
 now pass after adapter and recovery changes. The Windows GNU compile check

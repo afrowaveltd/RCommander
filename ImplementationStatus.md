@@ -104,6 +104,10 @@ before applying the next reading. The owner setting
 `agent.capacity_warning_percent` defaults to 10 and accepts 0–100. A known
 quota ledger balance can be compared to its own token limit. Provider-reported
 percentages retain their original meaning and missing observations stay unknown.
+The existing executor resource input carries the configured threshold. The
+runtime fixture loads 15 percent from settings and pauses at a reported
+12 percent, which exercises the configured value above the 10 percent default.
+All nine focused runtime and replacement tests passed.
 
 The executor writes the provider and reading to the existing journal before
 returning a capacity pause. Reopening retains verified progress and leaves
