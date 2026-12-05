@@ -680,6 +680,44 @@ status views or model context; read-only provider interfaces are preferred to
 mutating ones; and every provider-scoped action stays behind the broker,
 destination-bound disclosure and audit that already govern any send.
 
+### RCommander 2030 — the working environment (owner direction, 2026-12-05)
+
+The owner's long-term objective is stated once and governs the phases that
+follow: when a user needs to accomplish something with a computer, RCommander
+should be a natural starting point. It does **not** need to replace every
+application; it integrates the applications that exist, discovers appropriate
+tools, and helps the user obtain the capabilities that are missing. The
+specification and stable step IDs are Phase 40. This is **additive** to the
+existing work (16.1 surfaces and lifecycle, 16.0f–16.0h broker and approvals,
+16.16–16.21 prompt manager, 21.1 system information, 25.5–25.12 durable work,
+27 capability discovery, 32 checkpoints, 39 provider ecosystem) and reuses those
+owners rather than opening a parallel architecture.
+
+**Four capability-resolution levels, in order.** Every such feature answers the
+same question the same way, and the fourth level is a truthful report rather
+than an attempt:
+
+| Level | The resolution |
+| --- | --- |
+| 1 | Perform the operation with native functionality |
+| 2 | Use an existing authorized tool, application, plugin or MCP integration |
+| 3 | Propose acquiring and configuring a suitable existing tool |
+| 4 | Propose developing the missing tool |
+| — | If none is possible, report the obstacle truthfully |
+
+| Decision | Recorded contract |
+| --- | --- |
+| The environment is part of the task | An assistant may inspect the actual environment and propose preparing missing prerequisites, explaining alternatives and their meaningful differences (licensing, cost, resources), recommending one, and obtaining approval before changing anything. Readiness is verified after installation, never claimed. The mechanism is general: the C-compiler-and-debugger example is an instance of it, not its scope. See 40.2. |
+| Structured decisions, not free-form UI | An agent may propose *structured alternatives* — mutually exclusive options, multiple selection, recommended defaults, explanations, compatibility, dependencies, costs, resource requirements, editable configuration — and the application renders them with trusted native controls. An agent never supplies UI code. A recommendation is not authorization. See 40.3. |
+| A development environment by stages | The integrated editor evolves modularly toward LSP, DAP, tree-sitter-class syntax infrastructure, build and test integration, navigation, diagnostics, refactoring, debugging, split documents, AI assistance and educational visualisation, reusing external language servers and debug adapters rather than reimplementing each language. Simple text editing stays lightweight; advanced capability appears when the user's work needs it, and external editors remain first-class. See 40.4. |
+| One working method across platforms | User objectives are represented independently of platform-specific implementations; the current operating system supplies the native tools. Workflows, shortcuts, workspace concepts and assistant communication stay consistent between Windows and Linux. Operating-system restrictions and machine permissions are real boundaries and are never circumvented. See 40.5. |
+| Configuration moves, secrets do not | Cross-device continuity begins with lightweight *configuration* synchronisation, never general-purpose cloud storage: appearance, shortcuts, communication profiles, preferences, provider definitions without credentials, plugin manifests, workspace definitions, prompts, approved procedures and non-sensitive project preferences. Configuration is separated into portable user, machine-specific and project-specific parts; paths, machine identity, hardware, enterprise proxy detail and permissions stay machine-specific unless the owner explicitly opts in. Logical workspace identifiers may resolve to different paths per device. Synchronisation is optional and offline-first, with schema versions, revisions, conflict detection and explicit resolution, deletion propagation, selective sync, small incremental transfers, export/import and user ownership. Credentials, keys, wallet grants and tokens are never synchronised this way, and documents, conversations and workload checkpoints are never uploaded automatically. Cross-device *workload* continuity needs its own authorization, data selection and reconciliation of external effects. An Afrowave account or web service is never required for local functionality. See 40.6. |
+
+Bounded by the rules that already exist: no silent privilege escalation, no
+bypass of the approval, disclosure, credential or audit contracts, no
+unrequested general-purpose content filtering (25.12.5), and a truthful report
+when a capability is unavailable.
+
 ## Phase 0 — Reconstruction of the feature set
 
 The product functionality is reconstructed from a shipped Windows binary
@@ -8952,6 +8990,150 @@ readings and handover), 25.5–10 (durable state), 16.0f–h (broker, approvals,
 outbound policy), 21.1 (system information), 27.1–2 (discovery). Ordered after the
 Phase 25.11 application integration; no step here blocks ordinary file management
 or basic chat, and no provider is required for the application to work.
+
+## Phase 40 — The working environment: capability resolution, prepared prerequisites, structured decisions (owner direction, 2026-12-05, recorded)
+
+Records the decision set in the roadmap section "RCommander 2030 — the working
+environment". This phase is **planned**: nothing below is claimed as implemented,
+and ImplementationStatus carries the evidence for each slice that does exist. It
+extends 16.1 (surfaces), 16.0f–16.0h (broker, approvals, disclosure), 16.16–16.21
+(prompt manager), 21.1 (system information), 25.5–25.12 (durable work, capacity,
+rescue, governance), 27 (capability discovery), 32 (checkpoints) and 39
+(providers) rather than replacing any of them.
+
+The working objective, stated once: when a user needs to accomplish something
+with a computer, RCommander is a natural starting point. It integrates existing
+applications, discovers appropriate tools and helps the user obtain missing
+capabilities. RCommander owns the work; providers and external applications are
+interchangeable workers; the user owns the decisions.
+
+#### 40.1 One resolution procedure for a missing capability
+
+Every capability gap is answered by the same four levels, in the same order:
+native functionality, an existing authorized tool or integration, a proposal to
+acquire and configure a suitable existing tool, a proposal to develop the missing
+tool — and, when none is possible, a truthful report of the obstacle. The
+procedure is deterministic, provider-independent and model-independent, and it
+extends the 25.12.2 resolution library instead of adding a second one.
+
+A proposal names what would be obtained, why, from where, at what cost, with what
+licence and what resource requirement, and what changes in the user's
+environment. Nothing is installed without an approval that names exactly that
+proposal, and readiness is verified afterwards rather than assumed.
+
+**DoD:** the procedure is reachable from the assistant for at least one real gap;
+each level produces its own explicable outcome; a refusal at any level leaves the
+environment unchanged; the same machinery answers a second, unrelated gap.
+
+#### 40.2 Environment inspection and preparation
+
+An assistant inspects the actual environment (existing 21.1 discovery plus the
+capability discovery of Phase 27) and proposes preparing what is missing.
+Alternatives are compared on the things that actually differ — licence, cost,
+resource use, integration quality, support for the user's objective — and the
+assistant states its recommendation *and* that it is a recommendation.
+
+The recorded reference case: a student asks to learn pointers in C. No compiler
+or debugger is available. RCommander identifies the operating system, proposes
+suitable toolchains (GCC versus Clang), editors (VS Code, CLion, or the
+integrated editor), debuggers and build systems, explains the differences, and
+lets the user choose individual components or delegate the choice. After
+installation it verifies the environment, then compiles, runs and debugs the
+examples *in* RCommander.
+
+The mechanism is deliberately not C-specific: it is the general environment-
+preparation path, and C is its first exercised instance.
+
+**DoD:** deterministic fixtures for a missing, present and partially present
+prerequisite; a declined proposal changes nothing; a partially completed
+preparation resumes from the failed step; readiness verified by running the real
+tool, not by looking for a file.
+
+#### 40.3 Structured decisions proposed by agents
+
+An agent may propose a *form*: mutually exclusive alternatives, multiple
+selection, recommended defaults with their reasons, compatibility requirements,
+dependencies between choices, known costs, resource requirements and
+user-editable configuration. The application validates the proposal against a
+declared schema and renders it with trusted native controls — an agent never
+supplies UI code, code, markup, script or styling.
+
+A recommendation is not authorization: the user's selection is authoritative
+within the permissions and safeguards that already apply, and a selection that
+would exceed them is refused with the reason.
+
+**DoD:** headless tests for schema validation, rejection of malformed or hostile
+proposals, dependency handling, defaults, and RTL and narrow rendering; a
+proposal cannot create, widen or bypass a permission.
+
+#### 40.4 A development environment by stages
+
+The integrated editor evolves modularly: language services over LSP, debugging
+over DAP, tree-sitter-class syntax infrastructure, build and test integration,
+navigation, diagnostics, refactoring, multiple documents and split views,
+AI-assisted development and educational visualisation. External language servers
+and debug adapters are reused rather than reimplementing each language.
+
+Simple text editing stays lightweight: no language server starts for a
+configuration file, and initialisation is triggered by the user's work, not by
+opening the window. Eventual integration with
+[Afrowave MemView](https://github.com/afrowaveltd/MemView) is investigated as a
+visualisation consumer, not adopted prematurely.
+
+**DoD:** a language server is started, kept alive, restarted and stopped with
+observable lifecycle and bounded resources; diagnostics and completion reach the
+editor through the existing surfaces; debugging runs through DAP with the same
+approval, cancellation and audit rules as any other external process; a
+lightweight-edit path that starts nothing is preserved and tested.
+
+#### 40.5 Cross-platform continuity of the working method
+
+Objectives are represented independently of platform-specific implementations,
+and the current operating system supplies the native tools for them. Workflows,
+keyboard shortcuts, workspace concepts and assistant communication stay
+consistent between Windows and Linux. Operating-system restrictions, permissions
+and enterprise policy are real boundaries: the application reports them and
+offers a legitimate alternative rather than circumventing them.
+
+**DoD:** the same objective resolves to a platform-appropriate implementation on
+each supported platform; recorded fixtures for a restricted and an unavailable
+capability; the reported evidence states which platform was actually exercised.
+
+#### 40.6 Optional lightweight configuration synchronisation
+
+Cross-device continuity begins with configuration, not with a general-purpose
+cloud file service. The synchronised categories are appearance, shortcuts,
+communication profiles, user preferences, provider definitions *without*
+credentials, plugin manifests and compatible configuration, workspace
+definitions, custom prompts, approved organisational procedures and
+non-sensitive project preferences.
+
+Configuration is separated into three parts — portable user, machine-specific and
+project-specific — and local paths, machine identity, hardware capabilities,
+enterprise proxy detail and operating-system permissions stay machine-specific
+unless the owner explicitly configures a portable representation. Logical
+workspace identifiers may resolve to different local paths per device.
+
+The design is optional and offline-first, with schema versions, revision history,
+conflict detection and explicit resolution, deletion propagation, selective
+synchronisation, small incremental transfers, export and import, and user
+ownership of the data.
+
+Never synchronised this way: secrets, credentials, API keys, wallet grants,
+authentication tokens. Never uploaded automatically: documents, conversations,
+workload checkpoints. Cross-device *workload* continuity requires separate
+authorization, explicit data selection and reconciliation of external effects,
+and is not implied by configuration synchronisation. An Afrowave account or web
+service is never required for local functionality.
+
+**DoD (when it is scheduled):** the three-part split is enforced by the file
+layout and by a test; a secret in a synchronised file is refused; conflicts are
+detected and resolved explicitly; the whole feature can be switched off and the
+application behaves identically as a purely local tool.
+
+**Dependencies:** 16.1, 16.0f–16.0h, 16.16–16.21, 21.1, 25.5–25.12, 27, 32, 39.
+Ordered after the Phase 39 foundations; no step here blocks ordinary file
+management, basic chat or the existing workload execution path.
 
 ## Ideas backlog (not scheduled yet, cheapest value first)
 
