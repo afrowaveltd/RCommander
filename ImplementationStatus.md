@@ -110,6 +110,20 @@ application run surface 7, capacity adapters 3, durable allowance 2, UI smoke 1)
 Cross-compilation is not native runtime verification. The Windows GNU target was compiled and checked
 here; no Windows machine ran these tests, and the new GUI surface has no native Windows evidence.
 
+**Hosted CI passed** at the final revision `bb7126a`:
+[run 47557166205](https://github.com/afrowaveltd/RCommander/actions/runs/47557166205), branch
+`development/saturday-workspace-followup`, `workflow_dispatch`. The **Linux workspace** job (rustfmt,
+the authentication guard, the model and tool contract tests, the full workspace suite, strict Clippy
+and the release build) and the **native Windows** authentication-guard job both succeeded; the two
+opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch without those
+inputs. An earlier dispatch at `157879d` was cancelled by this run's start, which is what the
+workflow's own `cancel-in-progress` concurrency setting does for two runs of one ref; the revision
+whose green result is claimed here is exactly the pushed head.
+
+The native Windows job runs the authentication guard, not the whole suite: it is evidence that the
+guard compiles and behaves on Windows, and **not** evidence for the new workload-execution surface or
+the new views on Windows. That surface has no native Windows verification in this continuation.
+
 ## 2026-12-05 — Full gate run at `05fe60b` (internal-disk worktree)
 
 Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, worktree

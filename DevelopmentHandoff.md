@@ -109,6 +109,12 @@ The 13 ignored tests are the same opt-in live tests as before; none was run here
 Cross-compilation is not native runtime verification: no Windows machine ran these tests, and the new
 GUI surface has no native Windows evidence at all.
 
+**Hosted CI passed** at the pushed head `bb7126a`:
+[run 47557166205](https://github.com/afrowaveltd/RCommander/actions/runs/47557166205) — Linux workspace
+**success**, native Windows authentication guard **success**, the two opt-in jobs skipped. The Windows
+job covers the authentication guard specifically; it does not exercise the new workload-execution
+surface or the new views.
+
 ### Next concrete executable step
 
 1. **The approval channel**, which is what makes the slice able to *do* something rather than only
