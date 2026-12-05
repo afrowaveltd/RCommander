@@ -7141,6 +7141,16 @@ deterministic resumption. Provider-specific feeds, automatic handover in an
 application workload and rescue-worker integration remain planned. See
 ImplementationStatus for the verified scope.
 
+**Additive progress note (2026-12-05, recorded after the fact, no contract change).** The
+application integration of 25.11.3 and 25.11.4 exists as of the "GUI-driven workload loop" entry in
+ImplementationStatus: an application workload now runs through the existing executor on a worker
+thread, the capacity threshold is driven by a real adapter or the owner's configured token
+allowance through the existing `CapacityPlanner` seam, one automatic handover happens per run inside
+an allowance kept in the durable record, and the rescue proposal is bounded by the model's working
+context through the existing context assembler. The remaining clauses above still stand for
+everything this note does not name, including provider-specific feeds and any consequential
+capability inside a workload, which still needs the approval channel described in the handoff.
+
 **The principle.** An AI provider may become unavailable at any time. The user's
 work must remain available, recoverable and transferable. RCommander therefore
 owns the task, the context, the progress and the durable state; models are

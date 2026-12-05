@@ -13,6 +13,96 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Priority A1/A2/D — the GUI-driven workload loop, real capacity and bounded rescue
+
+The assignment asked for the Phase 25.11 runtime to reach the graphical application as a *usable
+vertical slice*, for the capacity handover to be driven by a real reading, for the model-assisted
+rescue to reach actual interrupted workloads with a bounded prompt, and then for the provider
+ecosystem (priorities 4–8). This section records what reached the application, with its evidence, and
+what did not.
+
+### Verified starting state
+
+Branch `development/saturday-workspace-followup`, HEAD `d996ced`, working tree clean, no new
+checkout or worktree. Baseline re-measured on this machine before any change:
+`cargo test --locked --workspace -j 16` → **2842 passed, 0 failed, 13 ignored**, exactly the count the
+previous handoff recorded.
+
+### What is implemented and verified
+
+| Piece | Where | Evidence |
+| --- | --- | --- |
+| The executor gets a model-driven planner: one step's operations, or a workload's steps, read from a closed capability vocabulary with bounded parsing | `rc-runtime::workload_planner` | 12 tests, scripted backend, no socket |
+| The application-facing run loop: one execution session per workload, worker thread, executor's own progress, pause/cancel/shutdown at a safe point, reconciliation before continuation | `rc-runtime::workload_exec` | 15 tests |
+| A capacity reading reaches the executor's threshold through the existing `CapacityPlanner` seam, from a provider adapter or the owner's configured token allowance, and an automatic handover happens only inside the run's allowance | `workload_exec::RunPlanner`, `capacity::AvailabilityReader`, `capacity::CachedReader` | `workload_exec` (4), `capacity` (+3) |
+| The handover allowance survives an application restart: it is seeded from the durable handover history | `workload_run::HandoverLedger::from_history` | 2 tests |
+| The board's controls are tightened against the actual session state, and the run reaches the left panel, the right panel and the detached window from one drawing function | `workload_board::Options`/`Entry::with_run`, `ui/workload_view.rs` | `workload_board` (+1), `model::workloadrun` (7), `ui_smoke` (+1) |
+| The rescue prompt is bounded by the model's working context through the existing context assembler, and a prompt that cannot fit is refused instead of truncated | `workload_rescue::budgeted_prompt`/`mandatory_items`/`rescue_asked` | `workload_rescue` (+2) |
+| The rescue worker reaches real interrupted workloads through the same admitted, ledger-backed dispatch path, and an optional rescue model is chosen from the existing settings page | `model/workloadrun.rs`, `ui/dialogs.rs` | 4 tests |
+
+Verified behaviour worth naming, because each is a rule the plan states and a test enforces:
+
+- **One owner per workload.** A second start is refused by the registry, and a run whose durable claim
+  cannot be taken returns `Reason::NotOwned` without sending a request or writing a byte.
+- **Closing the view does not stop the work.** A test drops the whole registry immediately after
+  starting and then observes the step complete in the journal.
+- **Pause, cancellation and shutdown are three different recorded facts.** Each is written through the
+  one journalled recorder and each offers a different next step; a pause is resumable, a cancellation
+  is the owner's own decision, a shutdown is the application stopping.
+- **An unknown effect is never replayed.** A workload interrupted mid-step is reconciled on resume,
+  the started step becomes `Blocked` with the reconciliation's reason, and no planning request is made
+  for it.
+- **A capacity pause hands over once per run.** The default allowance is one; a second threshold in the
+  same run suspends the work for the owner, and a restart cannot reset the bound.
+- **A token balance is never shown as a provider percentage.** `strictest` compares two provider
+  percentages and otherwise prefers the provider's own reading; a configured allowance can only ever
+  raise an exhaustion.
+
+### What is *not* implemented — stated plainly
+
+- **Priorities 4–8 are not started in this continuation.** No declarative provider definition is
+  connected to `rc-llm`/`rc-network`, no native DeepSeek connection exists, Ollama Cloud does not
+  exist, shared quota groups are still the owner's `account` label plus model `quota_ids`, and no
+  Phase 39 management view was begun. The previous handoff's Priority B work
+  (`rc-core::provider_definition`) is unchanged and still speaks to no service.
+- **The run is read-only.** A plan may not declare an externally consequential operation, and the
+  runner's `ask` callback refuses rather than allows. Consequential capabilities need the approval
+  channel a GUI run does not have yet; that is the next increment, not a hidden gap.
+- **The application runs existing workloads; it does not create them.** A workload whose record holds
+  no steps gets a plan from the model and records it, but nothing yet turns an owner's sentence into a
+  new workload record. The chat remains the only producer of records, exactly as before.
+- **No live provider evidence.** Every new test uses a scripted backend. Nothing in this continuation
+  contacted a real inference server, and no paid inference was requested.
+- **The rescue proposal is shown in the status line.** It is a complete sentence with its provenance
+  and any refusal, but a dedicated dialog is not built.
+- **One capacity adapter is wired.** The Codex App Server adapter already existed; no connection kind
+  in the catalogue is a Codex connection, so the GUI's readings today are a local provider's
+  availability plus the owner's configured token allowance.
+
+### Verification at the end of this continuation
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2889 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2866 passed, 0 failed, 13 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+Focused suites: `workload_planner` 12 · `workload_exec` 15 · `workload_run` 19 · `workload_board` 10 ·
+`workload_rescue` 13 · `capacity` 25 (2 ignored, the opt-in live Codex tests) · `model::workloadrun`
+11 · `ui_smoke` 106 · `rc-i18n` 68.
+
+Test counts by increment: 2842 at baseline → 2883 (planner 12, run loop 15, run-state board 1,
+application run surface 7, capacity adapters 3, durable allowance 2, UI smoke 1) → 2889 (rescue prompt
+2, application rescue 4).
+
+Cross-compilation is not native runtime verification. The Windows GNU target was compiled and checked
+here; no Windows machine ran these tests, and the new GUI surface has no native Windows evidence.
+
 ## 2026-12-05 — Full gate run at `05fe60b` (internal-disk worktree)
 
 Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, worktree

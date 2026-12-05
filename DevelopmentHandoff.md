@@ -1,4 +1,121 @@
 
+## 2026-12-05 — The GUI-driven workload loop, real capacity and bounded rescue
+
+### Original goal
+
+The assignment asked for eight priorities: complete the GUI-driven workload execution loop (1),
+connect real capacity readings and an actual handover (2), finish rescue integration with a bounded
+prompt (3), then declarative provider connections (4), a native DeepSeek vertical slice (5),
+independent Ollama connections (6), shared quota groups (7) and the first provider-management views
+(8). Its stated objective was one complete, usable vertical slice: a workload started through the
+GUI, executed through a real provider connection, monitored by the existing capacity infrastructure
+and safely recoverable or transferable to another eligible connection.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `d996ced`, equal to `origin` |
+| Working tree | clean |
+| Baseline suite | `cargo test --locked --workspace -j 16` → **2842 passed, 0 failed, 13 ignored** |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+| Disk | `/dev/sdb2` at `/mnt/VM_SSD_240GB`; the failed USB volume was not used, no new checkout was made |
+
+### Commits in this continuation
+
+| Revision | Scope | Verified |
+| --- | --- | --- |
+| `1859e48` | `rc-runtime::workload_planner` (12 tests), `rc-runtime::workload_exec` (15), durable handover allowance (+2) | rc-runtime suite |
+| `f26c6b6` | Application run surface: start/pause/stop from the board, live status, tightened options, real capacity adapter, durable allowance in the manual path, EN/CS/AR (+41 overall) | app suite, `ui_smoke`, i18n packs |
+| `82f924a` | Bounded rescue prompt + application rescue integration and an optional rescue-model selector (+6) | full workspace |
+
+All three are local commits on the development branch; they are pushed at the end of this
+continuation and the exact pushed revision is recorded in ImplementationStatus.
+
+### What priority 1 actually produced
+
+`rc_runtime::workload_planner` turns a routed model into the executor's two advisory answers: what a
+step intends, and — when a workload holds no steps — what the workload's steps are. Three rules are
+structural: the capability vocabulary is closed (a plan naming anything else is refused, so a model
+cannot invent a capability), an external effect is refused unless the run was explicitly authorized
+for one, and everything the model says is data routed through the existing admitted, ledger-backed
+dispatch path and then through the executor's own authorizer.
+
+`rc_runtime::workload_exec` is the application half: `RunRegistry` holds at most one execution
+session per workload, a worker thread drives the existing executor in bounded slices, every published
+count comes from `executor::progress`, pause/cancellation/shutdown are three distinct durable reasons
+recorded at a safe point, and a resumed workload reconciles before it continues.
+
+The application wires it in `model/workloadrun.rs`: the owner's catalogue, policy, disclosure
+decision, capacity threshold and durable ledger are snapshotted into a `RunSpec`; the board's
+"Run"/"Continue" starts it, "Pause" and "Stop" steer it, and the left panel, right panel and detached
+window all draw the same decision. The board's `Options` are tightened against live session state, so
+a pause is offered only while a run is live and a review or a move is refused while one holds the
+record.
+
+### What priority 2 actually produced
+
+The existing `CapacityPlanner` seam now answers the executor's threshold from two real sources: a
+provider adapter (the already-implemented Codex App Server reader, or a new availability adapter that
+asks a local server through the owner's own transport whether it answers at all), and the durable
+token ledger's reading of an allowance the owner configured. `strictest` never compares a percentage
+with a token balance. A threshold crossing records the reading, stops admitting work, and attempts one
+automatic handover inside a run-owned allowance that is now **seeded from the durable handover
+history**, so restarting the application cannot defeat the switching limit. `Review` and `HandOver`
+refuse while a run holds the record.
+
+### What priority 3 actually produced
+
+`workload_rescue::budgeted_prompt` builds the recovery facts as mandatory items and hands them to the
+existing context assembler, which either fits all of them into the model's working context (context
+minus output reserve) or refuses with the numbers. A refusal keeps the deterministic proposal. The
+application asks through the same dispatch path as any other request, reviews every claim against the
+durable record, and shows the proposal with its provenance and any refusal. A rescue model is optional
+and chosen from the existing models settings page.
+
+### What is not implemented, and is not claimed
+
+- **Priorities 4–8 are not started.** No declarative definition speaks to a service, no native
+  DeepSeek connection exists, there is no Ollama Cloud connection, shared quota groups are still the
+  owner's label, and no Phase 39 management view was begun.
+- **The run is read-only by construction.** Consequential capabilities need an approval channel from
+  the worker to the window; until that exists, a plan may not declare an external effect and the
+  runner's approval callback refuses rather than allows.
+- **No workload-creation surface.** The run plans steps for a record that has none, but nothing turns
+  an owner's sentence into a new record. The chat and tests remain the only producers.
+- **No live provider evidence.** Every new test uses a scripted backend; no inference server was
+  contacted and no paid inference was requested.
+- **The rescue proposal appears in the status line**, not in a dedicated dialog.
+
+### Verification at the end of this continuation
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2889 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2866 passed, 0 failed, 13 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+The 13 ignored tests are the same opt-in live tests as before; none was run here and none is claimed.
+Cross-compilation is not native runtime verification: no Windows machine ran these tests, and the new
+GUI surface has no native Windows evidence at all.
+
+### Next concrete executable step
+
+1. **The approval channel**, which is what makes the slice able to *do* something rather than only
+   measure it: a worker-to-window question (the existing `tool_questions` pattern), a bounded wait,
+   and `Approval::Defer` mapped to a recorded pause rather than to a cancellation. Then enable the
+   `runtime.artifact` capability and let a plan declare one external effect per step.
+2. **A workload-creation surface**, so an owner's objective becomes a durable record: the planner
+   already produces a reviewable step list, and the journal already records it.
+3. **Priority 5**, native DeepSeek, which is the prerequisite for the balance reader and for a
+   capacity adapter that reports a percentage rather than availability.
+4. **Priorities 4, 6, 7, 8** in that order, as Phase 39 already records them.
+
+
 ## 2026-12-05 — Provider ecosystem, application integration and AI management
 
 ### Original goal
