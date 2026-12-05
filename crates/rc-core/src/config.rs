@@ -1025,6 +1025,14 @@ pub struct Agent {
     pub model_catalog: crate::model_catalog::ModelCatalog,
     /// Pause a provider-backed workload at a safe point at or below this percentage.
     pub capacity_warning_percent: crate::provider_capacity::WarningThreshold,
+    /// The catalogue model id used as the optional local rescue worker (Phase 25.11.4).
+    ///
+    /// `None` is the default and the normal state: every recovery fact is durable and the
+    /// deterministic proposal always exists, so no model is required to recover work. Setting this
+    /// only adds a summary and a suggested next step, both checked against the durable record
+    /// before they are shown; if the model cannot be reached the deterministic proposal is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rescue_model: Option<String>,
     /// Preferences for exact inference bindings, optionally scoped to a task.
     #[serde(skip_serializing_if = "crate::generation::GenerationProfiles::is_empty")]
     pub generation_profiles: crate::generation::GenerationProfiles,
@@ -1100,6 +1108,7 @@ impl Default for Agent {
             model_load_seconds: BTreeMap::new(),
             model_catalog: crate::model_catalog::ModelCatalog::default(),
             capacity_warning_percent: Default::default(),
+            rescue_model: None,
             generation_profiles: Default::default(),
             allow_remote_models: false,
             artifact_collision: crate::artifacts::CollisionPreference::Ask,

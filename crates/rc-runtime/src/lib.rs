@@ -36,6 +36,7 @@ pub mod original_analysis;
 pub mod proxy_setup;
 pub mod research;
 pub mod workload_board;
+pub mod workload_rescue;
 pub mod workload_run;
 pub mod workspace_edits;
 pub mod workspace_synthesis;

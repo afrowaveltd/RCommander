@@ -13,6 +13,61 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Priority A3 — the optional model-assisted rescue worker
+
+Priority A3 required the model-assisted half of the local rescue worker: an optional model that can
+inspect the deterministic recovery record, summarise confirmed progress, identify outstanding work,
+prepare a continuation proposal, explain unresolved operations and name a next step — with every
+claim validated against deterministic evidence, and with the deterministic proposal retained when
+the model is unavailable, invalid or over budget.
+
+`rc-runtime::workload_rescue` supplies exactly that and nothing else. `prompt` renders the
+inspection the record already holds — confirmed steps with their outcomes, unfinished steps with
+their real state and recorded reason, operations whose outcome is unknown, the pause with its
+verified kind and observation, and the step the record says is ready — and states the prohibitions
+that `rc_core::rescue::review` enforces anyway, so an obedient model is not trapped. The prompt is a
+convenience; the guard is the review that already existed and was not modified.
+
+`claim` reads a model's reply as a `Claim`, tolerating prose and markdown fences (a small local model
+rarely answers with bare JSON, and refusing a correct answer because of a fence would make the
+feature useless) while refusing an oversized reply before parsing it, a reply with no JSON object,
+and JSON that does not describe a claim. Model-written strings are bounded and stripped of control
+characters before they could be stored.
+
+`rescue` asks the model through an injected closure and hands the result to `review`. The proposal is
+**never absent**: no configured model, an unreachable model, an unreadable answer and an oversized
+answer each return the deterministic proposal with a `Source` that says which happened and, for a
+failure, a bounded reason. The three sources are separate variants on purpose —
+`Model { model_id }`, `Deterministic`, and `AfterModelFailure { reason }` — because "the record alone"
+and "the record after the model failed" are different facts about the owner's recovery.
+
+**The model remains optional.** `agent.rescue_model` is a new setting whose value is a catalogue
+model id and whose default is `None`, which is the normal state. A profile written before the key
+existed loads with no rescue model, and a test drives the worker with no model configured to prove it
+is never asked.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`.
+`cargo test --locked -p rc-runtime --lib workload_rescue` 11 passed;
+`cargo fmt --all --check` clean;
+`cargo clippy --locked -p rc-core -p rc-runtime --all-targets -- -D warnings` clean;
+`cargo test --locked --workspace -j 8` **2841 passed, 0 failed, 13 ignored**.
+
+The behaviour these tests prove: no configured model means nothing is asked and the deterministic
+proposal is byte-identical to `rescue::deterministic`; a checked claim becomes the proposal while the
+deterministic blockers survive ("a model's summary does not clear them") and the workload record is
+serialised before and after to prove nothing wrote to it; a misleading claim that a step is complete
+is refused with the refusal attached and the record's summary shown; a claim that adds work is
+refused even though the model answered; an unreachable model, an unreadable answer, an empty answer
+and an oversized answer each fall back with a distinct readable reason; the prompt carries the
+record's facts and no credential-shaped text.
+
+**Not claimed.** No live model is called anywhere in this increment: the inference is injected, so the
+evidence is synthetic fixtures, and "the model was asked" means the closure was called. There is no
+GUI control for selecting a rescue model yet — the setting is edited through settings, and the
+selection belongs to the Routing view in Phase 39.3. The prompt is bounded in its reply but not yet
+budget-checked against a model's context window; that limit currently comes from the caller's
+dispatch path.
+
 ## 2026-12-05 — Priority B1/B2/B3 — the Goose reuse decision and the declarative definition format
 
 Priority B1 required the actual upstream structure to be investigated before any compatibility

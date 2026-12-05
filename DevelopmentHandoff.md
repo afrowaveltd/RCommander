@@ -1,4 +1,162 @@
 
+## 2026-12-05 — Provider ecosystem, application integration and AI management
+
+### Original goal
+
+The assignment asked for the Phase 25.11 runtime to reach the graphical application
+(A1), a durable pause that distinguishes every verified interruption reason (A2), the optional
+model-assisted rescue worker (A3), a provider ecosystem built on a real investigation of Goose
+upstream with verified licensing (B), and then provider management (C), modular management
+views (D), native Ollama management (E), hardware-aware recommendations (F), first-run setup (G)
+and progressive-processing reliability (H). Priority I required the owner's decisions to be
+recorded in the roadmap first, so they survive an interruption.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `2275603`, equal to `origin` |
+| Working tree | clean |
+| Baseline suite | `cargo test --locked --workspace -j 8` → **2773 passed, 0 failed, 13 ignored** |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+| Disk | `/dev/sdb2` at `/mnt/VM_SSD_240GB`, 205 G free; the failed USB volume was not used |
+
+No new checkout, branch, worktree or force-push was created or performed.
+
+### Commits in this continuation
+
+| Revision | Scope | Verified |
+| --- | --- | --- |
+| `a2a1b24` | Priority I: owner decisions recorded as a roadmap section plus Phase 39 with stable step IDs 39.1–39.8 | Markdown only |
+| `6fa76f1` | Priority A2: eight verified pause reasons, journal compatibility, one recorder, bounded automatic continuation | 2790 passed |
+| `a8e4e9a` | Priority A1: workload board, durable handover history, shared eligibility, status view in panel/window, owner actions, 48 keys × 3 languages | 2818 passed |
+| `b0a54cc` | Priority B1–B3: Goose reuse investigation and licensing, `rc-core::provider_definition` | 759 rc-core lib tests |
+| (this commit) | Priority A3: optional model-assisted rescue worker and the `agent.rescue_model` setting | see below |
+
+All five increments are pushed to `origin/development/saturday-workspace-followup`.
+
+### What is actually implemented, and what is not
+
+**Priority I — recorded, Markdown only.** The roadmap section "Provider ecosystem and AI service
+management (owner direction, 2026-12-05)" carries the decision table; Phase 39 carries the
+specification. Phase 25.12 is untouched and the new section says so explicitly. No parallel
+orchestration framework was introduced; Phase 39 names the infrastructure each step extends and
+reuses Issues #27, #28, #39 and #52.
+
+**Priority A2 — implemented and verified.** `PauseKind` has exactly the eight requested variants and
+`PauseReason` pairs each with a bounded observation. `Pause.snapshot` became `Option<Snapshot>`, so a
+provider that disappeared records no fabricated reading, and it is `skip_serializing_if`-none so
+existing records serialise unchanged. `Pause.reason` defaults to `CapacityExhaustion`, which is not a
+guess: before the field existed the only producer of `capacity_pause` was the executor's capacity
+checkpoint. A reason this build does not recognise deserialises to `Unknown` via `serde(other)`
+instead of failing the whole record. One public recorder (`Session::checkpoint_pause` plus
+`workload_run::record_pause`) writes every reason, so a disappearance enters `resume_on_route`,
+`reconcile_after_interruption` and `rescue::inspect` exactly as a capacity pause does. `hand_over`
+now checks the reason first and returns `OwnerMustDecide` for a cancellation, an unverified reason or
+an unknown one, examining nothing.
+
+**Priority A1 — implemented and verified.** `rc-runtime::workload_board` builds a display entry from
+the durable journal using `rc_core::executor::progress` for the counts; `Journal::scan` reports
+unreadable records beside readable ones. `Workload.handovers` plus `Session::hand_over_to` make the
+handover history durable in one journalled transition. `provider_capacity::eligible_replacements` is
+now the single definition of an eligible replacement, shared by the handover and the read-only
+`review_replacements`, so a review cannot promise what the handover would refuse. The view
+(`ui/workload_view.rs`) serves the left panel, the right panel and a detached window from one
+drawing function, renders only from the board, and omits unavailable controls rather than greying
+them out. `Panel.workload` is mutually exclusive with the pane chat in both directions and leaves
+the listing, selection and location untouched. Commands `cm_WorkloadPane`, `cm_WorkloadBesideFiles`,
+`cm_WorkloadFiles`, `cm_CloseWorkloadPane` and `cm_WorkloadWindow` are in the Show and Agent menus
+with a "show files" way back, and all 48 new strings exist in English, Czech and Arabic, mirrored
+byte-identically into `crates/rc-i18n/locales/`.
+
+**Priority B1–B3 — investigated, and the reusable part implemented.** Full record in
+`Docs/ProviderReuseInvestigation-2026-12-05.md`. Three findings mattered: the crates named in the
+assignment were renamed (`goose-providers` → `oi-kit-providers`, commit `6e2a515`); the crate is
+asynchronous and ships its own `reqwest` client, which would bypass `rc-network`'s transport, proxy
+and TLS ownership and therefore fail the assignment's own acceptance criteria; and the genuinely
+reusable part is the **declarative definition format and data**. Licensing is Apache-2.0 with the
+unmodified licence text and no root `NOTICE`. `rc-core::provider_definition` now reads that format,
+refuses a command-based credential source outright, treats `api_key_env` as a hint only, drops a
+secret-valued environment default, refuses a credential pasted into a header, and decides locality
+from the resolved address rather than the provider's name. No adapter speaks to any service yet.
+
+**Priority A3 — implemented and verified.** `rc-runtime::workload_rescue` supplies the missing model
+half: `prompt` carries the record's facts and states the prohibitions, `claim` reads a claim from a
+model reply (tolerating prose and markdown fences, refusing an oversized or non-JSON answer), and
+`rescue` hands the claim to the existing `rc_core::rescue::review`. The proposal is always present;
+an unreachable model, an unreadable answer or an oversized reply each keep the deterministic
+proposal and record a readable reason. `agent.rescue_model` is a new optional setting whose absence
+is the default, and an older profile loads without it.
+
+**Not implemented in this continuation — recorded as next steps, not implied by the above.**
+
+- No provider adapter speaks to any service; no definition is shipped; no live compatibility is
+  claimed for anything in Priority B or C.
+- Priority C (native DeepSeek connection kind, balance reading, capability contract), D (the seven
+  management views), E (Ollama `/api/tags`, `/api/ps`, `/api/pull`, catalog limits, storage
+  location), F (hardware-aware recommendation), G (first-run setup) and H (progressive processing)
+  are **planned** in Phase 39 and not started.
+- The GUI does not yet *start* a workload: the executor entry point is still driven by the chat and
+  by tests. The status view shows and controls work that a durable record already holds.
+- The rescue worker has no GUI control yet; `agent.rescue_model` is set through settings. Selecting
+  it belongs to the Routing view in 39.3.
+- Autostarting a handover from a live capacity reading inside a GUI workload remains open, because
+  there is no GUI-driven workload loop yet.
+
+### Verification at the end of this continuation
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
+
+| Check | Result |
+| --- | --- |
+| `cargo test --locked --workspace -j 8` | 2841 passed, 0 failed, 13 ignored |
+| `cargo fmt --all --check` | Pass |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pass |
+| Focused suites | `workload_board` 9 · `workload_run` 17 · `workload_rescue` 11 · `provider_definition` 12 · `provider_capacity` 23 · `rc-core --lib` 759 · `ui_smoke workload` 3 · `rc-i18n --lib` 68 |
+
+Test counts by increment: 2773 at baseline → 2790 (A2, +17) → 2818 (A1, +28) → 2841 (B's
+`provider_definition` +12 and A3's `workload_rescue` +11) = 2841.
+
+**Not run in this continuation, and therefore not claimed:** `cargo build --release`,
+`cargo test --locked --workspace --all-targets`, the Windows GNU cross-check, hosted CI, and any
+live provider or live inference test. They are the first thing to run before this is called done;
+the local workspace suite, rustfmt and strict Clippy are green on the exact revision recorded here.
+
+### Known risks and honest gaps
+
+- **The GUI workload loop does not exist.** The status view is a complete read-and-control surface
+  over durable records, but no code in `rcommander` calls the executor to start a workload. Building
+  that loop is the largest remaining piece of Priority A and the prerequisite for an automatic
+  handover triggered by a live capacity reading.
+- **`eligible_replacements` decides "another account" from a label.** `ProviderConnection.account` is
+  the owner's own label, not a proven identity, so two connections with the same account text are
+  treated as the same account and two with different text as different accounts. That is the intended
+  conservative direction — a shared-quota risk is only ever *under*-stated when the owner leaves the
+  label empty — but it is a label, and the plan's "shared versus independent quota groups" (39.2) has
+  not yet been implemented beyond reporting `quota_ids` on a `Replacement`.
+- **The rescue prompt is not yet budget-checked against a model's context.** `MAX_REPLY_BYTES` bounds
+  the reply; the prompt is bounded only by the size of the workload record. A workload with hundreds
+  of steps would produce a long prompt, and the caller's dispatch path is what currently limits it.
+- **`Review` and `HandOver` share one allowance ledger lifetime.** Each GUI action creates a fresh
+  `HandoverLedger::default()`, so the "one automatic handover per run" bound is per click rather than
+  per run while there is no GUI run loop. This is safe (the durable history still refuses to revisit
+  a failed destination through the router) but it is weaker than the intent and must be tightened
+  when the run loop lands.
+
+### Next concrete executable step
+
+Build the GUI-driven workload run loop, then wire it to the board:
+
+1. A `model/workload_run.rs` holding at most one active `Session` per workload, taken on a worker
+   thread with the existing cancellation and polling pattern used by `ops_runner` and the chat.
+2. A `HandoverLedger` owned by that run (not by a click), so the bound is per run as intended.
+3. An installed `rc_core::provider_capacity::Reader` — the `CapacityPlanner` seam already exists —
+   so the first *real* capacity reading can pause a GUI workload. This is the item the Phase 25.11
+   A1 investigation listed as "still open" and it is still open.
+4. Then the DeepSeek connection kind and declarative adapter, which together are the prerequisite for
+   Priority C and for the balance reader that was deliberately not implemented without them.
+
 ## 2026-12-05 — Workspace recovery onto the internal disk
 
 The USB volume holding the previous worktree (`/mnt/PROGRAMMING`, `/dev/sdh2`, NTFS over
