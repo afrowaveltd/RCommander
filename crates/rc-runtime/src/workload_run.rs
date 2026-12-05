@@ -29,7 +29,7 @@ use rc_core::provider_capacity::{Pause, PauseKind, PauseReason, Snapshot};
 use rc_core::providers::{ProviderConnection, ResolvedModel};
 use rc_core::quota::QuotaLedger;
 use rc_core::routing;
-use rc_core::workload::{Session, StepState, WorkloadError};
+use rc_core::workload::{HandoverRecord, Session, StepState, WorkloadError};
 use std::collections::BTreeSet;
 
 /// What one run's automatic switching is allowed to do.
@@ -57,6 +57,25 @@ impl HandoverLedger {
             attempts: 0,
             tried: BTreeSet::new(),
         }
+    }
+
+    /// A ledger rebuilt from a workload's durable handover history.
+    ///
+    /// The allowance belongs to the run, but a run outlives a process only when the *record* does.
+    /// Seeding the in-memory ledger from the durable history is what stops a restart from handing
+    /// the same workload a fresh list of providers: every destination the record says was tried is
+    /// already in the ledger, and the attempts the record counts keep the bound where it was.
+    pub fn from_history(history: &[HandoverRecord], allowance: u8) -> Self {
+        let mut ledger = Self::new(allowance);
+        for record in history {
+            // Both ends of a move are tried destinations: returning to the provider the work was
+            // moved *off* would oscillate, which is the failure this ledger exists to prevent.
+            ledger.tried.insert(record.from.clone());
+            ledger.tried.insert(record.to.clone());
+            ledger.attempts = ledger.attempts.saturating_add(1);
+        }
+        ledger.attempts = ledger.attempts.min(ledger.allowance);
+        ledger
     }
 
     /// How many handovers this run has performed.
@@ -246,6 +265,12 @@ pub enum Reason {
     StepLimit(u32),
     /// A checkpoint could not be written.
     Journal(String),
+    /// The run could not take ownership of the workload.
+    ///
+    /// The record is unreadable, or another writer holds it. Nothing was changed and nothing was
+    /// written, so this is reported as what it is rather than as a journal failure that sounds like
+    /// the application damaged something.
+    NotOwned(String),
 }
 
 impl Reason {
@@ -1089,6 +1114,77 @@ mod tests {
         assert_eq!(history[1].to, "refusing");
         assert_eq!(history[1].reason, PauseKind::NetworkInterruption);
         assert_eq!(history[1].at, now + 10);
+    }
+
+    #[test]
+    fn a_restarted_application_cannot_walk_a_workload_through_a_fresh_list_of_providers() {
+        // The allowance belongs to the run. A run that outlives a process only keeps it if the
+        // durable record does, so a ledger rebuilt from the history must already be spent and must
+        // still know every destination that was tried.
+        let record = |from: &str, to: &str| HandoverRecord {
+            from: from.into(),
+            to: to.into(),
+            reason: PauseKind::CapacityExhaustion,
+            at: 1_000,
+        };
+        let fresh = HandoverLedger::from_history(&[], 1);
+        assert_eq!(fresh.attempts(), 0);
+        assert!(!fresh.spent());
+        // One move already recorded: the default allowance of one is used up.
+        let spent = HandoverLedger::from_history(&[record("exhausted", "replacement")], 1);
+        assert_eq!(spent.attempts(), 1);
+        assert!(spent.spent());
+        let tried: Vec<&str> = spent.tried().collect();
+        assert_eq!(tried, vec!["exhausted", "replacement"]);
+        // A larger configured allowance is honoured, and the history is counted rather than
+        // restarted: two moves in the record are two of the three permitted.
+        let forgiving = HandoverLedger::from_history(&[record("a", "b"), record("b", "c")], 3);
+        assert_eq!(forgiving.attempts(), 2);
+        assert!(!forgiving.spent());
+        // More history than the allowance cannot make the ledger claim more attempts than it may
+        // perform, so "attempts" never exceeds "allowance".
+        let clamped = HandoverLedger::from_history(&[record("a", "b"), record("b", "c")], 1);
+        assert_eq!(clamped.attempts(), 1);
+        assert!(clamped.spent());
+    }
+
+    #[test]
+    fn a_restart_with_history_already_recorded_cannot_move_the_work_again() {
+        // The same rule end to end: the record says the workload already moved once, so a new
+        // process with the default allowance refuses a second automatic move even though every
+        // candidate is authorized.
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let mut record = paused(&profile);
+        record.handovers.push(HandoverRecord {
+            from: "exhausted".into(),
+            to: "replacement".into(),
+            reason: PauseKind::CapacityExhaustion,
+            at: 1_000,
+        });
+        // The workload is paused on the provider it moved to, as a restart would find it.
+        record.capacity_pause = Some(Pause::on_capacity(
+            "replacement",
+            Snapshot::new(0, None).unwrap(),
+        ));
+        let now = 2_000;
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        let quota = QuotaLedger::new(&[]).unwrap();
+        let mut ledger = HandoverLedger::from_history(&session.workload().handovers, 1);
+        let outcome = hand_over(
+            &mut session,
+            &catalogue(),
+            &quota,
+            &requirement(),
+            now,
+            |_, _| true,
+            &mut ledger,
+        )
+        .unwrap();
+        assert!(
+            matches!(outcome, Handover::AllowanceUsed { .. }),
+            "a restart must not defeat the switching limit: {outcome:?}"
+        );
     }
 
     #[test]

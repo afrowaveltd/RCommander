@@ -90,6 +90,12 @@ impl<P> CapacityPlanner<P> {
     pub fn into_inner(self) -> P {
         self.inner
     }
+
+    /// The inner planner by reference, which is how a run re-points the planner after a handover
+    /// without rebuilding the decorator and losing the adapter it holds.
+    pub fn inner_mut(&mut self) -> &mut P {
+        &mut self.inner
+    }
 }
 
 impl<P: rc_core::executor::Planner> rc_core::executor::Planner for CapacityPlanner<P> {
@@ -106,4 +112,51 @@ impl<P: rc_core::executor::Planner> rc_core::executor::Planner for CapacityPlann
         let now = (self.clock)();
         self.reader.read(now).snapshot(now)
     }
+}
+
+/// A reader that keeps the last reading where a status surface can find it.
+///
+/// A run needs the provider's [`Report`] for the owner — provenance, windows, reset times — but the
+/// executor only ever consumes the derived [`Snapshot`]. Rather than read the provider twice, which
+/// would double the probes and could show two different readings, the adapter is wrapped in this
+/// cell: the executor's question and the owner's question are answered from the same read.
+pub struct CachedReader {
+    inner: Box<dyn Reader>,
+    last: std::sync::Arc<std::sync::Mutex<Option<Report>>>,
+}
+
+impl CachedReader {
+    /// Wrap `inner`, publishing every reading into `last` where the caller can read it back.
+    pub fn new(
+        inner: Box<dyn Reader>,
+        last: std::sync::Arc<std::sync::Mutex<Option<Report>>>,
+    ) -> Self {
+        Self { inner, last }
+    }
+}
+
+impl Reader for CachedReader {
+    fn read(&mut self, now: i64) -> Report {
+        let report = self.inner.read(now);
+        // A poisoned cell loses the display value, never the reading: the answer the executor
+        // receives is the one the adapter gave.
+        let mut slot = self.last.lock().unwrap_or_else(|error| error.into_inner());
+        *slot = Some(report.clone());
+        drop(slot);
+        report
+    }
+}
+
+/// The neutral report for a provider that could not be asked, with the bounded reason.
+///
+/// A local inference server meters nothing, so "did it answer" is the only capacity fact it can
+/// honestly report; the reason a probe failed is transport evidence, kept short and stripped of
+/// control characters before it can reach a status surface.
+pub fn unanswered_report(provider: impl Into<String>, reason: &str, observed_at: i64) -> Report {
+    let cleaned: String = reason
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(200)
+        .collect();
+    Report::unanswered(provider, cleaned.trim(), observed_at)
 }
