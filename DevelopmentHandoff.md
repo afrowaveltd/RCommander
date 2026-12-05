@@ -24,6 +24,15 @@ boundary between application safety and content preference; and the layered prom
 contract. Each part names the existing infrastructure it extends rather than creating a
 parallel one, and two cross-references were added inside 16.16–16.21 and 16.27–16.30.
 
+**Phase 25.11 B**, the local rescue worker, contributed its deterministic half in
+`rc_core::rescue`: `inspect` reads a durable record and reports confirmed steps, unfinished
+steps with their real state, operations with unknown effects, the provider label, any capacity
+pause and the next ready step; `deterministic` turns that into a proposal that always exists
+because it is derived. `review` checks what a model wrote against the record and refuses
+unverified success, discarded work, an expanded assignment, an invented step and a replay of an
+unknown external effect, returning the deterministic proposal with the refusal attached instead
+of leaving the owner with nothing. Ten focused tests pass; no model call produces a claim yet.
+
 **Phase 25.11 A1** then extended rather than replaced the existing capacity work. The
 provider-neutral `Report` now carries the whole 25.11.1 record — windows with their own
 durations and resets, the provider's own credit text, the provider-named exhaustion kind,

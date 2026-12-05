@@ -13,6 +13,45 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Phase 25.11 B: the deterministic rescue inspection
+
+The local rescue worker's load-bearing half is implemented in `rc_core::rescue`, and it works
+with no model, no network and no provider installed — which is the property the phase requires,
+not an optimisation.
+
+`inspect(&Workload)` reads a durable record back and reports what it actually holds: the
+confirmed steps with their recorded outcome and evidence, the unfinished steps with their real
+state and the recorded reason a blocked one cannot proceed, every operation whose effect is
+`Unknown`, the provider label, any capacity pause, and the step the record says is ready.
+`deterministic(&Inspection)` turns that into a `Proposal` — which exists for every workload,
+because it is derived rather than generated.
+
+The prohibitions from the plan are enforced structurally rather than requested in a prompt:
+
+- **No unverified success.** `review(&Inspection, model_id, Claim)` refuses a claim that asserts
+  an unfinished step is complete (`Refusal::ClaimsUnverifiedSuccess`).
+- **No discarded work.** A claim proposing a completed step again is refused
+  (`Refusal::AlreadyComplete`), and the confirmed steps stay confirmed.
+- **No expanded assignment.** A claim that adds work outside the workload is refused
+  (`Refusal::ExpandsAssignment`).
+- **No duplicated external effect.** A claim proposing to replay a step whose operation outcome is
+  unknown is refused (`Refusal::ReplaysUnresolvedEffect`); the deterministic proposal likewise
+  offers no next step until reconciliation has run.
+- **No invented steps.** A claim naming a step the workload does not hold is refused
+  (`Refusal::UnknownStep`), and an empty answer is `Refusal::Empty`.
+
+A refused claim does not leave the owner with nothing: the returned proposal is the deterministic
+one with the refusal attached, so the model's version and the reason it was not accepted are
+visible together. Nothing in the module writes to the workload — a test asserts the record is
+byte-for-byte unchanged after an accepted model proposal — and any model-written text is bounded
+and stripped of control characters before it could be stored.
+
+Ten focused tests pass on Linux/Rust 1.97.1 (`cargo test --locked -p rc-core --lib rescue`), and
+they are recorded as synthetic-fixture evidence only. **Not implemented:** an actual model call
+that produces a `Claim`. The contract, the review and the refusal rules exist; wiring a configured
+small local model to emit the claim, and presenting the proposal in the UI next to the durable
+record, remain open. Nothing yet selects or configures a rescue model, so no provider is privileged.
+
 ## 2026-12-05 — Phase 25.11 A1: real provider capacity adapters
 
 The provider-neutral capacity contract is extended from the single atomic snapshot to

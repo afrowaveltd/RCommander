@@ -56,6 +56,7 @@ pub mod provider_fit;
 pub mod providers;
 pub mod quicksearch;
 pub mod quota;
+pub mod rescue;
 pub mod routing;
 pub mod runtime_tools;
 pub mod secrets;
