@@ -5288,7 +5288,10 @@ mod tests {
     }
 
     pub(super) fn settle(model: &mut Model) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Two minutes, not ten seconds: a multi-MiB workspace pass on a two-core CI runner is
+        // slower than a developer machine, and a wait that expires turns a passing test into a
+        // "still streaming" failure. A real hang still fails, just later.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while std::time::Instant::now() < deadline && model.chat_is_running() {
             model.poll_chat();
             std::thread::sleep(std::time::Duration::from_millis(5));

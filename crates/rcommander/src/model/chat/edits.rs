@@ -76,8 +76,8 @@ impl Model {
             };
             // The findings describe the copies they were made from. A record that names other
             // files must not be used to edit these ones, even when the counts happen to match.
-            if !checkpoint.describes(&workspace) {
-                return Err(self.t("ai.remote.scope_changed").to_string());
+            if let Some(mismatch) = checkpoint.mismatch(&workspace) {
+                return Err(format!("{}: {mismatch}", self.t("ai.remote.scope_changed")));
             }
             checkpoint.findings()
         };

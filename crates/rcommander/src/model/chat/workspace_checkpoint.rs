@@ -411,13 +411,41 @@ impl LiveCheckpoint {
     /// The findings are only meaningful for the copies they were made from: a record that names
     /// other files must not be used to edit these ones, even when the counts happen to match.
     pub(super) fn describes(&self, workspace: &Workspace) -> bool {
-        self.record.sources.len() == workspace.files.len()
-            && self
-                .record
-                .sources
-                .iter()
-                .zip(&workspace.files)
-                .all(|(source, file)| source.relative == file.relative && source.size == file.size)
+        self.mismatch(workspace).is_none()
+    }
+
+    /// What does not match between this record and `workspace`, for the refusal message.
+    ///
+    /// A bare "false" tells the owner (and whoever reads a failing test) nothing about which file
+    /// or which field disagreed, and the difference is usually a path spelling or a size taken
+    /// before an edit.
+    pub(super) fn mismatch(&self, workspace: &Workspace) -> Option<String> {
+        if self.record.sources.len() != workspace.files.len() {
+            return Some(format!(
+                "the analysis knows {} copies, the workspace has {}",
+                self.record.sources.len(),
+                workspace.files.len()
+            ));
+        }
+        self.record
+            .sources
+            .iter()
+            .zip(&workspace.files)
+            .find_map(|(source, file)| {
+                if source.relative != file.relative {
+                    Some(format!(
+                        "the analysis names {:?}, the workspace names {:?}",
+                        source.relative, file.relative
+                    ))
+                } else if source.size != file.size {
+                    Some(format!(
+                        "{:?}: the analysis read {} bytes, the workspace has {}",
+                        file.relative, source.size, file.size
+                    ))
+                } else {
+                    None
+                }
+            })
     }
 
     /// What was confirmed, per source, with the byte span each finding covers.
