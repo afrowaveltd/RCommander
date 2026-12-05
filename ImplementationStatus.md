@@ -13,6 +13,27 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Development branch verification at `b47db29`
+
+Linux x86_64 used Rust 1.97.1 and separate temporary profiles for each workspace
+test run. All commands below exited zero. The test-only Windows build linked
+the application unit-test executable with GNU tools.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Rust formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 12` | 2,732 passed, 0 failed, 11 ignored |
+| All targets | `cargo test --locked --workspace --all-targets -j 12` | 2,709 passed, 0 failed, 11 ignored |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 8` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 8` | Pass |
+| Windows GNU test link | `cargo test --locked --target x86_64-pc-windows-gnu -p rcommander --lib --no-run -j 8` | Pass |
+
+The code was pushed on `development/saturday-workspace-followup` and both
+hosted workflows were dispatched for the same SHA. Native Windows and hosted
+verification are in progress. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47510313101),
+[Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47510313132).
+
 ## 2026-12-05 — Copy review and original promotion safety
 
 Three red fixtures reproduced wrong original baselines, writes during an

@@ -6,6 +6,29 @@ based on PR #73 at `f792719`. The original checkout contains pre-existing
 uncommitted work. The roadmap increment records the owner's communication,
 speech and restart decisions. It changes Markdown only.
 
+The pushed code revision is `b47db29`. Follow-up commits in order:
+
+| Revision | Scope |
+| --- | --- |
+| `585ef69` | Owner roadmap decisions |
+| `cb7cb8c` | Separate reasoning output and bounded range recovery |
+| `8fe9161` | Edit intent across checkpoint recovery and reviewed disclosure |
+| `2722cf9` | Provider-fit evidence, context and pricing in live routing |
+| `0e6c09e` | Durable capacity pause and owner threshold |
+| `66b7dbb` | Settle cancelled metered analysis before continuing |
+| `f0dbcd8` | Eligible replacement through the existing router |
+| `4bdeafc` | Correct UI fixture scheduling, enum size and Windows proxy warning |
+| `71a6dde` | Refuse malformed edit reports before confirmation |
+| `b47db29` | Preserve original conflict baseline and verify the actual copy version |
+
+The local final gates passed. Workspace tests reported 2,732 passed and
+11 ignored. All-target tests reported 2,709 passed and 11 ignored. Rustfmt,
+strict Clippy, release build, Windows GNU all-target compilation and native
+executable linking all exited zero. Compilation and linking ran on Linux.
+Use the hosted workflows to verify actual Windows execution for this code
+revision. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47510313101),
+[Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47510313132).
+
 The reasoning fixture reproduced two empty length stops at 768 and 2,048
 tokens. The Ollama fixture reproduced dropped reasoning. Both focused suites
 now pass after adapter and recovery changes. The Windows GNU compile check
