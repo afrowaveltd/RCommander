@@ -27,6 +27,13 @@ lost the scoped edit instructions. Both now pass, and the full Linux chat suite
 passed 126 tests with 1 ignored. The PowerShell 7.7.0 public parser consulted
 module availability during parsing, so no validator row was added.
 
+Three further fixtures exposed copy-review defects. Applying a copy edit
+could hide an independent change to the original. Applying during inference
+could discard the live snapshot. Fresh analysis was also refused when the
+copy size differed from its intake size. The fixes preserve the promotion
+baseline, protect active analysis and revalidate the newly analyzed version.
+The focused workspace editing suite passed 9 tests with 1 ignored.
+
 The edit revision's all-target suite reproduced the old Stop/Continue race
 once while a stopped routed worker held the ledger. The cancellation
 regression now blocks admission until that worker settles. The focused chat

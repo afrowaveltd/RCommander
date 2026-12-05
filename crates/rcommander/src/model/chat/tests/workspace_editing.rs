@@ -384,6 +384,65 @@ fn a_copy_changed_after_the_edit_review_is_refused_rather_than_replaced() {
     );
 }
 
+#[test]
+fn applying_a_copy_edit_keeps_an_independent_original_change_blocked() {
+    let (_root, mut model) = editing_model(Arc::new(EditProvider), &[("a.txt", "set mode=old\n")]);
+    let file = model.workspace().unwrap().files[0].clone();
+    let original_update = "set mode=personal edit\n";
+    std::fs::write(&file.original, original_update).unwrap();
+    let edit = model.workspace_edit_review().unwrap();
+    assert_eq!(model.apply_workspace_review(&edit), CommandOutcome::Ok);
+    assert_eq!(
+        std::fs::read_to_string(&file.copy).unwrap(),
+        "set mode=new\n"
+    );
+    let promotion = model.review_workspace();
+    assert!(promotion.items[0].stale);
+    assert!(promotion.approved().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&file.original).unwrap(),
+        original_update
+    );
+}
+
+#[test]
+fn an_open_edit_review_cannot_write_while_the_workspace_worker_is_active() {
+    let (_root, mut model) = editing_model(Arc::new(EditProvider), &[("a.txt", "set mode=old\n")]);
+    let review = model.workspace_edit_review().unwrap();
+    let copy = model.workspace().unwrap().files[0].copy.clone();
+    model.chat().input = "Check this configuration again".into();
+    assert_eq!(model.chat_send_workspace_edits(None), CommandOutcome::Ok);
+    assert!(model.chat_is_running());
+    assert!(matches!(
+        model.apply_workspace_review(&review),
+        CommandOutcome::Failed(_)
+    ));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "set mode=old\n");
+    settle(&mut model);
+    assert!(model.chat_analysis_coverage().unwrap().complete);
+}
+
+#[test]
+fn fresh_analysis_can_review_a_working_copy_whose_size_changed() {
+    let (_root, mut model) = editing_model(Arc::new(EditProvider), &[("a.txt", "set mode=old\n")]);
+    let file = model.workspace().unwrap().files[0].clone();
+    std::fs::write(&file.copy, "set mode=old\nlocal addition\n").unwrap();
+    model.chat().input = "Update only the mode".into();
+    assert_eq!(model.chat_send_workspace_edits(None), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(model.chat_analysis_coverage().unwrap().complete);
+    let review = model.workspace_edit_review().unwrap();
+    assert_eq!(model.apply_workspace_review(&review), CommandOutcome::Ok);
+    assert_eq!(
+        std::fs::read_to_string(&file.copy).unwrap(),
+        "set mode=new\nlocal addition\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file.original).unwrap(),
+        "set mode=old\n"
+    );
+}
+
 /// Live acceptance against the installed local model. Opt-in, because it needs a running provider
 /// and takes minutes; a skipped run is not evidence of anything.
 ///

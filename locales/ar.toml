@@ -285,6 +285,7 @@ authors = ["RCommander contributors"]
 "workspace.promote_hint" = "يقارن نسخ العمل بالملفات الأصلية ويكتب فقط ما تحدده. ويُحفظ نسخ احتياطي لكل ملف أولًا."
 "workspace.edits.ready" = "الاقتراحات جاهزة للمراجعة."
 "workspace.edits.pending_hint" = "لا يوجد اقتراح مؤكد بعد. اطلب التعديلات أولًا."
+"workspace.edits.wait_for_analysis" = "أوقف تحليل مساحة العمل مؤقتًا أو أنهه قبل تطبيق التعديلات المقترحة."
 "workspace.edit" = "تحرير النسخ بواسطة الوكيل…"
 "workspace.edits.review" = "مراجعة التعديلات المقترحة…"
 "workspace.validate.run" = "فحص المرشح…"

@@ -302,6 +302,11 @@ impl Model {
     /// versions that were displayed. Building a second, fresher review here would quietly disagree
     /// with the selection on screen, so the passed review is the only source of truth.
     pub fn apply_workspace_review(&mut self, review: &WorkspaceReview) -> CommandOutcome {
+        if review.kind == ReviewKind::Edits && self.chat_is_running() {
+            let message = self.t("workspace.edits.wait_for_analysis");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
         let approved: Vec<ReviewItem> = review.approved().into_iter().cloned().collect();
         if approved.is_empty() {
             let message = self.t("workspace.nothing.approved");
@@ -331,13 +336,6 @@ impl Model {
             // that is no longer the version this review read.
             changes.push(Change::write(&item.original, bytes).require_version(version));
         }
-        if review.kind == ReviewKind::Edits {
-            // Writing the copies invalidates the snapshot that read them: its coverage describes
-            // bytes that are about to change, and its open read handles would also compete with the
-            // replacement. Dropping it is both the honest bookkeeping and what lets Windows replace
-            // the file at all (an open handle without delete sharing makes the rename fail).
-            self.release_workspace_analysis();
-        }
         let backups = self.config_dir().join("agent-workspaces").join(format!(
             "apply-{}",
             chrono::Local::now().format("%Y%m%d-%H%M%S")
@@ -351,6 +349,10 @@ impl Model {
             let message = error.to_string();
             self.report_error(&message);
             return CommandOutcome::Failed(message);
+        }
+        if review.kind == ReviewKind::Edits {
+            // Release the snapshot handles before replacing the working copies on Windows.
+            self.release_workspace_analysis();
         }
         if let Err(error) = transaction.apply() {
             let message = error.to_string();
@@ -368,9 +370,10 @@ impl Model {
                 "approved in the workspace review",
             );
         }
-        // The copies are now equal to the originals, so the workspace is coherent again: the
-        // manifest is updated rather than left claiming a difference that no longer exists.
-        if let Some(state) = self.agent_workspace.clone() {
+        // Only an approved write to an original can update its baseline.
+        if review.kind == ReviewKind::Promotion
+            && let Some(state) = self.agent_workspace.clone()
+        {
             let mut workspace = state.workspace;
             for file in workspace.files.iter_mut() {
                 if approved.iter().any(|item| item.relative == file.relative)

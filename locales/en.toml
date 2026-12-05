@@ -316,6 +316,7 @@ authors = ["RCommander contributors"]
 "workspace.promote_hint" = "Compare the working copies with the originals and write back only what you tick. Every file is backed up first."
 "workspace.edits.ready" = "Proposals are ready to review."
 "workspace.edits.pending_hint" = "No confirmed proposal yet. Ask for edits first."
+"workspace.edits.wait_for_analysis" = "Pause or stop the workspace analysis before applying proposed edits."
 "workspace.edit" = "Edit the copies with the agent…"
 "workspace.edits.review" = "Review proposed edits…"
 "workspace.validate.run" = "Check the candidate…"

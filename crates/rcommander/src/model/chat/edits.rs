@@ -97,9 +97,12 @@ impl Model {
         }
         // Revalidate the evidence before assembling anything: a copy that changed after the
         // analysis would have its anchors matched against text nobody reviewed.
-        if let Some(progress) = self.chat_session.progressive.as_ref() {
-            self.verify_workspace_findings(progress)?;
-        }
+        let progress = self
+            .chat_session
+            .progressive
+            .as_ref()
+            .ok_or_else(|| self.t("workspace.edits.none"))?;
+        self.verify_workspace_findings(progress)?;
         let directory = self.config_dir().join("agent-workspaces").join(format!(
             "edits-{}",
             chrono::Local::now().format("%Y%m%d-%H%M%S-%6f")

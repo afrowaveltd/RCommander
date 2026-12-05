@@ -13,6 +13,18 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Copy review and original promotion safety
+
+Three red fixtures reproduced wrong original baselines, writes during an
+active analysis, and refusal to review a freshly analyzed copy whose size
+differed from its intake size. A copy-only edit now preserves the original
+hash, so a separate promotion sees and blocks an independently edited
+original. Copy application waits for analysis to pause or stop, and releases
+the snapshot after backup preparation succeeds. Review associates findings
+using workspace identity and copy names, then revalidates the actual source
+versions. The Linux workspace editing suite passed 9 tests with 1 opt-in test
+ignored. Copy and promotion remain separate review decisions.
+
 ## 2026-12-05 — Structured range validation before confirmation
 
 Loopback `gemma:latest` read all 46,249 bytes in 224.91 seconds on `66b7dbb`.
@@ -23,6 +35,10 @@ of all 13 bytes. The worker now checks the shared edit protocol before it
 confirms a range, leaving earlier evidence and the failing offset recoverable.
 Review still independently validates anchors and separately authorizes writes.
 The Linux chat suite passed 127 tests with 1 opt-in test ignored.
+
+Revision `71a6dde` passed rustfmt, workspace tests (2,729 passed, 11 ignored),
+all-target tests (2,706 passed, 11 ignored), strict Clippy, release build,
+Windows GNU all-target compilation and Windows GNU library-test linking.
 
 ## 2026-12-05 — Gate diagnostics at `66b7dbb`
 
@@ -86,9 +102,9 @@ tests passed, including retention of the pause when only the old endpoint
 is approved and selection of the fitting provider when the new one is
 approved. Reconciliation precedes the journal rebind.
 
-Pending: live account adapters, an application caller supplying capacity
-readings and invoking handover, and the optional local rescue model. The
-adapter contract reads capacity only. It has no purchase or reset operation.
+Live account adapters, an application caller supplying capacity readings and
+invoking handover, and the optional local rescue model remain pending. The
+adapter contract reads capacity only.
 
 ## 2026-12-05 — Provider fit in live routing
 
@@ -107,8 +123,8 @@ The catalogue accepts `provider_context_tokens` independently of
 The smaller known context applies. Unconfigured prices and expired balances stay
 unknown. The live router quotes the uncached input and full output reserve
 because it has no binding-specific cache-hit forecast. It keeps the cached input
-rate available for accounting with measured cached usage. No provider balance
-endpoint is polled by this increment.
+rate available for accounting with measured cached usage. Provider balance
+adapters remain pending.
 
 Linux route tests passed 13 of 13, including peak/off-peak boundaries, manual
 priority, private eligibility, capacity and credit expiration.

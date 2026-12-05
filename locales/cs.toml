@@ -312,6 +312,7 @@ authors = ["RCommander contributors"]
 "workspace.promote_hint" = "Porovná pracovní kopie s originály a zapíše jen to, co zaškrtnete. Každý soubor se nejdřív zálohuje."
 "workspace.edits.ready" = "Návrhy jsou připravené ke kontrole."
 "workspace.edits.pending_hint" = "Zatím žádný potvrzený návrh. Nejdřív požádejte o úpravy."
+"workspace.edits.wait_for_analysis" = "Před použitím navržených úprav analýzu pracovního prostoru pozastavte nebo zastavte."
 "workspace.edit" = "Upravit kopie agentem…"
 "workspace.edits.review" = "Zkontrolovat navržené úpravy…"
 "workspace.validate.run" = "Zkontrolovat kandidáta…"
