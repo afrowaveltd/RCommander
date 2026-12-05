@@ -627,12 +627,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let record = interrupted(dir.path());
         let inspection = inspect(&record);
-        let prompt = budgeted_prompt(
-            &inspection,
-            8_000,
-            &rc_core::context::EstimatedCounter,
-        )
-        .expect("a generous context fits");
+        let prompt = budgeted_prompt(&inspection, 8_000, &rc_core::context::EstimatedCounter)
+            .expect("a generous context fits");
         for fact in [
             "Confirmed progress",
             "collect",
@@ -651,12 +647,8 @@ mod tests {
         assert!(prompt.contains("additional_steps"));
         // A context too small for the mandatory evidence is refused, and the refusal says how much
         // was needed, so the caller can report a real number instead of guessing.
-        let refusal = budgeted_prompt(
-            &inspection,
-            40,
-            &rc_core::context::EstimatedCounter,
-        )
-        .expect_err("the mandatory evidence cannot fit 40 tokens");
+        let refusal = budgeted_prompt(&inspection, 40, &rc_core::context::EstimatedCounter)
+            .expect_err("the mandatory evidence cannot fit 40 tokens");
         let RescueError::DoesNotFit { needed, capacity } = refusal else {
             panic!("a prompt that cannot fit is refused, not trimmed: {refusal:?}");
         };
@@ -687,12 +679,8 @@ mod tests {
             }
         }
         let inspection = inspect(&record);
-        let refusal = budgeted_prompt(
-            &inspection,
-            512,
-            &rc_core::context::EstimatedCounter,
-        )
-        .expect_err("two hundred steps do not fit a small working context");
+        let refusal = budgeted_prompt(&inspection, 512, &rc_core::context::EstimatedCounter)
+            .expect_err("two hundred steps do not fit a small working context");
         let proposal = rescue::deterministic(&inspection);
         assert!(
             proposal.next_step.is_some(),

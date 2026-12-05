@@ -590,8 +590,11 @@ fn describe_review(model: &Model, candidates: &[Replacement]) -> String {
             } else {
                 model.t("workload.locality.remote")
             };
+            // Whether the alternative's capacity is known to be separate is part of what the owner
+            // is agreeing to, so it is printed beside the destination rather than left to be assumed.
+            let independence = model.t(candidate.independence.label_key());
             format!(
-                "{} ({locality}, {})",
+                "{} ({locality}, {independence}, {})",
                 candidate.model_id, candidate.base_url
             )
         })

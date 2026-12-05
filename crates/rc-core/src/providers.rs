@@ -96,6 +96,13 @@ pub struct ProviderConnection {
     /// Owner label for the account this connection bills to; a label, not a proof of identity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The shared capacity group this connection draws on, when the owner configured one.
+    ///
+    /// Two connections in the same group are *known* to share one allowance, so moving work between
+    /// them is not moving it to independent capacity. `None` means the relationship is unknown —
+    /// which is not the same as independent, and is never presented as such.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_group: Option<String>,
     pub enabled: bool,
 }
 
@@ -106,6 +113,7 @@ impl Default for ProviderConnection {
             kind: ProviderKind::default(),
             base_url: String::new(),
             account: None,
+            quota_group: None,
             // A connection the owner just configured is meant to be used; switching it off is an
             // explicit act.
             enabled: true,
@@ -156,6 +164,13 @@ impl ProviderConnection {
         if self.base_url.trim().is_empty() {
             return Err(ConnectionError::NoUrl(self.id.clone()));
         }
+        if self
+            .quota_group
+            .as_deref()
+            .is_some_and(|group| group.trim().is_empty() || group.trim() != group)
+        {
+            return Err(ConnectionError::QuotaGroupMalformed(self.id.clone()));
+        }
         normalize_base_url(&self.base_url).map(|_| ())
     }
 }
@@ -176,6 +191,11 @@ pub enum ConnectionError {
         url: String,
         why: String,
     },
+    /// The configured shared-capacity group is empty or padded.
+    ///
+    /// A group that compares unequal to itself would silently turn "these share one allowance" into
+    /// "these are independent", which is the one direction that must never happen by accident.
+    QuotaGroupMalformed(String),
 }
 
 impl std::fmt::Display for ConnectionError {
@@ -189,6 +209,10 @@ impl std::fmt::Display for ConnectionError {
             ConnectionError::BadUrl { url, why } => {
                 write!(f, "the base URL “{url}” cannot be used: {why}")
             }
+            ConnectionError::QuotaGroupMalformed(id) => write!(
+                f,
+                "the shared-capacity group of “{id}” is empty or has surrounding whitespace"
+            ),
         }
     }
 }
@@ -598,6 +622,7 @@ mod tests {
                     kind: ProviderKind::Ollama,
                     base_url: "http://models.example.com:11434".into(),
                     account: Some("work".into()),
+                    quota_group: None,
                     enabled: true,
                 },
             ],
@@ -893,6 +918,36 @@ mod tests {
         let report = observe(&mut catalog, "default", &observed(&["big:7b"]), NOON).unwrap();
         assert_eq!(report.added, vec!["default:big:7b#2".to_string()]);
         assert_eq!(catalog.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_shared_capacity_group_must_be_a_real_label_and_survives_a_catalogue_round_trip() {
+        // The group is the one explicit statement this build can make about two connections drawing
+        // on one allowance, so it is validated rather than trimmed into something else, and it is
+        // part of the catalogue file rather than a runtime-only note.
+        let mut connection = ProviderConnection::new("work", "https://api.example.test");
+        connection.quota_group = Some(" team-plan ".into());
+        assert_eq!(
+            connection.validate(),
+            Err(ConnectionError::QuotaGroupMalformed("work".into()))
+        );
+        connection.quota_group = Some(String::new());
+        assert_eq!(
+            connection.validate(),
+            Err(ConnectionError::QuotaGroupMalformed("work".into()))
+        );
+        connection.quota_group = Some("team-plan".into());
+        assert_eq!(connection.validate(), Ok(()));
+        // A connection written with a group reads back with it; one written without a group never
+        // gains a field it did not state.
+        let text = toml::to_string(&connection).unwrap();
+        assert!(text.contains("team-plan"), "{text}");
+        let back: ProviderConnection = toml::from_str(&text).unwrap();
+        assert_eq!(back.quota_group.as_deref(), Some("team-plan"));
+        let mut plain = ProviderConnection::new("plain", "https://api.example.test");
+        plain.quota_group = None;
+        let text = toml::to_string(&plain).unwrap();
+        assert!(!text.contains("quota_group"), "{text}");
     }
 
     #[test]

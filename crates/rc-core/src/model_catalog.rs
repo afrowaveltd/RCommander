@@ -318,6 +318,7 @@ impl ModelCatalog {
             kind,
             base_url: url,
             account: None,
+            quota_group: None,
             enabled: true,
         };
         connection
@@ -598,6 +599,7 @@ mod tests {
                 kind: crate::providers::ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
                 account: Some("home".into()),
+                quota_group: None,
                 enabled: true,
             }],
             models: vec![ModelProfile {

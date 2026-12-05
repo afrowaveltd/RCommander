@@ -540,6 +540,7 @@ mod tests {
             kind: ProviderKind::Ollama,
             base_url: url.into(),
             account: None,
+            quota_group: None,
             enabled: true,
         };
         ModelCatalog {

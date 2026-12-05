@@ -1592,3 +1592,7 @@ authors = ["RCommander contributors"]
 "workload.rescue.no_blockers" = "none recorded"
 "workload.rescue.refused" = " The model's version was refused: {reason}"
 "workload.rescue.no_ledger" = "The token ledger could not be read, so no rescue model was asked."
+
+"workload.independence.confirmed" = "capacity known to be separate"
+"workload.independence.unknown" = "capacity relationship unknown"
+"workload.independence.shared" = "shares the exhausted allowance"

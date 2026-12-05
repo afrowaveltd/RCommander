@@ -810,6 +810,7 @@ mod tests {
                 kind: ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
                 account: None,
+                quota_group: None,
                 enabled: true,
             }],
             quotas: vec![TokenQuota {

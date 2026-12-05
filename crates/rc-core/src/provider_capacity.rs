@@ -611,11 +611,54 @@ pub fn eligible_replacements(
                         && (previous_url.as_ref() != Some(&binding.base_url)
                             || connection.kind != previous.kind
                             || connection.account != previous.account)
+                        // A connection the owner told us shares one allowance with the exhausted one
+                        // is not independent capacity, so a handover to it would only move the
+                        // failure. It is excluded rather than offered as a fresh start.
+                        && !shares_capacity_group(previous, connection)
                         && permits(connection, &binding)
                 })
         });
     }
     Some(eligible)
+}
+
+/// True when two connections are *known* to draw on one shared-capacity group.
+///
+/// Only an explicitly configured group can establish this. Two connections without one have an
+/// unknown relationship — which is why they are still offered, but reported as
+/// [`Independence::Unknown`] instead of as an independent allowance.
+pub fn shares_capacity_group(
+    previous: &crate::providers::ProviderConnection,
+    candidate: &crate::providers::ProviderConnection,
+) -> bool {
+    match (
+        previous.quota_group.as_deref(),
+        candidate.quota_group.as_deref(),
+    ) {
+        (Some(left), Some(right)) => !left.trim().is_empty() && left == right,
+        _ => false,
+    }
+}
+
+/// What is known about a candidate's independence from the exhausted group.
+pub fn independence_of(
+    previous: &crate::providers::ProviderConnection,
+    candidate: &crate::providers::ProviderConnection,
+) -> Independence {
+    match (
+        previous.quota_group.as_deref(),
+        candidate.quota_group.as_deref(),
+    ) {
+        (Some(left), Some(right)) if !left.trim().is_empty() && !right.trim().is_empty() => {
+            if left == right {
+                Independence::Shared(left.to_string())
+            } else {
+                Independence::Confirmed
+            }
+        }
+        // At least one side states nothing, so no relationship is established either way.
+        _ => Independence::Unknown,
+    }
 }
 
 /// Review which replacements the router would choose, without moving anything.
@@ -632,6 +675,28 @@ pub fn review_replacements(
     now: i64,
     permits: impl FnMut(&crate::providers::ProviderConnection, &crate::providers::ResolvedModel) -> bool,
 ) -> Vec<Replacement> {
+    // The connection the work just failed on: every candidate's independence is reported relative to
+    // the shared-capacity group *it* belongs to.
+    let Some(previous) = session
+        .workload()
+        .capacity_pause
+        .as_ref()
+        .and_then(|pause| {
+            catalogue
+                .models
+                .iter()
+                .find(|model| model.id == pause.provider)
+                .and_then(|model| {
+                    catalogue
+                        .connections
+                        .iter()
+                        .find(|connection| connection.id == model.connection_id)
+                })
+        })
+        .cloned()
+    else {
+        return Vec::new();
+    };
     let Some(eligible) = eligible_replacements(session, catalogue, permits) else {
         return Vec::new();
     };
@@ -643,11 +708,14 @@ pub fn review_replacements(
         .model_id()
         .and_then(|id| crate::providers::resolve(&remaining, id).ok())
     {
-        let account = eligible
+        let connection = eligible
             .connections
             .iter()
-            .find(|connection| connection.id == binding.connection_id)
-            .and_then(|connection| connection.account.clone());
+            .find(|connection| connection.id == binding.connection_id);
+        let account = connection.and_then(|connection| connection.account.clone());
+        let independence = connection.map_or(Independence::Unknown, |connection| {
+            independence_of(&previous, connection)
+        });
         ranked.push(Replacement {
             connection_id: binding.connection_id.clone(),
             model_id: binding.model_id.clone(),
@@ -657,6 +725,7 @@ pub fn review_replacements(
             account,
             local: binding.local,
             shared_quotas: binding.quota_ids.clone(),
+            independence,
         });
         for model in &mut remaining.models {
             if model.id == binding.model_id {
@@ -665,6 +734,43 @@ pub fn review_replacements(
         }
     }
     ranked
+}
+
+/// How a candidate's capacity relates to the one that just stopped serving this workload.
+///
+/// The three answers are deliberately different facts. A provider-reported or explicitly configured
+/// relationship can establish that two destinations draw on *one* allowance, and an unknown
+/// relationship cannot be reported as independence: that is the direction a status surface must never
+/// guess in, because it would present capacity the owner does not have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Independence {
+    /// Both connections state different shared-capacity groups, so their allowances are separate.
+    Confirmed,
+    /// Nothing establishes the relationship, so it is not presented as independent capacity.
+    Unknown,
+    /// The two connections are known to draw on one shared-capacity group.
+    Shared(String),
+}
+
+impl Independence {
+    /// True when this candidate is confirmed *not* to draw on the exhausted group.
+    pub fn is_confirmed(&self) -> bool {
+        matches!(self, Independence::Confirmed)
+    }
+
+    /// True when the candidate is known to share the exhausted allowance.
+    pub fn is_shared(&self) -> bool {
+        matches!(self, Independence::Shared(_))
+    }
+
+    /// Localisation key for a status surface.
+    pub fn label_key(&self) -> &'static str {
+        match self {
+            Independence::Confirmed => "workload.independence.confirmed",
+            Independence::Unknown => "workload.independence.unknown",
+            Independence::Shared(_) => "workload.independence.shared",
+        }
+    }
 }
 
 /// One candidate destination a paused workload could continue on.
@@ -686,6 +792,12 @@ pub struct Replacement {
     /// Quota groups this candidate shares. A candidate sharing the exhausted group's quota is not
     /// independent capacity, and the review says so rather than showing it as a fresh start.
     pub shared_quotas: Vec<String>,
+    /// Whether this candidate's capacity is known to be separate from the exhausted one.
+    ///
+    /// A candidate that is known to share the exhausted allowance is never offered, so this is
+    /// either [`Independence::Confirmed`] or [`Independence::Unknown`] here — and "unknown" is shown
+    /// as unknown rather than as a fresh allowance.
+    pub independence: Independence,
 }
 
 /// Rebind a capacity-paused workload through the existing router. The caller must
@@ -1184,6 +1296,142 @@ mod tests {
         ))
         .unwrap();
         assert!(!text.contains("snapshot"), "{text}");
+    }
+
+    #[test]
+    fn a_connection_sharing_the_exhausted_capacity_group_is_never_an_alternative() {
+        // The limitation this replaces: the account was only ever a label. An explicitly configured
+        // shared-capacity group is a real relationship, and moving work inside one group would move
+        // the failure rather than the work.
+        use crate::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
+        use crate::providers::{ProviderConnection, ProviderKind};
+        use crate::workload::{Journal, Session, Workload};
+
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("group", "publish the report", now);
+        let grouped = |id: &str, url: &str, group: Option<&str>| {
+            let mut connection = ProviderConnection::new(id, url);
+            connection.kind = ProviderKind::Ollama;
+            connection.quota_group = group.map(str::to_string);
+            connection
+        };
+        let model = |id: &str, connection: &str| ModelProfile {
+            id: id.into(),
+            connection_id: connection.into(),
+            model_id: id.into(),
+            enabled: true,
+            context_tokens: Some(8_192),
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        };
+        let catalogue = ModelCatalog {
+            models: vec![
+                model("primary", "shared-a"),
+                model("sibling", "shared-b"),
+                model("separate", "other"),
+                model("unknown", "unlabelled"),
+            ],
+            connections: vec![
+                grouped("shared-a", "https://a.example.test", Some("team-plan")),
+                grouped("shared-b", "https://b.example.test", Some("team-plan")),
+                grouped("other", "https://c.example.test", Some("personal")),
+                grouped("unlabelled", "https://d.example.test", None),
+            ],
+            routes: vec![RoutingPreference {
+                task: "chat".into(),
+                model_ids: vec![
+                    "primary".to_owned(),
+                    "sibling".to_owned(),
+                    "separate".to_owned(),
+                    "unknown".to_owned(),
+                ],
+                ..RoutingPreference::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session
+            .add(crate::workload::StepSpec::new("write", "write it").accepting("written"))
+            .unwrap();
+        session
+            .checkpoint_pause(
+                Pause::on_capacity("primary", Snapshot::new(0, None).unwrap()),
+                now,
+            )
+            .unwrap();
+        let mut requirement = crate::routing::Workload::text("chat", 128, 128);
+        requirement.allow_remote = true;
+        let reviewed = review_replacements(
+            &session,
+            &catalogue,
+            &crate::quota::QuotaLedger::new(&[]).unwrap(),
+            &requirement,
+            now,
+            |_, _| true,
+        );
+        let ids: Vec<&str> = reviewed
+            .iter()
+            .map(|candidate| candidate.model_id.as_str())
+            .collect();
+        // The sibling in the same group is gone; everything else is offered, in router order.
+        assert!(
+            !ids.contains(&"sibling"),
+            "same group, same allowance: {ids:?}"
+        );
+        assert_eq!(ids, vec!["separate", "unknown"]);
+        // A different stated group is confirmed independence; no group at all is *unknown*, never
+        // "independent".
+        assert_eq!(
+            reviewed[0].independence,
+            Independence::Confirmed,
+            "two stated groups establish that the allowances are separate"
+        );
+        assert_eq!(
+            reviewed[1].independence,
+            Independence::Unknown,
+            "an unstated relationship is not presented as independent capacity"
+        );
+        assert!(
+            reviewed[0]
+                .independence
+                .label_key()
+                .starts_with("workload.independence.")
+        );
+    }
+
+    #[test]
+    fn a_shared_capacity_group_is_compared_only_between_stated_groups() {
+        use crate::providers::ProviderConnection;
+        let connection = |group: Option<&str>| {
+            let mut connection = ProviderConnection::new("c", "https://example.test");
+            connection.quota_group = group.map(str::to_string);
+            connection
+        };
+        assert!(shares_capacity_group(
+            &connection(Some("plan")),
+            &connection(Some("plan"))
+        ));
+        assert!(!shares_capacity_group(
+            &connection(Some("plan")),
+            &connection(Some("other"))
+        ));
+        // Silence is not a relationship: a connection without a group is not claimed to share one,
+        // and it is not claimed to be independent either.
+        assert!(!shares_capacity_group(
+            &connection(None),
+            &connection(Some("plan"))
+        ));
+        assert!(!shares_capacity_group(&connection(None), &connection(None)));
+        assert_eq!(
+            independence_of(&connection(None), &connection(Some("plan"))),
+            Independence::Unknown
+        );
+        assert_eq!(
+            independence_of(&connection(Some("plan")), &connection(Some("plan"))),
+            Independence::Shared("plan".into())
+        );
     }
 
     #[test]

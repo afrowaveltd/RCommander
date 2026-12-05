@@ -1535,3 +1535,7 @@ authors = ["RCommander contributors"]
 "workload.rescue.no_blockers" = "لا عوائق مسجلة"
 "workload.rescue.refused" = " رُفضت نسخة النموذج: {reason}"
 "workload.rescue.no_ledger" = "تعذّرت قراءة سجل الوحدات الرمزية، لذلك لم يُسأل نموذج الإنقاذ."
+
+"workload.independence.confirmed" = "السعة منفصلة بشكل مؤكد"
+"workload.independence.unknown" = "علاقة السعة غير معروفة"
+"workload.independence.shared" = "تتشارك الحد المستنفد"

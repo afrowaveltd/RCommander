@@ -1588,3 +1588,7 @@ authors = ["RCommander contributors"]
 "workload.rescue.no_blockers" = "žádné zaznamenané"
 "workload.rescue.refused" = " Verze od modelu byla odmítnuta: {reason}"
 "workload.rescue.no_ledger" = "Tokenový deník nešlo přečíst, takže se záchranný model neptal."
+
+"workload.independence.confirmed" = "kapacita je prokazatelně oddělená"
+"workload.independence.unknown" = "vztah kapacit není znám"
+"workload.independence.shared" = "sdílí vyčerpaný limit"
