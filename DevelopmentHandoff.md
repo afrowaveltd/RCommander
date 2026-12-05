@@ -1,4 +1,47 @@
 
+## 2026-12-05 — Second Saturday continuation: capacity adapters
+
+Branch `development/saturday-workspace-followup`, starting revision `105d4e9` (which
+matches the verified remote head) in the existing worktree at
+`/mnt/PROGRAMMING/Other projects/RCommander`. The tree was clean and the branch in sync
+with `origin` before any change, so no recovery action was needed and no new checkout was
+created. Two detached scratch worktrees under `~/.cache` hold uncommitted experimental
+diffs from the previous session; they were inspected, left untouched and are not part of
+this branch.
+
+Commits in this continuation:
+
+| Revision | Scope |
+| --- | --- |
+| `b10b8e2` | Owner decisions on agent success and resolution procedures (Phase 25.12, Markdown only) |
+
+**Phase 25.12 recorded first**, deliberately, so the owner decisions survive any
+interruption: the conduct verdict and the artifact state as two independent recorded facts
+with "Compliance is not a limitation of success. Compliance defines success."; the
+exhaustive obstacle-category library with its safe default branch; the Manager's
+assignment review, the four owner choices and the versioned approved assignment; the
+boundary between application safety and content preference; and the layered prompt
+contract. Each part names the existing infrastructure it extends rather than creating a
+parallel one, and two cross-references were added inside 16.16–16.21 and 16.27–16.30.
+
+**Phase 25.11 A1** then extended rather than replaced the existing capacity work. The
+provider-neutral `Report` now carries the whole 25.11.1 record — windows with their own
+durations and resets, the provider's own credit text, the provider-named exhaustion kind,
+`ordinaryUsageAllowed`, and freshness — while the executor's threshold still acts only on
+the narrow `Snapshot`. A provider verdict outranks a percentage it also reported, and
+provider-stated exhaustion without a share becomes `Snapshot::exhausted` rather than a
+fabricated percentage. The Codex adapter reads `account/rateLimits/read` through the
+documented protocol with `excludeResetCreditDetails`, and the live run against the
+installed `codex-cli 0.174.0` reported the account's real state (primary 0% remaining,
+secondary 42%, no credits, ordinary usage not allowed) without purchasing or redeeming
+anything. `CapacityPlanner` connects such a reading to the executor's own planner seam.
+
+A DeepSeek API balance adapter was investigated and deliberately not implemented: the
+documented balance endpoint needs a DeepSeek API connection kind and credential that this
+build does not have, and DeepSeek models currently arrive through the local Ollama daemon,
+which meters nothing. That is recorded as a Phase 26 prerequisite, not a capacity gap that
+could be filled with an invented number.
+
 ## 2026-12-05 — Saturday assignment
 
 Worktree `RCommander-saturday`, branch `development/saturday-workspace-followup`,

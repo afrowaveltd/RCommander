@@ -13,6 +13,92 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Phase 25.11 A1: real provider capacity adapters
+
+The provider-neutral capacity contract is extended from the single atomic snapshot to
+the full Phase 25.11.1 record, and the first real provider adapter is implemented and
+verified against the installed protocol.
+
+**Contract (`rc-core::provider_capacity`).** `Report` carries what one read-only adapter
+observed: availability (answered, or unanswered with a bounded transport reason), every
+quota `Window` with its own remaining share, duration and reset time, a `Credit` with the
+provider's own balance text plus its `hasCredits`/`unlimited` flags, `Exhaustion` with the
+provider-named `ExhaustionKind` (an unrecognised kind is kept verbatim), the provider's
+`ordinaryUsageAllowed` statement, and `observed_at`/`stale_at`. `Report::strictest()`
+returns the governing window; `Report::snapshot(now)` is the only value the executor's
+threshold acts on. `Reader` is the generic extension contract a new provider implements,
+and `remaining_basis_points(used_percent)` performs the one conversion that is allowed —
+the remainder of a single provider window.
+
+The rules the tests pin down: a provider verdict outranks a percentage it also reported
+(42% left with `ordinaryUsageAllowed: false` produces an exhausted snapshot, not a healthy
+one); provider-stated exhaustion with no share produces `Snapshot::exhausted`, whose
+`remaining_basis_points()` stays `None`, so a credit depletion never becomes a fabricated
+percentage; an unanswered or stale reading returns `None` rather than a healthy default;
+an out-of-range `usedPercent` drops that window instead of being clamped; and the record
+survives a serde round trip so a status surface can show its provenance.
+
+**Codex adapter (`rc-runtime::capacity::codex`).** Three lines, all reads: `initialize`,
+`initialized`, and `account/rateLimits/read` with the protocol's own
+`excludeResetCreditDetails` option, so no reset-credit identifier is ever fetched — there
+is nothing for a later mistake to consume. `rateLimitsByLimitId` is used when present and
+its single-bucket `rateLimits` mirror is not counted twice. Failure modes are readings, not
+errors: a program that will not start, an error answer, and an answer with no capacity
+payload are all `Unanswered`, which is a different fact from "the provider said no".
+`AppServer` is a transport trait so the request sequence and the mapping are proven without
+a process, and `ProcessAppServer` supplies the real stdio child. The adapter implements the
+neutral `Reader` trait, so a caller can hold it as `Box<dyn Reader>`.
+
+**Verified live, on this machine, `codex-cli 0.174.0`.** The opt-in live test performed a
+real app-server exchange and reported: `codex/primary` 0% remaining (300 minute window,
+reset 1796482960), `codex/secondary` 42% remaining (10080 minute window, reset 1796927423),
+`credits.hasCredits = false`, `balance = "0"`, `ordinaryUsageAllowed = false`,
+`rateLimitReachedType = rate_limit_reached`. The account is genuinely out of Codex quota;
+nothing was purchased and the two available reset credits were not touched. The opt-in
+compatibility test regenerated the installed protocol schema and confirmed
+`account/rateLimits/read` and `initialize` are client requests,
+`account/rateLimits/updated` is a server notification, and `usedPercent`,
+`windowDurationMins`, `resetsAt`, `hasCredits`, `unlimited`, `rateLimitReachedType`,
+`ordinaryUsageAllowed`, `rateLimitsByLimitId` and `excludeResetCreditDetails` are all
+still defined in `codex-cli 0.174.0`. It also asserts that
+`account/rateLimitResetCredit/consume` still exists and that this build never calls it.
+
+**Local providers.** `local_report` records the one capacity fact a local inference server
+can honestly state — whether it answered — and nothing else, so its percentage, credit and
+exhaustion stay unknown by construction rather than defaulting to "plenty left".
+Provider-reported *context* capacity is not duplicated here: it already arrives as
+`generation::ContextCapacity` with `ContextSource::ProviderReported`.
+
+**Application seam (A2, first part).** `CapacityPlanner` decorates the executor's own
+`Planner`, forwarding planning unchanged and answering `capacity()` from an installed
+`Reader`. The executor still learns no provider name. A test drives a real Codex answer
+through that seam and a refused provider through it as `None`, proving "no evidence" is
+never treated as permission.
+
+**Investigated and not implemented:** a DeepSeek API balance adapter. The documented
+read-only endpoint (`GET https://api.deepseek.com/user/balance`) needs an API credential
+and a DeepSeek API connection kind, and this build has neither — `ProviderKind` ships only
+`ollama` and `strata`, and DeepSeek models reach this application through the local Ollama
+daemon, which meters nothing. Adding the connection kind is a Phase 26 provider
+integration, not a capacity adapter, and shipping a reader no connection can reach would
+be dead code. Recorded as the next concrete adapter once that kind exists.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`:
+`cargo test --locked -p rc-core --lib provider_capacity` 12 passed; `cargo test --locked
+-p rc-runtime --lib capacity` 15 passed and 2 ignored (the two opt-in live tests, run
+separately and passing); `cargo clippy --locked -p rc-core -p rc-runtime --all-targets --
+-D warnings` clean; `cargo fmt --all --check` clean;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rc-runtime --all-targets` passed.
+Synthetic fixtures and live provider verification are separate results and neither is
+claimed as the other.
+
+**Still open in 25.11:** the application workload does not yet install a `Reader`, so no
+GUI or chat workload pauses on a real reading; `resume_on_route` still has no application
+caller supplying destination-bound permission evidence; the abrupt-disappearance paths of
+A3 (network loss, process death, restart) reuse the existing durable recovery but are not
+yet driven from a capacity reading; and the optional local rescue worker (25.11.4) is not
+implemented.
+
 ## 2026-12-05 — Phase 25.12 recorded: agent success, resolution procedures and assignment governance
 
 The owner's decisions on agent success, legitimate resolution procedures,
