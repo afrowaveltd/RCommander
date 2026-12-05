@@ -148,14 +148,14 @@ impl AnalysisCheckpoint {
             .sum::<u64>();
         // A byte-based estimate accommodates punctuation, code and multilingual
         // text without assuming the ordinary chat estimate of four chars/token.
-        let available = context
-            .saturating_sub(output)
+        let room = context
             .saturating_sub(CHAT_FRAMING_RESERVE)
             .saturating_sub(RANGE_METADATA_RESERVE)
             .saturating_sub(overhead)
-            .saturating_sub(MAX_OVERLAP.to_string().len() as u64)
-            .min((MAX_TEXT_BYTES + MAX_OVERLAP + SUMMARY_BYTES) as u64)
-            as usize;
+            .saturating_sub(MAX_OVERLAP.to_string().len() as u64);
+        let available =
+            room.saturating_sub(output)
+                .min((MAX_TEXT_BYTES + MAX_OVERLAP + SUMMARY_BYTES) as u64) as usize;
         if available < MIN_RANGE {
             return Err(AnalysisError::ContextTooSmall);
         }
@@ -170,6 +170,7 @@ impl AnalysisCheckpoint {
             overlap: overlap.to_owned(),
             start_with_overlap: self.next - overlap.len() as u64,
             maximum_bytes: (available - overlap.len() - summary.len()).min(MAX_TEXT_BYTES),
+            output_ceiling: room.saturating_sub(MIN_RANGE as u64),
         })
     }
 
@@ -235,6 +236,8 @@ pub struct AnalysisInput {
     overlap: String,
     pub start_with_overlap: u64,
     pub maximum_bytes: usize,
+    /// Largest reserve that keeps the instructions and a minimum source range in this window.
+    pub output_ceiling: u64,
 }
 
 impl AnalysisInput {

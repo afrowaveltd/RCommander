@@ -194,6 +194,65 @@ fn editing_model(
     (root, model)
 }
 
+#[derive(Debug, Default)]
+struct ReasoningLimited {
+    budgets: std::sync::Mutex<Vec<u64>>,
+}
+
+impl Provider for ReasoningLimited {
+    fn kind(&self) -> &'static str {
+        "ollama"
+    }
+
+    fn base_url(&self) -> &str {
+        "http://127.0.0.1:11434"
+    }
+
+    fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+        Ok(Vec::new())
+    }
+
+    fn model_details(&self, _: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+        Ok(Some(rc_llm::ModelDetails {
+            capabilities: vec!["completion".into(), "thinking".into()],
+            local_weights: true,
+        }))
+    }
+
+    fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+        let output = request.max_output_tokens.unwrap();
+        self.budgets.lock().unwrap().push(output);
+        assert!(rc_runtime::chat_context::framed_prompt_tokens(&request.messages) + output <= 4096);
+        if output > 2048 {
+            return EditProvider.chat(request);
+        }
+        Ok(ChatReply {
+            content: String::new(),
+            model: request.model.clone(),
+            done_reason: Some("length".into()),
+            prompt_tokens: None,
+            answer_tokens: Some(output),
+            tool_calls: Vec::new(),
+            reasoning: Some("provider supplied reasoning separately".into()),
+        })
+    }
+}
+
+#[test]
+fn a_reasoning_only_length_stop_can_recover_within_the_context_window() {
+    let provider = Arc::new(ReasoningLimited::default());
+    let (_root, mut model) = editing_model(provider.clone(), &[("a.txt", "set mode=old\n")]);
+    let budgets = provider.budgets.lock().unwrap();
+    assert!(
+        model.chat_analysis_coverage().unwrap().complete,
+        "the report should fit after reasoning uses the initial allowances: {budgets:?}"
+    );
+    assert!(budgets.len() <= 3, "{budgets:?}");
+    assert!(budgets[0] <= 768);
+    assert!(budgets.last().unwrap() > &2048);
+    assert_eq!(model.chat_review_workspace_edits(), CommandOutcome::Ok);
+}
+
 #[test]
 fn a_proposal_anchored_outside_its_range_never_reaches_the_copies() {
     let (root, mut model) = editing_model(

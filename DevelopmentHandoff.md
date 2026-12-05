@@ -6,10 +6,16 @@ based on PR #73 at `f792719`. The original checkout contains pre-existing
 uncommitted work. The roadmap increment records the owner's communication,
 speech and restart decisions. It changes Markdown only.
 
-Next action: reproduce the reasoner issuing two length stops at 768 and
-2048 tokens with no answer. The local Ollama endpoint lists `flint:latest`.
-Use an isolated profile for acceptance. The independent review, live router
-integration and Phase 25.11 capacity handover are in scope.
+The reasoning fixture reproduced two empty length stops at 768 and 2,048
+tokens. The Ollama fixture reproduced dropped reasoning. Both focused suites
+now pass after adapter and recovery changes. The Windows GNU compile check
+passed. Logs sit under `/home/sa-admin/.cache/rcommander-saturday-build/evidence`.
+The isolated live `flint:latest` test is running. Check `live-flint.log` for actual
+coverage and proposal results.
+
+Next action: reproduce and fix the edit prompt switching to analysis after
+checkpoint recovery. Continue the live router integration and Phase 25.11
+capacity handover after the workspace review.
 
 ## 2026-12-04 Phase 16.10c.4 completion and 16.10c.5 integration
 

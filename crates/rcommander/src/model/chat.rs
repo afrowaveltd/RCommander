@@ -839,8 +839,12 @@ pub(crate) enum ChatEvent {
     AnalysisOutputLimit {
         requested: u64,
         generated: Option<u64>,
+        reasoning: Option<u64>,
         visible: usize,
         context: Option<u64>,
+    },
+    AnalysisRetry {
+        output_tokens: u64,
     },
     RoundStarted(u64, Instant),
     RoundUsage(Option<u64>, Option<u64>, Duration),
@@ -885,10 +889,7 @@ fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
         StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
         // Reasoning is only ever what the provider sent. In an analysis pass it is noise
         // about a range, so it counts as activity instead of being shown.
-        StreamEvent::Reasoning(text) if progressive => ChatEvent::AnalysisOutput {
-            characters: text.chars().count(),
-            text: String::new(),
-        },
+        StreamEvent::Reasoning(_) if progressive => ChatEvent::Activity,
         StreamEvent::Reasoning(text) => ChatEvent::ReasoningChunk(text.to_string()),
         StreamEvent::LoadDuration(duration) => ChatEvent::LoadDuration(duration),
         StreamEvent::Metrics(metrics) => ChatEvent::ProviderMetrics(metrics),
@@ -2267,7 +2268,11 @@ impl Model {
                             estimate_prompt_tokens(&request.messages),
                             started,
                         ));
+                        let mut metrics = rc_llm::GenerationMetrics::default();
                         let mut on_event = |event: StreamEvent<'_>| {
+                            if let StreamEvent::Metrics(measured) = event {
+                                metrics.merge(measured);
+                            }
                             let _ = stream_sender.send(provider_event(event, progressive));
                         };
                         let result = match &remote {
@@ -2299,6 +2304,11 @@ impl Model {
                                     &request_model,
                                     provider.base_url(),
                                 ))
+                            })
+                            .map(|reply| super::toolchat::RoundReply {
+                                reply,
+                                receipt: None,
+                                metrics,
                             })
                     },
                 );
@@ -3011,6 +3021,7 @@ impl Model {
                     };
                     one.tools = tools.to_vec();
                     let stream_sender = worker_sender.clone();
+                    let mut metrics = rc_llm::GenerationMetrics::default();
                     let (outcome, now, elapsed) = {
                         // The ledger protects provider accounting. Release it before the broker
                         // waits for approval or calls an MCP tool.
@@ -3035,6 +3046,9 @@ impl Model {
                             &one,
                             &worker_control,
                             &mut |event| {
+                                if let StreamEvent::Metrics(measured) = event {
+                                    metrics.merge(measured);
+                                }
                                 let _ = stream_sender.send(provider_event(event, progressive));
                             },
                             now,
@@ -3053,6 +3067,7 @@ impl Model {
                             Ok(super::toolchat::RoundReply {
                                 reply,
                                 receipt: Some(receipt),
+                                metrics,
                             })
                         }
                         other => {
@@ -3539,9 +3554,19 @@ impl Model {
                     failure = Some(self.t(key));
                     finished = true;
                 }
+                Ok(ChatEvent::AnalysisRetry { output_tokens }) => {
+                    self.chat_session.clear_analysis_provisional();
+                    let note = self.tf(
+                        "workspace.read_output_retry",
+                        &[("tokens", &output_tokens.to_string())],
+                    );
+                    self.chat_session.note_beside_answer(note);
+                    changed = true;
+                }
                 Ok(ChatEvent::AnalysisOutputLimit {
                     requested,
                     generated,
+                    reasoning,
                     visible,
                     context,
                 }) => {
@@ -3549,12 +3574,14 @@ impl Model {
                         progress.preferred_output_tokens = Some(requested);
                     }
                     let generated = generated.map_or("?".into(), |n| n.to_string());
+                    let reasoning = reasoning.map_or("?".into(), |n| n.to_string());
                     let context = context.map_or("?".into(), |n| n.to_string());
                     failure = Some(self.tf(
                         "workspace.read_output_exhausted",
                         &[
                             ("requested", &requested.to_string()),
                             ("generated", &generated),
+                            ("reasoning", &reasoning),
                             ("visible", &visible.to_string()),
                             ("context", &context),
                         ],

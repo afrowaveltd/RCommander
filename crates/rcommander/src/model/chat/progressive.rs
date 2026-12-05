@@ -175,7 +175,8 @@ pub(super) struct ProgressivePass {
     pub connection: Option<String>,
 }
 
-pub(super) const MAX_RETRY_OUTPUT: u64 = 4096;
+pub(super) const MAX_RETRY_OUTPUT: u64 = 8192;
+const ORDINARY_RETRY_OUTPUT: u64 = 4096;
 
 impl ProgressivePass {
     pub fn constrain_context(&mut self, runtime_context: Option<u64>) {
@@ -218,16 +219,19 @@ impl ProgressivePass {
         self.verify_checkpoints(round, control, emit)?;
         let mut last_reply = None;
         let effective_context = self.context_tokens.unwrap_or(FALLBACK_CONTEXT);
-        // Keep the larger default on ordinary contexts without forcing it on
-        // small models or overriding a lower catalogue output allowance.
-        let max_range_output = self.retry_output_tokens.min(effective_context / 2).max(1);
+        let max_range_output = self
+            .retry_output_tokens
+            .min(effective_context.saturating_sub(1));
+        let ordinary_ceiling = max_range_output
+            .min(ORDINARY_RETRY_OUTPUT)
+            .min(effective_context / 2);
         if self.minimum_output_tokens > max_range_output {
             emit(ChatEvent::AnalysisError(AnalysisError::ContextTooSmall));
             return Err(RoundError::Reported);
         }
         let initial_output = self
             .output_tokens
-            .min(max_range_output)
+            .min(ordinary_ceiling)
             .max(self.minimum_output_tokens);
         let mut output_tokens = self
             .session
@@ -251,7 +255,8 @@ impl ProgressivePass {
             let Some(position) = self.next_pending() else {
                 break;
             };
-            let mut retried = false;
+            let mut retries = 0;
+            let mut reduced_to_fit = false;
             loop {
                 let source = &mut self.session.sources[position];
                 let total = source.target.total_bytes();
@@ -273,7 +278,7 @@ impl ProgressivePass {
                         // A window too small for the instructions is a refusal, never an
                         // over-budget request. Try the smallest output reserve that still
                         // has room before giving up.
-                        if retried {
+                        if reduced_to_fit || retries != 0 {
                             return Err(failed(emit, error));
                         }
                         let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
@@ -281,7 +286,7 @@ impl ProgressivePass {
                             return Err(failed(emit, error));
                         }
                         output_tokens = smaller;
-                        retried = true;
+                        reduced_to_fit = true;
                         continue;
                     }
                 };
@@ -328,6 +333,7 @@ impl ProgressivePass {
                     }
                 }
                 let start = input.start_with_overlap;
+                let fit_ceiling = input.output_ceiling.min(max_range_output);
                 let messages = input.with_range(&range);
                 round
                     .admit(control)
@@ -343,7 +349,9 @@ impl ProgressivePass {
                     });
                     wait_for_checkpoint(durable, control)?;
                 }
-                let mut reply = call_once(&messages, &[], Some(output_tokens))?.into().reply;
+                let RoundReply {
+                    mut reply, metrics, ..
+                } = call_once(&messages, &[], Some(output_tokens))?.into();
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
@@ -358,20 +366,36 @@ impl ProgressivePass {
                 let length_limited = matches!(
                     reply.done_reason.as_deref(),
                     Some("length" | "max_tokens" | "max_output_tokens")
-                );
+                ) || (reply.done_reason.is_none()
+                    && reply.answer_tokens.is_some_and(|n| n >= output_tokens));
                 let no_answer = reply.content.trim().is_empty() && !reply.wants_tools();
                 if length_limited || no_answer {
-                    // Retry only unconfirmed bytes, with a smaller input and larger
-                    // output reserve. Never accept a truncated answer as coverage.
-                    if !retried && reviewed.is_none() {
-                        let ceiling = self.retry_output_tokens.min(effective_context / 2).max(1);
-                        let middle = output_tokens + (ceiling.saturating_sub(output_tokens)) / 2;
-                        if let Some(next) = [ceiling, middle]
-                            .into_iter()
-                            .find(|candidate| *candidate > output_tokens)
-                        {
+                    // A length stop with no answer can indicate hidden reasoning even if the
+                    // adapter reports only total generation. A visible truncated report without
+                    // reasoning evidence gets the ordinary retry.
+                    let reported_reasoning = metrics.reasoning_tokens.is_some_and(|n| n > 0)
+                        || reply
+                            .reasoning
+                            .as_ref()
+                            .is_some_and(|text| !text.trim().is_empty());
+                    let extend = length_limited
+                        && (reported_reasoning || (self.session.workspace.is_some() && no_answer));
+                    // A reviewed remote grant continues on its original request budget.
+                    if reviewed.is_none() && retries < 2 {
+                        let ordinary = ordinary_ceiling.min(fit_ceiling);
+                        let next = if retries == 0 && ordinary > output_tokens {
+                            ordinary
+                        } else if extend {
+                            fit_ceiling
+                        } else {
+                            0
+                        };
+                        if next > output_tokens {
+                            emit(ChatEvent::AnalysisRetry {
+                                output_tokens: next,
+                            });
                             output_tokens = next;
-                            retried = true;
+                            retries += 1;
                             continue;
                         }
                     }
@@ -379,6 +403,7 @@ impl ProgressivePass {
                         emit(ChatEvent::AnalysisOutputLimit {
                             requested: output_tokens,
                             generated: reply.answer_tokens,
+                            reasoning: metrics.reasoning_tokens,
                             visible: reply.content.chars().count(),
                             context: self.effective_context,
                         });
@@ -386,7 +411,14 @@ impl ProgressivePass {
                     }
                     return Err(failed(emit, AnalysisError::InvalidReport));
                 }
-                if reply.wants_tools() {
+                if reply.wants_tools()
+                    || matches!(
+                        reply.done_reason.as_deref(),
+                        Some(
+                            "content_filter" | "error" | "cancelled" | "tool_calls" | "incomplete"
+                        )
+                    )
+                {
                     return Err(failed(emit, AnalysisError::InvalidReport));
                 }
                 source

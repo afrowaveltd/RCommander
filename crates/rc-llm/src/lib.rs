@@ -746,6 +746,8 @@ struct ChatMessageBody {
     #[serde(default)]
     content: String,
     #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
     tool_calls: Vec<RawToolCall>,
 }
 
@@ -796,7 +798,7 @@ pub fn parse_chat(body: &str) -> Result<ChatReply, LlmError> {
         done_reason: response.done_reason,
         prompt_tokens: response.prompt_eval_count,
         answer_tokens: response.eval_count,
-        reasoning: None,
+        reasoning: message.thinking.filter(|text| !text.is_empty()),
         tool_calls: message
             .tool_calls
             .into_iter()
@@ -1177,6 +1179,13 @@ impl OllamaProvider {
                         if !chunk.text.is_empty() {
                             on_event(StreamEvent::Text(&chunk.text));
                         }
+                        if !chunk.reasoning.is_empty() {
+                            on_event(StreamEvent::Reasoning(&chunk.reasoning));
+                            reply
+                                .reasoning
+                                .get_or_insert_with(String::new)
+                                .push_str(&chunk.reasoning);
+                        }
                     }
                 }
                 Err(error) => failure = Some(error),
@@ -1227,6 +1236,7 @@ impl OllamaProvider {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamChunk {
     pub text: String,
+    pub reasoning: String,
     pub model: Option<String>,
     pub done_reason: Option<String>,
     pub prompt_tokens: Option<u64>,
@@ -1272,6 +1282,10 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
         .unwrap_or_default();
     let chunk = StreamChunk {
         text,
+        reasoning: value["message"]["thinking"]
+            .as_str()
+            .unwrap_or_default()
+            .into(),
         model: value
             .get("model")
             .and_then(|model| model.as_str())
@@ -1286,7 +1300,13 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
         answer_tokens: value.get("eval_count").and_then(|count| count.as_u64()),
         tool_calls,
     };
-    if chunk.text.is_empty() && chunk.done_reason.is_none() && chunk.tool_calls.is_empty() {
+    if chunk.text.is_empty()
+        && chunk.reasoning.is_empty()
+        && chunk.done_reason.is_none()
+        && chunk.prompt_tokens.is_none()
+        && chunk.answer_tokens.is_none()
+        && chunk.tool_calls.is_empty()
+    {
         return Ok(None);
     }
     Ok(Some(chunk))

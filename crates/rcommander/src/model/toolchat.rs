@@ -817,6 +817,7 @@ fn check_chat_authorization(
 pub(crate) struct RoundReply {
     pub reply: ChatReply,
     pub receipt: Option<rc_runtime::Receipt>,
+    pub metrics: rc_llm::GenerationMetrics,
 }
 
 impl From<ChatReply> for RoundReply {
@@ -824,6 +825,7 @@ impl From<ChatReply> for RoundReply {
         Self {
             reply,
             receipt: None,
+            metrics: Default::default(),
         }
     }
 }
@@ -866,7 +868,7 @@ where
         if control.is_cancelled() {
             return Err(RoundError::Message("request cancelled".to_string()));
         }
-        let RoundReply { reply, receipt } = call_once(messages, &specs)?.into();
+        let RoundReply { reply, receipt, .. } = call_once(messages, &specs)?.into();
         // A truncated generation may contain only part of a proposed action.
         // Never dispatch any of its tool calls as if the response were complete.
         if reply.wants_tools()

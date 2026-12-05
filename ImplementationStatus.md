@@ -13,6 +13,29 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Reasoning-aware progressive workspace reports
+
+The new local fixture failed on the original code with empty length stops at
+768 and 2,048 tokens. The Ollama transport fixture also failed because it
+discarded `message.thinking`. The adapter now separates that field from answer
+content. Progressive analysis receives structured reasoning counts when an
+adapter reports them. Ollama's total generated count stays separate from the
+visible report and the reasoning count remains unknown when absent.
+
+Local recovery can spend up to two retries on the same unconfirmed offset. The
+second reserve can exceed half the context when reasoning consumes the answer
+allowance, subject to the configured/provider output cap and room for the
+instructions, framing and a minimum range. Each retry clears provisional text
+and displays a localized explanation. Completion still requires a valid report
+and a successful checkpoint. Reviewed remote exchanges keep their existing
+request and disclosure rules.
+
+Linux x86_64, Rust 1.97.1: rustfmt passed; chat model tests 124 passed,
+1 ignored; `cargo test --locked -p rc-llm` 40 passed, 7 ignored; Windows GNU
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+passed. The real loopback `flint:latest` run and full workspace checks are in
+progress. The historical failure below documents the earlier revision.
+
 ## 2026-12-05 — Saturday roadmap decisions
 
 The introductory communication profile, speech accessibility under issue #36,
