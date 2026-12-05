@@ -469,6 +469,8 @@ pub struct Workload {
     pub objective: String,
     /// The provider label the workload was last prepared under. A label, never a secret.
     pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_pause: Option<crate::provider_capacity::Pause>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
     /// What the last publication actually proved about crash durability.
@@ -489,6 +491,7 @@ impl Workload {
             revision: 0,
             objective: objective.into(),
             provider: None,
+            capacity_pause: None,
             steps: Vec::new(),
             last_durability: None,
             updated: now,
@@ -1798,6 +1801,21 @@ impl<'a> Session<'a> {
         })
     }
 
+    pub(crate) fn checkpoint_capacity(
+        &mut self,
+        pause: crate::provider_capacity::Pause,
+        now: i64,
+    ) -> Result<(), WorkloadError> {
+        if pause.provider.trim().is_empty() || contains_secret(&pause.provider) {
+            return Err(WorkloadError::SecretInLabel("provider".into()));
+        }
+        self.now = now;
+        self.transact(|workload| {
+            workload.capacity_pause = Some(pause);
+            Ok(())
+        })
+    }
+
     /// Re-point a workload at another provider without carrying the old one's credentials.
     ///
     /// The caller is responsible for re-checking privacy, capabilities and authorization;
@@ -1823,6 +1841,7 @@ impl<'a> Session<'a> {
                 }
             }
             workload.provider = Some(provider);
+            workload.capacity_pause = None;
             Ok(())
         })
     }

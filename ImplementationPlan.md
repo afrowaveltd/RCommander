@@ -7069,13 +7069,13 @@ Rules that come from the rest of the design and do not change here:
 - **What is written is what was said**: the stored form is the same Markdown the export writes, so the
   export, the restore and the store cannot disagree about what a conversation is.
 
-### Phase 25.11 — Interchangeable AI providers, capacity handover and rescue workers (owner direction, 2026-12-04, planned)
+### Phase 25.11 — Interchangeable AI providers, capacity handover and rescue workers (owner direction, 2026-12-04, partial)
 
 Owner-approved architectural requirement. It is recorded here as an **additive**
-follow-up: it does not change, delay or reopen Phase 16.10c, and none of it is
-implemented yet. Priority is deliberately below the current phase; the durable
-contracts it depends on (25.5–25.10, 32 checkpoint references, 16.0f–16.0h
-broker and quota) already exist or are already scheduled.
+follow-up to Phase 16.10c. The headless executor implements the capacity
+checkpoint at step boundaries and deterministic resumption is exercised.
+Provider-specific feeds, automatic eligible replacement and rescue-worker
+integration remain planned. See ImplementationStatus for the verified scope.
 
 **The principle.** An AI provider may become unavailable at any time. The user's
 work must remain available, recoverable and transferable. RCommander therefore
@@ -7150,7 +7150,8 @@ reports the version it checked.
 
 #### 25.11.3 Controlled handover
 
-Default threshold: **10 percent remaining**, configurable. Approaching exhaustion
+Default threshold: **10 percent remaining**, configurable through the owner's
+`agent.capacity_warning_percent` setting. Approaching exhaustion
 triggers, in this order: stop assigning new units to the affected agent; let the
 current bounded operation reach a safe point where possible (the 25.7–25.8 drain
 protocol, not a new one); persist confirmed progress and outstanding operations;

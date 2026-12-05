@@ -284,6 +284,12 @@ impl Verifier for VerifyNothing {
 pub trait Planner {
     /// The operations this step intends, in order.
     fn plan(&mut self, spec: &StepSpec) -> Result<Vec<PlannedOperation>, String>;
+
+    /// Ask the worker for the current allowance through its read-only capacity interface.
+    /// A planner with no structured evidence returns `None`.
+    fn capacity(&mut self, _provider: &str) -> Option<crate::provider_capacity::Snapshot> {
+        None
+    }
 }
 
 /// A fixed plan per step, keyed by step id.
@@ -420,21 +426,33 @@ pub enum StopReason {
     /// Every step is completed.
     Finished,
     /// A human deferred or refused a step.
-    AwaitingHuman { step: String },
+    AwaitingHuman {
+        step: String,
+    },
     /// A step needed a capability no tool provides.
     MissingCapability(MissingCapability),
     /// The step could not be started.
-    Refused { step: String, reason: String },
+    Refused {
+        step: String,
+        reason: String,
+    },
     /// The owner cancelled the run.
     Cancelled,
     /// The run reached the step limit.
     StepLimit(u32),
+    ProviderCapacity(crate::provider_capacity::Pause),
     /// Something prevented the next checkpoint.
     Journal(String),
     /// A step's effect could not be established.
-    UnknownEffect { step: String, reason: String },
+    UnknownEffect {
+        step: String,
+        reason: String,
+    },
     /// The step's effect happened but no checkpoint could record it.
-    Uncertain { step: String, reason: String },
+    Uncertain {
+        step: String,
+        reason: String,
+    },
     /// Nothing is ready, and nothing is completed either: the workload is stuck.
     Deadlocked,
 }
@@ -478,6 +496,12 @@ pub fn run_step(
     };
     if cancelled() {
         return StepOutcome::Interrupted { step: spec.id };
+    }
+    if session.workload().capacity_pause.is_some() {
+        return StepOutcome::NotStarted {
+            step: spec.id,
+            reason: "executor.provider_capacity".into(),
+        };
     }
     let operations = match planner.plan(&spec) {
         Ok(operations) => operations,
@@ -777,6 +801,39 @@ pub fn run(
     phase: &str,
     max_steps: u32,
     cancelled: &dyn Fn() -> bool,
+    ask: impl FnMut(&StepSpec, Option<&PlannedOperation>) -> Approval,
+) -> (Vec<StepOutcome>, StopReason) {
+    run_with_capacity(
+        session,
+        tools,
+        planner,
+        authorizer,
+        verifier,
+        mode,
+        resources,
+        phase,
+        max_steps,
+        cancelled,
+        Default::default(),
+        ask,
+    )
+}
+
+/// Run with the owner's chosen capacity threshold. The executor checks before
+/// admitting each step, so an active step can finish through its normal verifier and journal.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_capacity(
+    session: &mut Session<'_>,
+    tools: &mut [&mut dyn Tool],
+    planner: &mut dyn Planner,
+    authorizer: &mut dyn Authorizer,
+    verifier: &mut dyn Verifier,
+    mode: Mode,
+    resources: Resources,
+    phase: &str,
+    max_steps: u32,
+    cancelled: &dyn Fn() -> bool,
+    warning: crate::provider_capacity::WarningThreshold,
     mut ask: impl FnMut(&StepSpec, Option<&PlannedOperation>) -> Approval,
 ) -> (Vec<StepOutcome>, StopReason) {
     let mut outcomes = Vec::new();
@@ -796,6 +853,23 @@ pub fn run(
                 return (outcomes, StopReason::Finished);
             }
             return (outcomes, StopReason::Deadlocked);
+        }
+        if let Some(pause) = session.workload().capacity_pause.clone() {
+            return (outcomes, StopReason::ProviderCapacity(pause));
+        }
+        if let Some(snapshot) = planner
+            .capacity(phase)
+            .filter(|sample| warning.reached(*sample))
+        {
+            let pause = crate::provider_capacity::Pause {
+                provider: phase.to_owned(),
+                snapshot,
+            };
+            let now = chrono::Local::now().timestamp();
+            return match session.checkpoint_capacity(pause.clone(), now) {
+                Ok(()) => (outcomes, StopReason::ProviderCapacity(pause)),
+                Err(error) => (outcomes, StopReason::Journal(error.to_string())),
+            };
         }
         let outcome = run_step(
             session, tools, planner, authorizer, verifier, mode, resources, phase, cancelled,

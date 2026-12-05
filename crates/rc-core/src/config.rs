@@ -1023,6 +1023,8 @@ pub struct Agent {
         skip_serializing_if = "crate::model_catalog::ModelCatalog::is_empty"
     )]
     pub model_catalog: crate::model_catalog::ModelCatalog,
+    /// Pause a provider-backed workload at a safe point at or below this percentage.
+    pub capacity_warning_percent: crate::provider_capacity::WarningThreshold,
     /// Preferences for exact inference bindings, optionally scoped to a task.
     #[serde(skip_serializing_if = "crate::generation::GenerationProfiles::is_empty")]
     pub generation_profiles: crate::generation::GenerationProfiles,
@@ -1097,6 +1099,7 @@ impl Default for Agent {
             response_wait_seconds: 120,
             model_load_seconds: BTreeMap::new(),
             model_catalog: crate::model_catalog::ModelCatalog::default(),
+            capacity_warning_percent: Default::default(),
             generation_profiles: Default::default(),
             allow_remote_models: false,
             artifact_collision: crate::artifacts::CollisionPreference::Ask,

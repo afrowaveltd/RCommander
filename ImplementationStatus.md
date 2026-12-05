@@ -13,6 +13,30 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Phase 25.11 capacity pause in the headless executor
+
+The executor checks structured capacity before admitting each ready step.
+It allows an active step to finish its verification and journal transition
+before applying the next reading. The owner setting
+`agent.capacity_warning_percent` defaults to 10 and accepts 0–100. A known
+quota ledger balance can be compared to its own token limit. Provider-reported
+percentages retain their original meaning and missing observations stay unknown.
+
+The executor writes the provider and reading to the existing journal before
+returning a capacity pause. Reopening retains verified progress and leaves
+pending steps blocked until reconciliation and an explicit provider rebind.
+The integration test releases the existing lease, reopens the workload and
+uses the authorized deterministic plan to complete its single remaining step.
+Five existing replacement tests and four runtime workload tests passed on
+Linux. The two capacity-specific unit tests passed, including validation of
+the owner's setting. The existing unknown-external-effect fixture still
+requires reconciliation before replay.
+
+Pending: live account adapters, an application caller supplying capacity
+readings during execution, automatic eligible-provider selection after
+the pause, and the optional local rescue model. The adapter contract reads
+capacity only. It has no purchase or reset operation.
+
 ## 2026-12-05 — Provider fit in live routing
 
 The router keeps the owner's explicit order by default. Routes with

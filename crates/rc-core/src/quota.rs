@@ -448,6 +448,15 @@ impl QuotaLedger {
         }
     }
 
+    /// Expose a token allowance only when the ledger knows both the limit and the window.
+    pub fn capacity(&self, quota_id: &str, now: i64) -> Option<crate::provider_capacity::Snapshot> {
+        let total = self.quotas.get(quota_id)?.tokens;
+        let Remaining::Known { tokens, reset_at } = self.remaining(quota_id, now) else {
+            return None;
+        };
+        crate::provider_capacity::Snapshot::from_ledger(tokens, total, reset_at)
+    }
+
     /// Take an allowance for one request, before it is dispatched.
     pub fn reserve(
         &mut self,
