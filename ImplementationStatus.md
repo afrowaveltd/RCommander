@@ -147,6 +147,20 @@ Focused suites, measured individually: `workload_approval` 9 (inside `workload_e
 `workload_exec` 24 (15 previous + 9 approval) · `workload_proposal` 7 · `deepseek` 11 ·
 `model::workloadrun` 26 · `provider_view` 3 · `ui::provider_view` 3 · `ui_smoke` 110 ·
 `provider_capacity` 25 · `model_catalog` 8.
+**Hosted CI passed** at the code revision `7ffb4e4` (the head of the two commits that carry the
+Providers view and its documentation):
+[run 47573552391](https://github.com/afrowaveltd/RCommander/actions/runs/47573552391), branch
+`development/saturday-workspace-followup`, `workflow_dispatch`. The **Linux workspace** job (rustfmt,
+the authentication guard, the model and tool contract tests, the full workspace suite, strict Clippy
+and the release build) and the **native Windows** authentication-guard job both succeeded; the two
+opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch without those
+inputs. An earlier dispatch at `9cc46c1` was cancelled by this run's start, which is the workflow's own
+`cancel-in-progress` setting for two runs of one ref.
+
+The native Windows job covers the authentication guard and its named transport tests. It does **not**
+exercise the approval dialog, the New Workload dialog, the recovery review or the Providers view: none
+of the new GUI surface has native Windows verification in this continuation.
+
 One pre-existing intermittent was observed once and did not reproduce in three subsequent runs:
 `model::tests::compare_directories_marks_differences` failed in a single full-suite run under load and
 passes in isolation and in the following runs. It is unrelated to this continuation's changes and is

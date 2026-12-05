@@ -101,6 +101,13 @@ answers the duplicate-accounting question headlessly.
 | Release build | `cargo build --locked --workspace --release -j 16` | Pass |
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
 
+**Hosted CI passed** at the code revision `7ffb4e4`:
+[run 47573552391](https://github.com/afrowaveltd/RCommander/actions/runs/47573552391) — Linux workspace
+**success**, native Windows authentication guard **success**, the two opt-in jobs skipped. The Windows
+job covers the authentication guard and its named transport tests; it does not exercise the approval
+dialog, the New Workload dialog, the recovery review or the Providers view, so none of the new GUI
+surface has native Windows verification.
+
 The 13 ignored tests are the same opt-in live tests as before; none was run here. Cross-compilation is
 not native runtime verification and no Windows machine ran these tests: the new approval dialog, the
 New Workload dialog and the recovery review have **no** native Windows evidence.
