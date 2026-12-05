@@ -97,9 +97,11 @@ Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `
 | Release build | `cargo build --locked --workspace --release -j 16` | Pass |
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
 
-Focused suites: `workload_planner` 12 · `workload_exec` 15 · `workload_run` 19 · `workload_board` 10 ·
-`workload_rescue` 13 · `capacity` 25 (2 ignored, the opt-in live Codex tests) · `model::workloadrun`
-11 · `ui_smoke` 106 · `rc-i18n` 68 · `provider_capacity` 25 · `rc-core::providers` 13.
+Focused suites, each measured on its own (`cargo test -p <crate> --lib <module>::tests`):
+`workload_planner` 12 · `workload_exec` 15 · `workload_run` 19 · `workload_board` 10 ·
+`workload_rescue` 13 · `capacity` 18 passed and **2 ignored** (the opt-in live Codex tests) ·
+`provider_capacity` 24 · `providers` 13 · `model::workloadrun` 11 · `ui_smoke` 106 (1 ignored) ·
+`rc-i18n` 68.
 
 Test counts by increment: 2842 at baseline → 2883 (planner 12, run loop 15, run-state board 1,
 application run surface 7, capacity adapters 3, durable allowance 2, UI smoke 1) → 2889 (rescue prompt
