@@ -6,7 +6,8 @@ based on PR #73 at `f792719`. The original checkout contains pre-existing
 uncommitted work. The roadmap increment records the owner's communication,
 speech and restart decisions. It changes Markdown only.
 
-The pushed code revision is `b47db29`. Follow-up commits in order:
+The pushed code revision is `027a0d6`. Implementation commits in order are
+listed below.
 
 | Revision | Scope |
 | --- | --- |
@@ -20,14 +21,14 @@ The pushed code revision is `b47db29`. Follow-up commits in order:
 | `4bdeafc` | Correct UI fixture scheduling, enum size and Windows proxy warning |
 | `71a6dde` | Refuse malformed edit reports before confirmation |
 | `b47db29` | Preserve original conflict baseline and verify the actual copy version |
+| `027a0d6` | Pass the owner-configured warning through the existing executor resource input |
 
 The local final gates passed. Workspace tests reported 2,732 passed and
 11 ignored. All-target tests reported 2,709 passed and 11 ignored. Rustfmt,
 strict Clippy, release build, Windows GNU all-target compilation and native
-executable linking all exited zero. Compilation and linking ran on Linux.
-Use the hosted workflows to verify actual Windows execution for this code
-revision. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47510313101),
-[Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47510313132).
+executable linking all exited zero on Linux. Native Windows verification is
+running on the code revision above. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47511352145),
+[Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47511351417).
 
 The owner threshold follow-up passes the settings value through the existing
 executor resource input. The fixture loads 15 percent and suspends the run at
@@ -48,6 +49,10 @@ but produced malformed JSON, so the review refused the proposal and the
 live test failed. The new red fixture reproduced confirmation of a range with
 a malformed proposal. The worker now refuses such a report before checkpoint
 confirmation. See `live-gemma.log` and `red-malformed-report.log`.
+
+The third live model, `granite4.1:8b`, confirmed all 46,249 bytes in 1,144.75
+seconds. Review refused a no-op replacement and the fixture failed at that
+step. Both files stayed unchanged. See `71a6dde-live-granite.log`.
 
 Two red fixtures showed that checkpoint recovery and reviewed remote approval
 lost the scoped edit instructions. Both now pass, and the full Linux chat suite

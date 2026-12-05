@@ -13,7 +13,7 @@ cargo test --workspace
 
 ---
 
-## 2026-12-05 — Development branch verification at `b47db29`
+## 2026-12-05 — Development branch verification at `027a0d6`
 
 Linux x86_64 used Rust 1.97.1 and separate temporary profiles for each workspace
 test run. All commands below exited zero. The test-only Windows build linked
@@ -31,8 +31,14 @@ the application unit-test executable with GNU tools.
 
 The code was pushed on `development/saturday-workspace-followup` and both
 hosted workflows were dispatched for the same SHA. Native Windows and hosted
-verification are in progress. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47510313101),
-[Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47510313132).
+verification are in progress. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47511352145),
+[Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47511351417).
+
+The same local gates and counts passed at `b47db29`. Its hosted Linux
+workspace and both wallet jobs passed. The new dispatch superseded that
+revision's Windows quality job during the native chat step.
+[Earlier quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47510313101),
+[Earlier wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47510313132).
 
 ## 2026-12-05 — Copy review and original promotion safety
 
@@ -56,6 +62,10 @@ of all 13 bytes. The worker now checks the shared edit protocol before it
 confirms a range, leaving earlier evidence and the failing offset recoverable.
 Review still independently validates anchors and separately authorizes writes.
 The Linux chat suite passed 127 tests with 1 opt-in test ignored.
+
+On `71a6dde`, the installed loopback `granite4.1:8b` confirmed all 46,249 bytes
+in 1,144.75 seconds. The edit review refused a replacement equal to its anchor,
+and the live fixture failed at that step. Both files stayed unchanged.
 
 Revision `71a6dde` passed rustfmt, workspace tests (2,729 passed, 11 ignored),
 all-target tests (2,706 passed, 11 ignored), strict Clippy, release build,
