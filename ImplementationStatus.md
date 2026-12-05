@@ -13,6 +13,40 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Phase 25.11 A2: the application-facing capacity handover
+
+`rc_core::provider_capacity::resume_on_route` had no caller outside its own test, so the headless
+handover entry point was not connected to anything an application does. `rc_runtime::workload_run`
+is that caller, and it adds only what an application owns.
+
+- `HandoverLedger` records every destination one run already tried and bounds how many automatic
+  handovers the run may perform (default: one). A destination is tried at most once per run
+  whether it worked or not, which is the concrete answer to "prevent repeated automatic switching
+  between unavailable or unsuitable providers": an already-tried connection is removed from the
+  candidate set before the router sees it, so it cannot be chosen again by a later handover in the
+  same run, and a newly authorized destination is still allowed.
+- `hand_over` reads the pause from the durable record and returns `NotPaused`, `Resumed { from,
+  to }`, `NoEligibleDestination { from, examined }` or `AllowanceUsed { from, attempts }`. The
+  destination-bound permission stays the caller's closure, so a grant for one endpoint still cannot
+  authorize another, and an unauthorized destination leaves the pause and the confirmed progress
+  exactly as they were.
+- `reason(&StopReason)` translates the executor's stop into `Reason`, where `Cancelled` and
+  `CapacitySuspended { provider }` are separate variants: the owner stopped one and the application
+  stopped the other. `reason` also answers `is_capacity_suspension()` and `resumable()`.
+- `status(&Session)` reports the workload, objective, completed and total steps, the last provider
+  label, the capacity pause, the next ready step and the blocked steps with their recorded reasons,
+  with `suspended_for_capacity()` and `finished()` for a status surface.
+
+Eight focused tests pass on Linux/Rust 1.97.1 (`cargo test --locked -p rc-runtime --lib
+workload_run`), with the full adapter suite at 16 passed and 2 ignored and
+`cargo clippy --locked -p rc-runtime --all-targets -- -D warnings` clean. The Windows GNU
+cross-check passes for `rc-runtime --all-targets`. This is synthetic-fixture evidence only.
+
+**Still not connected:** the GUI does not call `hand_over` or `status` yet, so an owner-visible
+workload cannot pause on a real reading; nothing constructs a `Session` from a settings-driven
+`Resources` with the configured threshold; and `resume_on_route`'s reconciliation still assumes the
+caller has already released and re-taken the writer claim for a cross-process handover.
+
 ## 2026-12-05 — Phase 25.11 B: the deterministic rescue inspection
 
 The local rescue worker's load-bearing half is implemented in `rc_core::rescue`, and it works

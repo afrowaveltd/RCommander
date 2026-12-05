@@ -1,5 +1,32 @@
 
-## 2026-12-05 — Second Saturday continuation: capacity adapters
+## 2026-12-05 — Workspace recovery onto the internal disk
+
+The USB volume holding the previous worktree (`/mnt/PROGRAMMING`, `/dev/sdh2`, NTFS over
+`fuseblk`) began returning `Input/output error` during the final verification round: rustc died with
+`SIGBUS`, Cargo could not write a fingerprint file, and plain `printf`/`dd` to fresh files failed
+too. Twenty recovery probes over ~160 s did not restore it. Nothing was lost — the tree was clean
+and all three commits were already pushed — but the repository could not be written to.
+
+Work moved to the pre-existing internal-disk checkout `/mnt/VM_SSD_240GB/Programming/RCommander`
+(`/dev/sdb2`, healthy). That checkout was clean on `feature/progressive-workspace-analysis` at
+`f792719`; it was fetched and a tracking branch `development/saturday-workspace-followup` was
+created at `391bf2a`, which is the pushed head. No branch was deleted, reset or force-pushed, and
+the original `feature/progressive-workspace-analysis` checkout is intact as a ref. The two detached
+scratch worktrees under `~/.cache` were left untouched, and they are unreachable while the USB
+volume is down.
+
+### Priority A2 — the application-facing capacity handover
+
+`resume_on_route` had no caller outside its own test. `rc_runtime::workload_run` now calls it the
+way an application would: `hand_over` reads the pause from the durable record, refuses every
+destination this run already tried (`HandoverLedger`, default allowance one automatic handover so a
+run cannot walk through a list of providers), keeps the destination-bound permission in the
+caller's closure, and returns `Resumed`, `NoEligibleDestination` or `AllowanceUsed` instead of a
+bare boolean. `reason(&StopReason)` keeps `Cancelled` and `CapacitySuspended { provider }` as
+different variants, and `status(&Session)` renders progress, the last provider, the pause, the next
+ready step and the blocked steps. Eight focused tests pass.
+
+
 
 Branch `development/saturday-workspace-followup`, starting revision `105d4e9` (which
 matches the verified remote head) in the existing worktree at
