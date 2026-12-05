@@ -33,6 +33,7 @@ durably recorded — and then the DeepSeek vertical slice.
 | `040e398` | The recovery review surface |
 | `46aaf38` | The native DeepSeek connection over its documented API |
 | `a2fe8b9` | Billing identity separated from capacity identity; the shared-quota accounting audit |
+| `067d20a` | The Providers view: capability-driven, both panels and a detached window |
 
 All are pushed to the development branch; the exact verified revision is recorded in
 ImplementationStatus.
@@ -83,8 +84,9 @@ answers the duplicate-accounting question headlessly.
 
 - **Priority 6 is not started.** No declarative definition is connected to the transport, no upstream
   definition is shipped, and there is no Ollama Cloud connection.
-- **Priority 7 is not started.** No Providers view and no Capacity & Billing view exist; provider
-  information still reaches the owner through the existing options page.
+- **Priority 7 is a first slice.** The Providers view exists and is capability-driven; the Capacity &
+  Billing view and the remaining Phase 39 views do not. The Providers view is a status surface, and
+  connection editing still happens on the options page.
 - **No live provider integration of any kind was exercised.** Every test uses a scripted backend or a
   loopback fake server. Paid inference was not requested and no credentials were searched for.
 
@@ -93,8 +95,8 @@ answers the duplicate-accounting question headlessly.
 | Check | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | Pass |
-| Workspace tests | `cargo test --locked --workspace -j 16` | **2936 passed, 0 failed, 13 ignored** |
-| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2913 passed, 0 failed, 13 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2943 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2920 passed, 0 failed, 13 ignored** |
 | Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
 | Release build | `cargo build --locked --workspace --release -j 16` | Pass |
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
@@ -105,8 +107,9 @@ New Workload dialog and the recovery review have **no** native Windows evidence.
 
 ### Next executable step
 
-1. **Priority 7**, the Providers and Capacity & Billing views, because they are now the last
-   owner-approved interface gap and the provider facts they need all exist.
+1. **The Capacity & Billing view**, then the rest of Phase 39's views. The Providers view is now a
+   working pattern to reuse: a headless view model that decides what may be shown, one drawing
+   function for three hosts, and a test that proves an unsupported capability is absent.
 2. **Priority 6**, starting with Ollama Cloud as an independent connection and an honest statement of
    which definitions are merely parsed.
 3. **A live DeepSeek acceptance**, when the owner authorizes a credential and a bounded budget: one

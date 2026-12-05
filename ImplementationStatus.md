@@ -39,6 +39,7 @@ clean, no new checkout. Baseline re-measured before any change: `cargo test --lo
 | `040e398` | Priority 3: the recovery review surface and its UI smoke test, 3 tests | workspace |
 | `46aaf38` | Priority 4: `rc_llm::deepseek`, the connection kind, credential wiring, discovery gating, the balance reading, 14 tests | workspace |
 | `a2fe8b9` | Priority 5: billing identity separated from capacity identity, credential identity exposed, shared-quota accounting audit, 3 tests | workspace |
+| `067d20a` | Priority 7 (first slice): the Providers view, capability-driven and reachable in both panels and its own window, 7 tests | workspace, UI smoke |
 
 ### What is implemented and verified
 
@@ -88,6 +89,17 @@ allowance. The application path is wired end to end: credential from the encrypt
 kind, connection and endpoint; discovery to a provider the device does not host gated by the owner's
 remote setting; a connection button and a balance reading on the models page.
 
+**Priority 7 — the Providers view.** `rc_runtime::provider_view` decides what a view may show before
+anything is drawn: per connection, which capabilities are ready, unconfigured, unknown or unsupported,
+with unsupported ones removed from the row rather than rendered as "N/A". It reads only facts this
+build holds — the catalogue, the *presence* (never the content) of a stored credential, the kind's
+implemented protocols, and the owner's own declarations — so opening the view sends no request
+anywhere. One drawing function serves the left panel, the right panel and the detached window; the
+three panel surfaces are mutually exclusive and the listing survives behind them; and identity stays
+separated on screen exactly as in the model (implementation, endpoint, locality, credential, account,
+billing group, capacity group). No editing control is shown: changing a connection belongs to the
+options page, where the change is saved and validated.
+
 **Priority 5 — identity separation.** `ProviderConnection` now distinguishes the capacity group from
 the account group; the review reports `Confirmed`, `Shared`, `SameAccount` and `Unknown` separately, so
 a shared bill is never presented as independent capacity and an account statement never softens a
@@ -104,10 +116,11 @@ rewriting the owner's configuration.
   requires — definition available, configuration supported, protocol implemented, fixture-tested,
   live-tested, fully integrated — currently holds exactly one entry: DeepSeek is fixture-tested and
   **not** live-tested.
-- **Priority 7 is not started.** No Providers view and no Capacity & Billing view exist. The provider
-  information that reaches the owner today arrives through the existing options page (connections,
-  discovery, the DeepSeek key field and the balance reading) rather than through the capability-driven
-  views Phase 39.3 specifies.
+- **Priority 7 is a first slice, not the pair of views.** The Providers view exists and is
+  capability-driven; the **Capacity & Billing view does not exist**, and neither do the remaining
+  Phase 39 views (Model Library, Performance, Routing, Activity, AI Setup). The Providers view is a
+  status surface: connection editing, authentication and discovery still happen on the existing
+  options page, and no action on the view pretends otherwise.
 - **No live provider evidence for anything new.** Every new test uses a scripted backend or a loopback
   fake server. No inference server was contacted, no paid inference was requested, and the DeepSeek
   live acceptance remains pending: no authorized credential is available to this session.
@@ -124,15 +137,16 @@ Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `
 | Check | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | Pass |
-| Workspace tests | `cargo test --locked --workspace -j 16` | **2936 passed, 0 failed, 13 ignored** |
-| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2913 passed, 0 failed, 13 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2943 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2920 passed, 0 failed, 13 ignored** |
 | Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
 | Release build | `cargo build --locked --workspace --release -j 16` | Pass |
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
 
 Focused suites, measured individually: `workload_approval` 9 (inside `workload_exec`) ·
 `workload_exec` 24 (15 previous + 9 approval) · `workload_proposal` 7 · `deepseek` 11 ·
-`model::workloadrun` 26 · `ui_smoke` 109 · `provider_capacity` 25 · `model_catalog` 8.
+`model::workloadrun` 26 · `provider_view` 3 · `ui::provider_view` 3 · `ui_smoke` 110 ·
+`provider_capacity` 25 · `model_catalog` 8.
 One pre-existing intermittent was observed once and did not reproduce in three subsequent runs:
 `model::tests::compare_directories_marks_differences` failed in a single full-suite run under load and
 passes in isolation and in the following runs. It is unrelated to this continuation's changes and is
