@@ -16,6 +16,12 @@ exhausted the bounded reserve on a later range. The log's summary line was
 inaccurate when any prefix was confirmed. The test now prints the exact
 confirmed count, and neither file was written. See `live-flint.log`.
 
+The second live model, `gemma:latest`, read all 46,249 bytes in 224.91 seconds
+but produced malformed JSON, so the review refused the proposal and the
+live test failed. The new red fixture reproduced confirmation of a range with
+a malformed proposal. The worker now refuses such a report before checkpoint
+confirmation. See `live-gemma.log` and `red-malformed-report.log`.
+
 Two red fixtures showed that checkpoint recovery and reviewed remote approval
 lost the scoped edit instructions. Both now pass, and the full Linux chat suite
 passed 126 tests with 1 ignored. The PowerShell 7.7.0 public parser consulted

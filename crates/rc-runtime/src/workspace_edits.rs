@@ -49,6 +49,21 @@ fn block(report: &str) -> Result<Option<&str>, String> {
     Ok(Some(json))
 }
 
+fn replacements(report: &str) -> Result<Option<Vec<Replacement>>, String> {
+    block(report)?
+        .map(|json| {
+            serde_json::from_str(json).map_err(|error| format!("Invalid edit proposal: {error}"))
+        })
+        .transpose()
+}
+
+/// Check the edit protocol before the analysis commits a report. A range that
+/// proposes no edits can still contain a finding. Review verifies the anchors
+/// against the actual candidate source version.
+pub fn validate_report(report: &str) -> Result<(), String> {
+    replacements(report).map(|_| ())
+}
+
 /// Assemble proposed bytes without making any writes. Each anchor must match once in its
 /// confirmed range. Disjoint edits are assembled against the same version of the copy.
 pub fn candidate<'a>(
@@ -57,7 +72,7 @@ pub fn candidate<'a>(
 ) -> Result<Option<String>, String> {
     let mut changes = Vec::<(Range<usize>, String)>::new();
     for (span, report) in reports {
-        let Some(json) = block(report)? else {
+        let Some(replacements) = replacements(report)? else {
             continue;
         };
         let start = usize::try_from(span.start).map_err(|error| error.to_string())?;
@@ -66,8 +81,6 @@ pub fn candidate<'a>(
             .get(start..end)
             .ok_or("The edit proposal falls outside the confirmed text range.")?;
         let crlf = text.contains("\r\n") && !text.replace("\r\n", "").contains('\n');
-        let replacements: Vec<Replacement> = serde_json::from_str(json)
-            .map_err(|error| format!("Invalid edit proposal: {error}"))?;
         for mut edit in replacements {
             if crlf {
                 edit.before = crlf_text(&edit.before);

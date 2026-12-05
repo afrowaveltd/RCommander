@@ -298,6 +298,26 @@ fn a_reasoning_only_length_stop_can_recover_within_the_context_window() {
 }
 
 #[test]
+fn malformed_edit_output_does_not_confirm_a_range_even_with_a_stop_reason() {
+    let fence = "```";
+    let provider = StreamingProvider {
+        pieces: vec![format!(
+            "Proposed change.\n{fence}workspace-edits\n[{{\"before\": \"set mode=old\"}}, ...]\n{fence}"
+        )],
+        fail: None,
+        seen: Default::default(),
+        local_weights: true,
+        tool_support: false,
+    };
+    let (_root, model) = editing_model(Arc::new(provider), &[("a.txt", "set mode=old\n")]);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.covered_bytes, 0);
+    assert!(!coverage.complete);
+    assert!(model.chat_session.response_is_incomplete());
+    assert_eq!(model.workspace_recoveries().unwrap()[0].confirmed, 0);
+}
+
+#[test]
 fn a_proposal_anchored_outside_its_range_never_reaches_the_copies() {
     let (root, mut model) = editing_model(
         Arc::new(MisplacedAnchorProvider),

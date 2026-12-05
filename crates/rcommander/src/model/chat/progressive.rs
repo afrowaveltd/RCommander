@@ -423,6 +423,11 @@ impl ProgressivePass {
                 {
                     return Err(failed(emit, AnalysisError::InvalidReport));
                 }
+                if self.session.edits
+                    && rc_runtime::workspace_edits::validate_report(&reply.content).is_err()
+                {
+                    return Err(failed(emit, AnalysisError::InvalidReport));
+                }
                 source
                     .checkpoint
                     .accept(&range, total, &reply.content)

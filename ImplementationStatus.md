@@ -13,6 +13,17 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Structured range validation before confirmation
+
+Loopback `gemma:latest` read all 46,249 bytes in 224.91 seconds on `66b7dbb`.
+The opt-in test failed at edit review because a proposed block contained
+invalid JSON. The files stayed unchanged. A fixture replayed nonempty malformed
+output carrying a normal stop reason and reproduced an incorrect confirmation
+of all 13 bytes. The worker now checks the shared edit protocol before it
+confirms a range, leaving earlier evidence and the failing offset recoverable.
+Review still independently validates anchors and separately authorizes writes.
+The Linux chat suite passed 127 tests with 1 opt-in test ignored.
+
 ## 2026-12-05 — Gate diagnostics at `66b7dbb`
 
 The initial Linux `--all-targets` run passed 2,704 tests with 11 ignored.
