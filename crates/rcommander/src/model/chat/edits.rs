@@ -40,6 +40,17 @@ impl Model {
         outcome
     }
 
+    /// Release the analysis snapshot that read the copies.
+    ///
+    /// Called when an approved edit is about to change those copies: the coverage describes bytes
+    /// that are about to be different, and on Windows its open read handles compete with the
+    /// replacement. Truthful bookkeeping and a working write are the same action here.
+    pub(crate) fn release_workspace_analysis(&mut self) {
+        self.chat_session.workspace_checkpoint = None;
+        self.chat_session.progressive = None;
+        self.chat_session.sources.clear();
+    }
+
     /// True when the confirmed findings could become a reviewed edit.
     ///
     /// The predicate is cheap on purpose: it is asked once per frame by the chat panel, so it must

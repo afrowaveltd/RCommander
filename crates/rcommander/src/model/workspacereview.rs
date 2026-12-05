@@ -331,6 +331,13 @@ impl Model {
             // that is no longer the version this review read.
             changes.push(Change::write(&item.original, bytes).require_version(version));
         }
+        if review.kind == ReviewKind::Edits {
+            // Writing the copies invalidates the snapshot that read them: its coverage describes
+            // bytes that are about to change, and its open read handles would also compete with the
+            // replacement. Dropping it is both the honest bookkeeping and what lets Windows replace
+            // the file at all (an open handle without delete sharing makes the rename fail).
+            self.release_workspace_analysis();
+        }
         let backups = self.config_dir().join("agent-workspaces").join(format!(
             "apply-{}",
             chrono::Local::now().format("%Y%m%d-%H%M%S")
