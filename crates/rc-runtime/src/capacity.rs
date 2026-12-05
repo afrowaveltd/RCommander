@@ -96,6 +96,11 @@ impl<P> CapacityPlanner<P> {
     pub fn inner_mut(&mut self) -> &mut P {
         &mut self.inner
     }
+
+    /// The inner planner, for a caller that needs to read from it.
+    pub fn inner(&self) -> &P {
+        &self.inner
+    }
 }
 
 impl<P: rc_core::executor::Planner> rc_core::executor::Planner for CapacityPlanner<P> {

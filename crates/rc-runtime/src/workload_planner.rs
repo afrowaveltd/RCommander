@@ -211,6 +211,12 @@ pub struct ModelPlanner<B: Backend> {
     sequence: u64,
     usage: Usage,
     signal: Signal,
+    /// The plan most recently produced, shared with the approval bridge.
+    ///
+    /// The executor asks the planner for a step's operations and *then* asks the application whether
+    /// they may run, so the application has to be able to describe exactly what was planned. A cell
+    /// is used rather than a borrow because the two questions arrive through different seams.
+    last: Arc<Mutex<Option<Vec<PlannedOperation>>>>,
 }
 
 impl<B: Backend> ModelPlanner<B> {
@@ -241,6 +247,7 @@ impl<B: Backend> ModelPlanner<B> {
             sequence: 0,
             usage: Usage::default(),
             signal: Signal::None,
+            last: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -298,6 +305,14 @@ impl<B: Backend> ModelPlanner<B> {
     /// The vocabularity this planner will accept a plan from.
     pub fn offerings(&self) -> &[Offering] {
         &self.offerings
+    }
+
+    /// A handle on the plan most recently produced.
+    ///
+    /// The approval bridge reads it to ask the owner about the exact operations the executor is
+    /// about to run, rather than about what the application guessed they might be.
+    pub fn last_plan_handle(&self) -> std::sync::Arc<Mutex<Option<Vec<PlannedOperation>>>> {
+        self.last.clone()
     }
 
     /// Ask the model for the steps of this workload.
@@ -417,13 +432,17 @@ impl<B: Backend> Planner for ModelPlanner<B> {
             MAX_OPERATIONS,
         );
         let reply = self.ask("operations", &prompt)?;
-        parse_operations(
+        let operations = parse_operations(
             &reply,
             &self.offerings,
             self.allow_external_effects,
             MAX_OPERATIONS,
         )
-        .map_err(|error| error.reason())
+        .map_err(|error| error.reason())?;
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some(operations.clone());
+        }
+        Ok(operations)
     }
 }
 

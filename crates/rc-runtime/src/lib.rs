@@ -35,6 +35,7 @@ pub mod native;
 pub mod original_analysis;
 pub mod proxy_setup;
 pub mod research;
+pub mod workload_approval;
 pub mod workload_board;
 pub mod workload_exec;
 pub mod workload_planner;
