@@ -455,3 +455,115 @@ fn chrono_now() -> i64 {
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
 }
+
+// ------------------------------------------------------- the local availability adapter
+
+/// A provider that records whether it was asked and answers what it was told to.
+struct ProbeProvider {
+    answers: std::sync::Mutex<Vec<Result<Vec<rc_llm::Model>, rc_llm::LlmError>>>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl std::fmt::Debug for ProbeProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProbeProvider")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProbeProvider {
+    fn new(answers: Vec<Result<Vec<rc_llm::Model>, rc_llm::LlmError>>) -> Self {
+        Self {
+            answers: std::sync::Mutex::new(answers),
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl rc_llm::Provider for ProbeProvider {
+    fn kind(&self) -> &'static str {
+        "fixture"
+    }
+
+    fn base_url(&self) -> &str {
+        "http://127.0.0.1:11434"
+    }
+
+    fn list_models(&self) -> Result<Vec<rc_llm::Model>, rc_llm::LlmError> {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.answers
+            .lock()
+            .unwrap()
+            .pop()
+            .unwrap_or_else(|| Err(rc_llm::LlmError::new("no answer left")))
+    }
+
+    fn chat(&self, _request: &rc_llm::ChatRequest) -> Result<rc_llm::ChatReply, rc_llm::LlmError> {
+        Err(rc_llm::LlmError::new("this fixture does not chat"))
+    }
+}
+
+#[test]
+fn a_local_server_that_answers_reports_availability_and_nothing_else() {
+    use super::AvailabilityReader;
+    use rc_core::provider_capacity::Reader;
+
+    let provider = ProbeProvider::new(vec![Ok(Vec::new())]);
+    let mut reader = AvailabilityReader::new(Box::new(provider), "local-default");
+    let report = reader.read(1_796_475_181);
+    assert!(report.is_available());
+    assert_eq!(report.provider, "local-default");
+    // The decisive property: an answered listing is not capacity. Nothing is invented from it.
+    assert!(report.windows.is_empty());
+    assert!(report.credit.is_none());
+    assert_eq!(report.snapshot(1_796_475_181), None);
+}
+
+#[test]
+fn a_local_server_that_does_not_answer_stays_unknown_with_its_own_reason() {
+    use super::AvailabilityReader;
+    use rc_core::provider_capacity::Reader;
+
+    let provider = ProbeProvider::new(vec![Err(rc_llm::LlmError::new(
+        "connection refused at 127.0.0.1:11434",
+    ))]);
+    let asked = provider.asked();
+    let mut reader = AvailabilityReader::new(Box::new(provider), "local-default");
+    let report = reader.read(1_796_475_181);
+    let Availability::Unanswered { reason } = &report.availability else {
+        panic!("a failed probe is unanswered, not exhausted: {report:?}");
+    };
+    assert!(reason.contains("connection refused"), "{reason}");
+    // "I could not ask" is not "the provider said no": no exhaustion is inferred and no reading
+    // exists for the executor's threshold to act on.
+    assert_eq!(report.snapshot(1_796_475_181), None);
+    assert!(!report.is_exhausted());
+    assert_eq!(asked, 0);
+}
+
+#[test]
+fn a_cached_reader_publishes_the_reading_it_gave_the_executor() {
+    use super::CachedReader;
+    use rc_core::provider_capacity::Reader;
+    use std::sync::{Arc, Mutex};
+
+    let (capacity, _sent) = adapter(vec![vec![], vec![ANSWER]]);
+    let cell: Arc<Mutex<Option<rc_core::provider_capacity::Report>>> = Arc::new(Mutex::new(None));
+    let mut reader = CachedReader::new(Box::new(capacity), cell.clone());
+    let report = reader.read(1_796_475_181);
+    let published = cell
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the reading is published");
+    // One probe, two readers of the same answer: the executor's snapshot and the owner's display
+    // cannot disagree, and the provider is not asked twice.
+    assert_eq!(published, report);
+    assert_eq!(published.windows.len(), 2);
+}

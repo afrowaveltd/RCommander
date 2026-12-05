@@ -118,6 +118,12 @@ pub enum WorkloadActionResult {
     Handed(rc_runtime::workload_run::Handover),
     /// The destinations a handover would be allowed to choose, in the router's order.
     Reviewed(Vec<Replacement>),
+    /// The workload is executing now on this provider.
+    Started { provider: String },
+    /// A live run was asked to stop at its next safe point and paused there.
+    Pausing,
+    /// A live run was asked to stop for good, recording the owner's cancellation.
+    Stopping,
 }
 
 impl Model {
@@ -187,6 +193,12 @@ impl Model {
         &mut self,
         id: &str,
     ) -> Result<WorkloadActionResult, String> {
+        // A live run holds the record and its lease, so a review would describe a decision nobody
+        // could take while it runs. The owner stops or pauses the run first, which is also the only
+        // way the move can be performed safely.
+        if self.workload_runs.is_running(id) {
+            return Err(self.t("workload.run.already_running"));
+        }
         let (mut workload, journal) = self.open_workload(id)?;
         let catalogue = self.settings.agent.model_catalog.clone();
         let quota = self.workload_quota()?;
@@ -218,6 +230,11 @@ impl Model {
     /// walk through a list of providers, so a workload that has already moved once is left paused
     /// for the owner rather than handed on again.
     pub fn hand_over_workload(&mut self, id: &str) -> Result<WorkloadActionResult, String> {
+        // The same rule as the review, for the same reason: one writer per record, and a run is a
+        // writer.
+        if self.workload_runs.is_running(id) {
+            return Err(self.t("workload.run.already_running"));
+        }
         let (mut workload, journal) = self.open_workload(id)?;
         let catalogue = self.settings.agent.model_catalog.clone();
         let quota = self.workload_quota()?;
@@ -234,8 +251,12 @@ impl Model {
             now: now(),
         };
         // The allowance belongs to the run, not to the click: pressing the button twice must not
-        // walk the workload through a list of providers.
-        let mut ledger = self.workload_handovers.get(id).cloned().unwrap_or_default();
+        // walk the workload through a list of providers. When this application has not moved this
+        // workload yet, the ledger starts from the *durable* history rather than from nothing, so
+        // restarting the application cannot hand a workload a fresh list of destinations either.
+        let mut ledger = self.workload_handovers.get(id).cloned().unwrap_or_else(|| {
+            rc_runtime::workload_run::HandoverLedger::from_history(&workload.handovers, 1)
+        });
         let outcome = workload_board::hand_over(
             &mut workload,
             &journal,
@@ -249,7 +270,7 @@ impl Model {
     }
 
     /// True when the owner permits inference to leave this machine.
-    fn remote_inference_allowed(&self) -> bool {
+    pub(crate) fn remote_inference_allowed(&self) -> bool {
         self.settings.agent.allow_remote_models
     }
 

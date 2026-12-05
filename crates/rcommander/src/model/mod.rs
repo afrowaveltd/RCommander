@@ -38,6 +38,7 @@ pub mod sessions;
 pub mod sources;
 pub mod surfaces;
 pub mod workloadpane;
+pub mod workloadrun;
 pub mod workspacereview;
 use sources::{SourceAction, SourceMenuAction};
 pub use surfaces::{FnKey, Surface};
@@ -544,6 +545,12 @@ pub struct Model {
     /// to a failed destination is `Workload.handovers`, which survives a restart.
     pub workload_handovers:
         std::collections::BTreeMap<String, rc_runtime::workload_run::HandoverLedger>,
+    /// The workload runs this application owns, one per workload (Priority 1).
+    ///
+    /// The registry is the one place that answers "may this workload run now", so a double press, a
+    /// second panel or a detached window cannot start the same work twice. Closing a view does not
+    /// touch it: the worker owns the durable record and its lease, and only an explicit stop does.
+    pub workload_runs: rc_runtime::workload_exec::RunRegistry,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -806,6 +813,7 @@ impl Model {
             show_chat_panel: false,
             show_workload_window: false,
             workload_handovers: std::collections::BTreeMap::new(),
+            workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,

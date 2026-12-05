@@ -1586,6 +1586,16 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_transfers() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // A workload runs on its own thread; a live one needs a redraw so progress is visible, and
+        // this is also where its worker's messages reach the status line.
+        if self.model.poll_workload_runs() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if self.model.quit_requested {
+            // An orderly shutdown asks every run to stop at its next safe point and record why, so
+            // a restart finds work that says what happened instead of work that looks abandoned.
+            self.model.shutdown_workload_runs();
+        }
         if self.model.poll_search() {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }

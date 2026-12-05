@@ -4509,3 +4509,46 @@ fn xml_f3_shows_attributes_in_a_tree() {
     harness.run();
     assert!(harness.root().query_all_by_label("@id: 42").count() > 0);
 }
+
+/// The workload view's run control is connected to real work, not to a message.
+///
+/// A view that showed a button which could not start anything would be exactly the failure the plan
+/// forbids: an action displayed but not functional. Here the profile genuinely has no model, so the
+/// control must report the refusal the runtime gave and leave nothing running.
+#[test]
+fn the_workload_view_offers_a_run_control_that_actually_refuses_or_starts() {
+    use rc_core::workload::{Journal, Session, StepSpec, Workload};
+
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let journal = Journal::in_profile(profile.path());
+    let now = 1_000;
+    let mut record = Workload::new("nightly", "survey the workspace", now);
+    {
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session
+            .add(StepSpec::new("look", "read the host").accepting("runtime.system"))
+            .unwrap();
+    }
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    app.model.show_workload_window = true;
+    let mut harness = harness(app);
+    harness.run();
+    // The view draws the workload and offers the control, because the record is unfinished.
+    harness.root().get_by_label("workload.action.run").click();
+    harness.run();
+    let running = harness.state_mut().model.workload_running("nightly");
+    assert!(
+        !running,
+        "nothing started, because this profile has no model to send to"
+    );
+    // The key-echo translator has no words for the reason itself, so what is asserted here is that
+    // the control reported an error at all rather than claiming a start; the wording and the reason
+    // are covered by the model-level tests.
+    assert!(
+        harness.state().model.status.contains("workload.error"),
+        "the control reported a real outcome: {}",
+        harness.state().model.status
+    );
+}

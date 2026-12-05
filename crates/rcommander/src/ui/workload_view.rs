@@ -23,10 +23,12 @@ use rc_runtime::workload_board::{Entry, StepLine};
 /// dialog is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkloadViewAction {
+    /// Start the work, or continue it when it is paused: the same owner decision either way.
+    Run(String),
+    /// Stop a live run at its next safe point, recording a pause the owner may resume.
+    Pause(String),
     /// Record that the owner stopped this workload.
-    Cancel(String),
-    /// Continue the paused workload on the provider it already names.
-    Resume(String),
+    Stop(String),
     /// Show which replacements a handover would be allowed to choose.
     Review(String),
     /// Move the paused workload to the reviewed destination.
@@ -56,6 +58,15 @@ pub struct WorkloadRow {
     pub pause: Option<PauseKind>,
     /// The observation behind the pause, when the record made one.
     pub pause_detail: Option<String>,
+    /// True when a run in this application is executing the workload right now.
+    pub running: bool,
+    /// The step the live run is working on, when one is.
+    pub live_step: Option<String>,
+    /// The live run's capacity reading, in words, when one was taken.
+    pub live_capacity: Option<String>,
+    /// Tokens the live run has booked in the durable ledger.
+    pub live_tokens: u64,
+    pub can_start: bool,
     pub can_pause: bool,
     pub can_resume: bool,
     pub can_cancel: bool,
@@ -89,6 +100,11 @@ impl WorkloadRow {
             capacity,
             pause: entry.pause_kind(),
             pause_detail: entry.pause_detail().map(str::to_string),
+            running: entry.running,
+            live_step: None,
+            live_capacity: None,
+            live_tokens: 0,
+            can_start: entry.options.can_start,
             can_pause: entry.options.can_pause,
             can_resume: entry.options.can_resume,
             can_cancel: entry.options.can_cancel,
@@ -128,10 +144,69 @@ impl WorkloadRow {
 }
 
 /// Snapshot every durable workload for drawing, plus the records this build could not read.
-pub fn rows(model: &Model) -> (Vec<WorkloadRow>, Vec<(String, String)>) {
+///
+/// The durable record answers everything except one question: is a run executing this workload
+/// right now? That comes from the registry of live runs, and it is what decides whether the view may
+/// offer a pause or must offer a start.
+pub fn rows(model: &mut Model) -> (Vec<WorkloadRow>, Vec<(String, String)>) {
     let (entries, failures) = model.workload_entries();
-    let rows = entries.iter().map(WorkloadRow::from_entry).collect();
+    let mut rows: Vec<WorkloadRow> = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let id = entry.status.workload.clone();
+        let running = model.workload_runs.is_running(&id);
+        let mut row = WorkloadRow::from_entry(&entry.clone().with_run(running));
+        // The reading is copied out before the model is borrowed again: the registry holds the
+        // status and the translator holds the words.
+        let live = model.workload_runs.status(&id).map(|status| {
+            (
+                status.current.clone(),
+                status.capacity.clone(),
+                status.charged_tokens,
+            )
+        });
+        if let Some((step, capacity, tokens)) = live {
+            row.live_step = step;
+            row.live_capacity = capacity.map(|note| describe_capacity(model, &note));
+            row.live_tokens = tokens;
+        }
+        rows.push(row);
+    }
     (rows, failures)
+}
+
+/// The capacity reading in words, saying which kind of number it is.
+///
+/// A provider's own percentage and the owner's configured token allowance are different facts, so
+/// they are never printed as if they were the same measurement.
+fn describe_capacity(model: &Model, note: &rc_runtime::workload_exec::CapacityNote) -> String {
+    use rc_runtime::workload_exec::CapacityNote;
+    match note {
+        CapacityNote::Provider(report) => {
+            if !report.is_available() {
+                return model.t("workload.capacity.unknown");
+            }
+            match report
+                .strictest()
+                .map(|window| percent_of(window.remaining_basis_points))
+            {
+                Some(text) => model.tf("workload.capacity.provider", &[("value", &text)]),
+                // A provider that answered without stating a share has told us nothing usable
+                // about its capacity, and inventing one would be worse than saying so.
+                None => model.t("workload.capacity.unknown"),
+            }
+        }
+        CapacityNote::Ledger { quota, snapshot } => {
+            if snapshot.is_exhausted() {
+                return model.tf("workload.capacity.ledger_exhausted", &[("quota", quota)]);
+            }
+            model.tf("workload.capacity.ledger", &[("quota", quota)])
+        }
+    }
+}
+
+/// A remaining share as a percentage, in the hundredths of a percent a reading uses.
+fn percent_of(basis_points: u16) -> String {
+    format!("{:.1}%", f64::from(basis_points) / 100.0)
 }
 
 /// Draw the status view; returns true when the detached window should close.
@@ -242,6 +317,33 @@ fn draw_row(
                     ui.label(RichText::new(operation).small().color(palette.hidden));
                 }
             });
+            // What the live run is doing right now, and what it has cost so far. Shown only while a
+            // run exists, because a stale live line would claim work that is not happening.
+            if row.running {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(model.t("workload.state.running")).small());
+                    if let Some(step) = &row.live_step {
+                        ui.label(RichText::new(model.t("workload.field.now_live")).small());
+                        ui.label(RichText::new(step).color(palette.accent));
+                    }
+                    if row.live_tokens > 0 {
+                        ui.label(
+                            RichText::new(model.tf(
+                                "workload.field.charged",
+                                &[("tokens", &row.live_tokens.to_string())],
+                            ))
+                            .small()
+                            .color(palette.hidden),
+                        );
+                    }
+                });
+                if let Some(capacity) = &row.live_capacity {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(model.t("workload.field.capacity_live")).small());
+                        ui.label(RichText::new(capacity));
+                    });
+                }
+            }
             // The capacity reading is shown only when the provider actually made one.
             if let Some(capacity) = &row.capacity {
                 ui.horizontal_wrapped(|ui| {
@@ -324,8 +426,20 @@ fn draw_actions(
     action: &mut Option<WorkloadViewAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        if row.can_resume && ui.button(model.t("workload.action.resume")).clicked() {
-            *action = Some(WorkloadViewAction::Resume(row.id.clone()));
+        // One start control, labelled by what the record says the owner is doing: starting work
+        // that has not begun, or continuing work that was paused. Both are the same decision.
+        if row.can_start || row.can_resume {
+            let key = if row.can_resume {
+                "workload.action.resume"
+            } else {
+                "workload.action.run"
+            };
+            if ui.button(model.t(key)).clicked() {
+                *action = Some(WorkloadViewAction::Run(row.id.clone()));
+            }
+        }
+        if row.can_pause && ui.button(model.t("workload.action.pause")).clicked() {
+            *action = Some(WorkloadViewAction::Pause(row.id.clone()));
         }
         if row.can_hand_over {
             if ui.button(model.t("workload.action.review")).clicked() {
@@ -336,7 +450,14 @@ fn draw_actions(
             }
         }
         if row.can_cancel && ui.button(model.t("workload.action.cancel")).clicked() {
-            *action = Some(WorkloadViewAction::Cancel(row.id.clone()));
+            *action = Some(WorkloadViewAction::Stop(row.id.clone()));
+        }
+        if row.running {
+            ui.label(
+                RichText::new(model.t("workload.state.running"))
+                    .small()
+                    .color(palette.accent),
+            );
         }
         if row.finished {
             ui.label(
@@ -360,8 +481,9 @@ fn draw_actions(
 /// Perform the action the view collected.
 fn apply(model: &mut Model, action: WorkloadViewAction) {
     let outcome = match &action {
-        WorkloadViewAction::Cancel(id) => model.cancel_workload(id),
-        WorkloadViewAction::Resume(id) => model.resume_workload(id),
+        WorkloadViewAction::Run(id) => model.start_workload(id),
+        WorkloadViewAction::Pause(id) => model.pause_workload_run(id),
+        WorkloadViewAction::Stop(id) => model.stop_workload(id),
         WorkloadViewAction::Review(id) => model.review_workload_replacements(id),
         WorkloadViewAction::HandOver(id) => model.hand_over_workload(id),
     };
@@ -393,6 +515,9 @@ fn describe(model: &Model, result: &crate::model::workloadpane::WorkloadActionRe
                 .unwrap_or_else(|| model.t("workload.result.unchanged")),
         },
         WorkloadActionResult::Reviewed(candidates) => describe_review(model, candidates),
+        WorkloadActionResult::Started { .. }
+        | WorkloadActionResult::Pausing
+        | WorkloadActionResult::Stopping => model.describe_start(result),
     }
 }
 
@@ -591,8 +716,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         paused_workload(dir.path());
         std::fs::write(dir.path().join("workloads").join("broken.json"), "{ nope").unwrap();
-        let model = model(dir.path());
-        let (snapshot, failures) = rows(&model);
+        let mut model = model(dir.path());
+        let (snapshot, failures) = rows(&mut model);
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].id, "nightly");
         assert_eq!(failures.len(), 1);

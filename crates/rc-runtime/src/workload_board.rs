@@ -87,8 +87,16 @@ impl StepLine {
 /// may not restart, or let the application restart work they stopped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// A running step can be stopped at its next safe point.
+    /// A live run can be stopped at its next safe point.
+    ///
+    /// The record alone cannot answer this: only the caller knows whether a run owns the workload
+    /// right now, so [`a record`](entry_of) leaves it false and [`Entry::with_run`] sets it.
     pub can_pause: bool,
+    /// The work is unfinished, so the owner may start it.
+    ///
+    /// Starting a paused workload is the same action as continuing it: both mean "work on this
+    /// now". [`Entry::with_run`] turns this off while a run already owns the record.
+    pub can_start: bool,
     /// The owner may clear the pause and continue.
     pub can_resume: bool,
     /// Work exists that has not finished, so cancelling is meaningful.
@@ -112,6 +120,11 @@ pub struct Entry {
     pub current_operation: Option<String>,
     /// Every handover this workload performed, oldest first.
     pub handovers: Vec<HandoverRecord>,
+    /// True when a run in this process is executing this workload right now.
+    ///
+    /// This is the one fact a durable record cannot hold: it is a property of a live run, and it is
+    /// what makes "pause" and "move to another provider" offerable or not.
+    pub running: bool,
     /// What a view may offer.
     pub options: Options,
 }
@@ -140,6 +153,22 @@ impl Entry {
     /// True when every step is recorded complete.
     pub fn finished(&self) -> bool {
         self.status.finished()
+    }
+
+    /// The same entry, adjusted for whether a run is executing it right now.
+    ///
+    /// A view that offered "pause" for work nothing is running, or "move to another provider" while
+    /// a worker holds the record and its lease, would be offering a control that cannot mean what it
+    /// says. Tightening the options here rather than in each view keeps the left panel, the right
+    /// panel and the detached window in agreement.
+    pub fn with_run(mut self, running: bool) -> Entry {
+        self.running = running;
+        self.options.can_pause = running && !self.paused();
+        self.options.can_start = !running && !self.finished();
+        self.options.can_resume = !running && self.paused();
+        self.options.can_hand_over = !running && self.options.can_hand_over;
+        self.options.needs_owner_decision = !running && self.options.needs_owner_decision;
+        self
     }
 }
 
@@ -183,6 +212,7 @@ pub fn entry(session: &Session<'_>) -> Entry {
         steps,
         current,
         current_operation,
+        running: false,
         handovers: workload.handovers.clone(),
         options,
     }
@@ -191,11 +221,12 @@ pub fn entry(session: &Session<'_>) -> Entry {
 /// Decide what a view may offer, from the record alone.
 fn options(workload: &Workload, status: &Status) -> Options {
     let paused = workload.capacity_pause.as_ref();
-    let unfinished = !status.finished() && status.total > 0;
     Options {
-        can_pause: paused.is_none() && !status.finished(),
+        // Only a caller that owns a live run can offer a pause; a record cannot know one exists.
+        can_pause: false,
+        can_start: !status.finished(),
         can_resume: paused.is_some(),
-        can_cancel: unfinished,
+        can_cancel: !status.finished(),
         can_hand_over: paused.is_some_and(|pause| !pause.awaits_owner_decision()),
         needs_owner_decision: paused.is_some_and(Pause::awaits_owner_decision),
     }
@@ -247,6 +278,7 @@ pub fn entry_of(workload: &Workload) -> Entry {
         steps,
         current,
         current_operation,
+        running: false,
         handovers: workload.handovers.clone(),
         options,
     }
@@ -639,11 +671,60 @@ mod tests {
         }
         let entry = entry_of(&record);
         assert!(entry.finished());
+        assert!(
+            !entry.options.can_start,
+            "finished work has nothing to start"
+        );
+        assert!(!entry.clone().with_run(true).options.can_start);
         assert!(!entry.options.can_pause);
         assert!(!entry.options.can_cancel);
         assert!(!entry.options.can_resume);
         assert!(!entry.options.can_hand_over);
         assert!(!entry.options.needs_owner_decision);
+    }
+
+    #[test]
+    fn a_live_run_is_the_only_thing_that_may_be_paused_and_it_hides_the_continuations() {
+        // Nothing in a durable record says whether a run is executing it, so the record alone never
+        // offers a pause — and a live run never offers a second start, a resume or a move.
+        let (profile, _journal) = journal_fixture();
+        let now = 1_000;
+        let mut record = mixed(profile.path(), now);
+        let not_paused = entry_of(&record).with_run(false);
+        assert!(!not_paused.running);
+        assert!(
+            not_paused.options.can_start,
+            "unfinished work may be started"
+        );
+        assert!(!not_paused.options.can_pause, "nothing is running to pause");
+        assert!(!not_paused.options.can_resume);
+        assert!(not_paused.options.can_cancel);
+        let live = entry_of(&record).with_run(true);
+        assert!(live.running);
+        assert!(
+            live.options.can_pause,
+            "a live step can stop at a safe point"
+        );
+        assert!(
+            !live.options.can_start,
+            "a second start of a live run is refused, so it is not offered"
+        );
+        assert!(!live.options.can_resume);
+        assert!(live.options.can_cancel, "a live run can be stopped");
+        // A paused workload keeps its continuations while nothing runs, and loses them while a run
+        // holds the record: the run is the one continuation in progress.
+        record.capacity_pause = Some(Pause::on_capacity(
+            "account-a",
+            Snapshot::new(0, None).unwrap(),
+        ));
+        let paused_idle = entry_of(&record).with_run(false);
+        assert!(paused_idle.options.can_resume);
+        assert!(paused_idle.options.can_hand_over);
+        assert!(!paused_idle.options.can_pause);
+        let paused_live = entry_of(&record).with_run(true);
+        assert!(!paused_live.options.can_resume);
+        assert!(!paused_live.options.can_hand_over);
+        assert!(!paused_live.options.can_pause, "already paused");
     }
 
     #[test]

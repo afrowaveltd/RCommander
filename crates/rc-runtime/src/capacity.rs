@@ -160,3 +160,36 @@ pub fn unanswered_report(provider: impl Into<String>, reason: &str, observed_at:
         .collect();
     Report::unanswered(provider, cleaned.trim(), observed_at)
 }
+
+/// Reads the one capacity fact a local inference server can honestly state.
+///
+/// A local server meters nothing, so this adapter never reports a percentage, a credit balance, a
+/// reset time or an exhaustion verdict: it reports whether a read-only listing succeeded and, when
+/// it did not, the bounded transport label. That is what makes "unknown" visible on the status
+/// surface instead of inventing an allowance, and it is a real request over the owner's own
+/// transport — the same proxy, TLS and scoping every other exchange uses.
+pub struct AvailabilityReader {
+    provider: Box<dyn rc_llm::Provider>,
+    label: String,
+}
+
+impl AvailabilityReader {
+    /// Read availability from `provider`, labelled with the connection it belongs to.
+    pub fn new(provider: Box<dyn rc_llm::Provider>, label: impl Into<String>) -> Self {
+        Self {
+            provider,
+            label: label.into(),
+        }
+    }
+}
+
+impl Reader for AvailabilityReader {
+    fn read(&mut self, now: i64) -> Report {
+        match self.provider.list_models() {
+            // Answering the listing is the whole fact. How many models came back is provenance the
+            // owner may read elsewhere; it is not capacity and is never turned into one.
+            Ok(_) => local_report(self.label.clone(), true, now),
+            Err(error) => unanswered_report(self.label.clone(), &error.to_string(), now),
+        }
+    }
+}
