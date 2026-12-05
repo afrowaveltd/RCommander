@@ -108,20 +108,28 @@ is the default, and an older profile loads without it.
 
 Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
 
-| Check | Result |
-| --- | --- |
-| `cargo test --locked --workspace -j 8` | 2841 passed, 0 failed, 13 ignored |
-| `cargo fmt --all --check` | Pass |
-| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pass |
-| Focused suites | `workload_board` 9 · `workload_run` 17 · `workload_rescue` 11 · `provider_definition` 12 · `provider_capacity` 23 · `rc-core --lib` 759 · `ui_smoke workload` 3 · `rc-i18n --lib` 68 |
+| Check | Command | Result |
+| --- | --- | --- |
+| Workspace tests | `cargo test --locked --workspace -j 8` | **2841 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 8` | **2818 passed, 0 failed, 13 ignored** |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 8 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 8` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 8` | Pass |
+
+Focused suites: `workload_board` 9 · `workload_run` 17 · `workload_rescue` 11 ·
+`provider_definition` 12 · `provider_capacity` 23 · `rc-core --lib` 759 · `workload` view 7 ·
+`ui_smoke workload` 3 (both panels, the detached window, and a 360×420 narrow render) ·
+`rc-i18n --lib` 68 (all three packs at key and placeholder parity, RTL asserted).
 
 Test counts by increment: 2773 at baseline → 2790 (A2, +17) → 2818 (A1, +28) → 2841 (B's
-`provider_definition` +12 and A3's `workload_rescue` +11) = 2841.
+`provider_definition` +12 and A3's `workload_rescue` +11).
 
-**Not run in this continuation, and therefore not claimed:** `cargo build --release`,
-`cargo test --locked --workspace --all-targets`, the Windows GNU cross-check, hosted CI, and any
-live provider or live inference test. They are the first thing to run before this is called done;
-the local workspace suite, rustfmt and strict Clippy are green on the exact revision recorded here.
+**Not run in this continuation, and therefore not claimed:** any live provider integration, any live
+inference, and native Windows runtime verification. Cross-compilation is not native runtime
+verification and is not reported as such. Hosted CI was triggered by `workflow_dispatch` on
+`development/saturday-workspace-followup` (run id `47544611741`); its result is recorded in
+ImplementationStatus when it settles, not assumed here.
 
 ### Known risks and honest gaps
 
