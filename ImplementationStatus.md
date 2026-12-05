@@ -13,6 +13,41 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Full verification at `4617eaa` (internal-disk worktree)
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, worktree
+`/mnt/VM_SSD_240GB/Programming/RCommander` (`/dev/sdb2`):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Rust formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 8` | 2773 passed, 0 failed, 13 ignored |
+| All targets | `cargo test --locked --workspace --all-targets -j 8` | 2750 passed, 0 failed, 13 ignored |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 8 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 8` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 8` | Pass |
+
+The two opt-in live Codex tests were run explicitly at this revision and both passed:
+`codex-cli 0.174.0` still offers the capacity protocol this adapter reads, and a real app-server
+exchange returned an answered reading. The adapter and contract sources are byte-identical to
+`9a29a53`, where the full live payload was recorded.
+
+Two environment faults were found and are recorded because they changed the evidence path, not
+the code. First, the USB volume holding the earlier worktree (`/mnt/PROGRAMMING`, `/dev/sdh2`,
+NTFS over `fuseblk`) began returning `Input/output error`: rustc died with `SIGBUS`, Cargo could
+not write a fingerprint file, and plain `printf`/`dd` to fresh files failed as well, so the gates
+at `391bf2a` and `c677531` could not be completed there. Nothing was lost — the tree was clean and
+every commit was already pushed. Work continued in the pre-existing internal-disk worktree, whose
+branch `feature/progressive-workspace-analysis` was left intact at `f792719` while a tracking branch
+`development/saturday-workspace-followup` was created at the pushed head.
+
+Second, that older worktree held 73.1 GiB of build artifacts produced by an earlier toolchain. The
+first gate round there failed with `rust-lld: error: undefined hidden symbol: anon.…llvm.…` while
+linking test binaries that depend on `rc-runtime`, which is a stale-artifact mixture rather than a
+source defect: `cargo build --release`, strict Clippy and the Windows cross-check all passed on the
+same tree, and only linking against the old `rlib` failed. `cargo clean` (removing ignored build
+output only) and a full rebuild produced the clean results above.
+
 ## 2026-12-05 — Phase 25.11 A2: the application-facing capacity handover
 
 `rc_core::provider_capacity::resume_on_route` had no caller outside its own test, so the headless

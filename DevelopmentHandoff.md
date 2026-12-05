@@ -15,6 +15,21 @@ the original `feature/progressive-workspace-analysis` checkout is intact as a re
 scratch worktrees under `~/.cache` were left untouched, and they are unreachable while the USB
 volume is down.
 
+### Verification at the pushed head `4617eaa`
+
+Rust 1.97.1, Linux x86_64, isolated configuration directory: rustfmt passed; workspace tests
+reported 2773 passed, 0 failed and 13 ignored; all-target tests reported 2750 passed, 0 failed and
+13 ignored; strict workspace Clippy passed; the release build passed; and the Windows GNU
+cross-check of `rcommander --all-targets` passed. The two opt-in live Codex tests also passed at
+this revision, and the adapter sources are byte-identical to `9a29a53` where the full live payload
+was recorded.
+
+The earlier failures on this checkout were a stale-artifact mixture, not a source defect: 73.1 GiB
+of artifacts from an earlier toolchain made `rust-lld` report `undefined hidden symbol: anon.…llvm.…`
+when linking test binaries that depend on `rc-runtime`, while release, Clippy and the Windows
+cross-check passed on the same tree. `cargo clean` (ignored build output only) and a full rebuild
+produced the clean result above. No source file was changed to obtain it.
+
 ### Priority A2 — the application-facing capacity handover
 
 `resume_on_route` had no caller outside its own test. `rc_runtime::workload_run` now calls it the
