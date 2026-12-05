@@ -90,6 +90,8 @@ pub enum Dialog {
     WorkloadApproval(WorkloadApprovalState),
     /// Describe the result the owner wants, then review the proposal (priority 2).
     NewWorkload(NewWorkloadState),
+    /// Review a recovery proposal for interrupted work (priority 3).
+    WorkloadRescue(WorkloadRescueState),
     /// Pick the language model the agent talks to.
     AiModel(AiModelState),
     /// Encode a file as text (MIME/UUE/XXE).
@@ -286,6 +288,22 @@ pub struct NewWorkloadState {
     pub status: String,
     /// The durable identifier of the workload this dialog created, once it did.
     pub created: Option<String>,
+}
+
+/// The recovery proposal for one interrupted workload, as the owner reviews it.
+///
+/// The inspection is the authoritative half: it is read from the durable record and exists with no
+/// model and no network. The outcome adds a model's *proposal*, checked against that record, and a
+/// refusal when the model's version did not survive the check. Both are shown together so the owner
+/// can tell which evidence is a fact and which is a suggestion.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkloadRescueState {
+    /// The durable workload this proposal is about.
+    pub workload: String,
+    /// What the record says, read without a model.
+    pub inspection: Box<rc_core::rescue::Inspection>,
+    /// The proposal and where it came from.
+    pub outcome: Box<rc_runtime::workload_rescue::Outcome>,
 }
 
 /// One open question from a running workload, as the dialog shows it.

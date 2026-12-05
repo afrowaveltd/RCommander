@@ -1650,3 +1650,18 @@ authors = ["RCommander contributors"]
 "workload.proposal.use_edited" = "Použít mé upravené znění"
 "workload.proposal.created" = "Úloha {id} vytvořena s počtem kroků: {count}."
 "workload.proposal.created_hint" = "Nic se nespustilo. Otevřete přehled úloh, zkontrolujte ji a stiskněte Spustit."
+
+# --- Kontrola návrhu obnovy (Priorita 3).
+"workload.rescue.title" = "Návrh obnovy"
+"workload.rescue.field.record" = "Co trvalý záznam potvrzuje"
+"workload.rescue.field.outstanding" = "Co ještě zbývá"
+"workload.rescue.field.uncertain" = "Účinky, které nikdo nepotvrdil"
+"workload.rescue.field.proposal" = "Návrh"
+"workload.rescue.confirmed" = "{step}: {outcome}"
+"workload.rescue.outstanding" = "{step}: {state} ({why})"
+"workload.rescue.uncertain" = "{step}: {operation} — {intent}"
+"workload.rescue.none_confirmed" = "Zatím není nic zaznamenáno jako dokončené."
+"workload.rescue.never_replay" = "Tyto operace se nikdy automaticky neopakují: co se stalo, může zjistit jen člověk."
+"workload.rescue.next" = "Navrhovaný další krok: {step}"
+"workload.rescue.blocker" = "Stále brání: {text}"
+"workload.rescue.suggestion_hint" = "Horní část je záznam. Dolní část je návrh ověřený proti tomuto záznamu; nic nepovoluje a nic sám neopakuje."

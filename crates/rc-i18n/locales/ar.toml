@@ -1597,3 +1597,18 @@ authors = ["RCommander contributors"]
 "workload.proposal.use_edited" = "استخدام صياغتي المعدّلة"
 "workload.proposal.created" = "أُنشئ العمل {id} بعدد خطوات {count}."
 "workload.proposal.created_hint" = "لم يُنفَّذ شيء. افتح لوحة الأعمال لمراجعته ثم اضغط تشغيل."
+
+# --- مراجعة مقترح الاستعادة (الأولوية 3).
+"workload.rescue.title" = "مقترح الاستعادة"
+"workload.rescue.field.record" = "ما يثبته السجل الدائم"
+"workload.rescue.field.outstanding" = "ما لا يزال معلّقًا"
+"workload.rescue.field.uncertain" = "آثار لم يؤكدها أحد"
+"workload.rescue.field.proposal" = "المقترح"
+"workload.rescue.confirmed" = "{step}: {outcome}"
+"workload.rescue.outstanding" = "{step}: {state} ({why})"
+"workload.rescue.uncertain" = "{step}: {operation} — {intent}"
+"workload.rescue.none_confirmed" = "لم يُسجَّل شيء كمكتمل بعد."
+"workload.rescue.never_replay" = "هذه العمليات لا تُعاد تلقائيًا أبدًا: أنت وحدك من يمكنه تحديد ما حدث."
+"workload.rescue.next" = "الخطوة التالية المقترحة: {step}"
+"workload.rescue.blocker" = "لا يزال يعوق: {text}"
+"workload.rescue.suggestion_hint" = "النصف الأعلى هو السجل. والنصف الأسفل مقترح تم التحقق منه مقابل ذلك السجل؛ ولا يمنح شيئًا ولا يعيد شيئًا من تلقاء نفسه."

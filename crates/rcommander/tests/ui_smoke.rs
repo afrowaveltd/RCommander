@@ -4600,3 +4600,85 @@ fn the_workload_approval_question_shows_the_whole_binding() {
         .root()
         .get_by_label("workload.approval.irreversible");
 }
+
+/// The recovery review separates what the record establishes from what a model suggests.
+#[test]
+fn the_recovery_review_shows_the_record_and_the_proposal_separately() {
+    use rc_core::provider_capacity::{Pause, PauseReason};
+    use rc_core::workload::{Evidence, EvidenceKind, Journal, Session, StepSpec, Workload};
+
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let journal = Journal::in_profile(profile.path());
+    let now = 1_000;
+    let mut record = Workload::new("report", "publish the report", now);
+    {
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session.resume_with("small", now).unwrap();
+        session
+            .add(StepSpec::new("collect", "collect the figures").accepting("collected"))
+            .unwrap();
+        session.prepare("collect", "small", now).unwrap();
+        session.begin("collect", now).unwrap();
+        session
+            .complete(
+                "collect",
+                "collected",
+                vec![Evidence::new(
+                    "collected",
+                    EvidenceKind::IndependentTest,
+                    "figures matched",
+                )],
+                Vec::new(),
+                Vec::new(),
+                now,
+            )
+            .unwrap();
+        session
+            .add(StepSpec::new("upload", "upload the report").accepting("uploaded"))
+            .unwrap();
+        session.prepare("upload", "small", now).unwrap();
+        session.begin("upload", now).unwrap();
+        session
+            .intent("upload", "put", "upload the report", now)
+            .unwrap();
+        session.operation_unknown("upload", "put", now).unwrap();
+        session
+            .checkpoint_pause(
+                Pause::on_disappearance(
+                    "small",
+                    PauseReason::provider_process_ended("exit status 137"),
+                    None,
+                ),
+                now,
+            )
+            .unwrap();
+    }
+    let loaded = journal.load("report").unwrap();
+    let inspection = rc_core::rescue::inspect(&loaded);
+    let outcome =
+        rc_runtime::workload_rescue::rescue(&inspection, "", |_| Err("no model".to_string()));
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    app.model
+        .dialogs
+        .push(rcommander::model::Dialog::WorkloadRescue(
+            rcommander::model::WorkloadRescueState {
+                workload: "report".into(),
+                inspection: Box::new(inspection),
+                outcome: Box::new(outcome),
+            },
+        ));
+    let mut harness = harness_with_max_steps(app, 24);
+    harness.run();
+    // The authoritative half, the advisory half and the prohibition are all on screen.
+    harness.root().get_by_label("workload.rescue.title");
+    harness.root().get_by_label("workload.rescue.field.record");
+    harness
+        .root()
+        .get_by_label("workload.rescue.field.uncertain");
+    harness.root().get_by_label("workload.rescue.never_replay");
+    harness
+        .root()
+        .get_by_label("workload.rescue.field.proposal");
+}

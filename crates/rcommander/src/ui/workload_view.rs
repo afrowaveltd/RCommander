@@ -595,6 +595,14 @@ fn describe_rescue(model: &Model, outcome: &rc_runtime::workload_rescue::Outcome
 }
 
 /// Render the reviewed candidates, or say plainly that there are none.
+///
+/// Public so the recovery surface can show the same sentence the board shows: one review, one
+/// wording, whichever view the owner reached it from.
+pub fn describe_review_for(model: &Model, candidates: &[Replacement]) -> String {
+    describe_review(model, candidates)
+}
+
+/// Render the reviewed candidates, or say plainly that there are none.
 fn describe_review(model: &Model, candidates: &[Replacement]) -> String {
     if candidates.is_empty() {
         return model.t("workload.result.no_replacements");

@@ -90,6 +90,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::AgentApproval(state) => agent_approval(ui, model, state),
             Dialog::WorkloadApproval(state) => workload_approval(ui, model, state),
             Dialog::NewWorkload(state) => new_workload(ui, model, state),
+            Dialog::WorkloadRescue(state) => workload_rescue(ui, model, state),
             Dialog::AiModel(state) => ai_model(ui, model, state),
             Dialog::Encode(state) => encode_dialog(ui, model, state),
             Dialog::Decode(state) => decode_dialog(ui, model, state),
@@ -829,6 +830,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::AgentApproval(_) => "agent.approval.title",
         Dialog::WorkloadApproval(_) => "workload.approval.title",
         Dialog::NewWorkload(_) => "workload.proposal.title",
+        Dialog::WorkloadRescue(_) => "workload.rescue.title",
         Dialog::AiModel(_) => "ai.model.title",
         Dialog::Encode(_) => "cmd.encode",
         Dialog::Decode(_) => "cmd.decode",
@@ -5013,6 +5015,200 @@ fn agent_approval(
         }
         if ui.button(model.t("agent.approval.refuse")).clicked() {
             model.refuse_pending();
+            action = DialogAction::Close;
+        }
+    });
+    action
+}
+
+/// Review a recovery proposal for interrupted work (priority 3).
+///
+/// The surface says what the record establishes, which is the authoritative half and exists with no
+/// model at all, and then the proposal, which is a suggestion checked against that record. The
+/// difference is stated rather than implied: a model's summary never appears without the provenance
+/// line beside it, and a refusal is shown as the reason the record's own version is what stands.
+fn workload_rescue(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::WorkloadRescueState,
+) -> DialogAction {
+    use rc_runtime::workload_rescue::Source;
+    let palette = crate::theme::Palette::for_model(model);
+    let inspection = state.inspection.clone();
+    let outcome = state.outcome.clone();
+    egui::ScrollArea::vertical()
+        .max_height(380.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(model.t("workload.field.assignment")).small());
+                ui.label(egui::RichText::new(&state.workload).strong());
+                if let Some(provider) = &inspection.provider {
+                    ui.label(egui::RichText::new(model.t("workload.field.provider")).small());
+                    ui.label(egui::RichText::new(provider));
+                }
+            });
+            if let Some(pause) = &inspection.capacity_pause {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(model.t("workload.field.suspension")).small());
+                    ui.label(
+                        egui::RichText::new(model.t(pause.kind().label_key()))
+                            .color(palette.warning),
+                    );
+                });
+                if let Some(detail) = &pause.reason.detail {
+                    ui.label(egui::RichText::new(detail).small().color(palette.hidden));
+                }
+            }
+            ui.separator();
+            // The authoritative half: what the durable record says, with no model involved.
+            ui.label(
+                egui::RichText::new(model.t("workload.rescue.field.record"))
+                    .strong()
+                    .color(palette.accent),
+            );
+            if inspection.confirmed.is_empty() {
+                ui.label(egui::RichText::new(model.t("workload.rescue.none_confirmed")).small());
+            }
+            for done in &inspection.confirmed {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "workload.rescue.confirmed",
+                        &[
+                            ("step", &done.step),
+                            ("outcome", done.outcome.as_deref().unwrap_or("—")),
+                        ],
+                    ))
+                    .small()
+                    .color(palette.directory),
+                );
+            }
+            if !inspection.unfinished.is_empty() {
+                ui.label(egui::RichText::new(model.t("workload.rescue.field.outstanding")).small());
+                for open in &inspection.unfinished {
+                    ui.label(
+                        egui::RichText::new(model.tf(
+                            "workload.rescue.outstanding",
+                            &[
+                                ("step", &open.step),
+                                ("state", open.state.name()),
+                                ("why", open.blocked_by.as_deref().unwrap_or("—")),
+                            ],
+                        ))
+                        .small(),
+                    );
+                }
+            }
+            if !inspection.unresolved.is_empty() {
+                ui.label(
+                    egui::RichText::new(model.t("workload.rescue.field.uncertain"))
+                        .small()
+                        .color(palette.warning),
+                );
+                for unresolved in &inspection.unresolved {
+                    ui.label(
+                        egui::RichText::new(model.tf(
+                            "workload.rescue.uncertain",
+                            &[
+                                ("step", &unresolved.step),
+                                ("operation", &unresolved.operation),
+                                ("intent", &unresolved.intent),
+                            ],
+                        ))
+                        .small()
+                        .color(palette.warning),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(model.t("workload.rescue.never_replay"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            ui.separator();
+            // The advisory half, with its provenance stated first.
+            let source = match &outcome.source {
+                Source::Model { model_id } => {
+                    model.tf("workload.rescue.source_model", &[("model", model_id)])
+                }
+                Source::Deterministic => model.t("workload.rescue.source_record"),
+                Source::AfterModelFailure { reason } => model.tf(
+                    "workload.rescue.source_after_failure",
+                    &[("reason", reason)],
+                ),
+            };
+            ui.label(
+                egui::RichText::new(model.t("workload.rescue.field.proposal"))
+                    .strong()
+                    .color(palette.accent),
+            );
+            ui.label(egui::RichText::new(&source).small().color(palette.hidden));
+            ui.label(egui::RichText::new(&outcome.proposal.summary));
+            match &outcome.proposal.next_step {
+                Some(next) => {
+                    ui.label(egui::RichText::new(
+                        model.tf("workload.rescue.next", &[("step", next)]),
+                    ));
+                }
+                None => {
+                    ui.label(egui::RichText::new(model.t("workload.rescue.no_next")).small());
+                }
+            }
+            for blocker in &outcome.proposal.blockers {
+                ui.label(
+                    egui::RichText::new(model.tf("workload.rescue.blocker", &[("text", blocker)]))
+                        .small()
+                        .color(palette.warning),
+                );
+            }
+            if let Some(refusal) = &outcome.proposal.refused {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "workload.rescue.refused",
+                        &[("reason", &format!("{refusal:?}"))],
+                    ))
+                    .small()
+                    .color(palette.warning),
+                );
+            }
+            ui.label(
+                egui::RichText::new(model.t("workload.rescue.suggestion_hint"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        });
+    ui.separator();
+    let mut action = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        // The actions are the owner's, and neither of them replays an uncertain effect: continuing
+        // runs the executor's own reconciliation first, and reviewing alternatives shows what a move
+        // would choose without moving anything.
+        if ui
+            .add(egui::Button::new(model.t("workload.action.resume")).fill(palette.accent))
+            .clicked()
+        {
+            let workload = state.workload.clone();
+            match model.start_workload(&workload) {
+                Ok(result) => {
+                    let text = model.describe_start(&result);
+                    model.report(text);
+                }
+                Err(reason) => model.report(reason),
+            }
+            action = DialogAction::Close;
+        }
+        if ui.button(model.t("workload.action.review")).clicked() {
+            let workload = state.workload.clone();
+            match model.review_workload_replacements(&workload) {
+                Ok(crate::model::workloadpane::WorkloadActionResult::Reviewed(candidates)) => {
+                    let text = crate::ui::workload_view::describe_review_for(model, &candidates);
+                    model.report(text);
+                }
+                Ok(_) => {}
+                Err(reason) => model.report(reason),
+            }
+        }
+        if ui.button(model.t("dialog.config.cancel")).clicked() {
             action = DialogAction::Close;
         }
     });

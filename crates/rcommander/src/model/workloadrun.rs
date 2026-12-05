@@ -666,7 +666,19 @@ impl Model {
         let ask = |prompt: &str| self.ask_rescue_model(&model_id, prompt);
         let outcome =
             rc_runtime::workload_rescue::rescue_asked(&inspection, &model_id, prompt, ask);
-        Ok(WorkloadActionResult::Rescued(Box::new(outcome)))
+        // The review surface is the proposal in full; the status line keeps one sentence so the
+        // owner is not asked to read a panel out of a status bar.
+        let outcome = Box::new(outcome);
+        self.dialogs
+            .retain(|dialog| !matches!(dialog, crate::model::Dialog::WorkloadRescue(_)));
+        self.dialogs.push(crate::model::Dialog::WorkloadRescue(
+            crate::model::dialogs::WorkloadRescueState {
+                workload: id.to_string(),
+                inspection: Box::new(inspection),
+                outcome: outcome.clone(),
+            },
+        ));
+        Ok(WorkloadActionResult::Rescued(outcome))
     }
 
     /// The bounded prompt for one rescue model, or the reason it cannot be built.
@@ -897,6 +909,18 @@ mod rescue_tests {
         settings.agent.model_catalog = catalogue();
         let mut model = model(fixture.path(), settings);
         let outcome = model.rescue_workload("report").unwrap();
+        // The review surface is opened with the record's own inspection and the proposal.
+        let state = match model.dialogs.last() {
+            Some(crate::model::Dialog::WorkloadRescue(state)) => state.clone(),
+            other => panic!("expected the rescue review, got {other:?}"),
+        };
+        assert_eq!(state.workload, "report");
+        assert_eq!(state.inspection.confirmed.len(), 1);
+        assert_eq!(state.inspection.unresolved.len(), 1);
+        assert!(
+            state.inspection.provider.is_some(),
+            "the last provider is part of the review"
+        );
         let WorkloadActionResult::Rescued(outcome) = outcome else {
             panic!("the rescue reports a proposal");
         };

@@ -66,6 +66,7 @@ use rc_core::tabs::TabBar;
 pub use dialogs::Dialog;
 pub use dialogs::NewWorkloadState;
 pub use dialogs::WorkloadApprovalState;
+pub use dialogs::WorkloadRescueState;
 pub use git::GitConfigGate;
 pub use reset::{ResetReport, ResetScope};
 

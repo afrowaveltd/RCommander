@@ -1654,3 +1654,18 @@ authors = ["RCommander contributors"]
 "workload.proposal.use_edited" = "Use my edited wording"
 "workload.proposal.created" = "Workload {id} created with {count} step(s)."
 "workload.proposal.created_hint" = "Nothing has run. Open the workload board to review it and press Run when you are ready."
+
+# --- Reviewing a recovery proposal (Priority 3).
+"workload.rescue.title" = "Recovery proposal"
+"workload.rescue.field.record" = "What the durable record establishes"
+"workload.rescue.field.outstanding" = "Still outstanding"
+"workload.rescue.field.uncertain" = "Effects nobody has confirmed"
+"workload.rescue.field.proposal" = "The proposal"
+"workload.rescue.confirmed" = "{step}: {outcome}"
+"workload.rescue.outstanding" = "{step}: {state} ({why})"
+"workload.rescue.uncertain" = "{step}: {operation} — {intent}"
+"workload.rescue.none_confirmed" = "Nothing is recorded as complete yet."
+"workload.rescue.never_replay" = "These are never repeated automatically: only you can establish what happened."
+"workload.rescue.next" = "Suggested next step: {step}"
+"workload.rescue.blocker" = "Still blocking: {text}"
+"workload.rescue.suggestion_hint" = "The upper half is the record. The lower half is a suggestion, checked against that record; it grants nothing and repeats nothing on its own."
