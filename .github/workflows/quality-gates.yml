@@ -114,6 +114,74 @@ jobs:
           cargo test --locked -p rcommander --lib system_open::tests::background_helper_has_no_console
           if ($LASTEXITCODE -ne 0) { throw 'Windows notification helper started with a console' }
 
+      # The new application surface, natively: workload creation and the assignment
+      # review, the approval question, the recovery review, the Providers view and the
+      # Capacity & Billing view. These are automated UI-model and headless acceptance
+      # tests, not an interactive desktop session: nothing here clicks a real window.
+      - name: Test workload creation, approvals, recovery and the management views on Windows
+        run: |
+          $env:RCOMMANDER_CONFIG_DIR = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
+          cargo test --locked -p rc-runtime --lib workload_approval
+          if ($LASTEXITCODE -ne 0) { throw 'Workload approval channel tests failed on Windows' }
+          cargo test --locked -p rc-runtime --lib workload_exec
+          if ($LASTEXITCODE -ne 0) { throw 'Workload run loop tests failed on Windows' }
+          cargo test --locked -p rc-runtime --lib workload_proposal
+          if ($LASTEXITCODE -ne 0) { throw 'Workload proposal tests failed on Windows' }
+          cargo test --locked -p rc-runtime --lib provider_view
+          if ($LASTEXITCODE -ne 0) { throw 'Providers view model tests failed on Windows' }
+          cargo test --locked -p rc-runtime --lib billing_view
+          if ($LASTEXITCODE -ne 0) { throw 'Capacity and billing view model tests failed on Windows' }
+          cargo test --locked -p rcommander --lib model::workloadrun
+          if ($LASTEXITCODE -ne 0) { throw 'Application workload model tests failed on Windows' }
+          cargo test --locked -p rcommander --lib provider_view
+          if ($LASTEXITCODE -ne 0) { throw 'Providers view drawing tests failed on Windows' }
+          cargo test --locked -p rcommander --test practical_acceptance
+          if ($LASTEXITCODE -ne 0) { throw 'Practical acceptance workflow failed on Windows' }
+
+      - name: Test the hosted provider adapters on Windows
+        run: |
+          cargo test --locked -p rc-llm --lib deepseek
+          if ($LASTEXITCODE -ne 0) { throw 'DeepSeek adapter tests failed on Windows' }
+          cargo test --locked -p rc-llm --lib ollama_cloud
+          if ($LASTEXITCODE -ne 0) { throw 'Ollama Cloud reading tests failed on Windows' }
+
+  # A downloadable test build, not a release: the owner asked for an artifact that can
+  # be run on a Windows desktop to check the new surface by hand. It is uploaded on a
+  # dispatch and never published as a release.
+  windows-test-build:
+    name: Windows test build (downloadable artifact)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the application
+        run: |
+          cargo build --locked -p rcommander --release
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows test build failed' }
+      - name: Collect the binary and its version
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item target/release/rcommander.exe dist/rcommander.exe
+          Copy-Item LICENSE dist/LICENSE
+          "rcommander $version (${{ github.sha }})" | Out-File -Encoding utf8 dist/BUILD.txt
+          "Built by .github/workflows/quality-gates.yml job 'windows-test-build'." | Out-File -Encoding utf8 -Append dist/BUILD.txt
+          "This is a TEST BUILD, not an official release." | Out-File -Encoding utf8 -Append dist/BUILD.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rcommander-windows-test-build
+          path: dist/
+          retention-days: 14
+
   sftp:
     name: Real SFTP (opt-in)
     if: github.event_name == 'workflow_dispatch' && inputs.run_sftp
