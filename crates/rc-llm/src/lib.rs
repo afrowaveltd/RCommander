@@ -12,6 +12,7 @@ pub use http::StreamControl;
 pub use rc_network::http;
 
 mod deepseek;
+mod live_acceptance;
 mod ollama_cloud;
 mod ollama_generation;
 mod openai_chat;

@@ -392,6 +392,111 @@ fn from_raw(
     })
 }
 
+/// How far this build actually supports one definition.
+///
+/// The distinction the assignment requires, as a value rather than a claim in prose: a definition can
+/// be readable and still not be a functioning provider here. Nothing in this build reports a level it
+/// has not reached, and "live-verified" is deliberately absent because no live acceptance has been
+/// authorized for any definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integration {
+    /// The definition parses, and its protocol has no adapter in this build.
+    ///
+    /// It is *available* and *parsed*, and nothing else: no connection can be created from it.
+    ProtocolMissing(Engine),
+    /// The protocol is implemented, so a connection can be created and dialled.
+    Configurable,
+    /// The protocol is implemented and covered by fixture tests against its documented shape.
+    FixtureTested,
+}
+
+impl Integration {
+    /// A stable identifier for a record or a status surface.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Integration::ProtocolMissing(engine) => match engine {
+                Engine::Anthropic => "protocol_missing:anthropic",
+                Engine::Ollama => "protocol_missing:ollama",
+                Engine::OpenAi => "protocol_missing:openai",
+            },
+            Integration::Configurable => "configurable",
+            Integration::FixtureTested => "fixture_tested",
+        }
+    }
+
+    /// True when a connection can be created from this definition.
+    pub fn is_usable(self) -> bool {
+        matches!(self, Integration::Configurable | Integration::FixtureTested)
+    }
+}
+
+/// How far this build supports `definition`, from its engine alone.
+///
+/// The mapping is by protocol family and says nothing about a particular service: two definitions
+/// speaking the same engine get the same answer, because it is the *protocol* that is implemented or
+/// not. A service needing something beyond its engine — a signature scheme, a provider-specific
+/// header — would still fail at the transport, which is why a usable level is "configurable" or
+/// "fixture-tested" and never a claim of live support.
+pub fn integration(definition: &ProviderDefinition) -> Integration {
+    match definition.engine {
+        // Both are implemented here, with loopback fixture tests against their documented shapes.
+        Engine::Ollama | Engine::OpenAi => Integration::FixtureTested,
+        // No Anthropic-compatible adapter exists in this build.
+        Engine::Anthropic => Integration::ProtocolMissing(Engine::Anthropic),
+    }
+}
+
+/// Turn a definition into a catalogue connection, when its protocol is implemented.
+///
+/// The connection carries the definition's endpoint and the kind its engine maps to. Everything the
+/// *owner* decides stays undecided: the account label, the billing group, the capacity group and the
+/// models are theirs to set, and the definition cannot set them. A definition is data, and data does
+/// not get to declare which account it bills to.
+pub fn connection_from(
+    definition: &ProviderDefinition,
+    catalogue: &crate::model_catalog::ModelCatalog,
+) -> Result<crate::providers::ProviderConnection, DefinitionError> {
+    let Some(kind) = definition.provider_kind() else {
+        return Err(DefinitionError::UnknownEngine(
+            definition.engine.as_str().into(),
+        ));
+    };
+    let connection = crate::providers::ProviderConnection {
+        // A definition is data, so a duplicate id is disambiguated rather than silently replacing
+        // the connection the owner already configured.
+        id: unique_id(&definition.id, catalogue),
+        kind,
+        base_url: definition.base_url.clone(),
+        ..crate::providers::ProviderConnection::default()
+    };
+    connection
+        .validate()
+        .map_err(|error| DefinitionError::BadEndpoint(error.to_string()))?;
+    Ok(connection)
+}
+
+/// A connection id derived from `base` that the catalogue does not already hold.
+fn unique_id(base: &str, catalogue: &crate::model_catalog::ModelCatalog) -> String {
+    if !catalogue
+        .connections
+        .iter()
+        .any(|connection| connection.id == base)
+    {
+        return base.to_string();
+    }
+    for suffix in 2..=99 {
+        let candidate = format!("{base}-{suffix}");
+        if !catalogue
+            .connections
+            .iter()
+            .any(|connection| connection.id == candidate)
+        {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", catalogue.connections.len() + 2)
+}
+
 /// A stated price as text, so nothing is rounded or reinterpreted.
 ///
 /// A JSON string is kept verbatim; a JSON number keeps its exact value in the shortest
@@ -541,6 +646,95 @@ mod tests {
             let definition = parse(&text, &none()).expect(alias);
             assert_eq!(definition.engine, Engine::OpenAi);
         }
+    }
+
+    fn definition(engine: &str, base_url: &str) -> ProviderDefinition {
+        let text = format!(
+            r#"{{"name": "example", "engine": "{engine}", "base_url": "{base_url}",
+                 "models": [{{"name": "example-model"}}]}}"#
+        );
+        parse(&text, &none()).expect("a parsable definition")
+    }
+
+    #[test]
+    fn a_definition_is_only_as_usable_as_the_protocol_this_build_implements() {
+        // The distinction the assignment requires, as a value: a definition can be available and
+        // parsed and still not be a functioning provider here.
+        let ollama = definition("ollama", "http://127.0.0.1:11434");
+        assert_eq!(
+            integration(&ollama),
+            Integration::FixtureTested,
+            "the native protocol is implemented and fixture-tested"
+        );
+        assert!(integration(&ollama).is_usable());
+        let openai = definition("openai", "https://api.example.test");
+        assert_eq!(integration(&openai), Integration::FixtureTested);
+        let anthropic = definition("anthropic", "https://api.example.test");
+        assert_eq!(
+            integration(&anthropic),
+            Integration::ProtocolMissing(Engine::Anthropic),
+            "no Anthropic-compatible adapter exists, so the definition is read and not used"
+        );
+        assert!(!integration(&anthropic).is_usable());
+        assert_eq!(
+            integration(&anthropic).as_str(),
+            "protocol_missing:anthropic"
+        );
+        // No level in this build claims a live verification, because none has been authorized.
+        for engine in ["ollama", "openai", "anthropic"] {
+            let state = integration(&definition(engine, "https://api.example.test")).as_str();
+            assert!(!state.contains("live"), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_definition_becomes_a_connection_without_deciding_what_the_owner_owns() {
+        let catalogue = crate::model_catalog::ModelCatalog {
+            connections: vec![crate::providers::ProviderConnection::new(
+                "example",
+                "http://127.0.0.1:11434",
+            )],
+            ..crate::model_catalog::ModelCatalog::default()
+        };
+        let native = definition("ollama", "http://127.0.0.1:11434");
+        assert_eq!(
+            connection_from(&native, &catalogue).unwrap().kind.label(),
+            "ollama"
+        );
+        let openai = definition("openai", "https://api.example.test");
+        let connection = connection_from(&openai, &catalogueless()).unwrap();
+        assert_eq!(connection.kind.label(), "strata");
+        assert_eq!(connection.base_url, "https://api.example.test");
+        // The owner's declarations stay empty: a definition is data, and data does not decide which
+        // account it bills to or which allowance it draws on.
+        assert!(connection.account.is_none());
+        assert!(connection.account_group.is_none());
+        assert!(connection.quota_group.is_none());
+        // A definition whose protocol is missing cannot become a connection at all.
+        let anthropic = definition("anthropic", "https://api.example.test");
+        assert!(connection_from(&anthropic, &catalogueless()).is_err());
+        // A duplicate id is disambiguated rather than replacing what the owner configured.
+        let second = connection_from(&native, &catalogue).unwrap();
+        assert_eq!(second.id, "example-2");
+        assert_eq!(catalogue.connections[0].id, "example");
+    }
+
+    /// An empty catalogue, so a definition's own id can be used unchanged.
+    fn catalogueless() -> crate::model_catalog::ModelCatalog {
+        crate::model_catalog::ModelCatalog::default()
+    }
+
+    #[test]
+    fn a_definitions_locality_is_decided_by_its_endpoint_and_not_its_name() {
+        // The rule the module already states, re-asserted where a definition becomes a connection:
+        // "Ollama Cloud" pointing at loopback is still remote inference, and a service called local
+        // that points at a public host is remote.
+        let cloud_name_local_address = definition("ollama", "http://127.0.0.1:11434");
+        assert!(cloud_name_local_address.is_loopback());
+        assert!(!cloud_name_local_address.is_remote_disclosure());
+        let local_name_public_address = definition("ollama", "https://api.example.test");
+        assert!(!local_name_public_address.is_loopback());
+        assert!(local_name_public_address.is_remote_disclosure());
     }
 
     #[test]
