@@ -309,11 +309,18 @@ then add chapters as their actual capabilities are verified.
   approval and emphatic confirmation rules. Automatic choices never expand
   authority, authorize external data transfer, charges, privileged actions
   or irreversible effects without required consent.
-- Preserve the Beginner/Advanced/Experienced communication-only preference
-  and "explain more simply" / detailed explanation options. Same engineering
-  quality and safety gates for everyone. Reuse guided setup drafts, Review/
-  Apply, cancel and real provider verification, rather than a new settings
-  store or a pretend working chat.
+- In an introductory conversation, let the user choose how the assistant
+  communicates, including Beginner, Advanced and Experienced preferences.
+  Save an editable communication profile in application settings and apply it
+  across providers and conversations. Offer simpler or more detailed
+  explanations on request. Beginner mode addresses intelligent adults without
+  specialist computer knowledge. Every profile has the same capabilities,
+  permissions, engineering quality and verification.
+- Before a significant operation, naturally explain what will happen, why it
+  is useful, what the user should expect, the relevant risks and whether
+  confirmation is required. During long operations, report actual progress,
+  current work and any wait or interruption that affects the user. Reuse
+  the approval broker and durable progress events.
 
 #### Built-in Guides catalogue and real training workspaces
 
@@ -612,10 +619,15 @@ ahead of Stage C public research and download exposure.
   separate steps. [#35](https://github.com/afrowaveltd/RCommander/issues/35)
   builds the optional provisioning workload on the wallet and these contracts
   in Phases 21/34. Shared office grants and OS service identities are separate.
-- [#36](https://github.com/afrowaveltd/RCommander/issues/36) adds optional speech
-  and image-to-text adapters through existing editable chat inputs (16/17).
-  Native keyboard and screen-reader acceptance remains separate and usable
-  without AI (10/14.9/16.15).
+- [#36](https://github.com/afrowaveltd/RCommander/issues/36) owns speech-to-text
+  and text-to-speech as accessibility capabilities, alongside image-to-text
+  adapters. Reuse the modular provider architecture and existing chat inputs
+  (16/17). Support text, mixed and voice-based conversations with the same
+  agent capabilities, approval and disclosure boundaries, and communication
+  profile. Prefer local speech processing where practical. The existing
+  microphone activation, editable draft, explicit submission and independent
+  playback controls apply. Native keyboard and screen-reader operation must
+  also work without AI (10/14.9/16.15).
 - [#39](https://github.com/afrowaveltd/RCommander/issues/39) extends existing
   status and usage receipts (16.20/16.27–30/25/38). Localized progress comes
   from durable task events. A graceful pause closes admission, drains active
@@ -6849,6 +6861,24 @@ artifact hashes, model/runtime versions, budgets and approvals; restore
 view first, resume only eligible steps. Do not run while host off. Test
 Windows and Linux separately; no assumption that every desktop supports
 tray or shutdown inhibition.
+
+A restart requested through the assistant uses this same recovery path and the
+Phase 21 approval and verification workflow. Before requesting approval to
+restart, inspect relevant running applications within the approved scope and
+ask about potentially unsaved work. Where an authorized integration can report
+the actual document state, show it and offer Save or Save As. Persist and verify
+the conversation, task checkpoints and workspace state through the existing
+session and workload stores before requesting restart approval.
+
+On Windows, offer a separately user-authorized one-time launch of RCommander
+through the current user's RunOnce mechanism. If registration fails, explain
+that the user should reopen RCommander manually after restart. A manual launch
+recovers the same durable session. On return, reconcile pending operations,
+verify the actual update outcome, then restore and verify supported documents
+and workspace state. Report unverified effects and unsupported restoration
+explicitly. Acceptance covers denied restart, unsaved work, unavailable
+document integration, failed RunOnce registration, manual reopen, interrupted
+updates and failed document restoration.
 
 #### Visible shutdown and hibernation progress (owner requirement)
 

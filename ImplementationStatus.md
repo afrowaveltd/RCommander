@@ -13,6 +13,18 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Saturday roadmap decisions
+
+The introductory communication profile, speech accessibility under issue #36,
+and restart-aware assistance are recorded in the existing onboarding, issue
+sequencing and Phase 25 lifecycle sections. These are roadmap contracts.
+
+The Saturday implementation starts from PR #73 at `f792719` in
+`development/saturday-workspace-followup`. GitHub reported success for Linux
+workspace, native Windows and both wallet jobs on that head. The existing
+local checkout is based on `31a7e46` and contains unfinished changes. The
+assignment uses the separate `RCommander-saturday` worktree.
+
 ## 2026-12-04 — Phase 16.10c.4 complete: approved candidate validation, and 16.10c.5 integration
 
 Branch `feature/progressive-workspace-analysis`, commits `3f6b467`, `dc785b2`,

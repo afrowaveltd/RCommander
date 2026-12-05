@@ -1,4 +1,16 @@
 
+## 2026-12-05 — Saturday assignment
+
+Worktree `RCommander-saturday`, branch `development/saturday-workspace-followup`,
+based on PR #73 at `f792719`. The original checkout contains pre-existing
+uncommitted work. The roadmap increment records the owner's communication,
+speech and restart decisions. It changes Markdown only.
+
+Next action: reproduce the reasoner issuing two length stops at 768 and
+2048 tokens with no answer. The local Ollama endpoint lists `flint:latest`.
+Use an isolated profile for acceptance. The independent review, live router
+integration and Phase 25.11 capacity handover are in scope.
+
 ## 2026-12-04 Phase 16.10c.4 completion and 16.10c.5 integration
 
 | State | Detail |
