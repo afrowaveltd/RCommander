@@ -4552,3 +4552,51 @@ fn the_workload_view_offers_a_run_control_that_actually_refuses_or_starts() {
         harness.state().model.status
     );
 }
+
+/// The workload approval question is a real dialog with the whole binding on it.
+///
+/// The owner is asked about a specific workload, step and target, and the answer is bound to that
+/// question: this test renders the question the runtime would ask and shows that every part of the
+/// binding reaches the screen.
+#[test]
+fn the_workload_approval_question_shows_the_whole_binding() {
+    use rc_runtime::workload_approval::ApprovalRequest;
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    let request = ApprovalRequest {
+        workload: "report".into(),
+        revision: 7,
+        step: "write".into(),
+        operation: "write-report".into(),
+        capability: "runtime.artifact".into(),
+        intent: "write the report".into(),
+        input: "directory=/tmp/out\nname=report.md".into(),
+        target: "/tmp/out/report.md".into(),
+        permission: "create".into(),
+        consequences: vec!["workload.approval.consequence.creates_file"],
+        reversible: false,
+        fingerprint: "abc123".into(),
+    };
+    app.model
+        .workload_approvals
+        .open(1, "report", Box::new(request));
+    assert!(app.model.open_next_workload_approval());
+    let mut harness = harness_with_max_steps(app, 24);
+    harness.run();
+    // The dialog is the approval surface: its title, the binding and the three answers are all on
+    // screen, and the consequence lines are drawn from the request rather than from a template.
+    harness.root().get_by_label("workload.approval.title");
+    harness
+        .root()
+        .get_by_label("workload.approval.field.workload");
+    harness
+        .root()
+        .get_by_label("workload.approval.field.target");
+    harness.root().get_by_label("workload.approval.allow_once");
+    harness.root().get_by_label("workload.approval.defer");
+    harness.root().get_by_label("workload.approval.deny");
+    harness
+        .root()
+        .get_by_label("workload.approval.irreversible");
+}

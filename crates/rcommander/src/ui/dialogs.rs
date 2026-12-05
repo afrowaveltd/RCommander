@@ -88,6 +88,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::GitRemote(state) => git_remote(ui, model, state),
             Dialog::GitClone(state) => git_clone(ui, model, state),
             Dialog::AgentApproval(state) => agent_approval(ui, model, state),
+            Dialog::WorkloadApproval(state) => workload_approval(ui, model, state),
             Dialog::AiModel(state) => ai_model(ui, model, state),
             Dialog::Encode(state) => encode_dialog(ui, model, state),
             Dialog::Decode(state) => decode_dialog(ui, model, state),
@@ -825,6 +826,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::GitRemote(_) => "git.remote.title",
         Dialog::GitClone(_) => "git.clone.title",
         Dialog::AgentApproval(_) => "agent.approval.title",
+        Dialog::WorkloadApproval(_) => "workload.approval.title",
         Dialog::AiModel(_) => "ai.model.title",
         Dialog::Encode(_) => "cmd.encode",
         Dialog::Decode(_) => "cmd.decode",
@@ -5013,6 +5015,117 @@ fn agent_approval(
         }
     });
     action
+}
+
+/// Ask the owner to allow one consequential operation of a running workload.
+///
+/// The question is the runtime's own structured request: what will run, where, under which
+/// permission, what it can affect, and whether this application can undo it. Three answers are
+/// offered, and none of them is silence: closing the window or letting the question expire is a
+/// deferral, which pauses the work durably rather than approving anything.
+fn workload_approval(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::WorkloadApprovalState,
+) -> DialogAction {
+    // The runtime's own decision type: this dialog answers a workload question, not a policy one.
+    use rc_runtime::workload_approval::{ApprovalDecision, ApprovalScope};
+    let palette = crate::theme::Palette::for_model(model);
+    let request = state.request.clone();
+    egui::Grid::new("workload_approval_grid")
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            for (label, value) in [
+                ("workload.approval.field.workload", request.workload.clone()),
+                ("workload.approval.field.step", request.step.clone()),
+                (
+                    "workload.approval.field.operation",
+                    request.operation.clone(),
+                ),
+                (
+                    "workload.approval.field.capability",
+                    request.capability.clone(),
+                ),
+                (
+                    "workload.approval.field.permission",
+                    request.permission.clone(),
+                ),
+                ("workload.approval.field.target", request.target.clone()),
+            ] {
+                ui.label(
+                    egui::RichText::new(model.t(label))
+                        .small()
+                        .color(palette.hidden),
+                );
+                ui.label(egui::RichText::new(value).monospace().small());
+                ui.end_row();
+            }
+        });
+    ui.separator();
+    ui.label(model.t("workload.approval.what"));
+    ui.label(egui::RichText::new(&request.intent).italics());
+    ui.separator();
+    ui.label(model.t("workload.approval.consequences"));
+    for key in &request.consequences {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("•").color(palette.hidden));
+            ui.label(egui::RichText::new(model.t(key)));
+        });
+    }
+    if !request.reversible {
+        ui.label(
+            egui::RichText::new(model.t("workload.approval.irreversible")).color(palette.warning),
+        );
+    }
+    ui.label(
+        egui::RichText::new(model.tf(
+            "workload.approval.scope_hint",
+            &[("directory", &request.target)],
+        ))
+        .small()
+        .color(palette.hidden),
+    );
+    if !state.status.is_empty() {
+        ui.label(egui::RichText::new(&state.status).color(palette.warning));
+    }
+    ui.separator();
+    let mut answered = None;
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Button::new(model.t("workload.approval.allow_once")).fill(palette.accent))
+            .clicked()
+        {
+            answered = Some(ApprovalDecision::Approve(ApprovalScope::Once));
+        }
+        if ui
+            .button(model.t("workload.approval.allow_session"))
+            .clicked()
+        {
+            answered = Some(ApprovalDecision::Approve(ApprovalScope::Session));
+        }
+        if ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new(model.t("workload.approval.defer")).color(palette.warning),
+                )
+                .fill(palette.status_background),
+            )
+            .clicked()
+        {
+            answered = Some(ApprovalDecision::Defer);
+        }
+        if ui.button(model.t("workload.approval.deny")).clicked() {
+            answered = Some(ApprovalDecision::Deny);
+        }
+    });
+    match answered {
+        Some(decision) => {
+            model.answer_workload_approval(state.id, decision);
+            DialogAction::Close
+        }
+        None => DialogAction::None,
+    }
 }
 
 /// The second window of "allow always": the exact scope, and a word the user has to type.

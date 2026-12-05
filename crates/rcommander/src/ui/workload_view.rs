@@ -35,6 +35,8 @@ pub enum WorkloadViewAction {
     HandOver(String),
     /// Ask for a recovery proposal about the stopped work.
     Rescue(String),
+    /// Show the approval question this workload is waiting for.
+    ReviewApproval(String),
 }
 
 /// One workload, snapshotted for drawing.
@@ -60,6 +62,8 @@ pub struct WorkloadRow {
     pub pause: Option<PauseKind>,
     /// The observation behind the pause, when the record made one.
     pub pause_detail: Option<String>,
+    /// True when this workload is waiting for an approval decision.
+    pub awaiting_approval: bool,
     /// True when a recovery proposal would tell the owner something: the work is stopped.
     pub can_rescue: bool,
     /// True when a run in this application is executing the workload right now.
@@ -104,6 +108,7 @@ impl WorkloadRow {
             capacity,
             pause: entry.pause_kind(),
             pause_detail: entry.pause_detail().map(str::to_string),
+            awaiting_approval: false,
             can_rescue: entry.paused(),
             running: entry.running,
             live_step: None,
@@ -160,6 +165,7 @@ pub fn rows(model: &mut Model) -> (Vec<WorkloadRow>, Vec<(String, String)>) {
         let id = entry.status.workload.clone();
         let running = model.workload_runs.is_running(&id);
         let mut row = WorkloadRow::from_entry(&entry.clone().with_run(running));
+        row.awaiting_approval = model.workload_approvals.awaiting(&id);
         // The reading is copied out before the model is borrowed again: the registry holds the
         // status and the translator holds the words.
         let live = model.workload_runs.status(&id).map(|status| {
@@ -460,6 +466,13 @@ fn draw_actions(
         if row.can_cancel && ui.button(model.t("workload.action.cancel")).clicked() {
             *action = Some(WorkloadViewAction::Stop(row.id.clone()));
         }
+        if row.awaiting_approval
+            && ui
+                .button(model.t("workload.action.review_approval"))
+                .clicked()
+        {
+            *action = Some(WorkloadViewAction::ReviewApproval(row.id.clone()));
+        }
         if row.running {
             ui.label(
                 RichText::new(model.t("workload.state.running"))
@@ -495,6 +508,10 @@ fn apply(model: &mut Model, action: WorkloadViewAction) {
         WorkloadViewAction::Review(id) => model.review_workload_replacements(id),
         WorkloadViewAction::HandOver(id) => model.hand_over_workload(id),
         WorkloadViewAction::Rescue(id) => model.rescue_workload(id),
+        WorkloadViewAction::ReviewApproval(id) => match model.review_workload_approval(id) {
+            crate::model::CommandOutcome::Ok => return,
+            _ => Err(model.t("workload.approval.none")),
+        },
     };
     let text = match outcome {
         Ok(result) => describe(model, &result),

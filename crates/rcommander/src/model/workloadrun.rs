@@ -19,12 +19,13 @@
 //! file operation, the disclosure decision is the owner's own setting, and a handover asks for the
 //! permission of the exact destination it would disclose to.
 
-use super::Model;
+use super::{CommandOutcome, Model};
 use crate::model::workloadpane::WorkloadActionResult;
 use rc_core::model_catalog::ModelCatalog;
 use rc_core::providers::ProviderConnection;
 use rc_core::quota::QuotaLedger;
 use rc_core::routing;
+use rc_runtime::workload_approval::{ApprovalDecision, ApprovalRequest};
 use rc_runtime::workload_exec::{self, CapacitySource, RunSpec, RunStatus};
 use rc_runtime::workload_run::Reason;
 use std::sync::{Arc, Mutex};
@@ -88,6 +89,15 @@ impl Model {
         .allowing_remote(allow_remote);
         spec.task = WORKLOAD_TASK.to_owned();
         spec.capacity_warning = self.settings.agent.capacity_warning_percent;
+        // A workload may propose a consequential operation: what it may actually touch is decided by
+        // the policy snapshot above, and every consequential operation is then put to the owner as a
+        // question before it runs. Neither of those is relaxed by this flag.
+        spec.allow_external_effects = true;
+        // The wait is the owner's, not the application's: long enough to read a question, bounded so
+        // a window nobody is watching cannot hold an executor open.
+        spec.approval_timeout = std::time::Duration::from_secs(
+            self.settings.agent.response_wait_seconds.clamp(30, 3_600),
+        );
         spec.privacy = rc_core::knowledge::Privacy::Private;
         // A local provider's capacity can be read as far as it can honestly be read; everything
         // else leaves the reading to the durable token ledger, and a provider nothing can read stays
@@ -156,7 +166,20 @@ impl Model {
         for (id, event) in events {
             match event {
                 workload_exec::RunEvent::Ended(reason) => {
+                    // Nothing can answer a question whose run has ended, so none is left on screen
+                    // pretending it still could.
+                    self.workload_approvals.forget(&id);
                     messages.push(self.describe_run_stop(&id, &reason));
+                }
+                workload_exec::RunEvent::NeedsApproval {
+                    id: question,
+                    request,
+                } => {
+                    self.workload_approvals.open(question, &id, request);
+                    self.dialogs.retain(|dialog| {
+                        !matches!(dialog, crate::model::Dialog::WorkloadApproval(_))
+                    });
+                    self.open_next_workload_approval();
                 }
                 workload_exec::RunEvent::Handed { from, to, .. } => {
                     messages.push(self.tf("workload.run.handed", &[("from", &from), ("to", &to)]));
@@ -994,5 +1017,448 @@ mod rescue_tests {
             outcome.proposal.origin,
             rc_core::rescue::Origin::Deterministic
         );
+    }
+}
+
+/// The approval questions this application is showing, keyed by the runtime's question id.
+///
+/// Kept on the model rather than on a run handle so a question survives a view being closed, moved or
+/// detached, and so the dialog can be reopened from the workload board while the worker waits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkloadApprovals {
+    /// Questions waiting for an answer, oldest first.
+    open: std::collections::BTreeMap<u64, PendingWorkloadApproval>,
+}
+
+/// One question, with the workload it belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingWorkloadApproval {
+    pub workload: String,
+    pub request: Box<rc_runtime::workload_approval::ApprovalRequest>,
+}
+
+impl WorkloadApprovals {
+    /// Record a new question.
+    pub fn open(&mut self, id: u64, workload: &str, request: Box<ApprovalRequest>) {
+        self.open.insert(
+            id,
+            PendingWorkloadApproval {
+                workload: workload.to_string(),
+                request,
+            },
+        );
+    }
+
+    /// Forget one question, whichever way it was settled.
+    pub fn close(&mut self, id: u64) -> Option<PendingWorkloadApproval> {
+        self.open.remove(&id)
+    }
+
+    /// The oldest question still waiting, if any.
+    pub fn first(&self) -> Option<(u64, &PendingWorkloadApproval)> {
+        self.open.iter().next().map(|(id, pending)| (*id, pending))
+    }
+
+    /// How many questions are waiting.
+    pub fn len(&self) -> usize {
+        self.open.len()
+    }
+
+    /// True when nothing is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// True when this workload has a question waiting.
+    pub fn awaiting(&self, workload: &str) -> bool {
+        self.open
+            .values()
+            .any(|pending| pending.workload == workload)
+    }
+
+    /// Drop the questions of a workload whose run has ended: nothing can answer them any more.
+    pub fn forget(&mut self, workload: &str) {
+        self.open.retain(|_, pending| pending.workload != workload);
+    }
+}
+
+impl Model {
+    /// Every question currently waiting for the owner.
+    pub fn workload_approvals(&self) -> &WorkloadApprovals {
+        &self.workload_approvals
+    }
+
+    /// Answer one question, and tell the run.
+    ///
+    /// The answer goes through the run that asked it, so a question that has already closed — because
+    /// it timed out, the run ended, or another window answered it — cannot be "approved" late.
+    pub fn answer_workload_approval(
+        &mut self,
+        id: u64,
+        decision: ApprovalDecision,
+    ) -> CommandOutcome {
+        let Some(pending) = self.workload_approvals.open.get(&id).cloned() else {
+            return CommandOutcome::None;
+        };
+        let delivered = self
+            .workload_runs
+            .handle_mut(&pending.workload)
+            .map(|handle| handle.answer_approval(id, decision))
+            .unwrap_or(false);
+        self.workload_approvals.close(id);
+        // The dialog is about to be closed by its caller, so the next waiting question can be shown.
+        self.dialogs
+            .retain(|dialog| !matches!(dialog, crate::model::Dialog::WorkloadApproval(_)));
+        if !delivered {
+            let text = self.t("workload.approval.gone");
+            self.report(text);
+            self.open_next_workload_approval();
+            return CommandOutcome::None;
+        }
+        let text = match decision {
+            ApprovalDecision::Approve(_) => self.t("workload.approval.approved"),
+            ApprovalDecision::Deny => self.t("workload.approval.denied"),
+            ApprovalDecision::Defer => self.t("workload.approval.deferred"),
+        };
+        self.report(text);
+        self.open_next_workload_approval();
+        CommandOutcome::Ok
+    }
+
+    /// Show the oldest waiting question, unless one is already on screen.
+    ///
+    /// A question is never lost by this: it stays in the map until it is answered or its run ends, so
+    /// closing the dialog, switching panels or detaching the view leaves it inspectable and
+    /// answerable from the board.
+    pub fn open_next_workload_approval(&mut self) -> bool {
+        if self
+            .dialogs
+            .iter()
+            .any(|dialog| matches!(dialog, crate::model::Dialog::WorkloadApproval(_)))
+        {
+            return false;
+        }
+        let Some((id, pending)) = self.workload_approvals.first() else {
+            return false;
+        };
+        let state = crate::model::dialogs::WorkloadApprovalState {
+            workload: pending.workload.clone(),
+            id,
+            request: (*pending.request).clone(),
+            status: String::new(),
+        };
+        self.dialogs
+            .push(crate::model::Dialog::WorkloadApproval(state));
+        true
+    }
+
+    /// Re-open the question of a workload the owner is looking at, if one is waiting.
+    pub fn review_workload_approval(&mut self, workload: &str) -> CommandOutcome {
+        if !self.workload_approvals.awaiting(workload) {
+            return CommandOutcome::None;
+        }
+        // An older question of another workload may be on screen; closing it loses nothing, because
+        // every question stays in the map until it is answered.
+        self.dialogs
+            .retain(|dialog| !matches!(dialog, crate::model::Dialog::WorkloadApproval(_)));
+        let Some((id, pending)) = self
+            .workload_approvals
+            .open
+            .iter()
+            .find(|(_, pending)| pending.workload == workload)
+            .map(|(id, pending)| (*id, pending.clone()))
+        else {
+            return CommandOutcome::None;
+        };
+        self.dialogs.push(crate::model::Dialog::WorkloadApproval(
+            crate::model::dialogs::WorkloadApprovalState {
+                workload: pending.workload,
+                id,
+                request: (*pending.request).clone(),
+                status: String::new(),
+            },
+        ));
+        CommandOutcome::Ok
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use crate::model::{CommandOutcome, Dialog, Model};
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    use rc_core::workload::{Journal, Session, StepSpec, Workload};
+    use rc_llm::{ChatReply, ChatRequest, LlmError};
+    use rc_runtime::workload_approval::{ApprovalDecision, ApprovalScope};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// A backend that answers one artifact plan.
+    struct ArtifactBackend {
+        answers: Mutex<std::collections::VecDeque<String>>,
+    }
+
+    impl ArtifactBackend {
+        fn writing(directory: &std::path::Path, name: &str) -> Self {
+            let plan = format!(
+                "{{\"operations\": [{{\"id\": \"write\", \"intent\": \"write {name}\", \
+                  \"capability\": \"runtime.artifact\", \"external_effect\": true, \
+                  \"input\": \"directory={}\\nname={name}\\nbody=figures\"}}]}}",
+                directory.display()
+            );
+            Self {
+                answers: Mutex::new(std::collections::VecDeque::from([plan])),
+            }
+        }
+    }
+
+    impl rc_runtime::Backend for ArtifactBackend {
+        fn chat(
+            &self,
+            _resolved: &rc_core::providers::ResolvedModel,
+            _request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            let content = self
+                .answers
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| "{\"operations\": []}".to_string());
+            Ok(ChatReply {
+                content,
+                model: "tiny:1b".into(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(20),
+                answer_tokens: Some(10),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    /// A model whose policy may write in `writable`, with one local catalogue model.
+    fn model(fixture: &std::path::Path, writable: &std::path::Path) -> Model {
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![ProviderConnection::new("local", "http://127.0.0.1:11434")],
+            models: vec![ModelProfile {
+                id: "tiny".into(),
+                connection_id: "local".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                context_tokens: Some(8_192),
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        // The sandbox grant covers exactly one root, so the test states which one.
+        settings.agent.sandbox_roots = vec![writable.display().to_string()];
+        let home = tempfile::tempdir().unwrap();
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(fixture),
+            Location::local(home.path()),
+        );
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model
+    }
+
+    /// One durable workload with a step that accepts an artifact.
+    fn workload(dir: &std::path::Path, id: &str) {
+        let journal = Journal::in_profile(dir);
+        let now = 1_000;
+        let mut record = Workload::new(id, "write the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("tiny", now).unwrap();
+            session
+                .add(StepSpec::new("write", "write the report").accepting("artifact.created"))
+                .unwrap();
+        }
+    }
+
+    fn guarded_dir(path: &std::path::Path) -> std::path::PathBuf {
+        std::fs::create_dir_all(path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.to_path_buf()
+    }
+
+    /// Poll until the model shows an approval dialog, as the window does every frame.
+    fn wait_for_question(model: &mut Model) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            model.poll_workload_runs();
+            if model
+                .dialogs
+                .iter()
+                .any(|dialog| matches!(dialog, Dialog::WorkloadApproval(_)))
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn question(model: &Model) -> crate::model::dialogs::WorkloadApprovalState {
+        match model.dialogs.last() {
+            Some(Dialog::WorkloadApproval(state)) => state.clone(),
+            other => panic!("expected an approval question, got {other:?}"),
+        }
+    }
+
+    fn wait_finished(model: &mut Model) -> Option<rc_runtime::workload_run::Reason> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            model.poll_workload_runs();
+            if let Some(status) = model.workload_run_status("report")
+                && status.stop.is_some()
+            {
+                return status.stop.clone();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn an_approved_question_writes_the_artifact_and_closes_the_dialog() {
+        let fixture = tempfile::tempdir().unwrap();
+        let out = guarded_dir(&fixture.path().join("out"));
+        workload(fixture.path(), "report");
+        let mut model = model(fixture.path(), &out);
+        model.ai_backend = Some(std::sync::Arc::new(ArtifactBackend::writing(
+            &out,
+            "report.md",
+        )));
+        model.start_workload("report").unwrap();
+        assert!(wait_for_question(&mut model), "the question is shown");
+        let state = question(&model);
+        assert_eq!(state.workload, "report");
+        assert_eq!(state.request.step, "write");
+        assert_eq!(state.request.permission, "create");
+        assert_eq!(
+            state.request.target,
+            out.join("report.md").display().to_string()
+        );
+        // The board says the workload is waiting, so the owner can find the question again.
+        assert!(model.workload_approvals().awaiting("report"));
+        let outcome = model
+            .answer_workload_approval(state.id, ApprovalDecision::Approve(ApprovalScope::Once));
+        assert_eq!(outcome, CommandOutcome::Ok);
+        assert!(model.dialogs.is_empty(), "the dialog closed itself");
+        let stop = wait_finished(&mut model);
+        assert_eq!(stop, Some(rc_runtime::workload_run::Reason::Finished));
+        assert!(out.join("report.md").exists());
+        let entry = model.workload_entry("report").unwrap();
+        assert!(
+            entry.finished(),
+            "the durable record says the step completed"
+        );
+    }
+
+    #[test]
+    fn a_denied_question_writes_nothing_and_leaves_the_work_paused() {
+        let fixture = tempfile::tempdir().unwrap();
+        let out = guarded_dir(&fixture.path().join("out"));
+        workload(fixture.path(), "report");
+        let mut model = model(fixture.path(), &out);
+        model.ai_backend = Some(std::sync::Arc::new(ArtifactBackend::writing(
+            &out,
+            "report.md",
+        )));
+        model.start_workload("report").unwrap();
+        assert!(wait_for_question(&mut model));
+        let state = question(&model);
+        model.answer_workload_approval(state.id, ApprovalDecision::Deny);
+        let stop = wait_finished(&mut model);
+        assert!(
+            matches!(
+                stop,
+                Some(rc_runtime::workload_run::Reason::AwaitingHuman { .. })
+            ),
+            "{stop:?}"
+        );
+        assert!(!out.join("report.md").exists());
+        // The step is still pending, so the owner can change their mind and run it again.
+        let entry = model.workload_entry("report").unwrap();
+        assert_eq!(
+            entry.pause_kind().map(|kind| kind.as_str()),
+            Some("other_verified")
+        );
+        assert!(!entry.finished());
+    }
+
+    #[test]
+    fn a_question_belongs_to_one_workload_and_a_stale_answer_approves_nothing() {
+        let fixture = tempfile::tempdir().unwrap();
+        let out = guarded_dir(&fixture.path().join("out"));
+        workload(fixture.path(), "report");
+        let mut model = model(fixture.path(), &out);
+        model.ai_backend = Some(std::sync::Arc::new(ArtifactBackend::writing(
+            &out,
+            "report.md",
+        )));
+        model.start_workload("report").unwrap();
+        assert!(wait_for_question(&mut model));
+        let state = question(&model);
+        // Answering an identifier that is not open changes nothing and says so.
+        let outcome = model.answer_workload_approval(
+            state.id + 100,
+            ApprovalDecision::Approve(ApprovalScope::Once),
+        );
+        assert_eq!(outcome, CommandOutcome::None);
+        assert!(!out.join("report.md").exists());
+        assert!(model.workload_approvals().awaiting("report"));
+        // The open question is still answerable exactly once.
+        assert_eq!(
+            model.answer_workload_approval(state.id, ApprovalDecision::Deny),
+            CommandOutcome::Ok
+        );
+        assert_eq!(
+            model.answer_workload_approval(state.id, ApprovalDecision::Deny),
+            CommandOutcome::None
+        );
+    }
+
+    #[test]
+    fn a_question_can_be_reopened_from_the_board_after_the_dialog_is_closed() {
+        // Closing the window is not an answer: the question stays inspectable and answerable, which
+        // is what makes a stray click harmless.
+        let fixture = tempfile::tempdir().unwrap();
+        let out = guarded_dir(&fixture.path().join("out"));
+        workload(fixture.path(), "report");
+        let mut model = model(fixture.path(), &out);
+        model.ai_backend = Some(std::sync::Arc::new(ArtifactBackend::writing(
+            &out,
+            "report.md",
+        )));
+        model.start_workload("report").unwrap();
+        assert!(wait_for_question(&mut model));
+        let state = question(&model);
+        model.dialogs.clear();
+        assert!(model.workload_approvals().awaiting("report"));
+        assert_eq!(
+            model.review_workload_approval("report"),
+            CommandOutcome::Ok,
+            "the board can bring the question back"
+        );
+        let reopened = question(&model);
+        assert_eq!(reopened.id, state.id);
+        assert_eq!(reopened.request.fingerprint, state.request.fingerprint);
+        model.answer_workload_approval(state.id, ApprovalDecision::Defer);
+        assert!(!out.join("report.md").exists());
     }
 }

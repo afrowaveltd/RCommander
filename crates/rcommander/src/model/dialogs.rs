@@ -86,6 +86,8 @@ pub enum Dialog {
     GitClone(GitCloneState),
     /// Ask the user to allow one side-effecting operation.
     AgentApproval(AgentApprovalState),
+    /// Ask the user to allow one consequential operation of a running workload (priority 1).
+    WorkloadApproval(WorkloadApprovalState),
     /// Pick the language model the agent talks to.
     AiModel(AiModelState),
     /// Encode a file as text (MIME/UUE/XXE).
@@ -261,6 +263,22 @@ pub struct AgentApprovalState {
     pub bridge_id: Option<u64>,
     /// Set when the question came from a chat worker waiting for a tool call (Phase 16.32).
     pub chat_tool: Option<u64>,
+}
+
+/// One open question from a running workload, as the dialog shows it.
+///
+/// The request is the runtime's own value rather than a paraphrase: what the owner reads is what the
+/// tool will be given, and the answer is bound to the same fingerprint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkloadApprovalState {
+    /// The workload the question belongs to.
+    pub workload: String,
+    /// The runtime's identifier for this question; the answer goes back to exactly this one.
+    pub id: u64,
+    /// Everything the owner is being asked about.
+    pub request: rc_runtime::workload_approval::ApprovalRequest,
+    /// Result of the last action, when one failed.
+    pub status: String,
 }
 
 /// The clone dialog.

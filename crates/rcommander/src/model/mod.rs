@@ -64,6 +64,7 @@ use rc_core::sorting::{SortField, SortSpec};
 use rc_core::tabs::TabBar;
 
 pub use dialogs::Dialog;
+pub use dialogs::WorkloadApprovalState;
 pub use git::GitConfigGate;
 pub use reset::{ResetReport, ResetScope};
 
@@ -551,6 +552,8 @@ pub struct Model {
     /// second panel or a detached window cannot start the same work twice. Closing a view does not
     /// touch it: the worker owns the durable record and its lease, and only an explicit stop does.
     pub workload_runs: rc_runtime::workload_exec::RunRegistry,
+    /// Approval questions a running workload is waiting for (priority 1).
+    pub workload_approvals: workloadrun::WorkloadApprovals,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -814,6 +817,7 @@ impl Model {
             show_workload_window: false,
             workload_handovers: std::collections::BTreeMap::new(),
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
+            workload_approvals: workloadrun::WorkloadApprovals::default(),
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,
