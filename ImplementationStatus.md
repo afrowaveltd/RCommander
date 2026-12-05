@@ -86,10 +86,35 @@ item in the plan; it is **not** part of the completed claim. The live test asser
 what holds in both outcomes: an incomplete run never claims the copy, never
 completes the source, and proposing or checking writes nothing.
 
+### Native Windows: found, fixed and verified (2026-12-04/05)
+
+The first hosted run of this branch's Windows job failed nineteen workspace tests.
+None had ever run on Windows: the checkpoint, review and editing work was verified on
+Linux only, and the status entries said so. CI provided the missing platform, and each
+fix was found by a diagnostic added for it rather than by guessing:
+
+| Symptom | Cause | Commit |
+| --- | --- | --- |
+| `workspace.checkpoint.error` with no reason | the message interpolated a reason no test build has a language pack for | `6c65a04` |
+| 19 → probe narrowed it to the read-back step; `os error 32` sharing violation | `Store::save` read the published record while the staged handle was still open | `484cb10` |
+| 5 remained; `an answer is still streaming` | a ten-second wait on a two-core runner | `e1240df` |
+| 3 remained; analysis names `project\a.txt`, workspace `project/a.txt` | `Path::display()` on Windows, compared literally with the manifest form | `3f88e2d` |
+| 1 remained; `Access is denied` replacing a copy | the guarded reader's handle lacked `FILE_SHARE_DELETE`, and the analysis snapshot outlived the write | `62317dc`, `380d879` |
+
+Hosted gates on `380d879`: **Linux workspace pass · Windows authentication guard
+pass (native Windows chat and workspace tests) · wallet tests pass on Ubuntu and
+Windows**. The two opt-in jobs are skipped as designed. This closes the native
+Windows runtime verification that earlier increments recorded as pending — and it
+was an honest gap, not a formality: nineteen tests failed there.
+
+One intermediate run also failed two load-sensitive tests while a 22 GB local model
+was resident; both pass in isolation and in every clean run since, and the toolchat
+audit fixture was isolated from the machine's real profile in the same pass.
+
 **Still open.** The reasoning-aware output reserve above (blocking a full live
-proposal run); native Windows runtime acceptance (compile check only); native
-PowerShell candidate validation (the external table has no `pwsh` row yet, so
-`.ps1` reports "no check" honestly); and the hosted CI gate after the push.
+proposal run), and native PowerShell candidate validation (the external table has no
+`pwsh` row yet, so `.ps1` reports "no check" honestly). The hosted gates are green
+and the native Windows runtime run is recorded above.
 
 ## 2026-12-04 — Phase 25.11 recorded (planned, not implemented)
 

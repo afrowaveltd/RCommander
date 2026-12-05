@@ -55,14 +55,25 @@ A direct HTTP probe with a larger budget answers, so the model and transport wor
 and the gap is the reserve. The defect is in the plan backlog with its
 reproduction; it is not claimed as fixed.
 
+### Native Windows: 19 failures found, all fixed and verified
+
+The branch's first hosted Windows run failed nineteen workspace tests — paths that had
+only ever been verified on Linux. Each fix followed a diagnostic added for it:
+a message that dropped its reason (`6c65a04`), a store that read back a record while
+the staged handle was still open (`484cb10`), a ten-second wait on a two-core runner
+(`e1240df`), a Windows path spelling compared with the manifest's (`3f88e2d`), and a
+read handle without `FILE_SHARE_DELETE` plus a snapshot that outlived the write
+(`62317dc`, `380d879`). Head `380d879` is green on both hosted Linux and native
+Windows gates.
+
 ### Still open, in order
 
 1. **Reasoning-aware output reserve** — the live blocker above. Reproduce the
    empty-length reply in a test, then size the reserve from the declared reasoning
    budget (or grow it past `context/2` when a model stops on length with no
    content).
-2. **Native Windows runtime acceptance** for the review, validation and edit
-   paths; only a cross-compile check exists.
+2. ~~Native Windows runtime acceptance~~ — **done** on `380d879`: the Windows gate
+   runs the chat and workspace tests natively and passes.
 3. **PowerShell candidate validation** — no `pwsh` row in the external table yet,
    so `.ps1` honestly reports "no check".
 4. **Hosted CI** on the pushed branch, then the pull request against `main`.
