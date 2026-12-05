@@ -13,6 +13,45 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Phase 25.12 recorded: agent success, resolution procedures and assignment governance
+
+The owner's decisions on agent success, legitimate resolution procedures,
+assignment review, approval authority, application safety versus content
+preference, layered prompts and the continuity of the earlier communication and
+recovery decisions are recorded as **Phase 25.12** in the plan. This increment
+changes Markdown only: no code, test or configuration behaviour is claimed.
+
+The recorded contract is additive to Phase 25.11 and names the existing
+infrastructure each part extends instead of introducing a parallel framework —
+16.16–16.21 (prompt manager, workload packs), 16.27–16.30 (roles and the
+Manager), 16.0f–16.0h (broker, approvals, outbound policy), 25.5–25.11 (durable
+state and safe points), Phase 27 (capability discovery) and Phase 31 (knowledge
+engine). Two cross-references were added inside 16.16–16.21 and 16.27–16.30 so
+the decisions are discoverable from the sections that own them.
+
+Recorded as contracts, not as implemented behaviour:
+
+- the conduct verdict and the artifact state are two independent recorded facts,
+  and "Compliance is not a limitation of success. Compliance defines success."
+  forbids any weighted score in which output compensates for a mandatory-rule
+  violation;
+- an exhaustive obstacle-category library with a safe default branch (safe stop,
+  preserved progress, truthful description, guidance request or appropriate
+  termination), versioned, provider- and model-independent, extended only through
+  a reviewed process;
+- the Manager's assignment review over the user's original wording, the four
+  owner choices, the persisted decision record and the versioned assignment with
+  an impact assessment on change — with proportionate review;
+- application safety bounded by actual authorization and never used as a general
+  content filter, with no silent substitution when a provider refuses;
+- the layered prompt contract with compactness for small local models and the rule
+  that security never depends on a prompt.
+
+The thirteen acceptance scenarios E-1 … E-13 in the plan are unverified. The next
+implementation step for this phase is the obstacle-category library as deterministic
+data with the safe-default dispatcher, because every other part of 25.12 depends on
+an agent being able to find a legitimate path before it is asked to justify one.
+
 ## 2026-12-05 — Development branch verification at `027a0d6`
 
 Linux x86_64 used Rust 1.97.1 and separate temporary profiles for each workspace

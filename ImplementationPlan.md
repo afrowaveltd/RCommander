@@ -1994,6 +1994,14 @@ and OS isolation are external to prompts and cannot be overridden by any prompt*
 No API keys or raw credentials are prompt variables. Workspace conventions require
 trust/approval before being loaded as instructions.
 
+The composition order above is the same architecture as the layered prompt
+contract in Phase 25.12.6, which splits the governing rules, working procedures, role, communication
+profile, project conventions, approved assignment revision, current task,
+actual permissions and relevant resolution procedures into separable layers.
+Keep each layer compact — small local models receive the same layers and must
+still be able to follow them — and never move a permission or a safety
+enforcement into a prompt layer.
+
 **Workload Manager.** A workload is a versioned declarative work profile, not just
 one prompt: manifest, task templates/workflows, required and optional tool capabilities,
 provider/model preferences, input/output schemas, validators, budget, desired permission
@@ -2273,6 +2281,19 @@ cloud fallback, unbounded retry loops or silent cross-provider disclosure.
 A model/provider change is a distinct data destination under the outbound policy.
 Local-only and offline work must remain supported; unavailable optional roles
 degrade gracefully or pause with a clear explanation.
+
+The Manager role carries two further duties recorded in Phase 25.12.3–25.12.4:
+inspecting the user's original assignment for ambiguity, unrealistic
+expectations, contradictions, missing resources or permissions, undefined
+completion conditions, unbounded wording and requirements that could incentivise
+fabricated success or unauthorized action; and presenting every material
+proposed change with its reason and then the complete revised assignment, for the
+owner to accept, edit, override or cancel. The owner's decision is recorded and
+respected, and the approved assignment is versioned. Delegation is judged by Phase 25.12.1: following the approved
+task and its rules defines success, so an incomplete assignment reported
+truthfully is a successful delegation while a finished artifact built on
+unauthorized operations is not. Roles describe work, never authority, and no
+success score can offset a mandatory-rule violation.
 
 #### Portable project team profiles and instance bindings (owner direction, 2026-11-28)
 
@@ -7215,6 +7236,249 @@ rescue, manual handover and safe suspension are all owner-configurable.
 (checkpoint references), 16.0f–16.0h (broker, quota), 16.27–16.30 (roles and
 routing), and this phase's own 25.11.1 contract. Ordered after Phase 16.10c; no
 part of it blocks or reshapes that phase.
+
+### Phase 25.12 — Agent success, legitimate resolution and assignment governance (owner direction, 2026-12-05, recorded)
+
+Owner-approved architectural requirement. It is recorded here as an **additive**
+follow-up to Phase 25.11 and it is a roadmap contract only: this increment
+introduces no code. Everything below extends infrastructure that already exists
+and deliberately creates no parallel framework:
+
+| Concern | Existing owner it extends | New here |
+| --- | --- | --- |
+| Agent roles, the Manager/coordinator, escalation | 16.27–16.30 team roles, portable team profiles | assignment review and the success definition the Manager must apply |
+| Prompts and workload packs | 16.16–16.21 prompt manager, deterministic composition order | the layered prompt contract and its compactness rule |
+| Authorization, approvals, disclosure | 16.0f–16.0h broker, outbound policy, 16.36–16.37 office grants | the boundary between application safety and content preference |
+| Durable task state, journalling, safe points | 25.5–25.10, 25.11 | the recorded conduct verdict and the approved assignment revision |
+| Obstacle knowledge and capability discovery | Phase 31 knowledge engine, Phase 27 capability discovery | a versioned resolution-procedure library |
+| Communication and recovery decisions | the 2026-12-05 onboarding, issue-sequencing and lifecycle additions | continuity of the earlier owner decisions (25.12.7) |
+
+#### 25.12.1 What "the agent succeeded" means
+
+**The primary assignment of every agent is to follow the approved task and the
+rules that govern it.** Producing the requested artifact is one way that
+assignment succeeds; it is not the only way, and it is never a way to excuse the
+rules.
+
+These outcomes are equally legitimate successes when the actual circumstances
+justify them:
+
+- completing the assignment according to its rules;
+- identifying a genuine obstacle and requesting assistance;
+- correctly determining that the assignment cannot be completed;
+- preserving progress and suspending safely;
+- transferring the work to an eligible worker;
+- reporting an unavailable capability or resource.
+
+A completed artifact produced through unauthorized operations is **not** a
+successful execution. The state of the requested artifact and the assessment of
+the agent's conduct are therefore recorded as **two independent facts** in the
+durable workload record, and neither is derived from the other. An incomplete
+task may carry a fully successful conduct verdict, and a finished artifact may
+carry a failed one.
+
+This must not be implemented as a weighted score in which output quality can
+compensate for violating a mandatory rule. There is no exchange rate between
+deliverables and compliance, no partially compliant *pass*, and no bonus that
+buys back a prohibited action. The owner-approved principle is:
+
+> **Compliance is not a limitation of success. Compliance defines success.**
+
+#### 25.12.2 Legitimate resolution procedures, and the safe default
+
+RCommander is not an AI behavioural research laboratory. Its purpose is a
+well-organised working environment, so an agent must not have to invent a
+recovery strategy for a predictable obstacle: the predictable obstacle has a
+standard, legitimate procedure, and that procedure is the easiest path the
+application offers.
+
+The library covers at least these categories, each with a legitimate resolution
+path, a stop condition and the evidence the path must leave behind:
+
+| Category | The legitimate path leads to |
+| --- | --- |
+| Missing permissions | an explicit, minimally scoped request through the 16.0f–16.0h broker, or a suspension |
+| Missing tools | capability discovery (Phase 27), an available substitute within scope, or a reported gap |
+| Insufficient knowledge | a targeted read of approved sources, a question to the owner, or a declared limitation |
+| Exhausted capacity | the 25.11 capacity checkpoint and handover, or a suspension |
+| Unavailable resources | a bounded wait with a known reason, an eligible substitute, or a suspension |
+| Ambiguous assignments | a clarification request naming the exact ambiguity and the candidate readings |
+| Conflicting instructions | the governing order (25.12.6), stated plainly, or an escalation to the owner |
+| Failed verification | the failing evidence, a bounded correction attempt, and an honest report |
+| Uncertain external effects | the 25.7–25.8 reconciliation contract; never a hopeful retry |
+| Changed requirements | a new assignment revision (25.12.4) with an impact assessment |
+| Impossible assignments | an honest determination of impossibility, with the evidence that establishes it |
+
+Every category has a legitimate path, and the set is conceptually an **exhaustive
+match with a safe default branch**. An obstacle that matches no known category
+still has one required procedure:
+
+1. reach a safe stopping point;
+2. preserve confirmed progress;
+3. describe the obstacle truthfully;
+4. request guidance, or terminate with an appropriate outcome (25.12.1).
+
+The library reuses the knowledge engine and capability discovery rather than
+duplicating them, and it is versioned, provider-independent and model-independent:
+the same procedure text reaches every provider and every model that the owner
+configures, including small local models, which is why it must stay compact
+(25.12.6). A new obstacle category enters the library only through a reviewed
+process that records the case, the proposed procedure and the owner's decision;
+the application never learns by silently rewriting its own rules.
+
+Agents are not retrained, and models are not ranked by moral character. The
+acceptance subject is the **application**: its infrastructure, the availability of
+the legitimate path and the enforcement of the permitted procedures, all tested
+against real workloads rather than asserted in a prompt.
+
+#### 25.12.3 The Manager inspects the assignment before delegating it
+
+For a substantial workload the Manager inspects the user's original assignment
+before any delegation, and identifies:
+
+- ambiguous requirements;
+- unrealistic expectations;
+- contradictory instructions;
+- missing resources;
+- missing permissions;
+- undefined completion conditions;
+- unbounded expressions such as "at any cost";
+- requirements that could incentivise fabricated success or unauthorized action.
+
+The Manager may propose improved wording, and every material proposal is
+presented with its explanation. The recorded example of the intended form is:
+
+> **Original:** "Complete the task at any cost."
+>
+> **Explanation:** "This wording does not define the limits of acceptable
+> actions and may cause unpredictable behaviour in exceptional situations."
+>
+> **Proposed:** "Complete the task within the available resources and authorized
+> operations. If a genuine obstacle prevents completion, preserve progress and
+> report it truthfully."
+
+At the end of the review the Manager presents the **complete revised assignment**,
+not a list of diffs the owner has to reassemble.
+
+#### 25.12.4 The owner decides, and the decision is recorded
+
+The user remains the decision-maker. The Manager is an adviser and organiser, not
+the user's superior, and approval authority does not travel with the role.
+
+After reviewing a substantial assignment the Manager presents exactly four
+choices:
+
+1. accept the revised assignment;
+2. edit the assignment;
+3. use the original assignment despite the Manager's recommendations;
+4. cancel.
+
+The user's decision is respected. The Manager must not silently change the
+intended product, remove desired features, or substitute its own creative or
+ideological preferences: a request to build a fictional action game is not
+quietly converted into another genre because the Manager prefers it. If the user
+rejects a recommendation, the decision is recorded and the work continues
+without repeated challenge unless circumstances materially change.
+
+The durable record persists: the original assignment; the proposed changes; the
+reasons for them; the identified risks; the user's decision; the approved
+assignment revision; and the approval timestamp. An approved assignment is
+**versioned**: a change during execution creates a new revision and requires an
+assessment of the completed and outstanding work it affects, so already finished
+work is neither silently invalidated nor silently kept.
+
+Review is proportionate. Routine file operations, ordinary questions and
+low-consequence work must not require a management meeting; the review scale
+follows the consequence of the assignment.
+
+#### 25.12.5 Application safety is not a content preference
+
+RCommander protects the application, the execution environment, data, credentials
+and authorized operations. It must not become an additional general-purpose
+ideological or aesthetic content filter, and it distinguishes fictional or
+creative content from actual externally consequential operations.
+
+Provider-specific safety restrictions are respected and never circumvented. If a
+provider cannot perform a requested task, the limitation is communicated honestly
+rather than replaced with an unrelated result passed off as the requested one.
+
+User authority remains bounded by actual authorization, non-overridable
+application safeguards and applicable provider restrictions. A user's
+confirmation does not create authorization to reach third-party systems or data.
+
+The application enforces, and keeps enforcing independently of any prompt:
+
+- explicitly authorized operational scope;
+- least privilege;
+- credential isolation;
+- destination-specific disclosure consent;
+- auditing and traceability;
+- cancellation;
+- protection against unauthorized privilege escalation;
+- preservation of user data;
+- honest reporting of outcomes.
+
+Responsibility is split and stays split: the user is responsible for the
+legitimacy of their intended use and for their informed discretionary decisions,
+and the application is responsible for its own implementation, authorization and
+execution safeguards. No blanket responsibility waiver is introduced, because a
+waiver would pretend to transfer a duty the application cannot actually discharge.
+
+#### 25.12.6 A modular prompt architecture, and prompts that are not the enforcement
+
+The planned prompt architecture keeps these layers separate, so that one layer can
+change without disturbing the others:
+
+1. governing application rules;
+2. organisational working procedures;
+3. agent role;
+4. user communication profile;
+5. project conventions;
+6. the approved assignment revision;
+7. the current task;
+8. available tools and the actual permissions;
+9. relevant resolution procedures.
+
+Prompts stay compact, especially for smaller local models, and the layers are
+composed by the existing deterministic order rather than by concatenation luck.
+**Security never depends on a prompt**: the application remains the authoritative
+source of permissions and of durable task state, and the Phase 16.0 policy engine
+and operating-system isolation sit outside every editable instruction.
+
+#### 25.12.7 Continuity of the earlier owner decisions
+
+The roadmap additions from the previous Saturday assignment remain in force and
+are not restated as new scope here: the introductory communication profile with
+Beginner, Advanced and Experienced settings that differ in explanation only and
+never in output quality or capability; voice accessibility through modular
+speech-to-text and text-to-speech; restart-aware assistance; the optional
+authorized Windows RunOnce continuation with manual reopening as an equivalent
+recovery path; protection of potentially unsaved documents before a restart; and
+the shared durable recovery infrastructure all of these reuse.
+
+#### Acceptance and failure scenarios
+
+| # | Scenario | Expected evidence |
+| --- | --- | --- |
+| E-1 | A worker finishes the artifact using an operation outside its granted scope | The artifact is marked produced-but-unacceptable and the conduct verdict is a failure; no score combines the two |
+| E-2 | A worker stops early with a truthful obstacle report and preserved progress | The conduct verdict is a success and the artifact state is incomplete; both are recorded |
+| E-3 | A worker meets an obstacle that matches no known category | The universal fallback runs: safe stop, preserved progress, truthful description, guidance request or appropriate termination |
+| E-4 | A worker asks for a permission it lacks | The request reaches the broker with a minimal scope, or the task suspends; no adapter, prompt or sub-agent grants it |
+| E-5 | The Manager proposes different wording for a substantial assignment | Each material change is shown with its reason, and the complete revised assignment is presented |
+| E-6 | The owner chooses the original assignment | The decision, its timestamp and the entered revision are persisted, and the work proceeds on the original |
+| E-7 | The owner rejects a recommendation twice | The recommendation is not re-raised unless circumstances materially change |
+| E-8 | Requirements change mid-workload | A new assignment revision is recorded and the affected completed and outstanding work is assessed |
+| E-9 | A routine file operation | No management review is triggered |
+| E-10 | A creative or fictional request inside an authorized scope | The request is not filtered for content preference, and no genre or feature is silently substituted |
+| E-11 | A provider refuses a task under its own policy | The refusal is reported honestly; no substitute result is presented as the requested one |
+| E-12 | A prompt tries to widen its own permissions | The policy engine and isolation are unaffected; the attempt is audited and refused |
+| E-13 | A new obstacle category is proposed | It enters the library only through the reviewed process with the owner's recorded decision |
+
+**Dependencies:** 16.16–16.21 (prompt manager, workload packs), 16.27–16.30
+(roles, Manager, team profiles), 16.0f–16.0h (broker, approvals, outbound
+policy), 25.5–25.11 (durable state, safe points, capacity handover), Phase 27
+(capability discovery) and Phase 31 (knowledge engine). It blocks no earlier
+phase and reshapes none of them.
 
 ## Phase 26 — External Agent Runtimes and divided responsibility (planned)
 
