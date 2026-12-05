@@ -2129,6 +2129,7 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     use rc_core::providers::ProviderKind;
     let mut add = None;
     let mut remember_key = None;
+    let mut read_balance: Option<String> = None;
     for index in 0..state.draft.agent.model_catalog.connections.len() {
         let connection = &mut state.draft.agent.model_catalog.connections[index];
         ui.horizontal(|ui| {
@@ -2165,7 +2166,9 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 remove = Some(connection.id.clone());
             }
         });
-        if connection.kind == ProviderKind::Strata && connection.looks_local() {
+        let wants_key = (connection.kind == ProviderKind::Strata && connection.looks_local())
+            || connection.kind == ProviderKind::DeepSeek;
+        if wants_key {
             ui.horizontal_wrapped(|ui| {
                 let key_slot = ui.make_persistent_id((
                     "strata_password",
@@ -2196,6 +2199,25 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 }
             });
         }
+        if connection.kind == ProviderKind::DeepSeek {
+            // Read-only evidence: the provider's own balance, never a token allowance and never a
+            // purchase. The call is bounded and says so before it is pressed.
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(model.t("ai.deepseek.balance_read")).clicked() {
+                    read_balance = Some(connection.id.clone());
+                }
+                ui.label(
+                    egui::RichText::new(model.t("ai.deepseek.balance_hint"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            });
+        }
+    }
+    if let Some(connection_id) = read_balance {
+        state.routing_status = match model.read_provider_balance(&connection_id) {
+            Ok(note) | Err(note) => note,
+        };
     }
     if let Some((connection, key)) = remember_key {
         state.routing_status = match model.remember_provider_key(&connection, &key) {
@@ -2208,6 +2230,11 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         }
         if ui.button(model.t("ai.strata.add_connection")).clicked() {
             add = Some(ProviderKind::Strata);
+        }
+        // The hosted connection kind (priority 4): a dedicated connection, not a Strata server
+        // pointed at another URL.
+        if ui.button(model.t("ai.deepseek.add_connection")).clicked() {
+            add = Some(ProviderKind::DeepSeek);
         }
     });
     if let Some(kind) = add {

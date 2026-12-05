@@ -1612,3 +1612,14 @@ authors = ["RCommander contributors"]
 "workload.rescue.next" = "الخطوة التالية المقترحة: {step}"
 "workload.rescue.blocker" = "لا يزال يعوق: {text}"
 "workload.rescue.suggestion_hint" = "النصف الأعلى هو السجل. والنصف الأسفل مقترح تم التحقق منه مقابل ذلك السجل؛ ولا يمنح شيئًا ولا يعيد شيئًا من تلقاء نفسه."
+
+# --- اتصال المزوّد المستضاف الأصلي (الأولوية 4).
+"ai.deepseek.add_connection" = "إضافة اتصال DeepSeek"
+"ai.deepseek.key" = "مفتاح DeepSeek (يُحفظ في المخزن المشفر ويُرسل عبر HTTPS فقط)"
+"ai.deepseek.save_key" = "حفظ المفتاح"
+"ai.deepseek.balance" = "رصيد المزوّد"
+"ai.deepseek.balance_read" = "قراءة الرصيد"
+"ai.deepseek.balance_hint" = "رصيد مالي كما يذكره المزوّد. وهو ليس حصة رموز، وهذا التطبيق لا يشتري رصيدًا ولا يعيد ضبط شيء."
+
+"ai.deepseek.balance_report" = "رصيد {id}: {balance}"
+"ai.deepseek.balance_unsupported" = "هذا الاتصال لا يوفّر قراءة موثّقة للرصيد."

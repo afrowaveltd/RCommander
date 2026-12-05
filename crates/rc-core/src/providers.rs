@@ -35,6 +35,12 @@ pub enum ProviderKind {
     Ollama,
     /// Optional Strata inference through Chat Completions.
     Strata,
+    /// DeepSeek's own API, over its documented Chat Completions protocol.
+    ///
+    /// A separate connection kind rather than "Strata pointing at another URL": the endpoint, the
+    /// credential, the discovery metadata, the balance endpoint and the account are all DeepSeek's,
+    /// and a connection that shares a protocol is not the same provider.
+    DeepSeek,
 }
 
 impl ProviderKind {
@@ -43,6 +49,7 @@ impl ProviderKind {
         match self {
             ProviderKind::Ollama => "ollama",
             ProviderKind::Strata => "strata",
+            ProviderKind::DeepSeek => "deepseek",
         }
     }
 
@@ -50,6 +57,8 @@ impl ProviderKind {
         match self {
             Self::Ollama => "http://127.0.0.1:11434",
             Self::Strata => "http://127.0.0.1:8080",
+            // The documented server address; the API is reached over HTTPS only.
+            Self::DeepSeek => "https://api.deepseek.com",
         }
     }
 
@@ -61,6 +70,9 @@ impl ProviderKind {
                     == observed.strip_suffix(":latest").unwrap_or(observed)
             }
             Self::Strata => configured == observed,
+            // A hosted provider's model identifiers are exact: `deepseek-chat` and
+            // `deepseek-reasoner` are different deployments, and so is every later revision.
+            Self::DeepSeek => configured == observed,
         }
     }
 
@@ -73,6 +85,7 @@ impl ProviderKind {
         match text.trim().to_ascii_lowercase().as_str() {
             "" | "ollama" => Some(ProviderKind::Ollama),
             "strata" => Some(ProviderKind::Strata),
+            "deepseek" => Some(ProviderKind::DeepSeek),
             _ => None,
         }
     }
@@ -134,6 +147,14 @@ impl ProviderConnection {
     /// Wallet key bound to this exact account and endpoint.
     pub fn provider_secret_id(&self) -> Result<String, ConnectionError> {
         normalize_base_url(&self.base_url).map(|url| provider_secret_id(self.kind, &self.id, &url))
+    }
+
+    /// True when this connection reaches a provider the device does not host.
+    ///
+    /// A hosted kind is never local however its URL is written: a loopback service that forwards
+    /// inference somewhere else is a local *address*, not local inference.
+    pub fn is_hosted_kind(&self) -> bool {
+        matches!(self.kind, ProviderKind::DeepSeek)
     }
 
     /// True when the URL points at this machine, which is a *hint* for the first-run wizard.

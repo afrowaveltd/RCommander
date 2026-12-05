@@ -170,10 +170,14 @@ impl Model {
         else {
             return Err(self.tf("ai.route.unknown_connection", &[("id", connection_id)]));
         };
-        if connection.kind == providers::ProviderKind::Strata
-            && !connection.looks_local()
-            && !self.settings.agent.allow_remote_models
-        {
+        // A discovery request to a provider this device does not host is a disclosure like any
+        // other, whether the provider is a local Strata server on another machine or a hosted API.
+        let reaches_remote = !connection.looks_local()
+            && matches!(
+                connection.kind,
+                providers::ProviderKind::Strata | providers::ProviderKind::DeepSeek
+            );
+        if reaches_remote && !self.settings.agent.allow_remote_models {
             return Err(self.t("ai.strata.remote_denied"));
         }
         let provider = self.provider_for_connection(&connection)?;
@@ -246,7 +250,14 @@ impl Model {
     ) -> rc_runtime::dispatch::ProviderCredentials {
         let mut credentials = rc_runtime::dispatch::ProviderCredentials::default();
         for connection in connections {
-            if connection.kind == providers::ProviderKind::Strata
+            // A credential is looked up by kind, connection and endpoint, so a key stored for one
+            // destination is never offered to another. Only kinds that authenticate are read: a
+            // local inference server has no key to find.
+            let authenticates = matches!(
+                connection.kind,
+                providers::ProviderKind::Strata | providers::ProviderKind::DeepSeek
+            );
+            if authenticates
                 && let Ok(slot) = connection.provider_secret_id()
                 && let Ok(Some(key)) = self.secrets.get(&slot)
             {
@@ -261,10 +272,13 @@ impl Model {
         connection: &ProviderConnection,
         key: &str,
     ) -> Result<String, String> {
-        if !connection.looks_local()
-            || key.is_empty()
-            || !key.bytes().all(|byte| byte.is_ascii_graphic())
-        {
+        // A key is accepted for a local endpoint, or for a hosted kind whose URL is HTTPS: the
+        // transport refuses to send a bearer token anywhere else, so accepting it here would only
+        // store a credential that could never be used.
+        let transport_ok = connection.looks_local()
+            || (connection.is_hosted_kind()
+                && connection.base_url.trim_start().starts_with("https://"));
+        if !transport_ok || key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(self.t("ai.strata.key_invalid"));
         }
         let slot = connection

@@ -359,7 +359,57 @@ impl LlmBackend {
                 }
                 Box::new(provider)
             }
+            ProviderKind::DeepSeek => {
+                let mut provider =
+                    rc_llm::DeepSeekProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = self.timeout {
+                    provider = provider.with_timeout(timeout);
+                }
+                if let Some(timeout) = self.generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                // The credential comes from the owner's encrypted store, keyed by kind, connection
+                // and endpoint, so a key for one endpoint is never offered to another.
+                if let Some(key) = self
+                    .credentials
+                    .0
+                    .get(&providers::provider_secret_id(kind, id, base_url))
+                {
+                    provider = provider.with_api_key(key);
+                }
+                Box::new(provider)
+            }
         }
+    }
+
+    /// A DeepSeek balance reader for one connection, when that connection is one.
+    ///
+    /// The balance is monetary evidence and nothing else: it is never converted into a token
+    /// allowance, and this build never tops it up, resets it or buys credit.
+    pub fn deepseek_balance(
+        &self,
+        connection: &providers::ProviderConnection,
+        control: &rc_llm::StreamControl,
+    ) -> Result<rc_llm::Balance, rc_llm::LlmError> {
+        if connection.kind != ProviderKind::DeepSeek {
+            return Err(rc_llm::LlmError::new(
+                "this connection is not a DeepSeek connection",
+            ));
+        }
+        let endpoint = providers::normalize_base_url(&connection.base_url)
+            .unwrap_or_else(|_| connection.base_url.clone());
+        let mut provider = rc_llm::DeepSeekProvider::new(&endpoint).with_proxy(self.proxy.clone());
+        if let Some(timeout) = self.timeout {
+            provider = provider.with_timeout(timeout);
+        }
+        if let Some(key) = self.credentials.0.get(&providers::provider_secret_id(
+            connection.kind,
+            &connection.id,
+            &endpoint,
+        )) {
+            provider = provider.with_api_key(key);
+        }
+        provider.balance(control)
     }
 }
 

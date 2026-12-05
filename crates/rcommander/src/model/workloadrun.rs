@@ -283,6 +283,41 @@ impl Model {
         })
     }
 
+    /// Read one hosted provider's own monetary balance.
+    ///
+    /// This is read-only evidence in the provider's currency. It is never converted into a token
+    /// allowance and never used to infer a remaining percentage: a balance and a quota are different
+    /// facts, and a provider that states one has not stated the other.
+    pub fn read_provider_balance(&mut self, connection_id: &str) -> Result<String, String> {
+        let catalogue = self.settings.agent.model_catalog.clone();
+        let connection = catalogue
+            .connections
+            .iter()
+            .find(|connection| connection.id == connection_id)
+            .cloned()
+            .ok_or_else(|| self.tf("ai.route.unknown_connection", &[("id", connection_id)]))?;
+        if connection.kind != rc_core::providers::ProviderKind::DeepSeek {
+            return Err(self.t("ai.deepseek.balance_unsupported"));
+        }
+        let backend = rc_runtime::LlmBackend {
+            timeout: Some(std::time::Duration::from_secs(5)),
+            generation_timeout: None,
+            proxy: self.settings.proxy.clone(),
+            credentials: self.provider_credentials([&connection]),
+        };
+        let balance = backend
+            .deepseek_balance(&connection, &rc_llm::StreamControl::default())
+            .map_err(|error| self.tf("workload.error", &[("reason", &error.to_string())]))?;
+        // The provider's own words are reported as its own words.
+        let text = self.tf(
+            "ai.deepseek.balance_report",
+            &[("id", connection_id), ("balance", &balance.describe())],
+        );
+        self.report(text.clone());
+        Ok(text)
+    }
+
+    /// The capacity reading a local connection can honestly provide.
     /// The capacity reading a local connection can honestly provide.
     ///
     /// A local inference server meters nothing, so what can be read is whether it answers at all.
@@ -1950,5 +1985,121 @@ mod creation_tests {
         // Asking again while it is already open does nothing rather than stacking dialogs.
         assert_eq!(model.execute("cm_NewWorkload"), CommandOutcome::None);
         assert_eq!(model.dialogs.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use crate::model::Model;
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    fn boot(fixture: &std::path::Path, kind: ProviderKind, url: &str) -> Model {
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![ProviderConnection {
+                id: "hosted".into(),
+                kind,
+                base_url: url.into(),
+                ..ProviderConnection::default()
+            }],
+            models: vec![ModelProfile {
+                id: "hosted-chat".into(),
+                connection_id: "hosted".into(),
+                model_id: "deepseek-flash".into(),
+                enabled: true,
+                context_tokens: Some(131_072),
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let home = tempfile::tempdir().unwrap();
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(fixture),
+            Location::local(home.path()),
+        );
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model
+    }
+
+    #[test]
+    fn a_balance_reading_is_only_offered_by_a_connection_that_documents_one() {
+        // The refusal is the honest half of the capability contract: a local inference server has no
+        // balance, and asking it for one would invent a reading.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = boot(
+            fixture.path(),
+            ProviderKind::Ollama,
+            "http://127.0.0.1:11434",
+        );
+        let refusal = model.read_provider_balance("hosted").unwrap_err();
+        assert!(refusal.contains("balance"), "{refusal}");
+        // A connection that does not exist is reported as such, not invented.
+        let mut hosted = boot(
+            fixture.path(),
+            ProviderKind::DeepSeek,
+            "https://api.deepseek.com",
+        );
+        assert!(hosted.read_provider_balance("absent").is_err());
+    }
+
+    #[test]
+    fn a_hosted_connection_is_never_local_however_its_address_is_written() {
+        // A loopback address that forwards inference elsewhere is a local *address*, not local
+        // inference, and the connection kind is what says so.
+        let connection = ProviderConnection {
+            id: "forwarded".into(),
+            kind: ProviderKind::DeepSeek,
+            base_url: "http://127.0.0.1:8080".into(),
+            ..ProviderConnection::default()
+        };
+        assert!(connection.looks_local(), "the address is loopback");
+        assert!(connection.is_hosted_kind(), "but the provider is hosted");
+        let hosted = ProviderConnection {
+            id: "api".into(),
+            kind: ProviderKind::DeepSeek,
+            base_url: "https://api.deepseek.com".into(),
+            ..ProviderConnection::default()
+        };
+        assert!(!hosted.looks_local());
+        assert!(hosted.is_hosted_kind());
+        // The documented default endpoint is the one the kind names.
+        assert_eq!(
+            ProviderKind::DeepSeek.default_url(),
+            "https://api.deepseek.com"
+        );
+        assert_eq!(
+            ProviderKind::parse("DeepSeek"),
+            Some(ProviderKind::DeepSeek)
+        );
+    }
+
+    #[test]
+    fn a_hosted_key_is_stored_only_for_a_transport_the_adapter_will_use() {
+        // A plaintext remote endpoint can never carry the bearer token, so a key saved for one would
+        // be a credential the application could not use.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = boot(
+            fixture.path(),
+            ProviderKind::DeepSeek,
+            "https://api.deepseek.com",
+        );
+        let mut plaintext = ProviderConnection {
+            id: "plain".into(),
+            kind: ProviderKind::DeepSeek,
+            base_url: "http://api.deepseek.example".into(),
+            ..ProviderConnection::default()
+        };
+        assert!(model.remember_provider_key(&plaintext, "sk-test").is_err());
+        plaintext.base_url = "https://api.deepseek.example".into();
+        assert!(model.remember_provider_key(&plaintext, "sk-test").is_ok());
     }
 }

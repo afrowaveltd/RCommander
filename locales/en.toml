@@ -1669,3 +1669,14 @@ authors = ["RCommander contributors"]
 "workload.rescue.next" = "Suggested next step: {step}"
 "workload.rescue.blocker" = "Still blocking: {text}"
 "workload.rescue.suggestion_hint" = "The upper half is the record. The lower half is a suggestion, checked against that record; it grants nothing and repeats nothing on its own."
+
+# --- The native hosted provider connection (Priority 4).
+"ai.deepseek.add_connection" = "Add DeepSeek connection"
+"ai.deepseek.key" = "DeepSeek API key (kept in the encrypted store, sent only over HTTPS)"
+"ai.deepseek.save_key" = "Save key"
+"ai.deepseek.balance" = "Provider balance"
+"ai.deepseek.balance_read" = "Read balance"
+"ai.deepseek.balance_hint" = "The provider's own monetary balance. It is not a token quota, and this application never buys credit or resets anything."
+
+"ai.deepseek.balance_report" = "Balance for {id}: {balance}"
+"ai.deepseek.balance_unsupported" = "This connection does not offer a documented balance reading."

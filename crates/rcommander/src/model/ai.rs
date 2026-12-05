@@ -88,6 +88,7 @@ pub fn provider_name(kind: ProviderKind) -> String {
     match kind {
         ProviderKind::Ollama => "Ollama".to_string(),
         ProviderKind::Strata => "Strata".to_string(),
+        ProviderKind::DeepSeek => "DeepSeek".to_string(),
     }
 }
 

@@ -11,9 +11,11 @@
 pub use http::StreamControl;
 pub use rc_network::http;
 
+mod deepseek;
 mod ollama_generation;
 mod openai_chat;
 mod strata;
+pub use deepseek::{Balance, BalanceLine, DeepSeekProvider};
 pub use strata::StrataProvider;
 #[cfg(test)]
 mod strata_tests;
@@ -566,6 +568,12 @@ pub fn inference_destination(
         ProviderKind::Ollama => format!("{base}/api/chat"),
         ProviderKind::Strata => format!(
             "{}/v1/chat/completions",
+            base.strip_suffix("/v1").unwrap_or(base)
+        ),
+        // The documented path carries no version segment, and a configured `/v1` suffix is dropped
+        // rather than doubled.
+        ProviderKind::DeepSeek => format!(
+            "{}/chat/completions",
             base.strip_suffix("/v1").unwrap_or(base)
         ),
     };

@@ -1665,3 +1665,14 @@ authors = ["RCommander contributors"]
 "workload.rescue.next" = "Navrhovaný další krok: {step}"
 "workload.rescue.blocker" = "Stále brání: {text}"
 "workload.rescue.suggestion_hint" = "Horní část je záznam. Dolní část je návrh ověřený proti tomuto záznamu; nic nepovoluje a nic sám neopakuje."
+
+# --- Nativní připojení hostované služby (Priorita 4).
+"ai.deepseek.add_connection" = "Přidat připojení DeepSeek"
+"ai.deepseek.key" = "Klíč API DeepSeek (uložen v šifrovaném úložišti, odesílán jen přes HTTPS)"
+"ai.deepseek.save_key" = "Uložit klíč"
+"ai.deepseek.balance" = "Zůstatek u poskytovatele"
+"ai.deepseek.balance_read" = "Načíst zůstatek"
+"ai.deepseek.balance_hint" = "Peněžní zůstatek, jak ho uvádí poskytovatel. Není to tokenová kvóta a aplikace nikdy nekupuje kredit ani nic neresetuje."
+
+"ai.deepseek.balance_report" = "Zůstatek pro {id}: {balance}"
+"ai.deepseek.balance_unsupported" = "Toto připojení nenabízí dokumentované čtení zůstatku."
