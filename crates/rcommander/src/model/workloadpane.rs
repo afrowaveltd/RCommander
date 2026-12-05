@@ -44,6 +44,7 @@ impl Model {
             panel.workload = show;
             if show {
                 panel.chat = false;
+                panel.providers = false;
             }
         }
         if show {
@@ -313,6 +314,88 @@ fn destination_permitted(connection: &ProviderConnection, allow_remote: bool) ->
 /// Wall-clock seconds, the unit the durable journal records.
 fn now() -> i64 {
     chrono::Local::now().timestamp()
+}
+
+/// The Providers view: which connection offers what, read from the owner's own configuration
+/// (priority 7, Phase 39.3).
+///
+/// The view is a *model* decision before it is a drawing decision: `rc_runtime::provider_view` says
+/// what may be shown and in which state, and the view only renders that. Nothing here probes a
+/// provider, so opening the view never sends a request anywhere.
+impl Model {
+    /// True when this panel is showing the provider view instead of a file list.
+    pub fn panel_shows_providers(&self, side: Side) -> bool {
+        self.panel(side).providers
+    }
+
+    /// True when either panel is showing the provider view.
+    pub fn any_panel_shows_providers(&self) -> bool {
+        self.left.providers || self.right.providers
+    }
+
+    /// Show or hide the provider view in a panel; the listing stays loaded either way.
+    ///
+    /// The three panel surfaces are mutually exclusive: one pane cannot show a file list, a chat and
+    /// a management view at once, and silently stacking them would hide whichever the user looked at
+    /// last.
+    pub fn set_panel_providers(&mut self, side: Side, show: bool) -> CommandOutcome {
+        let already = self.panel_shows_providers(side);
+        if already == show {
+            return CommandOutcome::None;
+        }
+        {
+            let panel = match side {
+                Side::Left => &mut self.left,
+                Side::Right => &mut self.right,
+            };
+            panel.providers = show;
+            if show {
+                panel.chat = false;
+                panel.workload = false;
+            }
+        }
+        if show {
+            self.focus = side;
+        }
+        let key = if show {
+            "providers.pane.opened"
+        } else {
+            "providers.pane.closed"
+        };
+        let text = self.t(key);
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Put the provider view in the panel that is *not* focused, so the files stay visible.
+    pub fn open_providers_beside_files(&mut self) -> CommandOutcome {
+        if self.panel_shows_providers(self.focus) {
+            return CommandOutcome::None;
+        }
+        self.set_panel_providers(self.focus.other(), true)
+    }
+
+    /// Open the provider view in its own window.
+    pub fn open_providers_window(&mut self) -> CommandOutcome {
+        if self.show_providers_window {
+            return CommandOutcome::None;
+        }
+        self.show_providers_window = true;
+        let text = self.t("providers.window.opened");
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Every provider row, built from the catalogue and the *presence* of stored credentials.
+    ///
+    /// The credential store is asked whether a slot exists, never what it contains: a management view
+    /// is not a place a secret appears.
+    pub fn provider_rows(&self) -> Vec<rc_runtime::provider_view::ProviderRow> {
+        let catalogue = &self.settings.agent.model_catalog;
+        rc_runtime::provider_view::rows(catalogue, |slot| {
+            self.secrets.get(slot).is_ok_and(|found| found.is_some())
+        })
+    }
 }
 
 #[cfg(test)]

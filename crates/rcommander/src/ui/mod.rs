@@ -10,6 +10,7 @@ pub mod editor_window;
 pub mod help_window;
 pub mod markdown_view;
 pub mod panel_view;
+pub mod provider_view;
 pub mod thumbs;
 pub mod transfer_window;
 pub mod viewer_window;

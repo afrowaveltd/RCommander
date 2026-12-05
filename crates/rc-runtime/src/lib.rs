@@ -33,6 +33,7 @@ pub mod document_draft;
 pub mod model_verification;
 pub mod native;
 pub mod original_analysis;
+pub mod provider_view;
 pub mod proxy_setup;
 pub mod research;
 pub mod workload_approval;

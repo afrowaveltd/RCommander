@@ -4682,3 +4682,80 @@ fn the_recovery_review_shows_the_record_and_the_proposal_separately() {
         .root()
         .get_by_label("workload.rescue.field.proposal");
 }
+
+/// The provider view renders in a panel, in its own window, and in a narrow panel.
+///
+/// It shows what each configured connection offers and omits what this build does not implement: a
+/// local inference server has no balance row at all, not an "N/A" one.
+#[test]
+fn the_provider_view_renders_in_both_hosts_and_a_narrow_panel() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    let (left, right) = fixture();
+    let mut first_app = app(left.path(), right.path());
+    first_app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection::new("local", "http://127.0.0.1:11434"),
+            ProviderConnection {
+                id: "hosted".into(),
+                kind: ProviderKind::DeepSeek,
+                base_url: "https://api.deepseek.com".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![ModelProfile {
+            id: "tiny".into(),
+            connection_id: "local".into(),
+            model_id: "tiny:1b".into(),
+            enabled: true,
+            local: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let mut harness = harness(first_app);
+    harness.state_mut().execute("cm_ProvidersPane");
+    harness.run();
+    assert!(
+        harness.state().model.any_panel_shows_providers(),
+        "the command opened the panel view"
+    );
+    // The view draws: the title, both connections and their capability headings.
+    harness.root().get_by_label("providers.subtitle");
+    // Two connections, so the capability heading appears once per row.
+    assert!(
+        harness
+            .root()
+            .query_all_by_label("providers.field.capabilities")
+            .count()
+            >= 2,
+        "each configured connection shows its own capability headings"
+    );
+    // The window is a second host for the same drawing, independent of the panels.
+    harness.state_mut().execute("cm_ProvidersWindow");
+    harness.run();
+    assert!(harness.state().model.show_providers_window);
+    harness.state_mut().model.show_providers_window = false;
+    harness.run();
+    // A narrow panel still lays out.
+    let (narrow_left, narrow_right) = fixture();
+    let mut narrow_app = app(narrow_left.path(), narrow_right.path());
+    narrow_app
+        .model
+        .set_panel_providers(rcommander::model::Side::Left, true);
+    let mut narrow = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
+        .with_max_steps(16)
+        .with_size(egui::Vec2::new(360.0, 420.0))
+        .build_ui_state(
+            move |ui, app: &mut RCommanderApp| {
+                let mut frame = eframe::Frame::_new_kittest();
+                <RCommanderApp as eframe::App>::ui(app, ui, &mut frame);
+            },
+            narrow_app,
+        );
+    narrow.run();
+    narrow.root().get_by_label("providers.subtitle");
+}

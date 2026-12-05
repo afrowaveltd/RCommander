@@ -642,6 +642,20 @@ impl Model {
                 outcome
             }
             "cm_workloadwindow" => self.open_workload_window(),
+            // The provider management view (priority 7).
+            "cm_providerspane" | "cm_providersbesidefiles" => self.open_providers_beside_files(),
+            "cm_providerswindow" => self.open_providers_window(),
+            "cm_providersfiles" | "cm_closeproviderspane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_providers(side)
+                        && matches!(self.set_panel_providers(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
             // Creating a workload from the owner's own words (priority 2).
             "cm_newworkload" => self.open_new_workload(),
             "cm_chatfiles" | "cm_closechatpane" => {

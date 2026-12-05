@@ -168,6 +168,11 @@ pub struct Panel {
     /// The listing is untouched while the status view is shown, exactly as for the chat, and the
     /// two surfaces are mutually exclusive because one pane cannot be two things at once.
     pub workload: bool,
+    /// Show the provider management view in this panel instead of the file list (priority 7).
+    ///
+    /// The listing is untouched while it is shown, exactly as for the chat and the workload status,
+    /// and the three surfaces are mutually exclusive because one pane cannot be three things.
+    pub providers: bool,
 }
 
 impl Panel {
@@ -208,6 +213,7 @@ impl Panel {
             path_edit: None,
             chat: false,
             workload: false,
+            providers: false,
         }
     }
 
@@ -540,6 +546,8 @@ pub struct Model {
     /// Separate from a panel already showing the status view: the panel and the window are two
     /// places for the same durable view, and opening one must not close the other.
     pub show_workload_window: bool,
+    /// The provider management window is open (priority 7).
+    pub show_providers_window: bool,
     /// The automatic-handover allowance each workload has used in this application run.
     ///
     /// Kept here rather than created per click, so the bounded allowance means what it says: one
@@ -819,6 +827,7 @@ impl Model {
             show_agent_panel: false,
             show_chat_panel: false,
             show_workload_window: false,
+            show_providers_window: false,
             workload_handovers: std::collections::BTreeMap::new(),
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             workload_approvals: workloadrun::WorkloadApprovals::default(),

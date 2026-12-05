@@ -1080,6 +1080,13 @@ impl RCommanderApp {
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
+                    if self.model.panel_shows_providers(*side) {
+                        // The provider view is a surface over the panel: the listing, selection and
+                        // history stay loaded while it is shown.
+                        crate::ui::provider_view::embedded(ui, &mut self.model, &palette);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
                     if self.model.panel_shows_workload(*side) {
                         // The panel keeps its listing, selection and history while the status
                         // view is shown, so returning to the files lands where the user was.
@@ -1683,6 +1690,14 @@ impl eframe::App for RCommanderApp {
             let palette = self.palette.clone();
             if crate::ui::workload_view::show(ctx, &mut self.model, &palette) {
                 self.model.show_workload_window = false;
+            }
+        }
+        if self.model.show_providers_window {
+            // The same three-host arrangement as the workload board: one drawing function serves the
+            // panel and the window, with no second window framework.
+            let palette = self.palette.clone();
+            if crate::ui::provider_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_providers_window = false;
             }
         }
         if self.model.show_agent_panel {
