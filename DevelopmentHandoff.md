@@ -110,7 +110,7 @@ Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Workspace tests | `cargo test --locked --workspace -j 8` | **2841 passed, 0 failed, 13 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 8` | **2842 passed, 0 failed, 13 ignored** |
 | All targets | `cargo test --locked --workspace --all-targets -j 8` | **2818 passed, 0 failed, 13 ignored** |
 | Formatting | `cargo fmt --all --check` | Pass |
 | Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 8 -- -D warnings` | Pass |
@@ -123,7 +123,8 @@ Focused suites: `workload_board` 9 · `workload_run` 17 · `workload_rescue` 11 
 `rc-i18n --lib` 68 (all three packs at key and placeholder parity, RTL asserted).
 
 Test counts by increment: 2773 at baseline → 2790 (A2, +17) → 2818 (A1, +28) → 2841 (B's
-`provider_definition` +12 and A3's `workload_rescue` +11).
+`provider_definition` +12 and A3's `workload_rescue` +11) → 2842 (the per-run handover allowance
+test, which also caught a real defect: the route requirement ignored the owner's remote setting).
 
 **Not run in this continuation, and therefore not claimed:** any live provider integration, any live
 inference, and native Windows runtime verification. Cross-compilation is not native runtime
@@ -146,11 +147,12 @@ ImplementationStatus when it settles, not assumed here.
 - **The rescue prompt is not yet budget-checked against a model's context.** `MAX_REPLY_BYTES` bounds
   the reply; the prompt is bounded only by the size of the workload record. A workload with hundreds
   of steps would produce a long prompt, and the caller's dispatch path is what currently limits it.
-- **`Review` and `HandOver` share one allowance ledger lifetime.** Each GUI action creates a fresh
-  `HandoverLedger::default()`, so the "one automatic handover per run" bound is per click rather than
-  per run while there is no GUI run loop. This is safe (the durable history still refuses to revisit
-  a failed destination through the router) but it is weaker than the intent and must be tightened
-  when the run loop lands.
+- ~~The handover allowance was per click rather than per run.~~ **Fixed:** `Model.workload_handovers`
+  now holds one `HandoverLedger` per workload for the life of the application, so pressing the button
+  twice cannot walk a workload through a list of providers. Fixing it also exposed a real defect: the
+  routing requirement did not carry the owner's `allow_remote_models` value, so while the
+  per-destination permission permitted a remote endpoint the router refused it, and a review of a
+  remote-only set of candidates would have shown nothing. Both are covered by a test now.
 
 ### Next concrete executable step
 

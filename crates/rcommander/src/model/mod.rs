@@ -536,6 +536,14 @@ pub struct Model {
     /// Separate from a panel already showing the status view: the panel and the window are two
     /// places for the same durable view, and opening one must not close the other.
     pub show_workload_window: bool,
+    /// The automatic-handover allowance each workload has used in this application run.
+    ///
+    /// Kept here rather than created per click, so the bounded allowance means what it says: one
+    /// workload can move once in a session, and a second press cannot walk it through a list of
+    /// providers. The ledger is memory-only by design — the *durable* protection against returning
+    /// to a failed destination is `Workload.handovers`, which survives a restart.
+    pub workload_handovers:
+        std::collections::BTreeMap<String, rc_runtime::workload_run::HandoverLedger>,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -797,6 +805,7 @@ impl Model {
             show_agent_panel: false,
             show_chat_panel: false,
             show_workload_window: false,
+            workload_handovers: std::collections::BTreeMap::new(),
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,

@@ -17,7 +17,6 @@ use rc_core::provider_capacity::{PauseKind, Replacement};
 use rc_core::providers::ProviderConnection;
 use rc_core::workload::{Journal, Workload};
 use rc_runtime::workload_board::{self, Action, Route};
-use rc_runtime::workload_run::HandoverLedger;
 
 impl Model {
     /// True when this panel is showing the workload status instead of a file list.
@@ -191,7 +190,11 @@ impl Model {
         let (mut workload, journal) = self.open_workload(id)?;
         let catalogue = self.settings.agent.model_catalog.clone();
         let quota = self.workload_quota()?;
-        let requirement = rc_core::routing::Workload::text("chat", 128, 128);
+        // The requirement and the per-destination permission must agree: if the router were told
+        // remote is not allowed while the closure permits a remote endpoint, every remote
+        // candidate would be silently unreachable and the review would show nothing.
+        let mut requirement = rc_core::routing::Workload::text("chat", 128, 128);
+        requirement.allow_remote = self.remote_inference_allowed();
         let allow_remote = self.remote_inference_allowed();
         let route = Route {
             catalogue: &catalogue,
@@ -218,7 +221,11 @@ impl Model {
         let (mut workload, journal) = self.open_workload(id)?;
         let catalogue = self.settings.agent.model_catalog.clone();
         let quota = self.workload_quota()?;
-        let requirement = rc_core::routing::Workload::text("chat", 128, 128);
+        // The requirement and the per-destination permission must agree: if the router were told
+        // remote is not allowed while the closure permits a remote endpoint, every remote
+        // candidate would be silently unreachable and the review would show nothing.
+        let mut requirement = rc_core::routing::Workload::text("chat", 128, 128);
+        requirement.allow_remote = self.remote_inference_allowed();
         let allow_remote = self.remote_inference_allowed();
         let route = Route {
             catalogue: &catalogue,
@@ -226,7 +233,9 @@ impl Model {
             requirement: &requirement,
             now: now(),
         };
-        let mut ledger = HandoverLedger::default();
+        // The allowance belongs to the run, not to the click: pressing the button twice must not
+        // walk the workload through a list of providers.
+        let mut ledger = self.workload_handovers.get(id).cloned().unwrap_or_default();
         let outcome = workload_board::hand_over(
             &mut workload,
             &journal,
@@ -235,6 +244,7 @@ impl Model {
             &mut ledger,
         )
         .map_err(|error| error.to_string())?;
+        self.workload_handovers.insert(id.to_string(), ledger);
         Ok(WorkloadActionResult::Handed(outcome))
     }
 
@@ -406,5 +416,108 @@ mod tests {
         assert_eq!(model.workload_side(), Some(Side::Left));
         model.focus = Side::Right;
         assert_eq!(model.workload_side(), Some(Side::Right));
+    }
+
+    #[test]
+    fn the_automatic_handover_allowance_belongs_to_the_run_not_to_the_click() {
+        // The plan bounds automatic switching so a workload cannot be walked through a list of
+        // providers. If the ledger were created per click, pressing the button twice would defeat
+        // that bound; this test is the guard.
+        use super::{Journal, ProviderConnection, Workload, WorkloadActionResult};
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(dir.path());
+        let now = 1_000;
+        let mut record = Workload::new("bounded", "publish the report", now);
+        {
+            let mut session = rc_core::workload::Session::open(&mut record, &journal, now).unwrap();
+            session
+                .add(rc_core::workload::StepSpec::new("upload", "upload it").accepting("uploaded"))
+                .unwrap();
+            rc_runtime::workload_run::record_pause(
+                &mut session,
+                "account-a",
+                rc_core::provider_capacity::PauseReason::capacity_exhaustion(),
+                None,
+                now,
+            )
+            .unwrap();
+        }
+        let mut model = model(dir.path());
+        // The workload journal lives in this profile, not the process-wide one.
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        // Two connections, both permitted, so only the allowance can stop the second move.
+        let connection = |id: &str, url: &str| ProviderConnection::new(id, url);
+        model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            models: vec![
+                rc_core::model_catalog::ModelProfile {
+                    id: "account-a".into(),
+                    connection_id: "account-a".into(),
+                    model_id: "account-a".into(),
+                    enabled: true,
+                    // The endpoint is loopback, so the owner classifies these as local.
+                    local: true,
+                    context_tokens: Some(8_192),
+                    capabilities: [rc_core::model_catalog::Capability::Text]
+                        .into_iter()
+                        .collect(),
+                    ..rc_core::model_catalog::ModelProfile::default()
+                },
+                rc_core::model_catalog::ModelProfile {
+                    id: "swap".into(),
+                    connection_id: "account-b".into(),
+                    model_id: "swap".into(),
+                    enabled: true,
+                    local: true,
+                    context_tokens: Some(8_192),
+                    capabilities: [rc_core::model_catalog::Capability::Text]
+                        .into_iter()
+                        .collect(),
+                    ..rc_core::model_catalog::ModelProfile::default()
+                },
+            ],
+            connections: vec![
+                connection("account-a", "http://127.0.0.1:11434"),
+                connection("account-b", "http://127.0.0.1:11435"),
+            ],
+            routes: vec![rc_core::model_catalog::RoutingPreference {
+                task: "chat".into(),
+                model_ids: vec!["account-a".to_owned(), "swap".to_owned()],
+                ..rc_core::model_catalog::RoutingPreference::default()
+            }],
+            ..rc_core::model_catalog::ModelCatalog::default()
+        };
+        let first = model.hand_over_workload("bounded").unwrap();
+        let WorkloadActionResult::Handed(outcome) = &first else {
+            panic!("expected a handover outcome, got {first:?}");
+        };
+        assert!(
+            outcome.resumed(),
+            "the first move is permitted: {outcome:?}"
+        );
+        assert_eq!(model.workload_handovers["bounded"].attempts(), 1);
+        // The replacement runs out of capacity too; the same run may not move again.
+        let mut record = journal.load("bounded").unwrap();
+        record.capacity_pause = Some(rc_core::provider_capacity::Pause::on_capacity(
+            "swap",
+            rc_core::provider_capacity::Snapshot::new(0, None).unwrap(),
+        ));
+        let pause = record
+            .capacity_pause
+            .clone()
+            .expect("the fixture paused it");
+        let mut session = rc_core::workload::Session::open(&mut record, &journal, 2_000).unwrap();
+        session.checkpoint_pause(pause, 2_000).unwrap();
+        drop(session);
+        let second = model.hand_over_workload("bounded").unwrap();
+        let WorkloadActionResult::Handed(outcome) = &second else {
+            panic!("expected a handover outcome, got {second:?}");
+        };
+        assert!(
+            matches!(
+                outcome,
+                rc_runtime::workload_run::Handover::AllowanceUsed { .. }
+            ),
+            "a second automatic move in the same run is refused: {outcome:?}"
+        );
     }
 }

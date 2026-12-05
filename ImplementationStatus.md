@@ -21,13 +21,13 @@ Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, worktree
 | Check | Command | Result |
 | --- | --- | --- |
 | Rust formatting | `cargo fmt --all --check` | Pass |
-| Workspace tests | `cargo test --locked --workspace -j 8` | 2841 passed, 0 failed, 13 ignored |
+| Workspace tests | `cargo test --locked --workspace -j 8` | 2842 passed, 0 failed, 13 ignored |
 | All targets | `cargo test --locked --workspace --all-targets -j 8` | 2818 passed, 0 failed, 13 ignored |
 | Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 8 -- -D warnings` | Pass |
 | Release build | `cargo build --locked --workspace --release -j 8` | Pass |
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 8` | Pass |
 
-The counts grew from 2773 (baseline, `2275603`) by the 68 tests this continuation added, and the 13
+The counts grew from 2773 (baseline, `2275603`) by the 69 tests this continuation added, and the 13
 ignored tests are the same opt-in live tests as before — none of them was run here, and none is
 claimed. The two opt-in live Codex tests were **not** re-run at this revision; the capacity adapter
 sources are unchanged from `9a29a53`, where the live payload is recorded, but that is continuity
