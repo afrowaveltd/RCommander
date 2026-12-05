@@ -981,12 +981,56 @@ fn tree_dialog_collects_nested_directories() {
     assert_eq!(state.root, left.path().to_string_lossy());
 }
 
+/// Write `content` to `path` and pin its modification time to `seconds`.
+///
+/// The directory comparison is a size-and-mtime comparison, and `mtime` has one-second granularity.
+/// A fixture that wrote the two "identical" files at whatever moment the test happened to run made the
+/// assertion depend on the wall clock: two writes a second apart produced different timestamps and the
+/// comparison correctly reported a difference. Pinning the time is what makes the fixture deterministic
+/// without weakening anything the test asserts.
+fn write_at(path: &Path, content: &[u8], seconds: u64) {
+    write(path, content);
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    file.set_times(fs::FileTimes::new().set_modified(when).set_accessed(when))
+        .unwrap();
+}
+
+#[test]
+fn the_directory_comparison_compares_size_and_modification_time() {
+    // The semantics the deterministic fixture below relies on, stated as a test of its own: two files
+    // of the same size are still a difference when their modification times differ. This is the
+    // behaviour that made the original fixture clock-dependent, and pinning it here means a future
+    // change to the comparison is a test failure rather than a flake somewhere else.
+    let (_left_dir, right_dir, mut model) = fixture();
+    write_at(&right_dir.path().join("alpha.txt"), b"aaa", 1_000_000);
+    write_at(&right_dir.path().join("beta.log"), b"bbbb", 1_000_900);
+    write_at(&right_dir.path().join("gamma.txt"), b"ccccc", 1_000_000);
+    // The left side of `alpha.txt` keeps whatever the fixture gave it, so the pair differs in time as
+    // well as in content; `beta.log` is identical in size and differs only in time.
+    model.refresh_all();
+    assert!(model.execute("cm_CompareDirs").is_ok());
+    let Some(Dialog::Compare(state)) = model.top_dialog() else {
+        panic!("expected the comparison dialog");
+    };
+    let beta = state.rows.iter().find(|r| r.name == "beta.log").unwrap();
+    assert_eq!(
+        beta.status, "!=",
+        "equal size with a different modification time is reported as a difference"
+    );
+    assert_eq!(beta.left_size, Some(4));
+    assert_eq!(beta.right_size, Some(4));
+}
+
 #[test]
 fn compare_directories_marks_differences() {
     let (left_dir, right_dir, mut model) = fixture();
     // same name, different content/size, plus a right-only file
     write(&right_dir.path().join("alpha.txt"), b"different size");
-    write(&right_dir.path().join("beta.log"), b"bbbb");
+    // The one file the test expects to be identical gets the same modification time on both sides, so
+    // the assertion does not depend on how long the machine took between the two writes.
+    write_at(&right_dir.path().join("beta.log"), b"bbbb", 1_000_000);
+    write_at(&left_dir.path().join("beta.log"), b"bbbb", 1_000_000);
     write(&right_dir.path().join("right-only.txt"), b"x");
     model.refresh_all();
     assert!(model.execute("cm_CompareDirs").is_ok());

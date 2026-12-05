@@ -8991,6 +8991,29 @@ outbound policy), 21.1 (system information), 27.1–2 (discovery). Ordered after
 Phase 25.11 application integration; no step here blocks ordinary file management
 or basic chat, and no provider is required for the application to work.
 
+### External agent systems as contractors (owner direction, 2026-12-06)
+
+RCommander must be able to work with *complete external agent systems*, not only with individual
+language models. A worker may be a native RCommander agent, a raw model connection, DeepSeek Harness,
+Codex, Goose, another compatible system, or a human specialist. The specification and stable step IDs
+are Phase 41. This is **additive** to the existing work (16.27–16.30 roles, 16.0f–16.0h broker and
+approvals, 16.36–16.37 grants, 25.5–25.12 durable work and governance, 25.11 interchangeable workers)
+and introduces no second orchestration framework: an external agent system is one more *worker* behind
+the contracts that already exist.
+
+**The principle.** An external agent system is a **contractor**. It has its own internal capabilities,
+workflows and limits, and RCommander neither reimplements them nor pretends to control them. What
+RCommander owns is the assignment, the approved revision, the durable record, the permissions it
+grants and the evidence it accepts.
+
+| Decision | Recorded contract |
+| --- | --- |
+| A common delegation contract | One contract covers assignment and approved revision, capability discovery, working directory and resource boundaries, permitted operations, data disclosure, budget and capacity, progress reporting, approval requests, cancellation, checkpoints, result artifacts, verification evidence, recovery and handover. See 41.1. |
+| No borrowed authority | An external contractor must never receive more authority than RCommander holds for that work. Its own capabilities do not widen the owner's grants, and its internal approvals are not RCommander approvals. See 41.2. |
+| Honest enforcement boundaries | RCommander must not claim to enforce a filesystem, process or network restriction that the integration cannot actually enforce. Where a boundary is advisory, it is stated as advisory, and delegation to such a contractor is the owner's decision. See 41.3. |
+| Reuse before reimplementation | An external agent system that already does something well is used rather than reinvented. Importing one does not privilege it: no provider or agent system receives special status, precedence or trust merely because it contributed to RCommander's own development. See 41.4. |
+| Optional, and never required | External contractor integration is optional. Ordinary file management, chat and a native workload keep working with none configured. |
+
 ## Phase 40 — The working environment: capability resolution, prepared prerequisites, structured decisions (owner direction, 2026-12-05, recorded)
 
 Records the decision set in the roadmap section "RCommander 2030 — the working
@@ -9134,6 +9157,81 @@ application behaves identically as a purely local tool.
 **Dependencies:** 16.1, 16.0f–16.0h, 16.16–16.21, 21.1, 25.5–25.12, 27, 32, 39.
 Ordered after the Phase 39 foundations; no step here blocks ordinary file
 management, basic chat or the existing workload execution path.
+
+## Phase 41 — External agent systems as contractors (owner direction, 2026-12-06, recorded)
+
+Records the decision set in the roadmap section "External agent systems as contractors". This phase is
+**planned**: nothing below is claimed as implemented. It extends 16.27–16.30 (roles), 16.0f–16.0h
+(broker, approvals, disclosure), 16.36–16.37 (grants), 25.5–25.12 (durable work, capacity, rescue,
+governance) and 25.11 (interchangeable workers, capacity handover) rather than replacing them, and it
+deliberately creates no second scheduler, task store or policy engine.
+
+The working objective, stated once: RCommander owns the work, and a worker — native, local model,
+hosted provider, external agent system or human — is interchangeable within the authority the owner
+granted. An external agent system keeps its own internal workflow; RCommander keeps the assignment,
+the record, the permissions and the evidence.
+
+#### 41.1 One delegation contract
+
+A single contract describes what RCommander hands to any worker, and every worker type is adapted to
+it rather than the reverse. It covers, at minimum:
+
+| Field | Meaning |
+| --- | --- |
+| Assignment and revision | The objective the owner approved, with its revision, and the ruling that a change needs a new revision |
+| Capability discovery | What the worker says it can do, as a *declaration* that the application still checks against its own permissions |
+| Boundaries | The working directory or directories, the resource limits and the operations permitted there |
+| Disclosure | Which data may leave this machine, to which destination, under which owner decision |
+| Budget and capacity | Token, monetary and time bounds; the capacity reading and its kind; the handover rules |
+| Progress | Bounded, structured progress reports — never a claim of success as evidence |
+| Approvals | The worker's requests for a decision, answered by the owner through the existing approval channel |
+| Cancellation | A bounded stop with a recorded reason and a safe point |
+| Checkpoints | Where the work stands, in the same durable record the native executor uses |
+| Artifacts and evidence | What was produced, with fingerprints, and what establishes that it answers the assignment |
+| Recovery and handover | What an interrupted delegation resumes, and what may move to another eligible worker |
+
+**DoD:** one headless trait covers a native worker and at least one external system; a fixture worker
+exercises every field; the contract has no field an adapter could ignore silently.
+
+#### 41.2 Authority is never borrowed
+
+An external contractor's own permissions, capabilities and internal approvals are *not* RCommander
+authority. Concretely: a contractor that can run shell commands does not thereby gain the owner's
+permission to run them here; a contractor that approves its own sub-steps has not obtained the
+owner's approval; and a model's statement that it did something is not evidence that it happened.
+
+**DoD:** a fixture contractor that claims broader capability than it was granted is refused; a
+contractor's internal approval does not satisfy an RCommander approval request; a test proves the
+grant is neither widened nor laundered through the contractor.
+
+#### 41.3 Honest enforcement boundaries
+
+Delegation must state what RCommander can actually enforce. For a native worker the application
+enforces the path policy, the approval, the audit and the cancellation. For an external process it may
+enforce the working directory and the command line, but not what that process does with the network.
+For a hosted service it may enforce the destination and the payload it sends, and nothing about the
+provider's own retention.
+
+An integration therefore declares its enforcement level — enforced, advisory, or unenforceable — per
+boundary, and the owner sees it before delegating. Claiming enforcement the integration cannot provide
+is the failure this section exists to prevent.
+
+**DoD:** every boundary in the contract carries an enforcement level and a test that an unenforceable
+one is displayed as such rather than as a guarantee.
+
+#### 41.4 Reuse, and no privileged contributor
+
+An external agent system is used rather than reimplemented where it is already good at something.
+Reuse never confers trust or precedence: no provider or agent system is preferred, whitelisted or
+trusted because it contributed to this project's development, and the same review, licensing and
+security requirements apply to every one of them.
+
+**DoD:** a reused integration passes the same permission, disclosure and evidence tests as a native
+worker; no code path keys behaviour on a contributor identity.
+
+**Dependencies:** 16.27–16.30, 16.0f–16.0h, 16.36–16.37, 25.5–25.12, 25.11, and the Phase 40
+capability-resolution levels that decide whether a missing capability is worth delegating at all.
+Ordered after the Phase 39/40 foundations; no step here blocks anything that exists today.
 
 ## Ideas backlog (not scheduled yet, cheapest value first)
 
