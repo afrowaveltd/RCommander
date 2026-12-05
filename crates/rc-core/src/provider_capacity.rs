@@ -90,6 +90,66 @@ pub struct Pause {
     pub snapshot: Snapshot,
 }
 
+/// Rebind a capacity-paused workload through the existing router. The caller must
+/// verify local weights or hold fresh disclosure approval for each exact candidate.
+/// This function records the handover. The caller still projects fresh context and
+/// uses the ordinary dispatch broker to send it.
+pub fn resume_on_route(
+    session: &mut crate::workload::Session<'_>,
+    catalogue: &crate::model_catalog::ModelCatalog,
+    ledger: &crate::quota::QuotaLedger,
+    requirement: &crate::routing::Workload,
+    now: i64,
+    mut permits: impl FnMut(
+        &crate::providers::ProviderConnection,
+        &crate::providers::ResolvedModel,
+    ) -> bool,
+) -> Result<Option<crate::providers::ResolvedModel>, crate::workload::WorkloadError> {
+    let Some(pause) = session.workload().capacity_pause.as_ref() else {
+        return Ok(None);
+    };
+    let Some(previous) = catalogue
+        .models
+        .iter()
+        .find(|model| model.id == pause.provider)
+        .and_then(|model| {
+            catalogue
+                .connections
+                .iter()
+                .find(|connection| connection.id == model.connection_id)
+        })
+    else {
+        return Ok(None);
+    };
+    let previous_url = crate::providers::normalize_base_url(&previous.base_url).ok();
+    let mut eligible = catalogue.clone();
+    for model in &mut eligible.models {
+        model.enabled = crate::providers::resolve(catalogue, &model.id).is_ok_and(|binding| {
+            catalogue
+                .connections
+                .iter()
+                .find(|connection| connection.id == binding.connection_id)
+                .is_some_and(|connection| {
+                    connection.id != previous.id
+                        && (previous_url.as_ref() != Some(&binding.base_url)
+                            || connection.kind != previous.kind
+                            || connection.account != previous.account)
+                        && permits(connection, &binding)
+                })
+        });
+    }
+    let decision = crate::routing::choose(&eligible, ledger, requirement, now);
+    let Some(binding) = decision
+        .model_id()
+        .and_then(|id| crate::providers::resolve(&eligible, id).ok())
+    else {
+        return Ok(None);
+    };
+    crate::executor::reconcile_after_interruption(session, "provider capacity handover")?;
+    session.resume_with(&binding.model_id, now)?;
+    Ok(Some(binding))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +178,82 @@ mod tests {
         assert_eq!(snapshot.remaining_basis_points(), None);
         assert_eq!(snapshot.reset_at, Some(1_000));
         assert!(threshold.reached(Snapshot::new(0, None).unwrap()));
+    }
+
+    #[test]
+    fn handover_requires_an_eligible_alternative_and_fresh_disclosure_for_its_binding() {
+        use crate::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
+        use crate::providers::ProviderConnection;
+        use crate::quota::QuotaLedger;
+        use crate::routing;
+        use crate::workload::{Journal, Session, Workload};
+
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = chrono::Utc::now().timestamp();
+        let mut record = Workload::new("capacity-handover", "perform the authorized task", now);
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session.resume_with("exhausted", now).unwrap();
+        let pause = Pause {
+            provider: "exhausted".into(),
+            snapshot: Snapshot::new(0, None).unwrap(),
+        };
+        session.checkpoint_capacity(pause.clone(), now).unwrap();
+        let model = |id: &str, connection: &str, context: u64| ModelProfile {
+            id: id.into(),
+            connection_id: connection.into(),
+            model_id: id.into(),
+            enabled: true,
+            context_tokens: Some(context),
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        };
+        let catalogue = ModelCatalog {
+            models: vec![
+                model("exhausted", "account-a", 8_192),
+                model("same-connection", "account-a", 8_192),
+                model("undersized", "account-b", 100),
+                model("replacement", "account-b", 8_192),
+            ],
+            connections: vec![
+                ProviderConnection::new("account-a", "https://a.example.test"),
+                ProviderConnection::new("account-b", "https://b.example.test"),
+            ],
+            routes: vec![RoutingPreference {
+                task: "chat".into(),
+                model_ids: ["exhausted", "same-connection", "undersized", "replacement"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ..RoutingPreference::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let ledger = QuotaLedger::new(&[]).unwrap();
+        let mut requirement = routing::Workload::text("chat", 128, 128);
+        requirement.allow_remote = true;
+        let refused = resume_on_route(
+            &mut session,
+            &catalogue,
+            &ledger,
+            &requirement,
+            now,
+            |connection, _| connection.id == "account-a",
+        )
+        .unwrap();
+        assert_eq!(refused, None);
+        assert_eq!(session.workload().capacity_pause.as_ref(), Some(&pause));
+        let resumed = resume_on_route(
+            &mut session,
+            &catalogue,
+            &ledger,
+            &requirement,
+            now,
+            |connection, _| connection.base_url == "https://b.example.test",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resumed.model_id, "replacement");
+        assert_eq!(session.workload().provider.as_deref(), Some("replacement"));
+        assert!(session.workload().capacity_pause.is_none());
     }
 }

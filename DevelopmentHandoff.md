@@ -33,10 +33,12 @@ cache forecasts and the settings wizard for the new fields remain open.
 
 Phase 25.11 now persists a structured capacity pause in the existing journal
 before admitting another step. The deterministic continuation fixture verified
-workload recovery with no model and no replay. Next Phase 25.11 step is to
-connect the executor to a real adapter's read-only capacity stream, then reuse
-the router and disclosure broker for eligible replacement. Local rescue remains
-pending. No quota-reset or purchase operation was added.
+workload recovery with no model and no replay. The headless handover entry
+point reuses the router to admit eligible replacements after reconciliation.
+The test proves approval for the exhausted connection cannot authorize the
+alternative. Next Phase 25.11 step is to connect a real adapter's read-only
+capacity readings and invoke this entry point from the application with
+destination-bound permission evidence. Local rescue remains pending.
 
 ## 2026-12-04 Phase 16.10c.4 completion and 16.10c.5 integration
 

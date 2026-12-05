@@ -7072,9 +7072,10 @@ Rules that come from the rest of the design and do not change here:
 
 Owner-approved architectural requirement. It is recorded here as an **additive**
 follow-up to Phase 16.10c. The headless executor implements the capacity
-checkpoint at step boundaries and deterministic resumption is exercised.
-Provider-specific feeds, automatic eligible replacement and rescue-worker
-integration remain planned. See ImplementationStatus for the verified scope.
+checkpoint at step boundaries, eligible replacement through the router and
+deterministic resumption. Provider-specific feeds, automatic handover in an
+application workload and rescue-worker integration remain planned. See
+ImplementationStatus for the verified scope.
 
 **The principle.** An AI provider may become unavailable at any time. The user's
 work must remain available, recoverable and transferable. RCommander therefore

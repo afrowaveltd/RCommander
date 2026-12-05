@@ -55,10 +55,17 @@ Linux. The two capacity-specific unit tests passed, including validation of
 the owner's setting. The existing unknown-external-effect fixture still
 requires reconciliation before replay.
 
+The headless `provider_capacity::resume_on_route` handover uses the current
+route, checks capacity and capability through admission, and excludes the
+exhausted connection. Its caller must confirm local weights or supply fresh
+approval for the exact provider connection and model. The three capacity
+tests passed, including retention of the pause when only the old endpoint
+is approved and selection of the fitting provider when the new one is
+approved. Reconciliation precedes the journal rebind.
+
 Pending: live account adapters, an application caller supplying capacity
-readings during execution, automatic eligible-provider selection after
-the pause, and the optional local rescue model. The adapter contract reads
-capacity only. It has no purchase or reset operation.
+readings and invoking handover, and the optional local rescue model. The
+adapter contract reads capacity only. It has no purchase or reset operation.
 
 ## 2026-12-05 — Provider fit in live routing
 
