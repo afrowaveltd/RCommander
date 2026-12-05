@@ -13,6 +13,510 @@ cargo test --workspace
 
 ---
 
+## 2026-12-04 — Phase 16.10c.4 complete: approved candidate validation, and 16.10c.5 integration
+
+Branch `feature/progressive-workspace-analysis`, commits `3f6b467`, `dc785b2`,
+`05b4523`, `8a13d51` on top of `fcd97c6`.
+
+**Validation of a staged candidate (16.10c.4, the recorded next step).**
+`rc_core::validate` now describes *what* can check a file and can run exactly
+that: a parser this application runs in-process (JSON, TOML), a syntax-only child
+process from a table fixed in code (`bash -n`, `node --check`, a Python
+`compile()` rather than an import) — or an explicit "no check for this type"
+carrying the reason, including "bash would parse this, but bash is not installed".
+A parser always wins; a program is offered only when that program is installed.
+
+The external tier runs one program with one fixed argv in a parse-only mode. The
+module documents and tests why that is safe enough to offer: no shell (the
+candidate is substituted into a fixed argument position, so `;` or `$(…)` in a
+path stays one argument), `env_clear` so no `BASH_ENV`/`ENV`/`PYTHONSTARTUP`/
+`NODE_OPTIONS` can be sourced into the run, a scratch working directory with
+output redirected to files, the reviewed digest checked before *and* after the
+run, and a deadline plus cancellation that kill and reap the child. Output is
+bounded. A test runs a real `bash -n` over a script containing `touch` and proves
+the marker never appears: the candidate is parsed, never executed.
+
+In the review, the owner asks for one check of the selected candidate; what would
+run is displayed first, and a program waits for a second, explicit confirmation
+that names the exact command and says it is a separate approval that does not
+apply the change. Results are kept against the digest of the candidate that was
+read and are only shown while they still describe what the ticks would write, so
+unticking a hunk turns the verdict into "the checked text is no longer what these
+ticks would write". Unsupported, unavailable, cancelled, timed out, stale and
+failed are all distinct from passed, and a pass is described as "the text parses",
+never as proof of correctness.
+
+**Chat-surface integration (16.10c.5).** The chat panel carries the workflow in
+order — propose edits, review the proposals, send changes back — each running the
+command the row menu already uses, so no step has a second implementation. The
+strip appears as soon as a workspace is open, disables reviewing until confirmed
+findings exist and says why. Tests drive the real surface in English, Czech and
+Arabic.
+
+**Verification.** Linux x86_64, Rust 1.97.1, `2bfb49d`: `cargo fmt --all --check`
+clean; `cargo test --locked --workspace --all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR` → **2,695 passed, 0 failed, 11 ignored** (the opt-in live
+test is the eleventh); `cargo clippy --locked --workspace --all-targets -- -D
+warnings` clean; `cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 — a compile check, never reported as Windows execution. Logs:
+`target/workspace-validation-evidence/green-*.log`.
+
+One intermediate full run of the same tree failed two tests while the 39.8 B local
+model was still resident in memory (12 GB in use of 125): the interactive lockout
+test returned `Busy` from its auth-guard store, and the workspace pause/stop test
+missed a timing assertion. Both pass in isolation and in the clean rerun above, and
+neither is touched by this increment, so they are recorded here as a
+load-sensitive pair rather than as a regression — with the run's log kept beside
+the passing one.
+
+**Live local-model acceptance (recorded, partial).** An ignored test
+(`live_local_model_edits_a_script_larger_than_its_context`) drives the real
+provider through a 46 KiB script past the 4,096-token fallback context and prints
+the exact request/reply shapes. Against the installed `flint:latest` (39.8 B,
+Ollama on loopback, 231 s) the run produced **no usable range report**: the model
+is a thinking model whose hidden reasoning consumed the entire output reserve
+(`max_output=768` → `content=0 done=length answer_tokens=768`; retry at `2048` →
+`content=0 done=length answer_tokens=2048`). The engine refused the empty reports,
+confirmed **0 of 46,249 bytes** and reported `workspace.read_output_exhausted`;
+nothing was written to a copy or an original. A direct HTTP probe of the same
+endpoint with a larger budget does answer (`done=stop`, 100 chars of content), so
+the model works and the gap is the reserve. The defect is recorded as a backlog
+item in the plan; it is **not** part of the completed claim. The live test asserts
+what holds in both outcomes: an incomplete run never claims the copy, never
+completes the source, and proposing or checking writes nothing.
+
+### Native Windows: found, fixed and verified (2026-12-04/05)
+
+The first hosted run of this branch's Windows job failed nineteen workspace tests.
+None had ever run on Windows: the checkpoint, review and editing work was verified on
+Linux only, and the status entries said so. CI provided the missing platform, and each
+fix was found by a diagnostic added for it rather than by guessing:
+
+| Symptom | Cause | Commit |
+| --- | --- | --- |
+| `workspace.checkpoint.error` with no reason | the message interpolated a reason no test build has a language pack for | `6c65a04` |
+| 19 → probe narrowed it to the read-back step; `os error 32` sharing violation | `Store::save` read the published record while the staged handle was still open | `484cb10` |
+| 5 remained; `an answer is still streaming` | a ten-second wait on a two-core runner | `e1240df` |
+| 3 remained; analysis names `project\a.txt`, workspace `project/a.txt` | `Path::display()` on Windows, compared literally with the manifest form | `3f88e2d` |
+| 1 remained; `Access is denied` replacing a copy | the guarded reader's handle lacked `FILE_SHARE_DELETE`, and the analysis snapshot outlived the write | `62317dc`, `380d879` |
+
+Hosted gates on `380d879`: **Linux workspace pass · Windows authentication guard
+pass (native Windows chat and workspace tests) · wallet tests pass on Ubuntu and
+Windows**. The two opt-in jobs are skipped as designed. This closes the native
+Windows runtime verification that earlier increments recorded as pending — and it
+was an honest gap, not a formality: nineteen tests failed there.
+
+One intermediate run also failed two load-sensitive tests while a 22 GB local model
+was resident; both pass in isolation and in every clean run since, and the toolchat
+audit fixture was isolated from the machine's real profile in the same pass.
+
+**Still open.** The reasoning-aware output reserve above (blocking a full live
+proposal run), and native PowerShell candidate validation (the external table has no
+`pwsh` row yet, so `.ps1` reports "no check" honestly). The hosted gates are green
+and the native Windows runtime run is recorded above.
+
+## 2026-12-04 — Phase 25.11 recorded (planned, not implemented)
+
+The owner approved an architectural requirement — interchangeable AI providers
+with capacity handover — and asked for it in the roadmap without delaying Phase
+16.10c. It is recorded as Phase 25.11 in
+[ImplementationPlan.md](ImplementationPlan.md) with the provider-neutral capacity
+contract, the controlled-handover protocol, the local rescue-worker limits,
+recovery without any model, the reuse map (25.6–25.8, 32, 16.0f–16.0h, 16.10) and
+ten acceptance/failure scenarios.
+
+One part is evidence rather than intent: the Codex App Server claims were checked
+against **the installed** `codex-cli 0.174.0` by generating its protocol schema
+(`codex app-server generate-json-schema --out <dir>`). That schema contains
+`account/rateLimits/read`, `account/rateLimits/updated`,
+`account/usage/read`, `account/read` and `thread/resume`, and the rate-limit
+payload really does carry `primary`/`secondary` windows with `usedPercent`,
+`windowDurationMins`, `resetsAt` plus a `credits` snapshot. It also contains
+`account/rateLimitResetCredit/consume`, which this application will not call: the
+plan says so explicitly, along with the prohibition on top-up nudges and
+marketplace calls.
+
+**Nothing here is implemented**, and no test asserts it yet. The compatibility
+check that will guard it — regenerate the schema, assert the methods and fields
+this code uses, report the version — is described in the plan as a future test,
+not claimed as done.
+
+---
+
+## 2026-12-04 — Phase 16.10c.4 increment: scoped editing of the working copies
+
+`feature/progressive-workspace-analysis`, commit `948aa4a` plus this increment.
+This is the second half of 16.10c.4: the model's proposals now reach the working
+copies through a review, and the originals remain a separate promotion.
+
+**What was implemented.** `rc-runtime::workspace_edits` (declared and verified in
+the previous increment) turns a model's `workspace-edits` block into a candidate
+text without writing anything. The application side is
+`model::chat::edits`: `chat_send_workspace_edits` asks for proposals over the
+confirmed ranges — it always reads ranges, never the whole-workspace prompt,
+because an anchor can only be checked against the range it came from — and
+`chat_review_workspace_edits` assembles one candidate per copy and opens the
+*existing* review dialog over it.
+
+Assembly reuses `workspace_edits::candidate`, which refuses an anchor that is not
+inside its own range, an anchor that occurs twice, overlapping proposals, an
+unterminated block and a block that changes nothing. Each candidate is written to
+a staging file under the profile, never over a copy; a manifest name that climbs
+out of the staging directory is refused. A copy in a non-UTF-8 encoding is refused
+with a reason instead of being round-tripped into corruption. Before assembling,
+the findings are revalidated against the copies (`verify_workspace_findings`) and
+against the workspace identity (`LiveCheckpoint::describes`), so stale evidence
+cannot be turned into an edit of different bytes.
+
+Approving the review writes only the working copies, through the same
+version-checked transaction as the previous increment; the review carries
+`ReviewKind::Edits`, which selects the message ("updated in the working copies;
+the originals are unchanged") and the audit origin (`workspace edit`) instead of
+the promotion wording. The review also states the coverage it rests on, so a
+proposal assembled from part of a file says so. The ordinary promotion review then
+shows the changed copies against the originals and remains the only way anything
+reaches an original. The row menu offers both steps
+(`cm_EditWorkspace`, `cm_ReviewWorkspaceEdits`).
+
+**What was tested.** The interrupted session's test-first file
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` is now compiled and
+passes unmodified: it drives the whole path with a synthetic provider — analysis
+of two copies, proposals, review of both files, a refused first review that
+leaves the copies equal to the originals, then the promotion review writing the
+originals — and is the acceptance evidence for "originals unchanged until they are
+promoted separately". It also asserts the review kind and the coverage note, so
+that approving an edit cannot be mistaken for promoting the originals. Two further
+tests in that file cover the two failure paths the plan names: a proposal anchored
+outside its own range is refused with a message that names the file and the reason
+and reaches no copy, and a copy that changed after the review is refused while the
+hand edit survives.
+
+Four `rc-runtime` tests cover the proposal refusals themselves, and two
+application guards cover "no workspace / no confirmed findings" and a manifest
+name that escapes the staging directory. The review builder was refactored onto one
+`ReviewPair`-driven implementation shared by promotion and edits, and all thirteen
+existing review tests still pass.
+
+Linux x86_64, Rust 1.97.1, `cargo fmt --all --check` clean;
+`cargo test --locked --workspace --all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR` passed 2,674 tests with 0 failures and 10 ignored;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+`cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 (a compile check, not a runtime run). Logs:
+`target/workspace-edit-evidence/green-workspace-final.log`,
+`green-clippy-final.log`, `green-release.log`, `green-windows-check.log`.
+No live local-model run and no native Windows runtime run were performed for this
+increment, so "a small model can propose a coherent edit of a large script"
+remains unproven outside the synthetic provider.
+
+**What remains unfinished.** Optional approved *validation* of an edited copy (a
+linter or parser pass the owner approves separately from analysis) is not
+implemented; the review shows the existing syntax verdict and runs nothing. The
+edit review is not reachable from the chat panel itself, only from the panel row
+menu and the commands. Native Windows runtime acceptance and one live local-model
+end-to-end run remain pending for 16.10c.4 and 16.10c.5.
+
+**Exact next step.** Add an approved validation step to the edit review (run the
+existing validator for the file type on the staged candidate, show its verdict,
+and never execute the file), then record the live local-model and Windows runs.
+
+## 2026-12-04 — Phase 16.10c.4 increment: the review decides what is written
+
+`feature/progressive-workspace-analysis`, commit `8570222` on top of
+`dcdc7b1`. This resumes the interrupted 16.10c.4 work and finishes its first
+half: the review dialog now applies exactly the selection it displays.
+
+**What was implemented.** The dialog keeps its own review state (file ticks and
+hunk ticks) after the review is built, but the model applied a freshly built
+review and ignored both. `Model::apply_workspace_review(&WorkspaceReview)` takes
+the displayed review as the only source of truth: an unticked file is not
+written, an untaken hunk is not part of the bytes, and a partial selection is
+assembled from the two versions that were displayed rather than re-derived from
+disk. `apply_workspace_approved` remains as the wrapper that applies the
+pre-ticked review and now delegates.
+
+Two independent defects produced one red test. The second was layout: a vertical
+separator inside a horizontal layout takes the whole height offered, so the
+review row grew to the full available height and drew Apply/Cancel below the
+dialog. The row now has a bounded height, and each tick box carries the file name
+or the hunk header as its accessible name (the headless harness refuses a widget
+without one).
+
+Version checks now cover the reviewed path end to end. `ReviewItem` records the
+hash of the original and of the copy exactly as displayed; `Change::require_version`
+carries the reviewed version into the transaction, which re-checks it in `prepare`
+and again immediately before the rename. A copy or original that changed after the
+review is refused with a message and nothing is written. `Diff::apply_selected_preserving`
+replays the source line endings, so a partially accepted CRLF file stays CRLF.
+
+Durability: the transaction directory is created mode 0700 (a backup of a private
+file must not be group readable), its manifest is published through the guarded
+placement after the backups are flushed, and a target replacement stages the bytes
+beside the target, flushes them, re-checks the version and renames. The guarded
+placement is deliberately not used for the target itself: it also refuses a folder
+the group may write in, and a umask-0002 desktop would lose the ability to send
+edits back. Replacement preserves the permissions of an existing file, which the
+previous temp-file rename did not.
+
+**What was tested.** The interrupted command
+`cargo test --locked -p rcommander --lib applying_the_workspace_review_obeys_the_displayed_file_selection`
+failed before this change and passes now. Four new model tests cover an unticked
+file, a partial hunk selection, CRLF preservation through a partial selection, and
+a refusal when the original or the copy changed after the review. Four new
+`rc-core` diff tests cover the preserving assembly, the mismatch refusals and the
+no-final-newline case. Existing transaction, review and UI tests are unchanged and
+pass.
+
+Linux x86_64, Rust toolchain 1.97.1, on `8570222`: `cargo fmt --all --check`
+clean; `cargo test --locked -p rc-core --lib transaction` 8 passed;
+`--lib diff` 24 passed; `cargo test --locked -p rcommander --lib workspacereview`
+13 passed; the targeted UI test 1 passed; `cargo test --locked -p rcommander --lib`
+742 passed, 0 failed; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean. Logs are in `target/workspace-edit-evidence/green-*.log` (the red runs from
+the interrupted session are kept beside them).
+
+**What remains unfinished.** 16.10c.4 needs the other half: model-proposed edits
+applied to the working copies through this review, with the original promotion
+still a separate reviewed action. `crates/rc-runtime/src/workspace_edits.rs`
+(candidate assembly from an edit block) and
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` exist as unwired
+drafts from the interrupted session; neither is in the module tree, so neither is
+compiled or verified. Native Windows runtime verification of this increment is
+pending; only the Linux run above was performed.
+
+**Exact next step.** Declare `pub mod workspace_edits;` in `rc-runtime`, make its
+two unit tests pass, then connect `chat_send_workspace_edits` /
+`chat_review_workspace_edits` to the progressive workspace ranges and this review.
+
+## 2026-12-04 — Phase 16.10c.5 increment: reviewed remote workspace ranges
+
+The existing Yes/No disclosure covers multiple progressive requests for
+the same question. The confirmation shows the selected copy names, exact
+provider and model, maximum exchanges and expiry. Before Yes the app
+captures content digests. Yes revalidates the manifest and the digests.
+Each range is compared with overlapping fingerprint blocks from the
+approved version before dispatch. Routed requests stay pinned to the
+approved model and use the existing quota ledger. The worker suspends on a
+failed exchange without automatically repeating the remote request.
+
+Checkpoints retain confirmed findings and the routing choice, without
+provider credentials or reusable authorization. Changing endpoint or
+grant expiry opens a new review. Recovery after application restart offers
+a fresh Yes before sending from the saved offset. Current-task findings
+can accompany later batches. The reviewed requests exclude other chat
+history and private system instructions.
+
+Three tests first reproduced the local-only refusal. Four synthetic
+loopback tests now cover one approval across direct and routed batches,
+decline, copy changes before Yes, expiry, endpoint change, and restart.
+The byte-verification test covers a range crossing digest blocks and
+rejects altered request bytes. The earlier oversized-input test now
+exercises No and verifies both zero HTTP exchanges and zero grants
+instead of expecting a permanent refusal.
+
+Linux x86_64 Rust 1.97.1 passed formatting, compilation of app, core and network
+targets, 154 chat and document tests, 13 headless chat UI tests and one
+focused byte verification test. The app and its tests cross-compiled for
+Windows GNU with the existing proxy helper warning. Local logs are in
+`target/workspace-remote-evidence/`. The next increment
+will connect scoped edit proposals to the existing workspace review and
+backup transaction.
+
+## 2026-12-04 — Phase 16.10c.2 increment: hierarchical workspace documents
+
+The existing document action now sends every confirmed workspace range
+report through context-bounded file summaries, cross-file work, project
+synthesis and final composition. It retains source numbers and appends the
+confirmed byte intervals to the reviewable draft. The application measures
+coverage. The model generates the observations, relationships and assumptions
+that the owner can review against those intervals. Each contributing copy
+is revalidated against its full saved digest and confirmed prefix before
+composition. Other document workflows keep the existing single-request
+pipeline.
+
+The red test finished reading two nested copies but the flat document
+request failed its context check. The new synthetic test uses a 2,048-token
+local model and checks that every range report reaches a bounded stage.
+It interrupts the project stage, confirms no draft was offered for creation,
+then recomposes from the saved findings and reviews the resulting document
+before saving. Both originals remain intact.
+
+Linux x86_64 Rust 1.97.1 passed formatting, compilation of app, core and runtime
+targets, 150 chat and document tests, 13 headless chat UI tests and four
+content-identity tests. The workspace all-targets run passed 2,650 tests
+with zero failures and 10 ignored. Logs are in `target/workspace-synthesis-evidence/`.
+The next step is a reviewed remote scope for all the ranges of one task.
+
+## 2026-12-04 — Phase 16.10c.3 increment: record the requested range
+
+The progressive worker waits for the application to publish the next range
+before making the provider request. Its source and byte interval stay in
+the checkpoint until the corresponding finding is confirmed atomically.
+Recovery and chat show an unfinished request separately from confirmed
+coverage. Resuming after such an interruption is an explicit action and
+can replay that one unconfirmed range. The existing bounded local output
+retry still applies to a completed reply that reached its length limit.
+
+The synthetic interruption test first found a null pending range. It now
+checks the exact unconfirmed start after reopening, the visible notice and
+the explicit continuation offset. Forcing a disk failure before dispatch
+causes zero calls. Forcing it during publication of the second result leaves
+the first result confirmed and makes no third call.
+
+On Linux x86_64 Rust 1.97.1, the local verification script passed formatting,
+application and test-target compilation, 115 chat tests and 13 headless
+chat UI tests. App all-targets Clippy passed with warnings denied and the
+Windows GNU build check passed with the existing proxy helper warning.
+Logs are in `target/workspace-attempt-evidence/`.
+The next increment is hierarchical document synthesis. Workspace-wide
+verification applies before pushing the phase branch.
+
+## 2026-12-04 — Phase 16.10c.3 increment: automatic workspace processing
+
+On `feature/progressive-workspace-analysis` after `65a2615`, the worker
+advances workspace ranges automatically on Linux and Windows. Each accepted
+range waits for verified checkpoint publication before the next request.
+The chat shows confirmed bytes, the active range and remaining bytes.
+Pause finishes the active range. Stop keeps the preceding confirmed range.
+Provider errors suspend the run with its confirmed work available.
+Continuing within the same session also checks full source digests, including
+any bytes that have yet to be processed. Original-file passes keep their
+existing explicit batch controls.
+
+The initial test stopped after 15,468 of 190,022 bytes. The fixed version
+reaches the tail without another click. A blocking synthetic provider
+verifies both pause and cancellation during its second request, including
+the exact resume offset and zero further calls before resume. Another test
+changes the unread tail while restoring file size and modification time.
+Linux already caught that change via inode change time. Full digest
+comparison also covers platforms without that metadata, including Windows.
+
+Linux x86_64 Rust 1.97.1 passed formatting, application and test compilation,
+114 chat tests, 13 headless chat UI tests, and workspace all-targets tests
+(2,648 passed, zero failures, 10 ignored). Clippy passed with warnings
+denied. Windows GNU app and test targets compiled with the existing proxy
+helper warning. Native Windows runtime evidence remains pending. Logs are in
+`target/workspace-progression-evidence/`.
+
+Next, preserve a pending exchange before dispatch so an interruption can be
+distinguished from a never-started range, then compose a hierarchical
+document from all confirmed range reports.
+
+## 2026-12-04 — Phase 16.10c.3 increment: recover confirmed workspace ranges
+
+Starting point `e5257006529f1407e6fa53e78bbb0b55473528d9` on
+`feature/progressive-workspace-analysis`. The first regression reproduced
+confirmed coverage in memory with no recovery record after dropping the model.
+The checkpoint now records the manifest identity, full working-copy digests,
+confirmed ranges, report text, task, model label and processing state.
+It uses the guarded output-placement service for atomic publication and
+the workload redactor for saved report text. A range is exposed as confirmed
+after its checkpoint is written and verified. A failed write stops the pass
+before another provider request. There are no provider keys, credential
+fields, connector objects or reusable grants in the record.
+
+The Agent menu offers inspection, resume, restart and discarding the saved
+analysis. Inspection reads the saved findings without inference. Resume
+rechecks the manifest, protected original provenance and all bytes of the
+working copies, including the unread suffix. A changed copy refuses resume
+while retaining the historical findings for inspection. Restart captures
+the current versions, and discarding the saved record keeps the copies.
+The checkpoint stores the last confirmed range and skips persisted raw
+overlap. The application marks a record left running after an interruption
+and requires an explicit recovery action. This increment applies to Linux
+and Windows progressive local workspace analysis.
+
+On Linux x86_64 with Rust 1.97.1, the pre-push script passed formatting,
+all-target app compilation, 111 chat tests, 13 chat UI tests, and workspace
+all-targets tests (2,645 passed, zero failures, 10 ignored). The interruption
+fixture stops a synthetic provider in its second request, recreates the
+application model, and verifies the recovered request starts at the last
+saved offset. Separate checks cover same-size changes to an unread suffix,
+checkpoint publication failure, credential-shaped text and discard.
+Clippy passed with warnings denied. The Windows GNU app and test targets
+compiled with the existing proxy helper warning. Native Windows runtime
+verification remains pending. Logs are in `target/workspace-recovery-evidence/`.
+
+## 2026-12-04 — Phase 16.10c.1 first increment: local workspace ranges
+
+`feature/progressive-workspace-analysis` starts from merge
+`fceec4a710f223f32bcb4029c3e6dc10e893885b`. [PR #72's verification run](https://github.com/afrowaveltd/RCommander/actions/runs/47400504297)
+passed on the exact head `ab835ef0bb73d769dbe7e3ddd839bf27e02bf34f`.
+Hosted Linux Rust 1.100.1 passed formatting, 2,657 workspace tests, Clippy
+and release build with 10 ignored opt-in tests. Native Windows passed 99
+chat tests and the separate notification child test. The child had no
+console window handle. Owner desktop sound playback was not exercised.
+The two hosted opt-in jobs were skipped. Local release build on Rust 1.97.1
+also completed successfully. Logs are in `target/pr72-evidence/`.
+
+The existing complete workspace-copy prompt remains available for a small
+set. When a workspace exceeds that prompt's aggregate byte or file-count
+limit, direct and routed chat can read its working copies with the existing
+local progressive range engine. The file names use manifest-relative paths.
+The source checks still validate original provenance and open only working
+copies. Every batch uses the chosen model's context and output reserve,
+keeps per-copy coverage and lets the owner continue from the last confirmed
+range. A changed copy loses its earlier coverage. Closing the workspace
+stops the analysis and releases its captured sources.
+
+The pre-change tests reproduced two independent refusals for a large
+working copy and for ten nested copies. The new fixtures also exercise a
+multi-MiB working copy and a replacement between batches. They use local
+synthetic providers and assert coverage and delivery through the source tail.
+
+Linux x86_64 with Rust 1.97.1 passed formatting, compilation of all
+`rcommander` targets, 106 chat tests, 11 chat UI tests and workspace
+all-targets tests (2,638 passed, zero failed, 10 ignored). These ran via
+`python3 .github/scripts/check-local.py -p rcommander -t model::chat::tests -t ui::chat_window::clipboard_tests --workspace-tests`.
+`cargo test --locked --workspace` with a separate temporary profile passed
+2,661 tests including doctests, with zero failures and 10 ignored.
+`cargo clippy --locked --workspace --all-targets -- -D warnings` passed.
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets --target-dir target/windows-chat62`
+passed with the existing Windows proxy-helper warning. Native Windows tests
+for this increment, opt-in live tests and owner UI acceptance are pending.
+Logs are in `target/workspace-analysis-evidence/`.
+
+A follow-up uses the full bounded prompt to check local routed capacity
+before dispatch. A configured local model that cannot fit the complete
+prompt can use the same range path. Remote selection still uses the full
+request and an approved send stays bound to its destination. The regression
+reproduced a 2,267-token requirement on a 1,800-token route before the fix,
+then checked exact byte coverage and delivery through the source tail.
+Formatting, app all-target compilation, 107 chat tests and 11 chat UI tests
+passed locally on Rust 1.97.1. Workspace all-targets tests passed 2,639
+with zero failures and 10 ignored. Windows GNU app and test targets compiled.
+
+The document action is available after progressive workspace analysis. It
+reuses the existing synthesis, preview and guarded placement pipeline with
+findings from all contributing copies. The workspace, source policy and
+recorded content are checked again before composition. A changed copy
+refuses synthesis, and window-only revalidation marks the draft partial.
+Two headless UI tests first reproduced the missing action and stale evidence
+being accepted. They pass with a draft composed from two copies, review
+before placement, and zero inference requests after a copy changes. The
+document composer still uses the configured local provider.
+
+Final local branch checks on Linux x86_64 with Rust 1.97.1 passed formatting,
+app all-target compilation, 107 chat tests and 13 headless chat UI tests.
+`cargo test --locked --workspace --all-targets` passed 2,641 tests, and
+`cargo test --locked --workspace` passed 2,664 including doctests. Each
+workspace run had zero failures and 10 ignored opt-in tests. Workspace
+all-targets Clippy passed with warnings denied. The Windows GNU all-target
+compile passed with the existing proxy helper warning. The phase branch
+has compile-only Windows evidence. Logs are prefixed `document-` in
+`target/workspace-analysis-evidence/`.
+
+Persistent recovery across restarts, automatic batch progression, structural
+cross-range synthesis, agent-proposed workspace edits and remote consent
+across workspace batches are follow-on work. The bounded remote consent flow
+remains the verified PR #72 path. See the Phase 16.10c acceptance criteria
+for remaining encoding, resource-limit and native UI evidence.
+The next checkpoint increment should reuse the `rc-core::workload` journal
+and the existing progressive content fingerprint. Reopening a workspace
+must revalidate the manifest and the committed ranges before resuming.
+
 ## 2026-12-04 — PR #72 follow-up on `fix/simple-remote-file-consent`
 
 Starting revision `b8e89fc41fb12cdd783e267d004dad6eb9ca336d`. The Linux

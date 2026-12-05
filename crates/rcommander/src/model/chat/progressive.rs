@@ -8,16 +8,30 @@
 //! before opening the second makes that impossible for a model that only ever sees one
 //! source at a time.
 
-use super::ChatEvent;
+use super::{ChatEvent, RangeCommit};
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
-use rc_runtime::analysis_sources::SourceId;
+use rc_runtime::analysis_sources::{SourceId, SourceSnapshot};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS, SourceRef,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// A workspace-relative name with `/` separators, as the manifest writes them.
+///
+/// Built from components rather than by replacing characters, so a Unix name that contains a
+/// backslash stays the name it is.
+fn portable_relative(path: &std::path::Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
 
 /// One source inside a running turn, with the state that belongs to it alone.
 #[derive(Clone)]
@@ -76,6 +90,7 @@ impl ProgressiveSource {
 #[derive(Clone)]
 pub(super) struct ProgressiveSession {
     pub remote: Option<Arc<super::remote::RemoteRun>>,
+    pub workspace: Option<rc_core::workspace::Workspace>,
     /// Frozen at the explicit action that started this turn. A later selection change
     /// never rebinds it, which is why a running turn cannot start reading a new file.
     pub sources: Vec<ProgressiveSource>,
@@ -84,9 +99,57 @@ pub(super) struct ProgressiveSession {
     pub objective: String,
     pub preferred_output_tokens: Option<u64>,
     pub response_id: u64,
+    /// Full saved versions to recheck before a continued workspace pass.
+    pub resume_fingerprints: Option<Vec<String>>,
 }
 
 impl ProgressiveSession {
+    pub fn new(
+        snapshot: SourceSnapshot,
+        objective: String,
+        response_id: u64,
+        remote: Option<Arc<super::remote::RemoteRun>>,
+        workspace: Option<rc_core::workspace::Workspace>,
+    ) -> Self {
+        let count = snapshot.len();
+        let sources = snapshot
+            .sources()
+            .iter()
+            .map(|frozen| ProgressiveSource {
+                id: frozen.id,
+                index: frozen.index,
+                count,
+                name: workspace
+                    .as_ref()
+                    .and_then(|workspace| frozen.path.strip_prefix(&workspace.directory).ok())
+                    .map_or_else(
+                        || frozen.name.clone(),
+                        // The manifest names copies with `/` on every platform, so the session does
+                        // too: a Windows path rendered with `\` would not match the manifest and
+                        // the owner would read `project\a.txt` where the workspace is `a.txt`.
+                        portable_relative,
+                    ),
+                path: frozen.path.clone(),
+                target: frozen.handle.clone(),
+                checkpoint: AnalysisCheckpoint::default(),
+                failed: None,
+                completed: false,
+                reads: 0,
+                reports: Vec::new(),
+            })
+            .collect();
+        Self {
+            remote,
+            workspace,
+            sources,
+            cursor: 0,
+            objective,
+            preferred_output_tokens: None,
+            response_id,
+            resume_fingerprints: None,
+        }
+    }
+
     pub fn pending(&self) -> bool {
         self.sources.iter().any(ProgressiveSource::pending)
     }
@@ -171,8 +234,20 @@ impl ProgressivePass {
             .preferred_output_tokens
             .unwrap_or(initial_output)
             .clamp(initial_output, max_range_output);
-        let mut completed = 0;
-        while completed < RANGES_PER_PASS {
+        let mut completed: usize = 0;
+        let automatic =
+            self.session.workspace.is_some() && super::workspace_checkpoint::supported();
+        let reviewed = self
+            .session
+            .remote
+            .as_ref()
+            .filter(|run| run.workspace_versions.is_some())
+            .cloned();
+        let mut paused = false;
+        while !paused && (automatic || completed < RANGES_PER_PASS) {
+            if automatic && completed != 0 && completed.is_multiple_of(RANGES_PER_PASS) {
+                self.verify_checkpoints(round, control, emit)?;
+            }
             let Some(position) = self.next_pending() else {
                 break;
             };
@@ -181,7 +256,7 @@ impl ProgressivePass {
                 let source = &mut self.session.sources[position];
                 let total = source.target.total_bytes();
                 let prompt_ref = source.prompt_ref();
-                let mut failed = |error| {
+                let failed = |emit: &mut dyn FnMut(ChatEvent), error| {
                     emit(ChatEvent::AnalysisError(error));
                     RoundError::Reported
                 };
@@ -199,11 +274,11 @@ impl ProgressivePass {
                         // over-budget request. Try the smallest output reserve that still
                         // has room before giving up.
                         if retried {
-                            return Err(failed(error));
+                            return Err(failed(emit, error));
                         }
                         let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
                         if smaller >= output_tokens {
-                            return Err(failed(error));
+                            return Err(failed(emit, error));
                         }
                         output_tokens = smaller;
                         retried = true;
@@ -223,21 +298,61 @@ impl ProgressivePass {
                     Ok(range) => range,
                     Err(_) if validate(&source.target).is_err() => {
                         source.invalidate(emit);
+                        if let Some(run) = &reviewed {
+                            run.access.revoke();
+                            return Err(RoundError::Reported);
+                        }
                         break;
                     }
                     Err(error) => return Err(RoundError::Message(error)),
                 };
+                if let Some(run) = &reviewed {
+                    let version = run
+                        .workspace_versions
+                        .as_ref()
+                        .and_then(|versions| versions.get(position));
+                    if !version.is_some_and(|version| {
+                        source
+                            .target
+                            .verify_reviewed_range(
+                                &version.fingerprint,
+                                &range,
+                                &round.policy,
+                                chrono::Utc::now().timestamp(),
+                            )
+                            .is_ok()
+                    }) {
+                        run.access.revoke();
+                        source.invalidate(emit);
+                        return Err(RoundError::Reported);
+                    }
+                }
                 let start = input.start_with_overlap;
                 let messages = input.with_range(&range);
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
+                if automatic {
+                    let (recorded, durable) = std::sync::mpsc::channel();
+                    emit(ChatEvent::WorkspaceRangeStarted {
+                        source_index: position,
+                        name: source.name.clone(),
+                        start: range.start_offset,
+                        end: range.next_offset,
+                        recorded,
+                    });
+                    wait_for_checkpoint(durable, control)?;
+                }
                 let mut reply = call_once(&messages, &[], Some(output_tokens))?.into().reply;
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
                 if validate(&source.target).is_err() {
                     source.invalidate(emit);
+                    if let Some(run) = &reviewed {
+                        run.access.revoke();
+                        return Err(RoundError::Reported);
+                    }
                     break;
                 }
                 let length_limited = matches!(
@@ -248,7 +363,7 @@ impl ProgressivePass {
                 if length_limited || no_answer {
                     // Retry only unconfirmed bytes, with a smaller input and larger
                     // output reserve. Never accept a truncated answer as coverage.
-                    if !retried {
+                    if !retried && reviewed.is_none() {
                         let ceiling = self.retry_output_tokens.min(effective_context / 2).max(1);
                         let middle = output_tokens + (ceiling.saturating_sub(output_tokens)) / 2;
                         if let Some(next) = [ceiling, middle]
@@ -269,16 +384,24 @@ impl ProgressivePass {
                         });
                         return Err(RoundError::Reported);
                     }
-                    return Err(failed(AnalysisError::InvalidReport));
+                    return Err(failed(emit, AnalysisError::InvalidReport));
                 }
                 if reply.wants_tools() {
-                    return Err(failed(AnalysisError::InvalidReport));
+                    return Err(failed(emit, AnalysisError::InvalidReport));
                 }
                 source
                     .checkpoint
                     .accept(&range, total, &reply.content)
-                    .map_err(failed)?;
+                    .map_err(|error| failed(emit, error))?;
                 let end = source.checkpoint.next_offset();
+                // A workspace range is confirmed only when its journal write succeeds.
+                // Do not bill another range while the application still owes this one a commit.
+                let (commit, committed) = if automatic {
+                    let (send, receive) = std::sync::mpsc::channel();
+                    (Some(send), Some(receive))
+                } else {
+                    (None, None)
+                };
                 emit(ChatEvent::AnalysisRange {
                     source: source.id,
                     source_index: source.index,
@@ -291,7 +414,11 @@ impl ProgressivePass {
                     report: std::mem::take(&mut reply.content),
                     model: reply.model.clone(),
                     output_tokens,
+                    commit,
                 });
+                if let Some(committed) = committed {
+                    paused = matches!(wait_for_checkpoint(committed, control)?, RangeCommit::Pause);
+                }
                 last_reply = Some(reply);
                 source.reads += 1;
                 let exhausted = !source.pending();
@@ -335,18 +462,45 @@ impl ProgressivePass {
         control: &StreamControl,
         emit: &mut dyn FnMut(ChatEvent),
     ) -> Result<(), RoundError> {
-        for source in &mut self.session.sources {
-            if !source.checkpoint.has_coverage() {
+        let resume_fingerprints = self.session.resume_fingerprints.take();
+        for (index, source) in self.session.sources.iter_mut().enumerate() {
+            let expected = resume_fingerprints.as_ref().map(|digests| &digests[index]);
+            if source.failed.is_some() || (expected.is_none() && !source.checkpoint.has_coverage())
+            {
                 continue;
             }
             round
                 .admit(control)
                 .map_err(|denial| RoundError::Message(denial.message))?;
-            match source.target.verify_content(
-                source.checkpoint.fingerprint(),
-                &round.policy,
-                chrono::Utc::now().timestamp(),
-            ) {
+            let now = chrono::Utc::now().timestamp();
+            if let Some(expected) = expected {
+                let delivered = source.checkpoint.next_offset();
+                let verified = source
+                    .target
+                    .checkpoint_identity(&round.policy, now, delivered);
+                if !verified.is_ok_and(|(digest, _)| &digest == expected) {
+                    source.invalidate(emit);
+                    if let Some(run) = &self.session.remote
+                        && run.workspace_versions.is_some()
+                    {
+                        run.access.revoke();
+                        return Err(RoundError::Reported);
+                    }
+                } else if delivered > 0 {
+                    emit(ChatEvent::AnalysisVerified {
+                        source: source.id,
+                        path: source.path.clone(),
+                        delivered,
+                        compared: delivered,
+                        complete: true,
+                    });
+                }
+                continue;
+            }
+            match source
+                .target
+                .verify_content(source.checkpoint.fingerprint(), &round.policy, now)
+            {
                 Ok(coverage) => {
                     emit(ChatEvent::AnalysisVerified {
                         source: source.id,
@@ -362,11 +516,32 @@ impl ProgressivePass {
                     // its own progress: one changed file must not silently discard the
                     // reports already committed for the rest.
                     source.invalidate(emit);
+                    if let Some(run) = &self.session.remote
+                        && run.workspace_versions.is_some()
+                    {
+                        run.access.revoke();
+                        return Err(RoundError::Reported);
+                    }
                 }
             }
         }
         Ok(())
     }
+}
+
+fn wait_for_checkpoint<T>(
+    receiver: std::sync::mpsc::Receiver<T>,
+    control: &StreamControl,
+) -> Result<T, RoundError> {
+    use std::sync::mpsc::RecvTimeoutError;
+    while !control.is_cancelled() {
+        match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(value) if !control.is_cancelled() => return Ok(value),
+            Err(RecvTimeoutError::Timeout) => {}
+            _ => break,
+        }
+    }
+    Err(RoundError::Reported)
 }
 
 pub(super) fn run_chat<F, R>(

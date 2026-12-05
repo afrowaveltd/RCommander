@@ -691,7 +691,24 @@ impl Model {
                     CommandOutcome::Ok
                 }
             }
+            // Scoped editing of the working copies (Phase 16.10c.4). The proposal is reviewed
+            // like any other change and only the copies are written; the originals stay a
+            // separate, separately reviewed promotion.
+            "cm_editworkspace" | "cm_sendworkspaceedits" => self.chat_send_workspace_edits(None),
+            "cm_reviewworkspaceedits" => self.chat_review_workspace_edits(),
             "cm_openworkspace" => self.open_workspace_directory(),
+            "cm_recoverworkspace" => match self.workspace_recoveries() {
+                Ok(entries) => {
+                    self.open_dialog(Dialog::WorkspaceRecovery(
+                        super::dialogs::WorkspaceRecoveryState {
+                            entries,
+                            ..Default::default()
+                        },
+                    ));
+                    CommandOutcome::Ok
+                }
+                Err(message) => CommandOutcome::Failed(message),
+            },
             "cm_themetoggle" => self.toggle_theme(),
             "cm_themenext" => self.cycle_theme(1),
             "cm_themeprevious" => self.cycle_theme(-1),

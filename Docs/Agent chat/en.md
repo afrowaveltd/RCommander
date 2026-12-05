@@ -129,11 +129,38 @@ the selection and question in the draft. You can also choose a specific
 configured destination using **Analyze with a remote model**.
 
 For original analysis, the provider receives file excerpts and the findings
-needed to continue the same analysis. A workspace review sends the selected
-copies in one request. The confirmation shows how long the approval lasts
-and how many requests it covers. Changes to the files, question or destination
-require a fresh review. **Stop** cancels the running pass. **Revoke remote
-analysis access** ends approval for further requests.
+needed to continue the same analysis. A small workspace can be sent in one
+request. For a larger workspace, one approval covers successive batches of
+the reviewed question, including findings needed by later batches. The
+confirmation shows the files, provider, time limit and maximum number of
+requests. Changes to the files, question or destination require a fresh
+review. Resuming after the approval expires or after reopening RCommander
+also asks again before sending more. **Stop** cancels the running request.
+**Revoke remote analysis access** ends approval for further requests.
+
+Large workspaces can be analyzed with a verified local model or a reviewed
+remote provider. RCommander reads the working copies in ranges sized for
+that model. On Linux and
+Windows it advances automatically and shows confirmed bytes, the range in
+progress and the bytes still waiting. **Pause** saves the active range when
+it finishes and pauses before starting another. **Stop** cancels the active
+request and keeps the last confirmed range. Use **Continue analysis** to
+resume after a pause, stop or provider interruption. If a copy changes,
+restart the analysis to review the new version. **Create a document** brings
+findings from the workspace copies into one draft. It combines reports by
+file, checks relationships across files and prepares a project summary in
+requests sized for the local model. The draft lists confirmed byte ranges
+so you can check the model's findings and assumptions against the copies.
+Review the draft, its source coverage and the destination before saving it.
+
+Progressive workspace analysis saves each confirmed range. After reopening
+RCommander, choose **Agent → Recover workspace analysis** to inspect saved
+findings, resume, restart from the beginning, or discard the saved analysis.
+Resume checks the workspace manifest and the complete contents of its copies
+before it asks a model for more. If a copy changed, restart to analyze the new
+version. Discarding the saved analysis keeps the working copies.
+If a request was interrupted before its result could be saved, RCommander
+shows the affected range. Continuing can resend that range.
 
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source

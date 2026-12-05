@@ -76,7 +76,16 @@ impl Workspace {
         entries: &[Entry],
     ) -> CoreResult<(Workspace, Vec<Skipped>)> {
         let directory = directory.into();
-        std::fs::create_dir_all(&directory).map_err(|error| CoreError::io(&directory, error))?;
+        let mut create = std::fs::DirBuilder::new();
+        create.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            create.mode(0o700);
+        }
+        create
+            .create(&directory)
+            .map_err(|error| CoreError::io(&directory, error))?;
         let mut workspace = Workspace {
             label: label.into(),
             directory: directory.clone(),

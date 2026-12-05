@@ -1914,6 +1914,47 @@ hardware or provider quotas: the requirement is to avoid an arbitrary
 small *aggregate* file-size/count limit, to make the actual constraints
 visible, and to preserve resumable work when those constraints are reached.
 
+For the completion increments, implement restart recovery and automatic
+progression before hierarchical synthesis, progressive remote disclosure,
+and workspace editing. Recovery offers inspection, resume, explicit restart,
+and discarding the saved analysis. A resumed task must revalidate the
+workspace and source versions before it reads more for a model. It must
+obtain fresh remote consent when necessary. Confirm ranges only after their
+findings and scope have been published atomically. Record uncertain in-flight
+work separately from confirmed coverage.
+
+**Defect found by live acceptance (2026-12-04, backlog, not yet implemented).** A
+*thinking* model can spend the whole output reserve on hidden reasoning and return
+an empty answer with a length stop. Against the installed `flint:latest` (39.8 B,
+thinking capability reported by the provider) the progressive workspace pass sent
+`max_output=768`, then `2048` on its retry ladder, and got `content=0,
+done_reason=length` both times; coverage correctly stayed at 0 of 46,249 bytes and
+the run reported `workspace.read_output_exhausted`. A direct HTTP probe of the same
+endpoint with a larger budget answers normally, so the gap is the reserve, not the
+transport or the model. The range pass needs an output reserve that accounts for
+the reasoning a model actually spends — either from the declared reasoning budget
+when the capability evidence names one, or by growing the reserve past
+`context/2` for a model that stops on length with no content — with a test that
+reproduces the empty-length reply first. Recorded here so it is not lost; it is not
+part of the 16.10c completion claim.
+
+Automatic progression displays confirmed bytes, the active range and the
+bytes waiting. Pause finishes the active range at its next durable checkpoint.
+Stop cancels the active request and preserves only work already confirmed.
+Provider errors suspend the analysis at that checkpoint so the owner can
+choose whether to send another request.
+
+Document composition combines confirmed range reports into file findings,
+cross-file relationships, project synthesis and a reviewed draft. Every stage
+fits the model's context and carries source citations. The application's
+coverage record remains distinct from the model's findings and assumptions.
+
+Remote workspace review binds the approved file versions, question and
+destination to the existing inference broker. One approval covers successive
+ranges within its request and time limits. Resume after an expired approval,
+provider change or application restart requires a fresh review before the
+next transmission.
+
 ### Phase 16.16–16.21 — Prompt library, workload packs and reusable agent runtime
 
 Related extensions: Phase 32 reusable workflow graphs, Phase 34 typed directory provisioning templates, and Phase 36 developer toolchains. All reuse these prompt/workload/runtime contracts.
@@ -6997,6 +7038,152 @@ Rules that come from the rest of the design and do not change here:
   else — a backup file the user can find, then the row goes.
 - **What is written is what was said**: the stored form is the same Markdown the export writes, so the
   export, the restore and the store cannot disagree about what a conversation is.
+
+### Phase 25.11 — Interchangeable AI providers, capacity handover and rescue workers (owner direction, 2026-12-04, planned)
+
+Owner-approved architectural requirement. It is recorded here as an **additive**
+follow-up: it does not change, delay or reopen Phase 16.10c, and none of it is
+implemented yet. Priority is deliberately below the current phase; the durable
+contracts it depends on (25.5–25.10, 32 checkpoint references, 16.0f–16.0h
+broker and quota) already exist or are already scheduled.
+
+**The principle.** An AI provider may become unavailable at any time. The user's
+work must remain available, recoverable and transferable. RCommander therefore
+owns the task, the context, the progress and the durable state; models are
+replaceable workers. Every suitable provider stays supported on equal terms —
+Codex, DeepSeek, Ollama, STRATA and providers that do not exist yet. No provider
+is privileged or excluded because of where it comes from.
+
+#### 25.11.1 Provider-neutral capacity contract
+
+One contract, several owners of the facts:
+
+| Field | Meaning | Rule when unknown |
+| --- | --- | --- |
+| `remaining_percent` | What the provider itself reports as used/remaining | Never derived from a token count, and never turned into one |
+| `remaining_tokens` | A real token allowance | Unknown stays unknown |
+| `remaining_credit` | Monetary or credit balance, with its unit | Never estimated from a percentage |
+| `windows` | Several quota windows, each with its own duration and reset | A provider with one window reports one |
+| `resets_at` | Unix seconds, per window | `None`, not "soon" |
+| `available` | Whether the provider answers at all | A failed probe is not "available" |
+| `observed_at` / `freshness` | When this was read, and how long it stays usable | Stale readings are shown as stale |
+| `exhaustion` | Rate-limit or exhaustion events with their kind | An unknown reason is reported as unknown |
+
+Reuse `rc_core::quota` and the existing provider/routing infrastructure; do not
+add a second ledger. Capacity is a *reading*, not an authorization: nothing here
+grants a request.
+
+#### 25.11.2 Codex: the documented App Server protocol, verified locally
+
+This section adds the *capacity* half of the Codex contract; the runtime
+integration itself is the existing "Reference adapter: OpenAI Codex" direction in
+Phase 26, which this phase's readings feed and do not replace.
+
+Investigating this before considering terminal automation was an explicit owner
+requirement. Evidence from the machine that produced this plan:
+`codex-cli 0.174.0`, `codex app-server generate-json-schema` written to a
+temporary directory. The generated schema confirms, in this installed version:
+
+- `account/rateLimits/read` (request) and `account/rateLimits/updated`
+  (notification) exist, with the payload owned by `RateLimitSnapshot`:
+  `primary` and `secondary` `RateLimitWindow { usedPercent (required int32),
+  windowDurationMins (int64|null), resetsAt (int64|null) }`, plus
+  `credits { hasCredits, unlimited, balance }`, `planType`, `limitId`,
+  `limitName` and `rateLimitReachedType`;
+- `account/usage/read` and `account/read` exist as read-only status calls;
+- `thread/resume` exists, which is the continuity primitive this phase needs.
+
+Consequences for the implementation:
+
+1. **Structured read-only methods first.** Capacity comes from
+   `account/rateLimits/read` and the `account/rateLimits/updated`
+   notification. `usedPercent` is provider-reported, so a percentage is shown as
+   a percentage and never converted into tokens.
+2. **No terminal scraping as the primary path.** `/status` through an interactive
+   adapter is a fallback only where it is supported and clearly read-only, and it
+   must never be submitted as an ordinary inference prompt: the application must
+   distinguish a status verb from a message before typing anything.
+3. **Never these, automatically or at all**: `account/rateLimitResetCredit/consume`
+   (the protocol exposes it; consuming a reset credit is the owner's decision and
+   this application will not do it), `account/sendAddCreditsNudgeEmail`,
+   `marketplace/add|remove|upgrade`, and `command/exec` as a way to read status.
+   No undocumented billing endpoints, no bypassing provider restrictions, no
+   purchases.
+4. **Authentication mode matters.** The adapter must report which auth mode the
+   installation uses (`~/.codex/auth.json` present, managed OAuth, or none) and
+   whether the app-server answered, rather than assuming a working account.
+
+Compatibility is therefore verified per installed version by regenerating the
+schema, not by trusting documentation: the check is a test that asserts the
+methods and fields this code uses are present in the installed protocol, and it
+reports the version it checked.
+
+#### 25.11.3 Controlled handover
+
+Default threshold: **10 percent remaining**, configurable. Approaching exhaustion
+triggers, in this order: stop assigning new units to the affected agent; let the
+current bounded operation reach a safe point where possible (the 25.7–25.8 drain
+protocol, not a new one); persist confirmed progress and outstanding operations;
+reconcile pending external effects to `unknown` rather than "done"; release the
+execution lease; then transfer to the next eligible authorized model or suspend
+the task. The last ten percent is never assumed to be enough to finish.
+
+Immediate exhaustion, disconnection and process death enter the *same* recovery
+path. The single-writer lease prevents two agents from working at once, and the
+reconciled receipt prevents duplicate execution, duplicate billing and automatic
+oscillation between providers.
+
+#### 25.11.4 Local rescue model
+
+A small local model may be configured as a rescue worker. Its job is limited to
+inspecting interrupted state, preserving unfinished changes, naming incomplete
+operations, summarizing confirmed results, recording the next executable step and
+preparing the workspace for safe continuation. It is not expected to finish the
+complex task, and it must not expand the assignment, discard work, or claim an
+unverified result. Its output is a proposal stored next to the deterministic
+record, never a replacement for it.
+
+#### 25.11.5 Recovery without any model
+
+Everything essential works with no model and no network. RCommander durably
+maintains: task identity and plan, completed and pending steps, workspace identity
+with branch and revision, recoverable file changes, tool operations and results,
+test evidence, pending approvals, provider and model provenance, outstanding
+external effects and their receipts, and the next safe continuation point. A
+model-written summary is useful; it is never the only recovery mechanism.
+
+#### 25.11.6 Architecture and security
+
+Reuse, never duplicate: the 25.6–25.8 durable task graph and safe-point/drain and
+effect-reconciliation contracts, the 32 checkpoint references, the 16.0f–16.0h
+broker, the existing routing and quota ledger, and the 16.10 workspace manifest.
+No second execution engine and no second checkpoint store.
+
+A handover is a *disclosure*. Moving work from a local model to a remote provider
+crosses the same boundary as any other send, so the user's disclosure policy is
+enforced per destination: a grant for one endpoint does not authorize another, and
+a handover to a new provider asks again. Priorities, automatic fallback, local
+rescue, manual handover and safe suspension are all owner-configurable.
+
+#### Acceptance and failure scenarios
+
+| # | Scenario | Expected evidence |
+| --- | --- | --- |
+| A1 | Task runs on provider A; the reading crosses the threshold | No new unit is assigned to A, A's lease is released, work continues on B or suspends |
+| A2 | A dies between "wrote the file" and "recorded it" | The effect is reconciled as unknown and is never replayed automatically |
+| A3 | Two agents could accept the same unit | Exactly one lease winner; a test proves the second is refused |
+| A4 | Provider reports 100 percent used | Immediately exhausted, not "about to finish the last unit" |
+| A5 | Capacity endpoint missing or silent | Capacity stays unknown and is displayed as unknown; nothing is invented |
+| A6 | Handover to a remote provider | Fresh disclosure for that endpoint; a grant for another endpoint does not apply |
+| A7 | Interruption with no model installed | The task, steps, changes, receipts and next step are recoverable and inspectable |
+| A8 | Rescue model writes a misleading summary | The deterministic record wins; the summary is labelled as a proposal |
+| A9 | Codex app-server schema changes | The compatibility test reports the installed version and the missing method instead of silently degrading |
+| A10 | Reset credits and top-ups exist | Nothing consumes or buys them without an explicit owner action |
+
+**Dependencies:** 25.1/25.5–25.10 (durable store, ledger, safe points), 32.1–2
+(checkpoint references), 16.0f–16.0h (broker, quota), 16.27–16.30 (roles and
+routing), and this phase's own 25.11.1 contract. Ordered after Phase 16.10c; no
+part of it blocks or reshapes that phase.
 
 ## Phase 26 — External Agent Runtimes and divided responsibility (planned)
 

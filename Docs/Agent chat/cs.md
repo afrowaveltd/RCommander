@@ -124,11 +124,39 @@ v rozepsané zprávě. Konkrétní nastavený cíl lze vybrat také volbou
 **Analyzovat vzdáleným modelem**.
 
 Při analýze originálu poskytovatel obdrží úryvky souborů a poznatky potřebné
-k pokračování stejné analýzy. Při kontrole pracovního prostoru se vybrané
-kopie odešlou v jednom požadavku. Potvrzení uvádí dobu platnosti souhlasu
-a počet požadavků, které pokrývá. Při změně souborů, otázky nebo cíle je třeba
-nové potvrzení. Volba **Zastavit** ukončí aktuální průchod. Volba **Odebrat
+k pokračování stejné analýzy. Malý pracovní prostor lze odeslat v jednom
+požadavku. U většího pracovního prostoru pokrývá jeden souhlas postupné dávky
+potvrzené otázky včetně poznatků, které využijí další dávky. Potvrzení
+zobrazuje soubory, poskytovatele, časový limit a maximální počet požadavků.
+Změny souborů, otázky nebo cíle vyžadují nové potvrzení. Po vypršení
+souhlasu nebo novém spuštění RCommander se před dalším odesláním zeptá
+znovu. Volba **Zastavit** ukončí aktuální požadavek. Volba **Odebrat
 oprávnění ke vzdálené analýze** ukončí platnost souhlasu pro další požadavky.
+
+Velké pracovní prostory lze analyzovat ověřeným místním modelem nebo u
+potvrzeného vzdáleného poskytovatele. RCommander čte pracovní kopie po
+úsecích odpovídajících kapacitě modelu. V Linuxu
+a Windows postupuje automaticky a ukazuje počet potvrzených, právě
+zpracovávaných a zbývajících bajtů. Volba **Pozastavit** po dokončení uloží
+právě zpracovávaný úsek a počká před zahájením dalšího. Volba **Zastavit**
+zruší aktuální požadavek a zachová poslední potvrzený úsek. Volbou
+**Pokračovat v analýze** navážete po pozastavení, zastavení nebo přerušení
+spojení s poskytovatelem. Pokud se kopie změní, spusťte analýzu znovu.
+Volba **Vytvořit dokument** spojí výsledky z pracovních kopií do jednoho
+návrhu. Sestaví výsledky pro jednotlivé soubory, zpracuje vztahy mezi nimi
+a připraví souhrn projektu v požadavcích odpovídajících kapacitě místního
+modelu. Návrh uvádí potvrzené rozsahy bajtů, podle kterých můžete ověřit
+závěry a domněnky modelu. Před uložením zkontrolujte návrh, pokrytí zdrojů
+a cíl.
+
+Průběžná analýza pracovního prostoru ukládá každý potvrzený rozsah. Po
+opětovném spuštění zvolte **Agent → Obnovit analýzu pracovního prostoru**.
+Můžete zobrazit uložené výsledky, pokračovat, spustit analýzu od začátku nebo
+ji zahodit. Před pokračováním RCommander ověří pracovní prostor i celý obsah
+kopií. Pokud se kopie změnila, spusťte analýzu znovu. Zahození uložené
+analýzy ponechá pracovní kopie.
+Pokud se požadavek přerušil před uložením výsledku, RCommander ukáže dotčený
+rozsah. Pokračováním se může tento rozsah odeslat znovu.
 
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy

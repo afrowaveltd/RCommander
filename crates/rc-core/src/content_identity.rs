@@ -98,7 +98,7 @@ pub(crate) struct Block {
 ///
 /// Kept per [`VERIFY_CHUNK`] block, so a verification compares exactly the blocks it re-reads. It
 /// holds no handle and no file data: only digests and counts.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ContentFingerprint {
     blocks: Vec<Block>,
     /// Bytes of the block in progress, kept only until that block is complete.
@@ -173,6 +173,19 @@ impl ContentFingerprint {
     /// How many blocks this fingerprint is kept in.
     pub fn blocks(&self) -> usize {
         self.blocks.len() + usize::from(!self.pending.is_empty())
+    }
+
+    pub(crate) fn blocks_covering(&self, start: u64, end: u64) -> impl Iterator<Item = Block> + '_ {
+        let chunk = VERIFY_CHUNK as u64;
+        let first = (start / chunk) as usize;
+        let after = (end.div_ceil(chunk) as usize).min(self.blocks());
+        (first..after).map(move |index| {
+            self.blocks.get(index).copied().unwrap_or_else(|| Block {
+                offset: index as u64 * chunk,
+                length: self.pending.len() as u64,
+                digest: digest(&self.pending),
+            })
+        })
     }
 
     /// The blocks a verification of this fingerprint compares, given its limit.

@@ -265,6 +265,11 @@ fn body(
                 .on_hover_text(analysis::privacy_hint(model));
                 analysis::public_action(ui, model, running);
             }
+            // An open workspace is local evidence even before anything has been read, and its
+            // owner needs the propose/review/promote steps on this surface from the start.
+            if model.has_workspace() && !model.chat_session.context_free {
+                resume_analysis = analysis::controls(ui, model, ui_state, palette, running);
+            }
         }
     });
     if model.chat_source_consent().is_some() {
@@ -273,15 +278,19 @@ fn body(
     // Document creation is a primary action, so it is not hidden inside the collapsible
     // details panel where a long source list could scroll it out of reach.
     if model.chat_session.read_original
-        || model.has_workspace()
+        || (model.has_workspace() && !model.chat_workspace_is_progressive())
         || model.chat_remote_review().is_some()
     {
         analysis::remote(ui, model, palette, running);
     }
-    if model.chat_session.read_original {
+    if model.chat_session.read_original
+        || (model.chat_workspace_is_progressive() && !model.chat_session.context_free)
+    {
         analysis::document(ui, model, palette, running);
     }
-    if ui_state.analysis_details_open {
+    if ui_state.analysis_details_open
+        && (!model.chat_workspace_is_progressive() || !model.chat_session.context_free)
+    {
         analysis::details(ui, model, palette, running, rtl);
     }
     ui.separator();

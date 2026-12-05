@@ -178,6 +178,15 @@ fn fixture_with_sections(
         Location::local(dir.path()),
     );
     model.config_dir_override = Some(dir.path().to_path_buf());
+    // The audit trail must live in this fixture, not in whatever profile the machine happens to
+    // have: `Model::boot` builds it from the real config directory before the override exists, so
+    // a clean machine (a CI runner) has no directory to create it in and these tests would read an
+    // empty trail that no assertion about auditing could explain.
+    model.settings.agent.audit = true;
+    model.set_audit(rc_core::audit::AuditLog::new(
+        dir.path().join("audit.log"),
+        true,
+    ));
     model.settings.agent.model = "stub:1b".into();
     model.settings.agent.profile = "user".into();
     // The conversation is local and tool-free only when the owner says so; a built-in tool has to

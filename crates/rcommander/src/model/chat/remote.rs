@@ -1,11 +1,15 @@
 //! Reviewed disclosure for one file-analysis objective and its continuations.
 
-use super::{CommandOutcome, Model};
+use super::{CommandOutcome, Model, ProgressiveSession};
 use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url, resolve};
+use rc_core::workspace::Workspace;
 use rc_llm::{ChatReply, ChatRequest, LlmError, Provider, StreamControl, StreamEvent};
 use rc_network::egress::{InferenceAccess, LogicalDestination};
 use rc_runtime::analysis_sources::SourceId;
 use std::sync::Arc;
+
+mod workspace;
+use workspace::WorkspaceVersion;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Target {
@@ -31,13 +35,24 @@ pub(super) struct Review {
     target: Target,
     sources: Vec<SourceId>,
     input: String,
-    workspace: Option<(rc_core::workspace::Workspace, String)>,
+    workspace: Option<(Workspace, WorkspaceReview)>,
+}
+
+enum WorkspaceReview {
+    Complete(String),
+    Ranges { digests: Vec<String>, resume: bool },
+}
+
+pub(super) enum DisclosurePreflight {
+    Outcome(CommandOutcome),
+    WorkspaceRanges,
 }
 
 pub(super) struct RemoteRun {
     pub target: Target,
     pub access: InferenceAccess,
     pub workspace_prompt: Option<String>,
+    pub workspace_versions: Option<Vec<WorkspaceVersion>>,
 }
 
 /// Keeps the existing routed dispatcher and quota ledger on the reviewed binding.
@@ -75,9 +90,42 @@ impl rc_runtime::Backend for ReviewedBackend {
 pub(super) const REVIEW_EXCHANGES: u64 = 128;
 
 /// A cloud name is a reason to require disclosure consent, never proof of local weights.
-fn cloud_label(model: &str) -> bool {
+pub(super) fn cloud_label(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
+fn local_binding(resolved: &ResolvedModel) -> bool {
+    resolved.local
+        && super::generation::is_loopback(resolved)
+        && !cloud_label(&resolved.provider_model)
+}
+
+fn local_context_refused(
+    decision: &rc_core::routing::Decision,
+    catalogue: &rc_core::model_catalog::ModelCatalog,
+) -> bool {
+    let rc_core::routing::Decision::Unavailable { skipped, .. } = decision else {
+        return false;
+    };
+    skipped.iter().any(|entry| {
+        matches!(
+            entry.reason,
+            rc_core::admission::Refusal::ContextTooSmall { .. }
+        ) && resolve(catalogue, &entry.model_id).is_ok_and(|model| local_binding(&model))
+    })
+}
+
+fn context_refused(decision: &rc_core::routing::Decision) -> bool {
+    let rc_core::routing::Decision::Unavailable { skipped, .. } = decision else {
+        return false;
+    };
+    skipped.iter().any(|entry| {
+        matches!(
+            entry.reason,
+            rc_core::admission::Refusal::ContextTooSmall { .. }
+        )
+    })
 }
 
 impl Model {
@@ -198,7 +246,7 @@ impl Model {
         &mut self,
         input: &str,
         workspace_prompt: Option<&str>,
-    ) -> Option<CommandOutcome> {
+    ) -> Option<DisclosurePreflight> {
         if self.chat_session.has_clipboard_draft()
             || (!self.chat_session.read_original && workspace_prompt.is_none())
         {
@@ -229,19 +277,37 @@ impl Model {
                 .ok()?;
             let Some(id) = decision.model_id() else {
                 if workspace_prompt.is_some() {
+                    if context_refused(&decision) {
+                        return Some(DisclosurePreflight::WorkspaceRanges);
+                    }
                     let message = self.routing_decision_message(&decision);
                     self.report_error(&message);
-                    return Some(CommandOutcome::Failed(message));
+                    return Some(DisclosurePreflight::Outcome(CommandOutcome::Failed(
+                        message,
+                    )));
                 }
                 return None;
             };
             let resolved = resolve(&catalogue, id).ok()?;
-            let connection = catalogue
-                .connections
-                .iter()
-                .find(|connection| connection.id == resolved.connection_id)?;
-            if resolved.local && connection.looks_local() && !cloud_label(&resolved.provider_model)
-            {
+            if local_binding(&resolved) {
+                if let Some(prompt) = workspace_prompt {
+                    let messages = [
+                        rc_llm::Message::system(super::chat_system_instruction(
+                            &self.chat_session.system,
+                            false,
+                            true,
+                        )),
+                        rc_llm::Message::user(prompt),
+                    ];
+                    let tokens = rc_runtime::chat_context::framed_prompt_tokens(&messages);
+                    let mut local = super::routed_chat_workload(tokens, false, false, false);
+                    let local = self
+                        .choose_routed_chat(&catalogue, &ledger, &mut local, false, false, None)
+                        .ok()?;
+                    if local_context_refused(&local, &catalogue) {
+                        return Some(DisclosurePreflight::WorkspaceRanges);
+                    }
+                }
                 return None;
             }
             Some(id.to_owned())
@@ -254,11 +320,136 @@ impl Model {
             None
         };
         // A known remote choice is never silently replaced by a different model.
-        Some(self.prepare_remote_review(id.as_deref(), workspace_prompt))
+        Some(DisclosurePreflight::Outcome(
+            self.prepare_remote_review(id.as_deref(), workspace_prompt),
+        ))
     }
 
     pub(crate) fn chat_begin_remote_review(&mut self, id: Option<&str>) -> CommandOutcome {
         self.prepare_remote_review(id, None)
+    }
+
+    pub(super) fn automatic_workspace_range_review(
+        &mut self,
+        input: &str,
+    ) -> Option<CommandOutcome> {
+        if !self.routing_enabled() {
+            let agent = &self.settings.agent;
+            if ProviderConnection::new("workspace", &agent.provider_url).looks_local()
+                && !cloud_label(&agent.model)
+            {
+                return None;
+            }
+            return Some(self.offer_workspace_range_review(None, input, false));
+        }
+        let id = self.workspace_range_route(input)?;
+        let agent = &self.settings.agent;
+        let catalogue =
+            rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+        if resolve(&catalogue, &id).is_ok_and(|model| local_binding(&model)) {
+            return None;
+        }
+        Some(self.offer_workspace_range_review(Some(&id), input, false))
+    }
+
+    fn workspace_range_route(&mut self, input: &str) -> Option<String> {
+        let agent = &self.settings.agent;
+        let catalogue =
+            rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+        let messages = [
+            rc_llm::Message::system(super::workspace_range_instruction("", true)),
+            rc_llm::Message::user(input),
+        ];
+        let tokens = rc_runtime::chat_context::framed_prompt_tokens(&messages);
+        let mut workload = super::routed_chat_workload(tokens, true, true, true);
+        let ledger = self.quota_ledger().ok()??;
+        self.choose_routed_chat(&catalogue, &ledger, &mut workload, true, true, None)
+            .ok()?
+            .model_id()
+            .map(str::to_owned)
+    }
+
+    pub(super) fn offer_workspace_range_review(
+        &mut self,
+        id: Option<&str>,
+        input: &str,
+        resume: bool,
+    ) -> CommandOutcome {
+        if !super::workspace_checkpoint::supported() {
+            let message = self.t("workspace.progressive_local_only");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let Some(workspace) = self.workspace().cloned() else {
+            return self.remote_scope_error();
+        };
+        let target = match self.remote_decision(id) {
+            Ok(target) => target,
+            Err(key) => {
+                let message = self.t(key);
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let digests = match self.remote_workspace_versions(&workspace, false) {
+            Ok(versions) => versions
+                .into_iter()
+                .map(|version| version.digest)
+                .collect::<Vec<_>>(),
+            Err(message) => {
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        if resume
+            && !self
+                .chat_session
+                .workspace_checkpoint
+                .as_ref()
+                .is_some_and(|checkpoint| checkpoint.matches_versions(&digests))
+        {
+            return self.remote_scope_error();
+        }
+        self.chat_session.pending_consent = None;
+        self.chat_session.pending_remote = Some(Review {
+            target,
+            sources: Vec::new(),
+            input: input.to_owned(),
+            workspace: Some((workspace, WorkspaceReview::Ranges { digests, resume })),
+        });
+        CommandOutcome::Ok
+    }
+
+    pub(super) fn review_workspace_continuation(
+        &mut self,
+        progress: &ProgressiveSession,
+    ) -> Option<CommandOutcome> {
+        let saved = self
+            .chat_session
+            .workspace_checkpoint
+            .as_ref()?
+            .remote_selection()?;
+        if progress
+            .remote
+            .as_ref()
+            .is_some_and(|run| run.access.can_continue() && self.remote_target_current(&run.target))
+        {
+            return None;
+        }
+        let id = if self.routing_enabled() {
+            let preferred = progress
+                .remote
+                .as_ref()
+                .and_then(|run| run.target.resolved.as_ref())
+                .map(|model| model.model_id.clone())
+                .or_else(|| saved.map(str::to_owned));
+            preferred
+                .filter(|id| self.remote_target(Some(id)).is_some())
+                .or_else(|| self.workspace_range_route(&progress.objective))
+        } else {
+            None
+        };
+        Some(self.offer_workspace_range_review(id.as_deref(), &progress.objective, true))
     }
 
     fn prepare_remote_review(
@@ -292,15 +483,15 @@ impl Model {
             }
         };
         let workspace = if workspace_mode {
-            let prompt = match workspace_prompt {
-                Some(prompt) => Ok(prompt.to_owned()),
-                None => self.workspace_prompt(&input),
+            let Some(workspace) = self.workspace().cloned() else {
+                return self.remote_scope_error();
             };
-            match prompt {
-                Ok(prompt) => self
-                    .workspace()
-                    .cloned()
-                    .map(|workspace| (workspace, prompt)),
+            match workspace_prompt.map_or_else(
+                || self.workspace_review_prompt(&workspace, &input),
+                |prompt| Ok(Some(prompt.to_owned())),
+            ) {
+                Ok(Some(prompt)) => Some((workspace, WorkspaceReview::Complete(prompt))),
+                Ok(None) => return self.offer_workspace_range_review(id, &input, false),
                 Err(message) => {
                     self.report_error(&message);
                     return CommandOutcome::Failed(message);
@@ -338,29 +529,32 @@ impl Model {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        Some(
-            self.strings.format(
-                "ai.remote.review",
-                &[
-                    ("target", &review.target.label()),
-                    ("sources", &sources),
-                    ("question", &review.input),
-                    (
-                        "minutes",
-                        &(rc_network::egress::INFERENCE_GRANT_SECONDS / 60).to_string(),
-                    ),
-                    (
-                        "exchanges",
-                        &if review.workspace.is_some() {
-                            1
-                        } else {
-                            REVIEW_EXCHANGES
-                        }
-                        .to_string(),
-                    ),
-                ],
-            ),
-        )
+        let mut text = self.strings.format(
+            "ai.remote.review",
+            &[
+                ("target", &review.target.label()),
+                ("sources", &sources),
+                ("question", &review.input),
+                (
+                    "minutes",
+                    &(rc_network::egress::INFERENCE_GRANT_SECONDS / 60).to_string(),
+                ),
+                (
+                    "exchanges",
+                    &if matches!(review.workspace, Some((_, WorkspaceReview::Complete(_)))) {
+                        1
+                    } else {
+                        REVIEW_EXCHANGES
+                    }
+                    .to_string(),
+                ),
+            ],
+        );
+        if matches!(review.workspace, Some((_, WorkspaceReview::Ranges { .. }))) {
+            text.push_str("\n\n");
+            text.push_str(&self.t("ai.remote.workspace_batches"));
+        }
+        Some(text)
     }
 
     pub(crate) fn chat_cancel_remote_review(&mut self) {
@@ -371,31 +565,73 @@ impl Model {
         let Some(review) = self.chat_session.pending_remote.take() else {
             return CommandOutcome::None;
         };
+        let resume = matches!(
+            review.workspace,
+            Some((_, WorkspaceReview::Ranges { resume: true, .. }))
+        );
+        let continuation = if resume {
+            self.chat_session
+                .progressive
+                .clone()
+                .filter(|pass| pass.workspace.is_some() && pass.objective == review.input)
+        } else {
+            None
+        };
         if self.chat_is_running()
             || self.chat_session.has_clipboard_draft()
-            || self.chat_session.input.trim() != review.input
+            || (if resume {
+                continuation.is_none()
+            } else {
+                self.chat_session.input.trim() != review.input
+            })
             || !self.remote_target_current(&review.target)
         {
             return self.remote_scope_error();
         }
-        let workspace_prompt = if let Some((workspace, prompt)) = review.workspace {
-            if self.chat_session.context_free
-                || self.chat_session.read_original
-                || self.workspace() != Some(&workspace)
-                || self.workspace_prompt(&review.input).as_ref() != Ok(&prompt)
-            {
-                return self.remote_scope_error();
-            }
-            Some(prompt)
-        } else {
-            if !self.chat_session.read_original
-                || self.chat_session.sources.active_ids() != review.sources
-                || self.chat_session.sources.len() != review.sources.len()
-            {
-                return self.remote_scope_error();
-            }
-            None
-        };
+        let (workspace_prompt, workspace_versions) =
+            if let Some((workspace, review_mode)) = review.workspace {
+                if self.chat_session.context_free
+                    || self.chat_session.read_original
+                    || self.workspace() != Some(&workspace)
+                {
+                    return self.remote_scope_error();
+                }
+                match review_mode {
+                    WorkspaceReview::Complete(prompt) => {
+                        if self
+                            .workspace_review_prompt(&workspace, &review.input)
+                            .ok()
+                            .flatten()
+                            .as_ref()
+                            != Some(&prompt)
+                        {
+                            return self.remote_scope_error();
+                        }
+                        (Some(prompt), None)
+                    }
+                    WorkspaceReview::Ranges { digests, .. } => {
+                        let Ok(versions) = self.remote_workspace_versions(&workspace, true) else {
+                            return self.remote_scope_error();
+                        };
+                        if versions
+                            .iter()
+                            .map(|version| &version.digest)
+                            .ne(digests.iter())
+                        {
+                            return self.remote_scope_error();
+                        }
+                        (None, Some(versions))
+                    }
+                }
+            } else {
+                if !self.chat_session.read_original
+                    || self.chat_session.sources.active_ids() != review.sources
+                    || self.chat_session.sources.len() != review.sources.len()
+                {
+                    return self.remote_scope_error();
+                }
+                (None, None)
+            };
         let access = match self.egress_broker().approve_inference(
             review.target.destination.clone(),
             &review.target.model,
@@ -412,15 +648,19 @@ impl Model {
                 return CommandOutcome::Failed(message);
             }
         };
+        if let Some(old) = continuation.as_ref().and_then(|pass| pass.remote.as_ref()) {
+            old.access.revoke();
+        }
         self.chat_send_request(
             None,
             review.input,
-            None,
+            continuation,
             true,
             Some(Arc::new(RemoteRun {
                 target: review.target,
                 access,
                 workspace_prompt,
+                workspace_versions,
             })),
         )
     }
@@ -453,9 +693,12 @@ impl Model {
             .as_ref()
             .and_then(|pass| pass.remote.as_ref())
         {
+            let workspace = remote.workspace_versions.is_some();
             remote.access.revoke();
             self.chat_stop();
-            self.chat_session.progressive = None;
+            if !workspace {
+                self.chat_session.progressive = None;
+            }
         }
     }
 }

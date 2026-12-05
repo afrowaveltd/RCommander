@@ -29,6 +29,20 @@ impl AppEgress {
         self.broker.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_clock_for_test(
+        audit: SharedAudit,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        Self {
+            broker: Arc::new(
+                EgressBroker::new(Arc::new(Policy::restrictive()), Arc::new(SystemResolver))
+                    .with_shared_audit(audit)
+                    .with_clock(clock),
+            ),
+        }
+    }
+
     /// Register the configured endpoint on the shared grant table. If the
     /// endpoint is already registered, the broker retains its revocation state.
     pub fn authorize_origin(

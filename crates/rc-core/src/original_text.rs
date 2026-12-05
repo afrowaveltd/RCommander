@@ -297,6 +297,53 @@ impl TextTarget {
         self.read_range(policy, now, 0, MAX_TEXT_BYTES)
     }
 
+    /// Fingerprint the entire pinned source and rebuild its confirmed prefix in one pass.
+    /// Recovery uses the full digest so a changed unread suffix is detected too.
+    pub fn checkpoint_identity(
+        &self,
+        policy: &Policy,
+        now: i64,
+        confirmed: u64,
+    ) -> Result<(String, crate::content_identity::ContentFingerprint), String> {
+        use crate::content_identity::{ContentFingerprint, VERIFY_CHUNK, changed};
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+
+        self.validate(policy, now)?;
+        let total = self.total_bytes();
+        if confirmed > total {
+            return Err(changed());
+        }
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        if !same_metadata(
+            &self.metadata,
+            &file.metadata().map_err(|error| error.to_string())?,
+        ) {
+            return Err(changed());
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        let mut hash = Sha256::new();
+        let mut prefix = ContentFingerprint::new();
+        let mut offset = 0;
+        let mut buffer = vec![0; VERIFY_CHUNK];
+        while offset < total {
+            let count = (total - offset).min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count])
+                .map_err(|error| error.to_string())?;
+            hash.update(&buffer[..count]);
+            let covered = confirmed.saturating_sub(offset).min(count as u64) as usize;
+            prefix.extend(&buffer[..covered]);
+            offset += count as u64;
+        }
+        drop(file);
+        self.validate_path()?;
+        Ok((format!("{:x}", hash.finalize()), prefix))
+    }
+
     /// Re-read what a reader already delivered and compare it with a content fingerprint.
     ///
     /// The metadata and policy are checked first, so an obvious change or a revoked grant is
@@ -350,6 +397,54 @@ impl TextTarget {
         drop(file);
         self.validate_path()?;
         Ok(coverage)
+    }
+
+    /// Check the exact bytes about to be disclosed against the approved source version.
+    /// Check only overlapping digest blocks. Comparing the request bytes too closes the
+    /// gap between reading the range and checking the pinned file again.
+    pub fn verify_reviewed_range(
+        &self,
+        fingerprint: &crate::content_identity::ContentFingerprint,
+        range: &TextRead,
+        policy: &Policy,
+        now: i64,
+    ) -> Result<(), String> {
+        use crate::content_identity::{VERIFY_CHUNK, changed};
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+
+        self.validate(policy, now)?;
+        let data = range.original_bytes();
+        let start = range.start_offset;
+        let end = range.next_offset;
+        if fingerprint.bytes() != self.total_bytes()
+            || end > fingerprint.bytes()
+            || end.checked_sub(start) != Some(data.len() as u64)
+        {
+            return Err(changed());
+        }
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        let mut buffer = vec![0; VERIFY_CHUNK];
+        for block in fingerprint.blocks_covering(start, end) {
+            let chunk = &mut buffer[..block.length as usize];
+            file.seek(SeekFrom::Start(block.offset))
+                .map_err(|error| error.to_string())?;
+            file.read_exact(chunk).map_err(|error| error.to_string())?;
+            let digest: [u8; 32] = Sha256::digest(&*chunk).into();
+            let low = start.max(block.offset);
+            let high = end.min(block.offset + block.length);
+            if digest != block.digest
+                || chunk[(low - block.offset) as usize..(high - block.offset) as usize]
+                    != data[(low - start) as usize..(high - start) as usize]
+            {
+                return Err(changed());
+            }
+        }
+        drop(file);
+        self.validate_path()
     }
 
     /// Read a bounded decoded text range from the same authorized, pinned file.
@@ -473,8 +568,18 @@ fn open_checked(path: &Path) -> Result<File, String> {
         ) -> u32;
     }
     // FILE_FLAG_OPEN_REPARSE_POINT: do not follow a final reparse point.
+    //
+    // FILE_SHARE_DELETE is deliberate. Without it this read handle blocks a rename over the same
+    // name for the life of the handle, so replacing a working copy while its analysis is still open
+    // fails with "Access is denied" — a user cannot promote a reviewed change until the session is
+    // dropped. The handle still refers to the file it opened, and the caller's identity recheck
+    // compares that handle with the path, so a substituted name is still detected.
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
     let file = std::fs::OpenOptions::new()
         .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(0x00200000)
         .open(path)
         .map_err(|error| error.to_string())?;
@@ -691,6 +796,32 @@ mod tests {
         );
         std::fs::write(&path, "changed length").unwrap();
         assert!(target.read_range(&policy, 0, first.next_offset, 4).is_err());
+    }
+
+    #[test]
+    fn a_reviewed_range_checks_the_outgoing_bytes_across_fingerprint_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.txt");
+        let boundary = crate::content_identity::VERIFY_CHUNK;
+        std::fs::write(&path, "x".repeat(boundary - 2) + "0123456789").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let (_, fingerprint) = target
+            .checkpoint_identity(&policy, 0, target.total_bytes())
+            .unwrap();
+        let mut range = target
+            .read_range(&policy, 0, (boundary - 4) as u64, 10)
+            .unwrap();
+        assert_eq!(range.text, "xx01234567");
+        target
+            .verify_reviewed_range(&fingerprint, &range, &policy, 0)
+            .unwrap();
+        range.text.replace_range(0..1, "z");
+        assert!(
+            target
+                .verify_reviewed_range(&fingerprint, &range, &policy, 0)
+                .is_err()
+        );
     }
 
     #[test]

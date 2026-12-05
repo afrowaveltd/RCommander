@@ -804,6 +804,11 @@ impl RCommanderApp {
                         if action == "cm_ChatFiles" && !self.model.any_panel_shows_chat() {
                             continue;
                         }
+                        if action == "cm_RecoverWorkspace"
+                            && !self.model.workspace_recovery_supported()
+                        {
+                            continue;
+                        }
                         if matches!(
                             action,
                             "cm_ReviewWorkspace" | "cm_OpenWorkspace" | "cm_DiscardWorkspace"

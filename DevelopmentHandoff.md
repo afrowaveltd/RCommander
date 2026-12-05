@@ -1,4 +1,262 @@
-# RCommander development handoff
+
+## 2026-12-04 Phase 16.10c.4 completion and 16.10c.5 integration
+
+| State | Detail |
+| --- | --- |
+| Branch | `feature/progressive-workspace-analysis`, local == `origin` at `fcd97c6` on entry |
+| Start | clean tree; nothing to reconcile |
+| Commits | `3f6b467` validation core · `dc785b2` validation in the review · `05b4523` chat surface · `c59b473` Phase 25.11 roadmap · `8a13d51` live acceptance · plus the record commit ending this section |
+| Verified on | Linux x86_64, Rust 1.97.1 |
+
+### 1. Approved candidate validation (the recorded next step, now done)
+
+`rc_core::validate` grew a plan/outcome contract beside the existing in-process
+parsers: `plan()` says whether a file gets a parser, a syntax-only program, or an
+explicit "no check" with its reason; `run()` executes it with a deadline and a
+cancellation flag. The external table is fixed in code (bash -n, node --check, a
+Python compile), never read from configuration or the project, because a project
+that can name the validator can make validation run its code. The runner is
+`env_clear`ed, shell-free, scratch-directory-bound, output-bounded, and checks the
+candidate digest before and after. A real `bash -n` over a script containing
+`touch` is in the suite and proves the marker never appears.
+
+In the review the owner asks for one check, sees the command first, and confirms a
+program check separately; the result is bound to the candidate digest and stops
+applying when the ticks change what would be written.
+
+### 2. Chat-surface integration (16.10c.5)
+
+The chat panel now carries propose → review → send-back, each running the existing
+command, with the review step disabled until confirmed findings exist and a line
+saying why. Tested on the real surface in en/cs/ar.
+
+### 3. Roadmap: Phase 25.11 recorded (not implemented)
+
+Interchangeable providers, capacity handover, rescue worker, recovery without any
+model, reuse map and ten failure scenarios. The Codex part is verified against the
+**installed** `codex-cli 0.174.0` protocol schema rather than documentation alone.
+Nothing in 25.11 is implemented and no test asserts it.
+
+### Verification actually run
+
+`cargo fmt --all --check` clean · workspace `--all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR`: see the record commit for the exact count · workspace
+clippy `-D warnings` clean · release build exit 0 · Windows GNU `--all-targets`
+check exit 0 (compile only) · live local-model run recorded. Logs:
+`target/workspace-validation-evidence/`.
+
+### Live acceptance result, stated plainly
+
+The opt-in live test ran against the installed local model for 231 s and produced
+**no usable range report**: the model spent the whole output reserve on hidden
+reasoning (`content=0, done=length` at both 768 and 2048 output tokens), so the
+engine confirmed 0 of 46,249 bytes and reported exhaustion. Nothing was written.
+A direct HTTP probe with a larger budget answers, so the model and transport work
+and the gap is the reserve. The defect is in the plan backlog with its
+reproduction; it is not claimed as fixed.
+
+### Native Windows: 19 failures found, all fixed and verified
+
+The branch's first hosted Windows run failed nineteen workspace tests — paths that had
+only ever been verified on Linux. Each fix followed a diagnostic added for it:
+a message that dropped its reason (`6c65a04`), a store that read back a record while
+the staged handle was still open (`484cb10`), a ten-second wait on a two-core runner
+(`e1240df`), a Windows path spelling compared with the manifest's (`3f88e2d`), and a
+read handle without `FILE_SHARE_DELETE` plus a snapshot that outlived the write
+(`62317dc`, `380d879`). Head `380d879` is green on both hosted Linux and native
+Windows gates.
+
+### Still open, in order
+
+1. **Reasoning-aware output reserve** — the live blocker above. Reproduce the
+   empty-length reply in a test, then size the reserve from the declared reasoning
+   budget (or grow it past `context/2` when a model stops on length with no
+   content).
+2. ~~Native Windows runtime acceptance~~ — **done** on `380d879`: the Windows gate
+   runs the chat and workspace tests natively and passes.
+3. **PowerShell candidate validation** — no `pwsh` row in the external table yet,
+   so `.ps1` honestly reports "no check".
+4. **Hosted CI** on the pushed branch, then the pull request against `main`.
+
+### Exact next step
+
+Implement 1: a failing test that replays `content=0, done=length` for a model
+whose capability evidence says it thinks, then a reserve that accounts for that
+reasoning, with the live test re-run against `flint:latest` to see whether a
+proposal appears.
+
+## 2026-12-04 Phase 16.10c.4 — scoped workspace editing (continuation)
+
+Session that resumed the interrupted agent. Three increments, each committed and
+verified on its own; this section supersedes the "still unfinished" list of the
+section below, which is kept for the recovery record.
+
+| State | Detail |
+| --- | --- |
+| Branch | `feature/progressive-workspace-analysis` (5 commits ahead of `origin` at the start) |
+| Start | `dcdc7b1`, dirty tree from an interrupted session |
+| Commits | `8570222` review obeys the displayed selection · `06885e1` its record · `948aa4a` edit-proposal module · `95b518c` scoped editing · `2808082` its record · `ee99aa2` handover · `16cc946` refusal-path tests · `178de42` their record |
+| Tree | clean; nothing pushed |
+| Verified on | Linux x86_64, Rust 1.97.1 |
+
+### Increment 1 — the review decides what is written (`8570222`)
+
+The red test `applying_the_workspace_review_obeys_the_displayed_file_selection`
+had two independent causes: the Apply button was drawn below the dialog (a
+vertical separator inside a horizontal layout takes the whole height offered), and
+`apply_workspace_approved` rebuilt its own review, ignoring the dialog's ticks.
+Both are fixed; `apply_workspace_review(&review)` is now the only path, and
+`ReviewItem` carries the hashes it displayed so a file that moved on is refused.
+`Diff::apply_selected_preserving` keeps CRLF through a partial hunk selection. The
+transaction now uses a private (0700) directory, flushed backups, a guarded
+manifest publication and a staged, flushed, version-rechecked target replacement
+that preserves the file's permissions. Details and the reasoning about umask 0002
+destinations are in the commit message.
+
+### Increment 2 — the edit-proposal module (`948aa4a`)
+
+`crates/rc-runtime/src/workspace_edits.rs` existed as an unwired draft and needed
+serde's derives, which rc-runtime did not depend on. Declared, verified, and
+extended with two tests for the refusal paths the draft had not covered.
+
+### Increment 3 — scoped editing of the copies (`95b518c`)
+
+`chat_send_workspace_edits` runs the analysis as ranges with an edit instruction;
+`chat_review_workspace_edits` assembles candidates and opens the existing review
+over them. Approving writes the **working copies**; the originals stay a separate
+promotion review, which is what the plan requires. `ReviewKind` keeps the two
+messages and audit origins apart. Findings are revalidated against the copies and
+the workspace identity before use, candidates are staged (never written over a
+copy), manifest names that escape the staging directory are refused, and non-UTF-8
+copies are refused rather than corrupted. The row menu exposes both steps in all
+three locales.
+
+### Verification actually run
+
+`cargo fmt --all --check` clean; `cargo test --locked --workspace --all-targets`
+with an isolated `RCOMMANDER_CONFIG_DIR` → 2,674 passed, 0 failed, 10 ignored;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+`cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 (compile check only). Logs are in `target/workspace-edit-evidence/green-*.log`,
+next to the red logs from the interrupted session. **Not run:** a live local-model
+end-to-end edit, native Windows runtime acceptance, and the hosted CI gate (nothing
+was pushed).
+
+### What is still open, in dependency order
+
+1. **Optional approved validation of an edited copy.** The review shows the
+   existing syntax verdict and runs nothing; a separately approved linter/parser
+   pass on the staged candidate does not exist yet. This is the next step the plan
+   names for 16.10c.4.
+2. **Live local-model run.** Every claim here is from synthetic providers. A small
+   model proposing a coherent edit of a large script, and a large script crossing
+   several ranges, is still unproven outside the fixtures.
+3. **Native Windows runtime acceptance** for the review, transaction and edit
+   paths. The cross-compiled check is not a runtime run.
+4. **16.10c.5 integration polish:** the edit review is reachable only from the row
+   menu and the commands, not from the chat panel; localized coverage is shown in
+   the review but the chat panel does not summarize an edit pass.
+5. **Hosted gate.** No push was made, so the authoritative CI run is pending.
+
+### Exact next step
+
+Implement the approved validation step for an edited copy: offer the existing
+`rc_core::validate` verdict for the file type on the staged candidate, let the
+owner approve the pass explicitly, show its output in the review, and never execute
+the file. Then record the live local-model and Windows runs.
+
+---
+
+## 2026-12-04 Phase 16.10c.4 (first half) — the review decides what is written
+
+The previous agent was interrupted by a usage limit mid-implementation. Its
+uncommitted work was preserved, inspected and completed rather than reset; the
+recovery copy of the pre-work tree is described at the end of this section.
+
+| State | Detail |
+| --- | --- |
+| Branch | `feature/progressive-workspace-analysis` |
+| Start | `dcdc7b1`, working tree dirty (3 modified, 3 untracked) |
+| Commit added | `8570222` (code + its verification section), documentation follows in the next commit |
+| Tree | clean; the two unwired drafts named below remain untracked on purpose |
+
+### The interruption and what it hid
+
+The failing command was
+`cargo test --locked -p rcommander --lib applying_the_workspace_review_obeys_the_displayed_file_selection`,
+failing at `assert_eq!(ui.state().2, DialogAction::Close)` with
+`left: None, right: Close` and an empty status. The recorded log is
+`target/workspace-edit-evidence/red-ui-selection.log`.
+
+Two separate defects produced that one symptom, and the status line implied
+neither:
+
+1. **The click never reached the button.** A vertical separator inside a
+   horizontal layout takes the whole height it is offered
+   (`egui::Separator` uses `available_size_before_wrap().y`), so the review row
+   grew to the entire remaining height and drew Apply/Cancel at y=804 in an
+   800-pixel harness — below the dialog. Diagnosed by dumping the accessibility
+   tree with bounding boxes: the button was present, named, and off screen.
+2. **Even a successful click would have written the wrong thing.**
+   `apply_workspace_approved` rebuilt the review inside the model and ignored the
+   file and hunk ticks the dialog owns, so unticking a file changed nothing.
+
+The earlier red log `red-ui.log` shows a third issue the previous agent had
+already fixed and this increment keeps: the tick boxes had no accessible name, so
+the harness refused the frame before the test could interact.
+
+### What changed
+
+- `Model::apply_workspace_review(&WorkspaceReview)` — the displayed review is the
+  only source of truth. `apply_workspace_approved` is now the wrapper that applies
+  the pre-ticked review.
+- `ReviewItem::original_version` / `copy_version` — the hashes the review saw, so
+  `Change::require_version` can refuse a file that moved on between review and
+  click. `assembled_bytes` refuses rather than guesses.
+- `Diff::apply_selected_preserving` — a partial selection is replayed from the
+  source bytes, so CRLF stays CRLF; `apply_selected` stays for text-only callers.
+- Transaction: private (0700) transaction directory, flushed backups, guarded
+  publication of the manifest, staged-and-flushed target replacement that
+  re-checks the version before the rename and preserves the target's permissions.
+  The guarded placement is deliberately not used for user targets (the commit
+  message records the umask-0002 reasoning).
+- `ui::dialogs::workspace_review` — bounded review row (`REVIEW_ROW_HEIGHT`) and
+  accessible names on the tick boxes.
+
+### Verification actually run
+
+Linux x86_64, Rust 1.97.1, revision `8570222`: `cargo fmt --all --check` clean;
+`rc-core` transaction 8 passed, diff 24 passed; `rcommander` workspace review 13
+passed; the targeted UI test 1 passed; `cargo test --locked -p rcommander --lib`
+742 passed / 0 failed; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean. Logs: `target/workspace-edit-evidence/green-*.log`. No native Windows
+runtime run was performed for this increment; the code paths used (`tempfile`
+persist, `sync_all`, guarded placement) are already exercised on Windows by other
+suites, but that is an argument, not evidence.
+
+### Still unfinished in 16.10c.4
+
+`crates/rc-runtime/src/workspace_edits.rs` and
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` are drafts from the
+interrupted session. Neither is declared in a module tree, so neither is compiled:
+they are test-first material for the next half of 16.10c.4, not delivered
+functionality. `chat_send_workspace_edits` and `chat_review_workspace_edits` do not
+exist yet.
+
+### Exact next step
+
+Declare `pub mod workspace_edits;` in `rc-runtime`, run its two unit tests, then
+wire `chat_send_workspace_edits` / `chat_review_workspace_edits` to the existing
+progressive workspace ranges and the review completed in `8570222`.
+
+### Recovery note
+
+The interrupted tree was copied to `/tmp/rc-recovery-1796416127` (patch, status,
+the three untracked files and the evidence logs) before any edit. Nothing was
+reset, discarded or overwritten.
+
+---
 
 ## 2026-12-04 assignment V — executor hardening and real runtime integration
 

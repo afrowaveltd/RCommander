@@ -188,7 +188,7 @@ impl Model {
         };
         // Each workspace gets its own directory, named after the moment it was made: two runs a
         // minute apart must not share copies.
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%f");
         let directory = self
             .config_dir()
             .join("agent-workspaces")
@@ -245,6 +245,10 @@ impl Model {
         let Some(state) = self.agent_workspace.take() else {
             return CommandOutcome::None;
         };
+        if self.chat_workspace_is_progressive() {
+            self.chat_stop();
+            self.exit_original_analysis();
+        }
         let side = state.side;
         if self.panel_shows_chat(side) {
             self.set_panel_chat(side, false);

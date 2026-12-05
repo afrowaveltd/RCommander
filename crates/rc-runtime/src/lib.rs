@@ -34,6 +34,8 @@ pub mod native;
 pub mod original_analysis;
 pub mod proxy_setup;
 pub mod research;
+pub mod workspace_edits;
+pub mod workspace_synthesis;
 
 pub use broker::{
     AuditSink, ToolBroker, ToolCallRequest, ToolOutcome, ToolReceipt, ToolTransport,
