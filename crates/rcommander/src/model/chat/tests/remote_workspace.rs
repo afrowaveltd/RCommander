@@ -66,6 +66,31 @@ fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history()
 }
 
 #[test]
+fn reviewing_remote_workspace_edits_keeps_the_edit_protocol_behind_approval() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, profile) = reviewed_model(&wire);
+    select_project(&mut model, profile.path());
+    assert_eq!(model.chat_send_workspace_edits(None), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(model.chat_remote_review().is_some());
+    let inference_bodies = || {
+        wire.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(request, _)| request.starts_with("POST /api/chat "))
+            .map(|(_, body)| body.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(inference_bodies().is_empty());
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+    let requests = inference_bodies();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|body| body.contains("workspace-edits")));
+}
+
+#[test]
 fn a_workspace_review_refuses_a_copy_changed_before_yes() {
     let wire = ReviewedWire::start(Duration::ZERO);
     let (mut model, root) = reviewed_model(&wire);

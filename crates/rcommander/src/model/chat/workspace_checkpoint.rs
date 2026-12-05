@@ -110,6 +110,8 @@ struct Record {
     workspace_id: String,
     manifest: String,
     objective: String,
+    #[serde(default)]
+    edits: bool,
     system: String,
     last_model: String,
     cursor: usize,
@@ -522,6 +524,7 @@ impl LiveCheckpoint {
             workspace_id: id.into(),
             manifest: manifest_digest(workspace)?,
             objective: progress.objective.clone(),
+            edits: progress.edits,
             system: system.to_owned(),
             last_model: scrub(model).0,
             cursor: 0,
@@ -1044,6 +1047,7 @@ impl Model {
             None,
             Some(workspace.clone()),
         );
+        progress.edits = record.edits;
         if progress.sources.len() != record.sources.len() {
             return Err("The saved source set does not match the workspace.".into());
         }

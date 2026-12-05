@@ -97,6 +97,7 @@ pub(super) struct ProgressiveSession {
     /// Next source to visit, so consecutive passes interleave the set.
     pub cursor: usize,
     pub objective: String,
+    pub edits: bool,
     pub preferred_output_tokens: Option<u64>,
     pub response_id: u64,
     /// Full saved versions to recheck before a continued workspace pass.
@@ -144,6 +145,7 @@ impl ProgressiveSession {
             sources,
             cursor: 0,
             objective,
+            edits: false,
             preferred_output_tokens: None,
             response_id,
             resume_fingerprints: None,

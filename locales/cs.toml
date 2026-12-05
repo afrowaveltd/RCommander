@@ -1429,6 +1429,7 @@ authors = ["RCommander contributors"]
 "ai.remote.active" = "Schválená vzdálená analýza · {target}"
 "ai.remote.review" = "Obsah vybraných souborů bude odeslán přes internet. Pokud soubory neobsahují soukromé informace, můžete pokračovat. Pokud si nejste jisti, požadavek odmítněte.\n\nPoskytovatel: {target}\nSoubory:\n{sources}\nOtázka: {question}\nNejvyšší počet požadavků: {exchanges}. Časový limit: {minutes} minut."
 "ai.remote.workspace_batches" = "Tento souhlas platí pro postupné dávky této otázky. Další dávky mohou zahrnovat poznatky z předchozích dávek téže analýzy."
+"ai.remote.workspace_edits" = "Poskytovatel dostane žádost o návrhy úprav těchto kopií. Použití návrhu vyžaduje samostatnou kontrolu a schválení."
 "ai.remote.scope_changed" = "Otázka, vybrané soubory nebo poskytovatel se změnili nebo nejsou dostupní. Zkontrolujte výběr a znovu požádejte o vzdálenou analýzu."
 
 "ai.remote.need_setting" = "Povolte vzdálené modely v nastavení agenta, aby šlo analyzovat originál vzdáleným poskytovatelem."

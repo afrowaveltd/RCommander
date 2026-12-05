@@ -1602,6 +1602,16 @@ impl Model {
         let reviewed_ranges = remote
             .as_ref()
             .is_some_and(|run| run.workspace_versions.is_some());
+        let workspace_edits = progressive.as_ref().map_or_else(
+            || {
+                remote
+                    .as_ref()
+                    .map_or(self.chat_session.workspace_editing, |run| {
+                        run.workspace_edits
+                    })
+            },
+            |pass| pass.edits,
+        );
         if !workspace_turn
             && (workspace_continuation || reviewed_prompt.is_some() || reviewed_ranges)
         {
@@ -1611,12 +1621,11 @@ impl Model {
             // An edit pass always reads ranges: a proposal is anchored in a confirmed range, so
             // there is nothing to verify an anchor against when the whole workspace arrives as one
             // prompt.
-            let prepared =
-                if self.chat_session.workspace_editing || (reviewed_ranges && !continuing) {
-                    self.workspace_range_read(&input, &mut progressive)
-                } else {
-                    self.workspace_read(&input, reviewed_prompt, &mut progressive)
-                };
+            let prepared = if !continuing && (workspace_edits || reviewed_ranges) {
+                self.workspace_range_read(&input, &mut progressive)
+            } else {
+                self.workspace_read(&input, reviewed_prompt, &mut progressive)
+            };
             match prepared {
                 Ok(read) => read,
                 Err(message) => {
@@ -1646,10 +1655,11 @@ impl Model {
             }
         }
         if workspace_turn && let Some(pass) = &mut progressive {
+            pass.edits = workspace_edits;
             if reviewed_ranges {
                 pass.remote.clone_from(&remote);
             } else if !continuing
-                && let Some(outcome) = self.automatic_workspace_range_review(&input)
+                && let Some(outcome) = self.automatic_workspace_range_review(&input, pass.edits)
             {
                 return outcome;
             }
@@ -1839,7 +1849,7 @@ impl Model {
         let mut messages: Vec<Message> = Vec::new();
         let mut local_only = std::collections::BTreeSet::new();
         let mut system = if workspace_turn && progressive.is_some() {
-            if self.chat_session.workspace_editing {
+            if workspace_edits {
                 workspace_edit_instruction(&self.chat_session.system, remote.is_some())
             } else {
                 workspace_range_instruction(&self.chat_session.system, remote.is_some())
@@ -3735,7 +3745,12 @@ impl Model {
                                 let id =
                                     target.resolved.as_ref().map(|item| item.model_id.as_str());
                                 let outcome = if self.chat_workspace_is_progressive() {
-                                    self.offer_workspace_range_review(id, question, false)
+                                    let edits = self
+                                        .chat_session
+                                        .progressive
+                                        .as_ref()
+                                        .is_some_and(|pass| pass.edits);
+                                    self.offer_workspace_range_review(id, question, false, edits)
                                 } else {
                                     self.chat_begin_remote_review(id)
                                 };

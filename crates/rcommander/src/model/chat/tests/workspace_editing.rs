@@ -22,6 +22,10 @@ impl Provider for EditProvider {
     }
 
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+        assert!(
+            request.messages[0].content.contains("workspace-edits"),
+            "a proposal must receive the edit protocol even after recovery"
+        );
         let payload = &request.messages.last().unwrap().content;
         let anchors = [("set mode=old", "set mode=new"), ("echo old", "echo new")];
         let edits = anchors
@@ -48,6 +52,46 @@ impl Provider for EditProvider {
             reasoning: None,
         })
     }
+}
+
+#[test]
+fn a_recovered_edit_pass_keeps_requesting_edits_for_unconfirmed_copies() {
+    let (root, mut model, _) = chat_model(Vec::new(), None);
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("a.txt"), "set mode=old\r\n").unwrap();
+    std::fs::write(project.join("b.txt"), "echo old\r\n").unwrap();
+    marked_panel(
+        &mut model,
+        root.path(),
+        &[("project/a.txt", "set mode=old\r\n")],
+    );
+    model.left = Panel::new(Location::local(root.path()), &model.settings);
+    model.left.selection.toggle("project");
+    model.focus = Side::Left;
+    model.set_ai_provider(Some(Arc::new(EditProvider)));
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Update each configured value".into();
+    assert_eq!(model.chat_send_workspace_edits(None), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+    let history = model.workspace_recoveries().unwrap().remove(0);
+    assert_eq!(history.confirmed, 14);
+    drop(model);
+
+    let (_profile, mut reopened, _) = chat_model(Vec::new(), None);
+    reopened.config_dir_override = Some(root.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    reopened.set_ai_provider(Some(Arc::new(EditProvider)));
+    assert_eq!(
+        reopened.recover_workspace_analysis(&history.id, false),
+        CommandOutcome::Ok
+    );
+    settle(&mut reopened);
+    assert!(reopened.chat_analysis_coverage().unwrap().complete);
+    let review = reopened.workspace_edit_review().unwrap();
+    assert_eq!(review.approved().len(), 2);
 }
 
 #[test]

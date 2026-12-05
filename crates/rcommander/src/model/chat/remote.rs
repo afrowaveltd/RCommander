@@ -40,7 +40,11 @@ pub(super) struct Review {
 
 enum WorkspaceReview {
     Complete(String),
-    Ranges { digests: Vec<String>, resume: bool },
+    Ranges {
+        digests: Vec<String>,
+        resume: bool,
+        edits: bool,
+    },
 }
 
 pub(super) enum DisclosurePreflight {
@@ -53,6 +57,7 @@ pub(super) struct RemoteRun {
     pub access: InferenceAccess,
     pub workspace_prompt: Option<String>,
     pub workspace_versions: Option<Vec<WorkspaceVersion>>,
+    pub workspace_edits: bool,
 }
 
 /// Keeps the existing routed dispatcher and quota ledger on the reviewed binding.
@@ -332,6 +337,7 @@ impl Model {
     pub(super) fn automatic_workspace_range_review(
         &mut self,
         input: &str,
+        edits: bool,
     ) -> Option<CommandOutcome> {
         if !self.routing_enabled() {
             let agent = &self.settings.agent;
@@ -340,24 +346,28 @@ impl Model {
             {
                 return None;
             }
-            return Some(self.offer_workspace_range_review(None, input, false));
+            return Some(self.offer_workspace_range_review(None, input, false, edits));
         }
-        let id = self.workspace_range_route(input)?;
+        let id = self.workspace_range_route(input, edits)?;
         let agent = &self.settings.agent;
         let catalogue =
             rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
         if resolve(&catalogue, &id).is_ok_and(|model| local_binding(&model)) {
             return None;
         }
-        Some(self.offer_workspace_range_review(Some(&id), input, false))
+        Some(self.offer_workspace_range_review(Some(&id), input, false, edits))
     }
 
-    fn workspace_range_route(&mut self, input: &str) -> Option<String> {
+    fn workspace_range_route(&mut self, input: &str, edits: bool) -> Option<String> {
         let agent = &self.settings.agent;
         let catalogue =
             rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
         let messages = [
-            rc_llm::Message::system(super::workspace_range_instruction("", true)),
+            rc_llm::Message::system(if edits {
+                super::workspace_edit_instruction("", true)
+            } else {
+                super::workspace_range_instruction("", true)
+            }),
             rc_llm::Message::user(input),
         ];
         let tokens = rc_runtime::chat_context::framed_prompt_tokens(&messages);
@@ -374,6 +384,7 @@ impl Model {
         id: Option<&str>,
         input: &str,
         resume: bool,
+        edits: bool,
     ) -> CommandOutcome {
         if !super::workspace_checkpoint::supported() {
             let message = self.t("workspace.progressive_local_only");
@@ -415,7 +426,14 @@ impl Model {
             target,
             sources: Vec::new(),
             input: input.to_owned(),
-            workspace: Some((workspace, WorkspaceReview::Ranges { digests, resume })),
+            workspace: Some((
+                workspace,
+                WorkspaceReview::Ranges {
+                    digests,
+                    resume,
+                    edits,
+                },
+            )),
         });
         CommandOutcome::Ok
     }
@@ -445,11 +463,16 @@ impl Model {
                 .or_else(|| saved.map(str::to_owned));
             preferred
                 .filter(|id| self.remote_target(Some(id)).is_some())
-                .or_else(|| self.workspace_range_route(&progress.objective))
+                .or_else(|| self.workspace_range_route(&progress.objective, progress.edits))
         } else {
             None
         };
-        Some(self.offer_workspace_range_review(id.as_deref(), &progress.objective, true))
+        Some(self.offer_workspace_range_review(
+            id.as_deref(),
+            &progress.objective,
+            true,
+            progress.edits,
+        ))
     }
 
     fn prepare_remote_review(
@@ -491,7 +514,7 @@ impl Model {
                 |prompt| Ok(Some(prompt.to_owned())),
             ) {
                 Ok(Some(prompt)) => Some((workspace, WorkspaceReview::Complete(prompt))),
-                Ok(None) => return self.offer_workspace_range_review(id, &input, false),
+                Ok(None) => return self.offer_workspace_range_review(id, &input, false, false),
                 Err(message) => {
                     self.report_error(&message);
                     return CommandOutcome::Failed(message);
@@ -554,6 +577,13 @@ impl Model {
             text.push_str("\n\n");
             text.push_str(&self.t("ai.remote.workspace_batches"));
         }
+        if matches!(
+            review.workspace,
+            Some((_, WorkspaceReview::Ranges { edits: true, .. }))
+        ) {
+            text.push_str("\n\n");
+            text.push_str(&self.t("ai.remote.workspace_edits"));
+        }
         Some(text)
     }
 
@@ -569,11 +599,14 @@ impl Model {
             review.workspace,
             Some((_, WorkspaceReview::Ranges { resume: true, .. }))
         );
+        let edits = matches!(
+            review.workspace,
+            Some((_, WorkspaceReview::Ranges { edits: true, .. }))
+        );
         let continuation = if resume {
-            self.chat_session
-                .progressive
-                .clone()
-                .filter(|pass| pass.workspace.is_some() && pass.objective == review.input)
+            self.chat_session.progressive.clone().filter(|pass| {
+                pass.workspace.is_some() && pass.objective == review.input && pass.edits == edits
+            })
         } else {
             None
         };
@@ -661,6 +694,7 @@ impl Model {
                 access,
                 workspace_prompt,
                 workspace_versions,
+                workspace_edits: edits,
             })),
         )
     }

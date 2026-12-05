@@ -13,9 +13,12 @@ passed. Logs sit under `/home/sa-admin/.cache/rcommander-saturday-build/evidence
 The isolated live `flint:latest` test is running. Check `live-flint.log` for actual
 coverage and proposal results.
 
-Next action: reproduce and fix the edit prompt switching to analysis after
-checkpoint recovery. Continue the live router integration and Phase 25.11
-capacity handover after the workspace review.
+Two red fixtures showed that checkpoint recovery and reviewed remote approval
+lost the scoped edit instructions. Both now pass, and the full Linux chat suite
+passed 126 tests with 1 ignored. The PowerShell 7.7.0 public parser consulted
+module availability during parsing, so no validator row was added.
+
+Next action: finish live router integration and Phase 25.11 capacity handover.
 
 ## 2026-12-04 Phase 16.10c.4 completion and 16.10c.5 integration
 

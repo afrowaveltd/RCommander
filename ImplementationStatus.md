@@ -13,6 +13,28 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Phase 16.10c review and edit recovery
+
+Reviewed pinned range reads, checkpoint acknowledgement, recovery and pending
+range tracking, portable names and Windows handles, copy application and
+original promotion, separate candidate validation, destination-bound consent,
+and Pause/Stop. Two integration fixtures reproduced an edit request losing its
+structured edit instructions after reopening a checkpoint or approving remote
+disclosure. Both now preserve the intent. The checkpoint field defaults to
+ordinary analysis for older records. Remote disclosure includes a localized
+statement that the request will ask for proposed edits and that applying edits
+needs a separate review. The loopback test records zero inference before approval.
+Chat model tests passed on Linux with 126 passed and 1 opt-in test ignored.
+
+PowerShell investigation used installed `pwsh` 7.7.0 and the matching
+[PowerShell parser source](https://github.com/PowerShell/PowerShell/blob/v7.7.0/src/System.Management.Automation/engine/parser/SymbolResolver.cs).
+The public parser's post-parse symbol resolution consults `Get-Module
+-ListAvailable` for `using module`. A harmless source naming a nonexistent
+module reported `ModuleNotFoundDuringParse` with `-NoProfile -NonInteractive`.
+A bare call to this API does more than parse syntax. The table still reports
+PowerShell validation as unavailable. A pure grammar or a verified isolated
+parser is needed before offering a separately approved syntax-only check.
+
 ## 2026-12-05 — Reasoning-aware progressive workspace reports
 
 The new local fixture failed on the original code with empty length stops at
