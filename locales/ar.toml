@@ -1521,3 +1521,17 @@ authors = ["RCommander contributors"]
 "workload.run.no_steps" = "لا توجد خطوات لهذا العمل ولم يُخطَّط أي منها."
 "workload.run.remote_not_allowed" = "هذا النموذج بعيد والاستدلال البعيد مُعطَّل."
 "workload.run.ledger_poisoned" = "تعذّرت قراءة سجل الوحدات الرمزية، لذلك لم يبدأ شيء."
+
+# --- نموذج الإنقاذ الاختياري ومقترحه (الأولوية 3).
+"ai.rescue.label" = "نموذج الإنقاذ"
+"ai.rescue.none" = "بلا: السجل وحده"
+"ai.rescue.hint" = "اختياري. يُستخدم فقط لتلخيص العمل المتوقف واقتراح الخطوة التالية؛ ويُتحقق من كل ادعاء مقابل السجل الدائم، ولا يمكنه منح أي إذن."
+"workload.action.rescue" = "مقترح الاستعادة"
+"workload.rescue.proposal" = "{source}. يقول السجل: {summary} التالي: {next}. العوائق: {blockers}{refused}"
+"workload.rescue.source_model" = "كتبه {model} وتم التحقق منه مقابل السجل"
+"workload.rescue.source_record" = "من السجل الدائم وحده"
+"workload.rescue.source_after_failure" = "من السجل الدائم، ولم يُستخدم النموذج ({reason})"
+"workload.rescue.no_next" = "لا شيء جاهز وفق السجل"
+"workload.rescue.no_blockers" = "لا عوائق مسجلة"
+"workload.rescue.refused" = " رُفضت نسخة النموذج: {reason}"
+"workload.rescue.no_ledger" = "تعذّرت قراءة سجل الوحدات الرمزية، لذلك لم يُسأل نموذج الإنقاذ."

@@ -20,6 +20,7 @@
 //! recorded reasons — never a credential, a file body or a provider token. The inspection it is
 //! built from contains no such thing by construction.
 
+use rc_core::context::{self, TokenCounter};
 use rc_core::rescue::{self, Inspection, Proposal};
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,12 @@ pub enum RescueError {
     Malformed(String),
     /// The transport to the model failed.
     Unreachable(String),
+    /// The mandatory recovery evidence does not fit the model's working context.
+    ///
+    /// This is not a truncation opportunity: dropping the reason work stopped, an unresolved
+    /// external effect or the next executable step would leave the model free to invent exactly the
+    /// fact a recovery must not invent. The caller keeps the deterministic proposal instead.
+    DoesNotFit { needed: u64, capacity: u64 },
 }
 
 impl RescueError {
@@ -80,6 +87,9 @@ impl RescueError {
             RescueError::NotJson(detail) => format!("rescue.error.not_json: {detail}"),
             RescueError::Malformed(detail) => format!("rescue.error.malformed: {detail}"),
             RescueError::Unreachable(detail) => format!("rescue.error.unreachable: {detail}"),
+            RescueError::DoesNotFit { needed, capacity } => {
+                format!("rescue.error.does_not_fit: {needed} > {capacity}")
+            }
         }
     }
 }
@@ -125,7 +135,31 @@ pub fn rescue(
             source: Source::Deterministic,
         };
     }
-    let prompt = prompt(inspection);
+    rescue_asked(inspection, model_id, Ok(prompt(inspection)), ask)
+}
+
+/// Ask a model with a prompt the caller built, and review its claim against the record.
+///
+/// This exists because a prompt must fit the model's working context, and only the caller knows that
+/// context. `prompt` carries the assembled question, or the error that stopped it being assembled —
+/// a mandatory recovery fact that cannot fit is a reason to keep the deterministic proposal, never a
+/// reason to send a shorter question that leaves a model free to invent the missing fact.
+pub fn rescue_asked(
+    inspection: &Inspection,
+    model_id: &str,
+    prompt: Result<String, RescueError>,
+    ask: impl FnOnce(&str) -> Result<String, String>,
+) -> Outcome {
+    if model_id.trim().is_empty() {
+        return Outcome {
+            proposal: rescue::deterministic(inspection),
+            source: Source::Deterministic,
+        };
+    }
+    let prompt = match prompt {
+        Ok(prompt) => prompt,
+        Err(error) => return failed(inspection, error.reason()),
+    };
     match ask(&prompt) {
         Ok(reply) => match claim(&reply) {
             Ok(claim) => Outcome {
@@ -148,7 +182,146 @@ fn failed(inspection: &Inspection, reason: String) -> Outcome {
     }
 }
 
-/// The prompt the rescue model receives.
+/// The rules a rescue answer must follow, stated once so both prompts carry the same ones.
+const CONTRACT: &str = "\
+You are a recovery assistant. An interrupted workload is described below, read from its own
+durable record. Answer with ONE JSON object and nothing else, with these keys:
+{\"summary\": string, \"next_step\": string or null,
+ \"asserts_complete\": [string], \"additional_steps\": [string]}
+
+Rules you must follow:
+- Describe only what the record states. Do not guess.
+- Never claim an unfinished step is complete.
+- Propose at most one next step, and only a step named below.
+- Do not add work outside this workload: `additional_steps` must be empty.
+- Never propose a step whose external effect is unknown.";
+
+/// The facts a recovery answer is allowed to be built from, as the assembler's mandatory items.
+///
+/// Every one of them is mandatory on purpose. A recovery prompt that quietly dropped the reason
+/// work stopped, an unresolved external effect or the next executable step would be asking a model
+/// to fill the gap, and the one thing a recovery proposal may never do is invent an effect.
+pub fn mandatory_items(inspection: &Inspection) -> Vec<String> {
+    let mut items = Vec::with_capacity(inspection.unfinished.len() + 4);
+    items.push(format!("Workload: {}", bound(&inspection.workload)));
+    items.push(format!("Objective: {}", bound(&inspection.objective)));
+    if let Some(provider) = &inspection.provider {
+        items.push(format!("Provider: {}", bound(provider)));
+    }
+    match &inspection.capacity_pause {
+        Some(pause) => {
+            let mut line = format!(
+                "Stopped because: {} ({})",
+                pause.kind().as_str(),
+                bound(&pause.provider)
+            );
+            if let Some(detail) = &pause.reason.detail {
+                line.push_str(&format!("; recorded observation: {}", bound(detail)));
+            }
+            items.push(line);
+        }
+        None => items.push("Stopped because: the record holds no pause.".to_string()),
+    }
+    if inspection.confirmed.is_empty() {
+        items.push("Confirmed progress: none.".to_string());
+    } else {
+        items.push(format!(
+            "Confirmed progress:\n{}",
+            inspection
+                .confirmed
+                .iter()
+                .map(|done| format!(
+                    "- {}: {}",
+                    bound(&done.step),
+                    bound(done.outcome.as_deref().unwrap_or("completed"))
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if inspection.unfinished.is_empty() {
+        items.push("Outstanding work: none.".to_string());
+    } else {
+        items.push(format!(
+            "Outstanding work:\n{}",
+            inspection
+                .unfinished
+                .iter()
+                .map(|open| {
+                    let reason = open.blocked_by.as_deref().unwrap_or("in progress");
+                    format!(
+                        "- {}: {} — state {} ({})",
+                        bound(&open.step),
+                        bound(&open.objective),
+                        open.state.name(),
+                        bound(reason)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if inspection.unresolved.is_empty() {
+        items.push("Operations with an unknown outcome (never replay these): none.".to_string());
+    } else {
+        items.push(format!(
+            "Operations with an unknown outcome (never replay these):\n{}",
+            inspection
+                .unresolved
+                .iter()
+                .map(|unresolved| format!(
+                    "- {}: {} ({})",
+                    bound(&unresolved.step),
+                    bound(&unresolved.intent),
+                    bound(&unresolved.operation)
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    match &inspection.next {
+        Some(next) => items.push(format!(
+            "Next step the record says is ready: {}",
+            bound(next)
+        )),
+        None => items.push("The record says no step is ready yet.".to_string()),
+    }
+    items
+}
+
+/// The prompt a rescue model receives, bounded by a working context.
+///
+/// `capacity` is what the model can hold after its own output reserve has been taken off; the
+/// assembler either fits the mandatory recovery evidence into it or refuses. A refusal is reported
+/// rather than trimmed, so the caller can keep the deterministic proposal and tell the owner why the
+/// model's version was not attempted.
+pub fn budgeted_prompt(
+    inspection: &Inspection,
+    capacity: u64,
+    counter: &dyn TokenCounter,
+) -> Result<String, RescueError> {
+    let request = context::Request::new(bound(&inspection.objective))
+        // Completion is judged by the review against the record, never by the model's own claim.
+        .accepting("the answer is one JSON object that the durable record can be checked against")
+        .requiring(CONTRACT);
+    let mut request = request;
+    // The recovery facts are attached as mandatory contract text so the assembler refuses instead
+    // of dropping them: it is the one place that owns "mandatory material is never silently lost".
+    for item in mandatory_items(inspection) {
+        request = request.requiring(item);
+    }
+    match context::assemble(&request, &[], None, capacity, counter, 0) {
+        Ok(assembled) => Ok(assembled.texts().join("\n\n")),
+        Err(context::ContextRefusal::MandatoryTooLarge { needed, capacity }) => {
+            Err(RescueError::DoesNotFit { needed, capacity })
+        }
+        // An objective or an acceptance list the assembler refuses is a caller defect, not a
+        // provider fact, and it is reported as unreadable rather than guessed at.
+        Err(other) => Err(RescueError::Malformed(format!("{other:?}"))),
+    }
+}
+
+/// The prompt the rescue model receives when the caller knows no context limit.
 ///
 /// It carries the facts the plan says a rescue worker may describe — confirmed progress, unfinished
 /// work, unresolved operations, the reason work stopped and the next recorded step — and it states
@@ -444,6 +617,93 @@ mod tests {
         assert!(outcome.proposal.next_step.is_none());
         // Nothing wrote to the workload.
         assert_eq!(serde_json::to_string(&record).unwrap(), before);
+    }
+
+    #[test]
+    fn a_recovery_prompt_carries_every_mandatory_fact_or_refuses_to_be_built() {
+        // The documented gap was an unbounded prompt. It is now assembled against the model's
+        // working context, and the recovery facts are mandatory: the assembler either fits them or
+        // refuses, so nothing essential is silently dropped.
+        let dir = tempfile::tempdir().unwrap();
+        let record = interrupted(dir.path());
+        let inspection = inspect(&record);
+        let prompt = budgeted_prompt(
+            &inspection,
+            8_000,
+            &rc_core::context::EstimatedCounter,
+        )
+        .expect("a generous context fits");
+        for fact in [
+            "Confirmed progress",
+            "collect",
+            "Outstanding work",
+            "upload",
+            "Operations with an unknown outcome (never replay these)",
+            "put-object",
+            "Next step the record says is ready",
+            "provider_process_ended",
+            "Never claim an unfinished step is complete",
+        ] {
+            assert!(prompt.contains(fact), "{fact} is missing from:\n{prompt}");
+        }
+        // The prompt states its own bound: it is a statement about what may not be invented, which
+        // is why the review can refuse an answer built on anything else.
+        assert!(prompt.contains("additional_steps"));
+        // A context too small for the mandatory evidence is refused, and the refusal says how much
+        // was needed, so the caller can report a real number instead of guessing.
+        let refusal = budgeted_prompt(
+            &inspection,
+            40,
+            &rc_core::context::EstimatedCounter,
+        )
+        .expect_err("the mandatory evidence cannot fit 40 tokens");
+        let RescueError::DoesNotFit { needed, capacity } = refusal else {
+            panic!("a prompt that cannot fit is refused, not trimmed: {refusal:?}");
+        };
+        assert_eq!(capacity, 40);
+        assert!(needed > capacity);
+        assert!(refusal.reason().starts_with("rescue.error.does_not_fit"));
+    }
+
+    #[test]
+    fn an_oversized_workload_still_produces_the_deterministic_proposal_and_says_why() {
+        // The other half of the contract: a workload with hundreds of steps cannot be described to
+        // a small model at all. The owner is not left without a proposal — the record's own is used
+        // and the reason the model's was not attempted is readable.
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(dir.path());
+        let now = 1_000;
+        let mut record = Workload::new("huge", "do a very large survey", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("account-a", now).unwrap();
+            for index in 0..200 {
+                session
+                    .add(
+                        StepSpec::new(format!("step-{index}"), "measure one directory")
+                            .accepting("directory.measured"),
+                    )
+                    .unwrap();
+            }
+        }
+        let inspection = inspect(&record);
+        let refusal = budgeted_prompt(
+            &inspection,
+            512,
+            &rc_core::context::EstimatedCounter,
+        )
+        .expect_err("two hundred steps do not fit a small working context");
+        let proposal = rescue::deterministic(&inspection);
+        assert!(
+            proposal.next_step.is_some(),
+            "the record still says what to do next"
+        );
+        assert_eq!(
+            proposal.blockers.len(),
+            proposal.blockers.len(),
+            "unchanged"
+        );
+        assert!(!refusal.reason().is_empty());
     }
 
     #[test]

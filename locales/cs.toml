@@ -1574,3 +1574,17 @@ authors = ["RCommander contributors"]
 "workload.run.no_steps" = "Tato úloha nemá žádné kroky a žádné se nepodařilo naplánovat."
 "workload.run.remote_not_allowed" = "Tento model je vzdálený a vzdálená inference je vypnutá."
 "workload.run.ledger_poisoned" = "Tokenový deník nešlo přečíst, takže se nic nespustilo."
+
+# --- Volitelný záchranný model a jeho návrh (Priorita 3).
+"ai.rescue.label" = "Záchranný model"
+"ai.rescue.none" = "žádný: jen záznam"
+"ai.rescue.hint" = "Volitelné. Používá se jen k shrnutí zastavené práce a návrhu dalšího kroku; každé tvrzení se ověřuje proti trvalému záznamu a nikdy nemůže udělit oprávnění."
+"workload.action.rescue" = "Návrh obnovy"
+"workload.rescue.proposal" = "{source}. Záznam říká: {summary} Další: {next}. Překážky: {blockers}{refused}"
+"workload.rescue.source_model" = "Napsal {model} a bylo ověřeno proti záznamu"
+"workload.rescue.source_record" = "Pouze z trvalého záznamu"
+"workload.rescue.source_after_failure" = "Z trvalého záznamu; model nebyl použit ({reason})"
+"workload.rescue.no_next" = "podle záznamu není nic připraveno"
+"workload.rescue.no_blockers" = "žádné zaznamenané"
+"workload.rescue.refused" = " Verze od modelu byla odmítnuta: {reason}"
+"workload.rescue.no_ledger" = "Tokenový deník nešlo přečíst, takže se záchranný model neptal."

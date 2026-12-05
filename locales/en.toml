@@ -1578,3 +1578,17 @@ authors = ["RCommander contributors"]
 "workload.run.no_steps" = "This workload has no steps and none could be planned."
 "workload.run.remote_not_allowed" = "This model is remote and remote inference is switched off."
 "workload.run.ledger_poisoned" = "The token ledger could not be read, so nothing was started."
+
+# --- The optional rescue worker and its proposal (Priority 3).
+"ai.rescue.label" = "Rescue model"
+"ai.rescue.none" = "none: the record alone"
+"ai.rescue.hint" = "Optional. Used only to summarise stopped work and suggest the next step; every claim is checked against the durable record, and it can never grant a permission."
+"workload.action.rescue" = "Recovery proposal"
+"workload.rescue.proposal" = "{source}. The record says: {summary} Next: {next}. Blockers: {blockers}{refused}"
+"workload.rescue.source_model" = "Written by {model} and checked against the record"
+"workload.rescue.source_record" = "From the durable record alone"
+"workload.rescue.source_after_failure" = "From the durable record; the model was not used ({reason})"
+"workload.rescue.no_next" = "nothing the record says is ready"
+"workload.rescue.no_blockers" = "none recorded"
+"workload.rescue.refused" = " The model's version was refused: {reason}"
+"workload.rescue.no_ledger" = "The token ledger could not be read, so no rescue model was asked."

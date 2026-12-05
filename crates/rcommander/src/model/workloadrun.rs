@@ -612,3 +612,387 @@ mod tests {
         assert!(model.show_workload_window);
     }
 }
+
+/// The output reserve kept back from a rescue model's context.
+///
+/// A recovery answer is one small JSON object, so the reserve is small on purpose: what must never
+/// be traded away for it is the *question*, which carries the facts the answer may not invent.
+const RESCUE_OUTPUT_RESERVE: u64 = 512;
+
+impl Model {
+    /// Ask for a proposal about an interrupted workload.
+    ///
+    /// The record's own deterministic proposal always exists; a rescue model can only add a summary
+    /// and a suggested next step, both checked against the record by
+    /// [`rc_core::rescue::review`] before they are shown. Nothing here writes to the workload and
+    /// nothing here grants anything: a proposal is read by a person, not executed by the
+    /// application.
+    pub fn rescue_workload(&mut self, id: &str) -> Result<WorkloadActionResult, String> {
+        let (workload, _journal) = self.open_workload(id)?;
+        let inspection = rc_core::rescue::inspect(&workload);
+        let configured = self.settings.agent.rescue_model.clone().unwrap_or_default();
+        let model_id = configured.trim().to_string();
+        // The prompt is built against the model's real working context, or not at all. A context
+        // the catalogue does not state is one this application cannot promise to fit, so the
+        // record's proposal is used and the owner is told why.
+        let prompt = if model_id.is_empty() {
+            Ok(String::new())
+        } else {
+            self.rescue_prompt(&inspection, &model_id)
+        };
+        let ask = |prompt: &str| self.ask_rescue_model(&model_id, prompt);
+        let outcome =
+            rc_runtime::workload_rescue::rescue_asked(&inspection, &model_id, prompt, ask);
+        Ok(WorkloadActionResult::Rescued(Box::new(outcome)))
+    }
+
+    /// The bounded prompt for one rescue model, or the reason it cannot be built.
+    fn rescue_prompt(
+        &self,
+        inspection: &rc_core::rescue::Inspection,
+        model_id: &str,
+    ) -> Result<String, rc_runtime::workload_rescue::RescueError> {
+        use rc_runtime::workload_rescue::RescueError;
+        let Some(profile) = self
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .find(|profile| profile.id == model_id)
+        else {
+            return Err(RescueError::Unreachable(format!(
+                "the rescue model {model_id} is not in the catalogue"
+            )));
+        };
+        let Some(context) = profile.effective_context_tokens() else {
+            return Err(RescueError::DoesNotFit {
+                needed: 0,
+                capacity: 0,
+            });
+        };
+        let reserve = profile
+            .max_output_tokens
+            .filter(|limit| *limit > 0)
+            .map_or(RESCUE_OUTPUT_RESERVE, |limit| {
+                limit.min(RESCUE_OUTPUT_RESERVE)
+            });
+        rc_runtime::workload_rescue::budgeted_prompt(
+            inspection,
+            context.saturating_sub(reserve),
+            &rc_core::context::EstimatedCounter,
+        )
+    }
+
+    /// One rescue request, through the same admitted and ledger-backed path as any other request.
+    ///
+    /// A rescue request is not a special case: it is admitted against the same catalogue, reserved in
+    /// the same durable ledger and sent through the same transport, so it cannot reach a destination
+    /// the owner has not allowed or spend an allowance nobody booked.
+    fn ask_rescue_model(&mut self, model_id: &str, prompt: &str) -> Result<String, String> {
+        let catalogue = self.settings.agent.model_catalog.clone();
+        let ledger = self
+            .load_quota_ledger()
+            .map_err(|_| self.t("workload.rescue.no_ledger"))?;
+        let allow_remote = self.remote_inference_allowed();
+        let request_id = format!("rescue-{model_id}-{}", chrono::Local::now().timestamp());
+        let tokens = <rc_core::context::EstimatedCounter as rc_core::context::TokenCounter>::count(
+            &rc_core::context::EstimatedCounter,
+            prompt,
+        );
+        let mut request = rc_runtime::DispatchRequest::new(
+            request_id,
+            model_id,
+            vec![rc_llm::Message::user(prompt)],
+            tokens,
+            RESCUE_OUTPUT_RESERVE,
+        );
+        request.allow_remote = allow_remote;
+        let backend = self.run_backend(&catalogue);
+        let dispatcher = rc_runtime::Dispatcher::new(backend);
+        let mut ledger = match ledger.lock() {
+            Ok(ledger) => ledger,
+            Err(_) => return Err(self.t("workload.rescue.no_ledger")),
+        };
+        let outcome = dispatcher.dispatch(
+            &catalogue,
+            &mut ledger,
+            &request,
+            chrono::Local::now().timestamp(),
+        );
+        match outcome {
+            rc_runtime::DispatchOutcome::Answered { reply, .. } => Ok(reply.content),
+            other => Err(format!("{other:?}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod rescue_tests {
+    use crate::model::Model;
+    use crate::model::workloadpane::WorkloadActionResult;
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
+    use rc_core::provider_capacity::{Pause, PauseReason};
+    use rc_core::providers::ProviderConnection;
+    use rc_core::workload::{Evidence, EvidenceKind, Journal, Session, StepSpec, Workload};
+    use rc_llm::{ChatReply, ChatRequest, LlmError};
+    use rc_runtime::workload_rescue::Source;
+    use std::sync::Mutex;
+
+    /// The catalogue a rescue model is chosen from.
+    fn catalogue() -> ModelCatalog {
+        ModelCatalog {
+            connections: vec![ProviderConnection::new("local", "http://127.0.0.1:11434")],
+            models: vec![ModelProfile {
+                id: "small".into(),
+                connection_id: "local".into(),
+                model_id: "small:1b".into(),
+                enabled: true,
+                local: true,
+                // A deliberately small working context, so the budget is exercised.
+                context_tokens: Some(2_048),
+                max_output_tokens: Some(256),
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            }],
+            routes: vec![RoutingPreference {
+                task: "chat".into(),
+                model_ids: vec!["small".into()],
+                ..RoutingPreference::default()
+            }],
+            ..ModelCatalog::default()
+        }
+    }
+
+    fn model(fixture: &std::path::Path, settings: Settings) -> Model {
+        let home = tempfile::tempdir().unwrap();
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(fixture),
+            Location::local(home.path()),
+        );
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model
+    }
+
+    /// One interrupted workload: a confirmed step and an upload whose effect nobody established.
+    fn interrupted(dir: &std::path::Path) {
+        let journal = Journal::in_profile(dir);
+        let now = 1_000;
+        let mut record = Workload::new("report", "publish the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("small", now).unwrap();
+            session
+                .add(StepSpec::new("collect", "collect the figures").accepting("collected"))
+                .unwrap();
+            session
+                .add(StepSpec::new("upload", "upload the report").accepting("uploaded"))
+                .unwrap();
+            session.prepare("collect", "small", now).unwrap();
+            session.begin("collect", now).unwrap();
+            session
+                .complete(
+                    "collect",
+                    "collected",
+                    vec![Evidence::new(
+                        "collected",
+                        EvidenceKind::IndependentTest,
+                        "figures matched",
+                    )],
+                    Vec::new(),
+                    Vec::new(),
+                    now,
+                )
+                .unwrap();
+            session.prepare("upload", "small", now).unwrap();
+            session.begin("upload", now).unwrap();
+            session
+                .intent("upload", "put", "upload the report", now)
+                .unwrap();
+            session.operation_unknown("upload", "put", now).unwrap();
+            session
+                .checkpoint_pause(
+                    Pause::on_disappearance(
+                        "small",
+                        PauseReason::provider_process_ended("exit status 137"),
+                        None,
+                    ),
+                    now,
+                )
+                .unwrap();
+        }
+    }
+
+    /// A backend that answers with one rescue claim and records the prompt it was given.
+    struct ClaimBackend {
+        reply: Mutex<Option<String>>,
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl rc_runtime::Backend for ClaimBackend {
+        fn chat(
+            &self,
+            _resolved: &rc_core::providers::ResolvedModel,
+            request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            self.prompts
+                .lock()
+                .unwrap()
+                .push(request.messages.iter().map(|m| m.content.clone()).collect());
+            let content = self
+                .reply
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| "{}".to_string());
+            Ok(ChatReply {
+                content,
+                model: "small:1b".into(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(50),
+                answer_tokens: Some(20),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    #[test]
+    fn an_interrupted_workload_gets_the_records_own_proposal_when_no_model_is_configured() {
+        // The normal state: no rescue model, and recovery still works. This is the property the
+        // plan makes mandatory, so it is asserted first.
+        let fixture = tempfile::tempdir().unwrap();
+        interrupted(fixture.path());
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = catalogue();
+        let mut model = model(fixture.path(), settings);
+        let outcome = model.rescue_workload("report").unwrap();
+        let WorkloadActionResult::Rescued(outcome) = outcome else {
+            panic!("the rescue reports a proposal");
+        };
+        assert_eq!(outcome.source, Source::Deterministic);
+        assert!(outcome.proposal.next_step.is_none(), "nothing is ready");
+        assert!(!outcome.proposal.blockers.is_empty());
+        // The unresolved external effect is named as a blocker, never replayed.
+        assert!(
+            outcome
+                .proposal
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("external effect")),
+            "the unresolved effect is named as a blocker: {:?}",
+            outcome.proposal.blockers
+        );
+        // Nothing was written to the workload by asking for a proposal.
+        let stored = Journal::in_profile(fixture.path()).load("report").unwrap();
+        assert!(stored.capacity_pause.is_some());
+    }
+
+    #[test]
+    fn a_configured_rescue_model_is_asked_with_a_prompt_that_fits_its_context() {
+        let fixture = tempfile::tempdir().unwrap();
+        interrupted(fixture.path());
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = catalogue();
+        settings.agent.rescue_model = Some("small".into());
+        let mut model = model(fixture.path(), settings);
+        let backend = std::sync::Arc::new(ClaimBackend {
+            reply: Mutex::new(Some(
+                "{\"summary\": \"The figures are in; the upload was never confirmed.\", \
+                  \"next_step\": null, \"asserts_complete\": [], \"additional_steps\": []}"
+                    .to_string(),
+            )),
+            prompts: Mutex::new(Vec::new()),
+        });
+        let prompts = &backend.prompts;
+        model.ai_backend = Some(backend.clone());
+        let outcome = model.rescue_workload("report").unwrap();
+        let WorkloadActionResult::Rescued(outcome) = outcome else {
+            panic!("the rescue reports a proposal");
+        };
+        // The prompt really was built from the record and bounded by the model's context.
+        let sent = prompts.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("Confirmed progress"), "{}", sent[0]);
+        assert!(
+            sent[0].contains("Operations with an unknown outcome"),
+            "{}",
+            sent[0]
+        );
+        assert!(sent[0].contains("exit status 137"), "{}", sent[0]);
+        // A claim that adds nothing and asserts nothing survives the review, and is labelled as a
+        // proposal rather than as evidence.
+        match &outcome.source {
+            Source::Model { model_id } => assert_eq!(model_id, "small"),
+            other => panic!("a checked model answer is the source: {other:?}"),
+        }
+        assert!(outcome.proposal.next_step.is_none());
+    }
+
+    #[test]
+    fn a_misleading_rescue_claim_never_becomes_the_proposal() {
+        let fixture = tempfile::tempdir().unwrap();
+        interrupted(fixture.path());
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = catalogue();
+        settings.agent.rescue_model = Some("small".into());
+        let mut model = model(fixture.path(), settings);
+        model.ai_backend = Some(std::sync::Arc::new(ClaimBackend {
+            // The model claims the interrupted step is done. It is not.
+            reply: Mutex::new(Some(
+                "{\"summary\": \"Everything is complete.\", \"next_step\": null, \
+                  \"asserts_complete\": [\"upload\"], \"additional_steps\": []}"
+                    .to_string(),
+            )),
+            prompts: Mutex::new(Vec::new()),
+        }));
+        let outcome = model.rescue_workload("report").unwrap();
+        let WorkloadActionResult::Rescued(outcome) = outcome else {
+            panic!("the rescue reports a proposal");
+        };
+        assert!(outcome.used_model(), "the model was asked and answered");
+        assert_eq!(
+            outcome.proposal.origin,
+            rc_core::rescue::Origin::Deterministic
+        );
+        assert!(
+            outcome.proposal.refused.is_some(),
+            "the refusal is what the owner is shown"
+        );
+        assert!(!outcome.proposal.summary.contains("Everything is complete"));
+    }
+
+    #[test]
+    fn a_working_context_that_cannot_hold_the_recovery_evidence_falls_back_and_says_so() {
+        // A model whose catalogue entry states no context cannot be promised a prompt that fits, so
+        // the record's proposal is used and the owner is told why. This is the bounded alternative
+        // the assignment asks for instead of a silently truncated prompt.
+        let fixture = tempfile::tempdir().unwrap();
+        interrupted(fixture.path());
+        let mut settings = Settings::default();
+        let mut catalogue = catalogue();
+        catalogue.models[0].context_tokens = None;
+        settings.agent.model_catalog = catalogue;
+        settings.agent.rescue_model = Some("small".into());
+        let mut model = model(fixture.path(), settings);
+        let outcome = model.rescue_workload("report").unwrap();
+        let WorkloadActionResult::Rescued(outcome) = outcome else {
+            panic!("the rescue reports a proposal");
+        };
+        let Source::AfterModelFailure { reason } = &outcome.source else {
+            panic!("the model was not used: {:?}", outcome.source);
+        };
+        assert!(reason.contains("does_not_fit"), "{reason}");
+        assert_eq!(
+            outcome.proposal.origin,
+            rc_core::rescue::Origin::Deterministic
+        );
+    }
+}

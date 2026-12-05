@@ -124,6 +124,8 @@ pub enum WorkloadActionResult {
     Pausing,
     /// A live run was asked to stop for good, recording the owner's cancellation.
     Stopping,
+    /// The recovery proposal for an interrupted workload, already ruled on by the record.
+    Rescued(Box<rc_runtime::workload_rescue::Outcome>),
 }
 
 impl Model {
@@ -291,7 +293,7 @@ impl Model {
     }
 
     /// Read one workload and its journal, returning the errors a status view can show.
-    fn open_workload(&self, id: &str) -> Result<(Workload, Journal), String> {
+    pub(crate) fn open_workload(&self, id: &str) -> Result<(Workload, Journal), String> {
         let journal = self.workload_journal();
         let workload = journal.load(id).map_err(|error| error.to_string())?;
         Ok((workload, journal))

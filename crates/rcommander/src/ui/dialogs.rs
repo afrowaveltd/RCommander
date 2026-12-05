@@ -2030,6 +2030,50 @@ fn prompts_page(ui: &mut egui::Ui, model: &mut Model) {
 /// Everything here edits the dialog's draft, so a cancelled options dialog changes nothing. The
 /// models themselves stay read-only: price, locality and quotas are owner decisions that the
 /// catalogue file owns today, and a page that half-edited them would be worse than none.
+/// The rescue-model selector, writing the dialog's draft rather than the live settings.
+fn rescue_model_selector(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+    let palette = crate::theme::Palette::for_model(model);
+    let current = state.draft.agent.rescue_model.clone().unwrap_or_default();
+    // The candidates are collected first so the closure does not borrow the draft it is editing.
+    let candidates: Vec<String> = state
+        .draft
+        .agent
+        .model_catalog
+        .models
+        .iter()
+        .filter(|profile| profile.enabled)
+        .map(|profile| profile.id.clone())
+        .collect();
+    let selected = if current.is_empty() {
+        model.t("ai.rescue.none")
+    } else {
+        current.clone()
+    };
+    ui.horizontal(|ui| {
+        ui.label(model.t("ai.rescue.label"));
+        egui::ComboBox::from_id_salt("ai.rescue.model")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(current.is_empty(), model.t("ai.rescue.none"))
+                    .clicked()
+                {
+                    state.draft.agent.rescue_model = None;
+                }
+                for id in &candidates {
+                    if ui.selectable_label(current == *id, id).clicked() {
+                        state.draft.agent.rescue_model = Some(id.clone());
+                    }
+                }
+            });
+    });
+    ui.label(
+        egui::RichText::new(model.t("ai.rescue.hint"))
+            .small()
+            .color(palette.hidden),
+    );
+}
+
 fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     let palette = crate::theme::Palette::for_model(model);
     ui.label(
@@ -2045,6 +2089,12 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     {
         state.draft.agent.allow_remote_models = allow_remote;
     }
+    // The optional rescue worker: a model that may summarise an interrupted workload and suggest the
+    // next executable step. "None" is the normal setting — every recovery fact is durable and the
+    // deterministic proposal always exists — and a selector is the only way to choose one without
+    // editing the settings file by hand.
+    ui.add_space(6.0);
+    rescue_model_selector(ui, model, state);
     ui.add_space(8.0);
     ui.label(
         egui::RichText::new(model.t("ai.route.connections"))

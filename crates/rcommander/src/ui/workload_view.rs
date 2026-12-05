@@ -33,6 +33,8 @@ pub enum WorkloadViewAction {
     Review(String),
     /// Move the paused workload to the reviewed destination.
     HandOver(String),
+    /// Ask for a recovery proposal about the stopped work.
+    Rescue(String),
 }
 
 /// One workload, snapshotted for drawing.
@@ -58,6 +60,8 @@ pub struct WorkloadRow {
     pub pause: Option<PauseKind>,
     /// The observation behind the pause, when the record made one.
     pub pause_detail: Option<String>,
+    /// True when a recovery proposal would tell the owner something: the work is stopped.
+    pub can_rescue: bool,
     /// True when a run in this application is executing the workload right now.
     pub running: bool,
     /// The step the live run is working on, when one is.
@@ -100,6 +104,7 @@ impl WorkloadRow {
             capacity,
             pause: entry.pause_kind(),
             pause_detail: entry.pause_detail().map(str::to_string),
+            can_rescue: entry.paused(),
             running: entry.running,
             live_step: None,
             live_capacity: None,
@@ -449,6 +454,9 @@ fn draw_actions(
                 *action = Some(WorkloadViewAction::HandOver(row.id.clone()));
             }
         }
+        if row.can_rescue && ui.button(model.t("workload.action.rescue")).clicked() {
+            *action = Some(WorkloadViewAction::Rescue(row.id.clone()));
+        }
         if row.can_cancel && ui.button(model.t("workload.action.cancel")).clicked() {
             *action = Some(WorkloadViewAction::Stop(row.id.clone()));
         }
@@ -486,6 +494,7 @@ fn apply(model: &mut Model, action: WorkloadViewAction) {
         WorkloadViewAction::Stop(id) => model.stop_workload(id),
         WorkloadViewAction::Review(id) => model.review_workload_replacements(id),
         WorkloadViewAction::HandOver(id) => model.hand_over_workload(id),
+        WorkloadViewAction::Rescue(id) => model.rescue_workload(id),
     };
     let text = match outcome {
         Ok(result) => describe(model, &result),
@@ -518,7 +527,54 @@ fn describe(model: &Model, result: &crate::model::workloadpane::WorkloadActionRe
         WorkloadActionResult::Started { .. }
         | WorkloadActionResult::Pausing
         | WorkloadActionResult::Stopping => model.describe_start(result),
+        WorkloadActionResult::Rescued(outcome) => describe_rescue(model, outcome),
     }
+}
+
+/// The recovery proposal, in the owner's words, with its provenance stated.
+///
+/// Three things are always said: what the record establishes, what the proposal suggests next, and
+/// whether a model's version survived the review or why it did not. A model's summary is never shown
+/// without the fact that it is a proposal checked against the record.
+fn describe_rescue(model: &Model, outcome: &rc_runtime::workload_rescue::Outcome) -> String {
+    use rc_runtime::workload_rescue::Source;
+    let source = match &outcome.source {
+        Source::Model { model_id } => {
+            model.tf("workload.rescue.source_model", &[("model", model_id)])
+        }
+        Source::Deterministic => model.t("workload.rescue.source_record"),
+        Source::AfterModelFailure { reason } => model.tf(
+            "workload.rescue.source_after_failure",
+            &[("reason", reason)],
+        ),
+    };
+    let next = outcome
+        .proposal
+        .next_step
+        .clone()
+        .unwrap_or_else(|| model.t("workload.rescue.no_next"));
+    let blockers = if outcome.proposal.blockers.is_empty() {
+        model.t("workload.rescue.no_blockers")
+    } else {
+        outcome.proposal.blockers.join("; ")
+    };
+    let refused = match &outcome.proposal.refused {
+        Some(refusal) => model.tf(
+            "workload.rescue.refused",
+            &[("reason", &format!("{refusal:?}"))],
+        ),
+        None => String::new(),
+    };
+    model.tf(
+        "workload.rescue.proposal",
+        &[
+            ("source", &source),
+            ("summary", &outcome.proposal.summary),
+            ("next", &next),
+            ("blockers", &blockers),
+            ("refused", &refused),
+        ],
+    )
 }
 
 /// Render the reviewed candidates, or say plainly that there are none.
