@@ -568,8 +568,18 @@ fn open_checked(path: &Path) -> Result<File, String> {
         ) -> u32;
     }
     // FILE_FLAG_OPEN_REPARSE_POINT: do not follow a final reparse point.
+    //
+    // FILE_SHARE_DELETE is deliberate. Without it this read handle blocks a rename over the same
+    // name for the life of the handle, so replacing a working copy while its analysis is still open
+    // fails with "Access is denied" — a user cannot promote a reviewed change until the session is
+    // dropped. The handle still refers to the file it opened, and the caller's identity recheck
+    // compares that handle with the path, so a substituted name is still detected.
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
     let file = std::fs::OpenOptions::new()
         .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(0x00200000)
         .open(path)
         .map_err(|error| error.to_string())?;

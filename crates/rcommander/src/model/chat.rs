@@ -5071,14 +5071,16 @@ mod tests {
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 10);
         for index in 0..10 {
-            let relative = std::path::Path::new("project").join(format!("copy-{index}.txt"));
+            // The analysis names copies the way the manifest does — with `/` on every platform —
+            // so the expectation is written that way rather than through `Path::join`.
+            let relative = format!("project/copy-{index}.txt");
             assert!(
                 requests.iter().any(|request| {
                     request.tools.is_empty()
                         && request
                             .messages
                             .iter()
-                            .any(|message| message.content.contains(relative.to_str().unwrap()))
+                            .any(|message| message.content.contains(&relative))
                         && request
                             .messages
                             .last()
