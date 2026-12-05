@@ -591,6 +591,7 @@ interaction polish follow usable, verified capabilities.
 | Persistence | 25/16.34 SessionStore and 25.6 durable task/attempt/receipt ledger; 32 checkpoint references, 31 index; external runtime authoritative transcripts remain external |
 | Work execution | 25.5–10 headless runtime and scheduler, 16.18–21 native workload/runtime contracts, 26 external adapter, 16.27–30 teams, 32 workflow graph |
 | Panels/rendering | 18 source/renderer, 17 shared text/extraction, 14.9 focus/menu |
+| AI provider management | 39.2 capability contract and the existing catalogue; 16.2/16.12 connection and adapter contracts; 25.11 read-only capacity; 39.8 the existing usage ledger; every management adapter and view consumes these, and none keeps its own |
 | Evidence and knowledge | 37 source receipts, 31 private index, 16.22–26 text-only Commons, 36 build/test provenance |
 | Plugin creation/distribution | 18.7 installer, 27 Workshop, 28 lab, 36 acceptance, distinct activation grant |
 | Resource ownership and recovery | 16.0f–h typed resolution/custodians, 25.6–8 durable ledger and receipts; domain services supply verified effects |
@@ -636,6 +637,48 @@ ahead of Stage C public research and download exposure.
   explanation option. Beginner, Advanced and Experienced are optional
   communication preferences only. Canonical requirements, deliverables,
   permissions, budgets, engineering quality and verification are identical.
+
+### Provider ecosystem and AI service management (owner direction, 2026-12-05)
+
+The owner's goal is a unified, provider-independent AI working environment that
+an ordinary person can configure and an experienced person can control precisely:
+one application for inference, model management, capacity, billing evidence and
+usage, instead of several provider websites. This records the decision set; the
+specification and stable step IDs are Phase 39. It is **additive** to the
+existing provider work (16.2 pluggable connections, 16.12 adapter contracts, 18
+plugin contracts, 27 discovery, 25.11 interchangeable workers) and reuses
+[#27](https://github.com/afrowaveltd/RCommander/issues/27),
+[#28](https://github.com/afrowaveltd/RCommander/issues/28),
+[#39](https://github.com/afrowaveltd/RCommander/issues/39) and
+[#52](https://github.com/afrowaveltd/RCommander/issues/52) rather than opening a
+parallel roadmap. Compliance, resolution procedures, assignment governance and
+the modular prompt contract recorded in Phase 25.12 remain unchanged and
+non-negotiable.
+
+**Ownership does not change.** RCommander keeps ownership of its runtime,
+routing, task state, security model and user interface. Providers are
+interchangeable workers; the user owns the decisions. No imported provider
+library may execute tools, allocate context, hold durable task state or reach the
+network around the existing broker, egress and disclosure policies.
+
+| Decision | Recorded contract |
+| --- | --- |
+| Reuse of Goose provider infrastructure | Investigate the actual upstream structure before claiming compatibility. Prefer, in order: direct reuse of a suitable library, a thin adapter around reusable components, selective reuse of provider implementations, and independent implementation only where reuse is impractical. Never import the complete Goose application, its agent orchestration or unrelated dependencies. Pin every reused dependency to a version or immutable revision, and verify that each imported component is compatible with this project's licensing. See 39.1. |
+| Independent connections and model identities | A provider *implementation*, a *connection*, an account or subscription, a credential identity, an endpoint, a model family, an exact model identifier and revision, a deployment location, actual capabilities, context configuration, a quota group and a pricing configuration are eleven separate things. The same model family reached over four connections has four independent capability, quota, revision and price records. Capabilities are never inferred from a matching model name. |
+| Shared and independent quota groups | Several connections may draw on one account, billing balance or quota group. Shared capacity is never presented as independent capacity, and a warning raised for one connection must not be silently satisfied by reading another member of the same group. |
+| Provider-management capability contract | Inference alone is not management. Inference, model discovery, authentication, health, capacity and quota readings, billing, pricing, pricing schedules, usage statistics, session continuation, model installation, removal and update, and account management are separate declared capabilities. A provider declares what it actually implements; it is never required to implement all of them. See 39.2. |
+| Separate AI management views | No single oversized AI settings window. Providers, Model Library, Capacity and Billing, Performance, Routing, Activity and AI Setup are separate views, each available in the left panel, the right panel and a detached window, reusing the existing surface, navigation, focus, lifecycle and window management. No second window-management framework. See 39.3. |
+| Capability-driven rendering | Unsupported functionality is omitted, not rendered as rows of "N/A". Unsupported, supported-but-unavailable, unknown, stale, not configured, temporarily failed and exhausted are distinct states; an unsupported capability normally disappears, while a supported capability whose reading failed shows a truthful status and a recovery action. Rendering is driven by declared capabilities, never by provider-name assumptions. |
+| Native Ollama model management | Ollama is the first fully integrated local-inference management example and the reference for the model-library contract: installed models with real metadata, structured installation with progress, cancellation, disk-space checks and post-install verification, honest catalog limits, and no second hardware or package manager. See 39.4 and [#27](https://github.com/afrowaveltd/RCommander/issues/27). |
+| Hardware-aware recommendations | Reuse the existing system-information discovery; do not add a second hardware detector. Suitability accounts for weight size, quantization, runtime overhead, context and KV-cache needs, reasoning and output budgets, CPU/GPU offload, *available* rather than installed memory, intended task and previously measured local performance. A model is never declared runnable merely because its weights fit in RAM. See 39.5. |
+| Optional first-run AI setup | On first launch, or when no usable provider exists, offer: install a local assistant, connect an online account, configure an existing local service, or continue without AI. AI is never mandatory and ordinary file management never depends on it. Every proposal is reviewed before it takes effect, and a failed step preserves completed setup state instead of restarting the procedure. See 39.6. |
+| User-approved model storage | Model storage location is chosen by the user through supported configuration, with real free-space checks, temporary download headroom, and no silent relocation of existing data. Migration is a separate reviewed operation that verifies the new location before the old data is removed. |
+| Provider-neutral management architecture | Management adapters are provider-neutral: no rule in a shared view, broker or accountant may special-case a brand. Read-only information first; never invent, estimate or extrapolate a provider figure, and never use an undocumented billing endpoint, bypass a provider restriction, consume a reset credit or purchase credit automatically. |
+
+Bounded by the existing rules: no credentials, tokens or account secrets in logs,
+status views or model context; read-only provider interfaces are preferred to
+mutating ones; and every provider-scoped action stays behind the broker,
+destination-bound disclosure and audit that already govern any send.
 
 ## Phase 0 — Reconstruction of the feature set
 
@@ -8651,6 +8694,254 @@ project's MIT licensing boundary. Reuse verified teaching material without
 importing private configurations or proprietary code. Publish only reviewed
 approved artifacts. No claim of successful training, measured improvements
 or model qualification until evidence exists.
+
+## Phase 39 — Provider ecosystem, capability-managed AI services and first-run setup (owner direction, 2026-12-05, recorded)
+
+Records the decision set in the roadmap section of the same name. This phase is
+**planned**: nothing below is claimed as implemented, and ImplementationStatus
+carries the evidence for each slice that does exist. It extends 16.2/16.12/18/27
+and 25.11 rather than replacing them, and reuses
+[#27](https://github.com/afrowaveltd/RCommander/issues/27),
+[#28](https://github.com/afrowaveltd/RCommander/issues/28),
+[#39](https://github.com/afrowaveltd/RCommander/issues/39) and
+[#52](https://github.com/afrowaveltd/RCommander/issues/52). Phase 25.12's
+compliance, resolution, assignment and prompt contracts are unaffected.
+
+The working objective is stated once and applies to every step: a unified,
+provider-independent AI environment that an ordinary user can configure and an
+experienced user can control precisely. RCommander owns the work; providers are
+interchangeable workers; the user owns the decisions.
+
+#### 39.1 Reuse decision and provenance
+
+Investigate the actual upstream structure of `aaif-goose/goose` before any
+compatibility claim: the crates that exist at a pinned revision, their real
+dependency closure, their transport model, their public interfaces and their
+licensing. Record the evidence, including what was *not* portable. Prefer direct
+reuse, then a thin adapter, then selective reuse of individual provider
+implementations, then independent implementation — in that order, and only where
+technically appropriate.
+
+Hard constraints on any reuse: the reused component must not own tool execution,
+context allocation, durable task state, retries that bypass the broker, or an
+HTTP path that circumvents the shared proxy, egress, TLS and disclosure policy;
+the complete Goose application, its agent orchestration and unrelated
+dependencies are never imported; every reused dependency is pinned to a version
+or immutable revision; and licensing for each imported component and its
+dependencies is verified against this project's MIT distribution before it
+enters the tree. Attribution, NOTICE content and modification notices required by
+the imported licence are preserved, and the provenance of every imported
+component is documented.
+
+**DoD:** a written investigation with pinned revisions and verified licence
+identifiers; a recorded reuse decision per component with its technical reason;
+nothing imported that is licence-incompatible; and a compatibility test that
+fails loudly if a pinned upstream interface changes.
+
+#### 39.2 The provider-management capability contract
+
+A provider *declares* the management capabilities it implements, and the rest of
+the application renders from that declaration. The capability families are:
+inference; model discovery; authentication; health and connectivity; capacity and
+quota readings; billing and remaining credit; pricing; pricing schedules; usage
+statistics; session continuation; model installation; model removal; model
+update; and supported account-management functions.
+
+The same model family reached through several connections keeps independent
+records. A provider implementation, a connection, an account or subscription, a
+credential identity, an endpoint, a model family, an exact model identifier and
+revision, a deployment location, actual capabilities, context configuration, a
+quota group and a pricing configuration are separate facts that are never derived
+from one another. Identical model names never imply identical capabilities.
+Connections that share an account, balance or quota group are grouped, and shared
+capacity is never presented as independent capacity.
+
+Every capability distinguishes seven states, in the vocabulary of the existing
+catalogue: unsupported, supported but unavailable, unknown, stale, not
+configured, temporarily failed and exhausted. Only a *supported* capability earns
+a control; a supported capability whose reading failed earns a truthful status and
+a recovery action; an unsupported capability earns nothing at all.
+
+**DoD:** headless contract tests for declaration, capability-driven omission,
+the seven states, shared versus independent quota groups, unknown versus
+unsupported, and stale readings; no shared view special-cases a provider brand.
+
+#### 39.3 Modular AI management views
+
+Providers, Model Library, Capacity and Billing, Performance, Routing, Activity and
+AI Setup are separate views, not sections of one oversized settings window. Each
+is reachable in the left panel, the right panel and its own detached window, and
+each reuses the existing surface lifecycle, focus handling, navigation, keymap and
+window management rather than a second window framework. Narrow panels and small
+displays use scrolling, collapsible sections and adaptive layout; accessible
+labels, keyboard-only operation, high-contrast themes and Arabic RTL behaviour are
+requirements, not follow-up work.
+
+Rendering is capability-driven (39.2). A genuinely local model is not asked for an
+API billing balance; a provider with no downloadable models gets no install
+button; a provider with no supported account-management interface gets no inactive
+account controls.
+
+The three owner-approved communication profiles (beginner, advanced, expert)
+change only language, detail and explanation. The same functionality, quality and
+canonical requirements stay available at every level: a beginner must be able to
+configure a working assistant without learning what inference, an endpoint, a
+quantization or a GGUF file is, and an expert must retain full advanced
+configuration.
+
+**DoD:** the same headless view model drives embedded-left, embedded-right and
+detached rendering; capability-driven omission tested; narrow-layout, keyboard,
+high-contrast, EN/CS/AR and RTL tests; no duplicated window-management code.
+
+#### 39.4 Native Ollama model management as the reference local provider
+
+Reuse the existing Ollama adapter and Issue #27 rather than a second local-provider
+stack. Use documented structured interfaces — `GET /api/tags`, `GET /api/ps`,
+`POST /api/pull`, model removal and the documented show/info calls — and prefer
+them to parsing terminal output. Verify the request and response contracts of the
+installed version before relying on a field.
+
+Installed models show only meaningful, supported fields: identifier, installed
+size, architecture where available, quantization, parameter count where known,
+context capability, supported input and output types, whether the model is
+currently loaded, and the relevant local memory information.
+
+Installation accepts a model identifier, shows real progress with downloaded and
+total bytes where the provider reports them, and supports cancellation, failure
+reporting, disk-space checks and post-install verification. Installation is not
+reported as successful until the installed model has been verified, partially
+downloaded data and unrelated models are never silently removed, and selecting the
+new model as active follows a successful inference test.
+
+The official catalog (`https://ollama.com/search`) is investigated for a stable,
+documented programmatic discovery interface. If no reliable complete catalog API
+exists, manual installation by identifier and the official catalog link remain,
+a clearly versioned recommendation catalog may be maintained, and the limitation
+is recorded honestly. Fragile HTML scraping never becomes a critical dependency.
+
+Model storage location is chosen through supported Ollama configuration, with real
+free-space checks including temporary download headroom. Filling the operating
+system volume without informed consent, or relocating existing model storage
+silently, is not acceptable; migration is a separate reviewed operation that
+verifies the new location before the previous data is removed.
+
+**DoD:** structured-API fixtures for listing, loading, install progress, cancel,
+failure and verification; insufficient-disk and partial-download behaviour;
+removal and update confined to the named model; storage-location change and
+migration review; capability-driven rendering of every field.
+
+#### 39.5 Hardware-aware model recommendations
+
+Reuse the existing system-information discovery (Phase 21.1 and the existing
+`rc-core::system_info`). Do not add a second detector. Consider CPU architecture,
+cores and logical processors, useful instruction sets, installed *and available*
+RAM, GPU type and memory, supported acceleration backends, available disk space,
+current workload and actual provider support.
+
+Suitability is more than parameter count: weight size, quantization, runtime
+overhead, context and KV-cache requirements, reasoning and output budgets, CPU/GPU
+offloading, available rather than installed memory, intended task type and
+previously measured local performance all matter. A model is never declared
+runnable because its weight file happens to fit in RAM.
+
+Recommendation categories are stated in plain language — fast everyday
+assistance, balanced general purpose, programming, document analysis, vision,
+advanced reasoning, large-context work — and each recommendation explains why it
+suits this machine, its approximate download size, its estimated resource
+requirements, whether the estimate is uncertain, and its expected limitations. No
+performance number is invented.
+
+An optional, bounded and cancellable benchmark after installation measures actual
+inference behaviour on this hardware and records it in the local model catalog for
+later recommendations and routing. A short benchmark is never presented as a
+guarantee for every workload.
+
+**DoD:** deterministic hardware fixtures including unsupported and
+insufficient-memory machines; available-versus-installed memory tested; estimates
+labelled as estimates; benchmark bounded, cancellable and recorded separately from
+provider measurements.
+
+#### 39.6 First-run AI setup
+
+On first launch, or whenever no usable provider exists, offer four plain choices:
+install a local assistant; connect an existing online AI account; configure an
+existing local inference service; or continue without AI. AI is never mandatory,
+and declining never degrades ordinary file management.
+
+For local inference the procedure inspects hardware, detects installed inference
+software and an already running service, recommends a starter model sized to the
+machine, explains the download and storage requirement, presents the exact
+proposal and obtains explicit approval before changing anything. If the supported
+inference server is absent, offer installation through an official supported
+installer or documented mechanism for that operating system. Never execute an
+arbitrary remote script, never elevate silently, and never override a system,
+employer or proxy policy.
+
+After installation: verify the service, download the approved model, verify the
+model installation, run a small inference test, configure the working connection
+and offer to select it as the active assistant. A failure preserves the completed
+setup state and offers continuation from the failed step; the whole procedure is
+not restarted.
+
+For remote providers the actual supported authentication process is explained,
+including whether an account, API key, subscription or credit is required.
+Credentials are never requested through ordinary AI chat and always use the
+existing secure credential store; unrelated personal information and local files
+are never transmitted; connectivity and a minimal authorized inference request are
+verified before the connection is reported as working.
+
+**DoD:** deterministic fixtures for absent software, stopped service, unreachable
+service, no eligible model, denied approval, cancelled download, insufficient disk
+or memory, unsupported platform, failed readiness and failed inference; a failure
+at any step preserves earlier verified state; EN/CS/AR; no network side effect on a
+declined proposal; separate real-platform acceptance recorded honestly.
+
+#### 39.7 Provider management adapters, actual readings first
+
+Native DeepSeek inference and model discovery come first, through the protocol the
+provider actually documents, together with the dedicated connection kind and
+credential identity that the 25.11 balance investigation identified as its
+prerequisite. The documented read-only balance interface is investigated and, once
+the connection kind exists, connected to the existing provider-neutral capacity and
+billing infrastructure.
+
+The existing distinctions are preserved and extended: provider-reported monetary
+balance, available credit, account availability, rate-limit responses, locally
+estimated expenditure, owner-entered budget and provider-reported usage are
+different facts. A remaining quota percentage is never derived from a monetary
+balance. Pricing and pricing schedules come from verified provider information or
+from explicitly maintained configuration; schedule support covers time zones,
+effective dates and future changes, and no assumption about weekend or off-peak
+pricing is hardcoded indefinitely.
+
+Further adapters follow the same rule as Ollama: documented interfaces, read-only
+first, and an honest "no supported API" where none exists, with manual
+configuration or an official account-management link as the fallback. Unknown
+information stays unknown. Undocumented billing endpoints, restriction bypasses,
+automatic reset-credit consumption and automatic credit purchase are permanently
+out of scope.
+
+#### 39.8 RCommander-owned statistics
+
+Extend the existing usage ledger; do not add a second accounting system. Collect
+input tokens, cached input tokens, output tokens, reasoning tokens where separately
+reported, measured inference speed, request duration, provider-reported costs,
+estimated costs where actual costs are unavailable, workloads and projects,
+provider handovers, errors and interruptions, and local resource consumption.
+
+Estimates and authoritative provider figures are visually and structurally
+distinct. Cumulative provider usage and a reconciled interrupted operation are
+never counted twice.
+
+**DoD:** duplicate-accounting and reconciliation tests; estimate-versus-actual
+distinguishing; no privacy leakage of prompts, file names or secrets into stored
+statistics; no invented figure when the provider reported nothing.
+
+**Dependencies:** 16.2/16.12 (connection and adapter contracts), 25.11 (capacity
+readings and handover), 25.5–10 (durable state), 16.0f–h (broker, approvals,
+outbound policy), 21.1 (system information), 27.1–2 (discovery). Ordered after the
+Phase 25.11 application integration; no step here blocks ordinary file management
+or basic chat, and no provider is required for the application to work.
 
 ## Ideas backlog (not scheduled yet, cheapest value first)
 

@@ -13,6 +13,45 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Phase 39 recorded: provider ecosystem and AI service management
+
+The owner's provider-ecosystem decisions are recorded in the plan, in two places
+that do not duplicate each other: the roadmap section **"Provider ecosystem and
+AI service management (owner direction, 2026-12-05)"** carries the decision table,
+and **Phase 39** carries the specification with stable step IDs 39.1–39.8. One row
+was added to the "One owner for shared contracts" table so provider management has
+a single named owner instead of a second accounting, routing or view framework.
+
+The decisions recorded are: reuse of Goose provider infrastructure under a strict
+preference order and pinning rule; independent connection and model identities;
+shared versus independent quota groups; the provider-management capability
+contract with its seven information states; separate AI management views available
+in the left panel, the right panel and a detached window; capability-driven
+rendering that omits unsupported functionality; native Ollama model management;
+hardware-aware recommendations reusing the existing detector; optional first-run
+setup with "continue without AI"; user-approved model storage; and a
+provider-neutral management architecture.
+
+Priority I also required that Phase 25.12 survive intact. It does: compliance
+defining success, legitimate obstacle resolution and its safe default, the
+Manager's assignment review, owner approval and authority, separate artifact and
+conduct outcomes, and the modular prompt contract are unchanged, and the new
+roadmap section states in one sentence that they remain non-negotiable. No
+parallel orchestration framework was introduced; Phase 39 names the existing
+infrastructure each step extends (16.2/16.12/16.0f–h/25.5–10/25.11/21.1/27) and
+reuses Issues
+[#27](https://github.com/afrowaveltd/RCommander/issues/27),
+[#28](https://github.com/afrowaveltd/RCommander/issues/28),
+[#39](https://github.com/afrowaveltd/RCommander/issues/39) and
+[#52](https://github.com/afrowaveltd/RCommander/issues/52).
+
+**This increment changes Markdown only.** No code, test or configuration
+behaviour is claimed, and every step in Phase 39 remains *planned*. The starting
+state was re-verified independently before any change: branch
+`development/saturday-workspace-followup` at `2275603`, clean tree, local head
+equal to `origin`, and `cargo test --locked --workspace -j 8` under an isolated
+`RCOMMANDER_CONFIG_DIR` reporting 2773 passed, 0 failed and 13 ignored.
+
 ## 2026-12-05 — Full verification at `4617eaa` (internal-disk worktree)
 
 Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, worktree
