@@ -2103,3 +2103,400 @@ mod provider_tests {
         assert!(model.remember_provider_key(&plaintext, "sk-test").is_ok());
     }
 }
+
+/// One provider balance reading the application obtained, with when it was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BalanceReadingRow {
+    pub connection: String,
+    pub currency: String,
+    pub total: String,
+    pub granted: Option<String>,
+    pub topped_up: Option<String>,
+    pub available: bool,
+    pub at: i64,
+    pub source: String,
+}
+
+/// A balance read running on a worker thread (priority 1).
+///
+/// A provider request must never block the window, and the view must not poll a provider on its own
+/// initiative: the owner asks, one bounded read runs off the GUI thread, and the result is kept until
+/// the next request or the end of the process.
+pub struct BalanceJob {
+    receiver: std::sync::mpsc::Receiver<Result<Vec<BalanceReadingRow>, String>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BalanceJob {
+    fn finished(&mut self) -> Option<Result<Vec<BalanceReadingRow>, String>> {
+        match self.receiver.try_recv() {
+            Ok(result) => {
+                if let Some(join) = self.join.take() {
+                    let _ = join.join();
+                }
+                Some(result)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("billing.read_thread_ended".to_string()))
+            }
+        }
+    }
+}
+
+impl Model {
+    /// True while a balance read is running.
+    pub fn balance_read_running(&self) -> bool {
+        self.balance_job.is_some()
+    }
+
+    /// When the most recent balance reading was taken, if one was.
+    pub fn last_balance_read(&self) -> Option<i64> {
+        self.balance_readings.iter().map(|reading| reading.at).max()
+    }
+
+    /// The balances the application has read, as the view reports them.
+    pub fn balance_readings(&self) -> &[BalanceReadingRow] {
+        &self.balance_readings
+    }
+
+    /// Start a bounded balance read for every connection that documents one.
+    ///
+    /// This is the view's only action. It runs on a worker thread, reads nothing but the documented
+    /// balance endpoint, and keeps what it read so the view can show its age: a reading is never
+    /// refreshed behind the owner's back.
+    pub fn start_balance_refresh(&mut self) -> Result<(), String> {
+        if self.balance_job.is_some() {
+            return Err(self.t("billing.reading_running"));
+        }
+        let catalogue = self.settings.agent.model_catalog.clone();
+        let hosted: Vec<rc_core::providers::ProviderConnection> = catalogue
+            .connections
+            .iter()
+            .filter(|connection| rc_runtime::billing_view::documents_balance(connection.kind))
+            .cloned()
+            .collect();
+        if hosted.is_empty() {
+            return Err(self.t("billing.no_hosted_connection"));
+        }
+        let backend = rc_runtime::LlmBackend {
+            timeout: Some(std::time::Duration::from_secs(8)),
+            generation_timeout: None,
+            proxy: self.settings.proxy.clone(),
+            credentials: self.provider_credentials(hosted.iter()),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("balance-read".into())
+            .spawn(move || {
+                let control = rc_llm::StreamControl::default();
+                let at = chrono::Local::now().timestamp();
+                let mut readings = Vec::new();
+                let mut failure: Option<String> = None;
+                for connection in &hosted {
+                    match backend.deepseek_balance(connection, &control) {
+                        Ok(balance) => {
+                            for line in &balance.lines {
+                                readings.push(BalanceReadingRow {
+                                    connection: connection.id.clone(),
+                                    currency: line.currency.clone(),
+                                    total: line.total.clone(),
+                                    granted: line.granted.clone(),
+                                    topped_up: line.topped_up.clone(),
+                                    available: balance.available,
+                                    at,
+                                    source: format!("{}/user/balance", connection.base_url),
+                                });
+                            }
+                            if balance.lines.is_empty() {
+                                // An account with no stated balance still states its availability.
+                                readings.push(BalanceReadingRow {
+                                    connection: connection.id.clone(),
+                                    currency: String::new(),
+                                    total: String::new(),
+                                    granted: None,
+                                    topped_up: None,
+                                    available: balance.available,
+                                    at,
+                                    source: format!("{}/user/balance", connection.base_url),
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            failure = Some(format!("{}: {error}", connection.id));
+                        }
+                    }
+                }
+                let outcome = match failure {
+                    Some(reason) => Err(reason),
+                    None => Ok(readings),
+                };
+                let _ = sender.send(outcome);
+            })
+            .map_err(|_| self.t("billing.read_thread_ended"))?;
+        self.balance_job = Some(BalanceJob {
+            receiver,
+            join: Some(join),
+        });
+        Ok(())
+    }
+
+    /// Collect a finished read, if one is ready.
+    pub fn poll_balance_read(&mut self) -> bool {
+        let Some(job) = &mut self.balance_job else {
+            return false;
+        };
+        let Some(result) = job.finished() else {
+            return false;
+        };
+        self.balance_job = None;
+        match result {
+            Ok(readings) => {
+                let count = readings.len();
+                self.balance_readings = readings;
+                let text = self.tf("billing.read_ok", &[("count", &count.to_string())]);
+                self.report(text);
+            }
+            Err(reason) => {
+                let text = self.tf("billing.read_failed", &[("reason", &reason)]);
+                self.report(text);
+            }
+        }
+        true
+    }
+
+    /// The rows the Capacity & Billing view draws.
+    pub fn billing_rows(&self) -> Vec<rc_runtime::billing_view::BillingRow> {
+        let catalogue = &self.settings.agent.model_catalog;
+        let ledger = match &self.quota_ledger {
+            Some(ledger) => match ledger.lock() {
+                Ok(ledger) => ledger.clone(),
+                Err(error) => error.into_inner().clone(),
+            },
+            // Without a readable ledger the view still shows the catalogue: an unreadable ledger is
+            // reported as an empty one, and the balances are unaffected.
+            None => match rc_core::quota::QuotaLedger::new(&catalogue.quotas) {
+                Ok(ledger) => ledger,
+                Err(_) => return Vec::new(),
+            },
+        };
+        let balances: Vec<rc_runtime::billing_view::BalanceReading> = self
+            .balance_readings
+            .iter()
+            .map(|reading| rc_runtime::billing_view::BalanceReading {
+                connection: reading.connection.clone(),
+                currency: reading.currency.clone(),
+                total: reading.total.clone(),
+                granted: reading.granted.clone(),
+                topped_up: reading.topped_up.clone(),
+                available: reading.available,
+                at: reading.at,
+                source: reading.source.clone(),
+            })
+            .collect();
+        rc_runtime::billing_view::rows(&rc_runtime::billing_view::Inputs {
+            catalogue,
+            ledger: &ledger,
+            balances: &balances,
+            now: chrono::Local::now().timestamp(),
+        })
+    }
+}
+
+/// A wall-clock instant as a short local label, for a status surface.
+///
+/// The exact format is a presentation detail; what matters is that a reading shows *when* it was
+/// taken, so an owner can tell a current figure from an old one.
+pub fn clock_label(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|instant| {
+            instant
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| at.to_string())
+}
+
+#[cfg(test)]
+mod billing_tests {
+    use crate::model::{CommandOutcome, Model};
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{
+        Capability, ModelCatalog, ModelProfile, QuotaPeriod, QuotaWindow, TokenPrices, TokenQuota,
+    };
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    fn model(fixture: &std::path::Path) -> Model {
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![
+                ProviderConnection::new("local", "http://127.0.0.1:11434"),
+                ProviderConnection {
+                    id: "hosted".into(),
+                    kind: ProviderKind::DeepSeek,
+                    base_url: "https://api.deepseek.com".into(),
+                    ..ProviderConnection::default()
+                },
+            ],
+            models: vec![ModelProfile {
+                id: "hosted-chat".into(),
+                connection_id: "hosted".into(),
+                model_id: "deepseek-flash".into(),
+                enabled: true,
+                context_tokens: Some(8_192),
+                capabilities: [Capability::Text].into_iter().collect(),
+                quota_ids: vec!["pool".into()],
+                prices: TokenPrices {
+                    input: Some(2_000_000),
+                    cached_input: None,
+                    output: Some(8_000_000),
+                },
+                ..ModelProfile::default()
+            }],
+            quotas: vec![TokenQuota {
+                id: "pool".into(),
+                tokens: 100_000,
+                period: QuotaPeriod::Hour,
+                window: QuotaWindow::Rolling,
+            }],
+            ..ModelCatalog::default()
+        };
+        let home = tempfile::tempdir().unwrap();
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(fixture),
+            Location::local(fixture),
+        );
+        let _ = home;
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model
+    }
+
+    #[test]
+    fn the_view_shows_either_panel_and_its_own_window_without_disturbing_the_listing() {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("kept.txt"), b"kept").unwrap();
+        let mut model = model(fixture.path());
+        let before = model.panel(crate::model::Side::Left).location().clone();
+        for side in [crate::model::Side::Left, crate::model::Side::Right] {
+            assert_eq!(model.set_panel_billing(side, true), CommandOutcome::Ok);
+            assert!(model.panel_shows_billing(side));
+            assert_eq!(model.focus, side);
+            assert_eq!(model.panel(side).location(), &before);
+            assert!(
+                model
+                    .panel(side)
+                    .listing
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.name == "kept.txt")
+            );
+            assert_eq!(model.set_panel_billing(side, false), CommandOutcome::Ok);
+        }
+        assert_eq!(model.open_billing_window(), CommandOutcome::Ok);
+        assert!(model.show_billing_window);
+        assert_eq!(model.open_billing_window(), CommandOutcome::None);
+    }
+
+    #[test]
+    fn the_billing_surface_is_mutually_exclusive_with_the_other_panel_surfaces() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path());
+        let side = crate::model::Side::Left;
+        model.set_panel_providers(side, true);
+        model.set_panel_billing(side, true);
+        assert!(model.panel_shows_billing(side));
+        assert!(!model.panel_shows_providers(side), "one pane, one surface");
+        model.set_panel_workload(side, true);
+        assert!(model.panel_shows_workload(side));
+        assert!(!model.panel_shows_billing(side));
+        model.set_panel_billing(side, true);
+        assert!(model.panel_shows_billing(side));
+        assert!(!model.panel_shows_workload(side));
+        model.set_panel_chat(side, true);
+        assert!(model.panel_shows_chat(side));
+        assert!(!model.panel_shows_billing(side));
+    }
+
+    #[test]
+    fn the_rows_separate_measured_usage_from_the_estimate_and_omit_absent_balances() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path());
+        // One booked request with a reported split, through the durable ledger.
+        let ledger = model.load_quota_ledger().unwrap();
+        {
+            // Booked inside the current rolling window, as a real dispatch would be.
+            let now = chrono::Local::now().timestamp();
+            let mut ledger = ledger.lock().unwrap();
+            ledger
+                .reserve("r1", &["pool".to_string()], 2_000, now)
+                .unwrap();
+            ledger.mark_dispatched("r1").unwrap();
+            ledger
+                .settle_with(
+                    "r1",
+                    Some(1_500),
+                    Some(rc_core::quota::UsageSplit {
+                        input: 1_000,
+                        output: 500,
+                    }),
+                )
+                .unwrap();
+        }
+        let rows = model.billing_rows();
+        let budget = rows
+            .iter()
+            .find(|row| row.key() == "budget:pool")
+            .expect("the allowance row");
+        let rc_runtime::billing_view::BillingRow::Budget(budget) = budget else {
+            panic!("expected the allowance row");
+        };
+        assert_eq!(budget.used_tokens, 1_500, "measured");
+        assert_eq!(budget.input_tokens, 1_000);
+        assert_eq!(budget.output_tokens, 500);
+        assert_eq!(budget.estimate_micros, Some(6_000), "an estimate, priced");
+        assert_eq!(
+            budget.estimate_state,
+            rc_runtime::billing_view::Reading::Current
+        );
+        // A local connection documents no balance, so it contributes no balance row.
+        assert!(
+            rows.iter()
+                .all(|row| !row.key().starts_with("balance:local")),
+        );
+        // The hosted connection has nothing read yet, so its balance row says so.
+        let hosted = rows
+            .iter()
+            .find(|row| row.key() == "balance:hosted:")
+            .expect("the hosted connection has a balance row");
+        let rc_runtime::billing_view::BillingRow::Balance(hosted) = hosted else {
+            panic!("expected a balance row");
+        };
+        assert!(matches!(
+            hosted.state,
+            rc_runtime::billing_view::Reading::Unconfigured { .. }
+        ));
+    }
+
+    #[test]
+    fn a_balance_read_without_a_hosted_connection_is_refused_before_any_thread() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(fixture.path()),
+            Location::local(fixture.path()),
+        );
+        model.config_dir_override = Some(fixture.path().to_path_buf());
+        // A default catalogue has no connection at all, so there is nothing to read and no thread is
+        // started: the refusal is immediate and the view stays usable.
+        let refusal = model.start_balance_refresh().unwrap_err();
+        assert!(!refusal.is_empty());
+        assert!(!model.balance_read_running());
+    }
+}

@@ -600,12 +600,16 @@ impl<B: Backend> Dispatcher<B> {
         }
         match call(&resolved, &chat) {
             Ok(reply) => {
-                // Verified metadata only: both counts, or none.
-                let reported = match (reply.prompt_tokens, reply.answer_tokens) {
-                    (Some(prompt), Some(answer)) => Some(prompt.saturating_add(answer)),
+                // Verified metadata only: both counts, or none. The split is what makes an estimate
+                // of cost possible later; a provider that reports only one side leaves both absent.
+                let split = match (reply.prompt_tokens, reply.answer_tokens) {
+                    (Some(input), Some(output)) => {
+                        Some(rc_core::quota::UsageSplit { input, output })
+                    }
                     _ => None,
                 };
-                settle_and_save(ledger, &request.request_id, reported, &mut receipt);
+                let reported = split.map(|split| split.input.saturating_add(split.output));
+                settle_and_save(ledger, &request.request_id, reported, split, &mut receipt);
                 DispatchOutcome::Answered { reply, receipt }
             }
             Err(error) => {
@@ -640,7 +644,7 @@ impl<B: Backend> Dispatcher<B> {
                     };
                 }
                 // Anything else may have been processed before it failed; charge the reservation.
-                settle_and_save(ledger, &request.request_id, None, &mut receipt);
+                settle_and_save(ledger, &request.request_id, None, None, &mut receipt);
                 DispatchOutcome::Failed {
                     error: error.to_string(),
                     notice: error.notice,
@@ -657,9 +661,10 @@ fn settle_and_save(
     ledger: &mut QuotaLedger,
     request_id: &str,
     reported: Option<u64>,
+    usage: Option<rc_core::quota::UsageSplit>,
     receipt: &mut Receipt,
 ) {
-    match ledger.settle(request_id, reported) {
+    match ledger.settle_with(request_id, reported, usage) {
         Ok(report) => {
             receipt.charged = Some(report.charged);
             receipt.usage_missing = report.usage_missing;

@@ -45,6 +45,7 @@ impl Model {
             if show {
                 panel.chat = false;
                 panel.providers = false;
+                panel.billing = false;
             }
         }
         if show {
@@ -352,6 +353,7 @@ impl Model {
             if show {
                 panel.chat = false;
                 panel.workload = false;
+                panel.billing = false;
             }
         }
         if show {
@@ -395,6 +397,67 @@ impl Model {
         rc_runtime::provider_view::rows(catalogue, |slot| {
             self.secrets.get(slot).is_ok_and(|found| found.is_some())
         })
+    }
+}
+
+impl Model {
+    /// True when this panel is showing the Capacity & Billing view.
+    pub fn panel_shows_billing(&self, side: Side) -> bool {
+        self.panel(side).billing
+    }
+
+    /// True when either panel is showing the Capacity & Billing view.
+    pub fn any_panel_shows_billing(&self) -> bool {
+        self.left.billing || self.right.billing
+    }
+
+    /// Show or hide the Capacity & Billing view in a panel; the listing stays loaded either way.
+    pub fn set_panel_billing(&mut self, side: Side, show: bool) -> CommandOutcome {
+        if self.panel_shows_billing(side) == show {
+            return CommandOutcome::None;
+        }
+        {
+            let panel = match side {
+                Side::Left => &mut self.left,
+                Side::Right => &mut self.right,
+            };
+            panel.billing = show;
+            if show {
+                panel.chat = false;
+                panel.workload = false;
+                panel.providers = false;
+            }
+        }
+        if show {
+            self.focus = side;
+        }
+        let key = if show {
+            "billing.pane.opened"
+        } else {
+            "billing.pane.closed"
+        };
+        let text = self.t(key);
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Put the Capacity & Billing view in the panel that is *not* focused.
+    pub fn open_billing_beside_files(&mut self) -> CommandOutcome {
+        if self.panel_shows_billing(self.focus) {
+            return CommandOutcome::None;
+        }
+        self.set_panel_billing(self.focus.other(), true)
+    }
+
+    /// Open the Capacity & Billing view in its own window.
+    pub fn open_billing_window(&mut self) -> CommandOutcome {
+        if self.show_billing_window {
+            return CommandOutcome::None;
+        }
+        self.show_billing_window = true;
+        let text = self.t("billing.window.opened");
+        self.report(text);
+        CommandOutcome::Ok
     }
 }
 

@@ -31,6 +31,8 @@ impl Model {
             // replaces it rather than stacking the two and hiding whichever the user looked at
             // last, which would leave no way back to it.
             panel.workload = false;
+            panel.providers = false;
+            panel.billing = false;
             // The conversation is what the user wants to look at, so the pane takes the focus.
             self.focus = side;
             let text = self.t("agent.pane.opened");

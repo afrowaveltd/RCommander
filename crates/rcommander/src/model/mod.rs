@@ -173,6 +173,8 @@ pub struct Panel {
     /// The listing is untouched while it is shown, exactly as for the chat and the workload status,
     /// and the three surfaces are mutually exclusive because one pane cannot be three things.
     pub providers: bool,
+    /// Show the Capacity & Billing view in this panel instead of the file list (priority 1).
+    pub billing: bool,
 }
 
 impl Panel {
@@ -214,6 +216,7 @@ impl Panel {
             chat: false,
             workload: false,
             providers: false,
+            billing: false,
         }
     }
 
@@ -548,6 +551,8 @@ pub struct Model {
     pub show_workload_window: bool,
     /// The provider management window is open (priority 7).
     pub show_providers_window: bool,
+    /// The Capacity & Billing window is open (priority 1).
+    pub show_billing_window: bool,
     /// The automatic-handover allowance each workload has used in this application run.
     ///
     /// Kept here rather than created per click, so the bounded allowance means what it says: one
@@ -566,6 +571,12 @@ pub struct Model {
     pub workload_approvals: workloadrun::WorkloadApprovals,
     /// A proposal request running on a worker thread (priority 2).
     pub proposal_job: Option<workloadrun::ProposalJob>,
+    /// Balances the application has read, with when each was taken (priority 1 of the next
+    /// assignment). Kept on the model so the view can show a reading's age instead of pretending it
+    /// is current.
+    pub balance_readings: Vec<workloadrun::BalanceReadingRow>,
+    /// A balance read running on a worker thread.
+    pub balance_job: Option<workloadrun::BalanceJob>,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -828,10 +839,13 @@ impl Model {
             show_chat_panel: false,
             show_workload_window: false,
             show_providers_window: false,
+            show_billing_window: false,
             workload_handovers: std::collections::BTreeMap::new(),
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             workload_approvals: workloadrun::WorkloadApprovals::default(),
             proposal_job: None,
+            balance_readings: Vec::new(),
+            balance_job: None,
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,

@@ -1080,6 +1080,13 @@ impl RCommanderApp {
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
+                    if self.model.panel_shows_billing(*side) {
+                        // The Capacity & Billing view is a surface over the panel: the listing stays
+                        // loaded behind it, exactly as for the chat and the two other views.
+                        crate::ui::billing_view::embedded(ui, &mut self.model, &palette);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
                     if self.model.panel_shows_providers(*side) {
                         // The provider view is a surface over the panel: the listing, selection and
                         // history stay loaded while it is shown.
@@ -1598,6 +1605,9 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_workload_runs() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        if self.model.poll_balance_read() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         if self.model.poll_workload_proposal() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         } else if self.model.proposing_workload() {
@@ -1690,6 +1700,12 @@ impl eframe::App for RCommanderApp {
             let palette = self.palette.clone();
             if crate::ui::workload_view::show(ctx, &mut self.model, &palette) {
                 self.model.show_workload_window = false;
+            }
+        }
+        if self.model.show_billing_window {
+            let palette = self.palette.clone();
+            if crate::ui::billing_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_billing_window = false;
             }
         }
         if self.model.show_providers_window {

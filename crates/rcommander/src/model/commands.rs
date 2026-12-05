@@ -645,6 +645,20 @@ impl Model {
             // The provider management view (priority 7).
             "cm_providerspane" | "cm_providersbesidefiles" => self.open_providers_beside_files(),
             "cm_providerswindow" => self.open_providers_window(),
+            // The Capacity & Billing view (priority 1 of this assignment).
+            "cm_billingpane" | "cm_billingbesidefiles" => self.open_billing_beside_files(),
+            "cm_billingwindow" => self.open_billing_window(),
+            "cm_billingfiles" | "cm_closebillingpane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_billing(side)
+                        && matches!(self.set_panel_billing(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
             "cm_providersfiles" | "cm_closeproviderspane" => {
                 let mut outcome = CommandOutcome::None;
                 for side in [self.focus, self.focus.other()] {

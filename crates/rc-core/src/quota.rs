@@ -56,6 +56,20 @@ pub const RETENTION_SECONDS: i64 = 60 * 60 * 24 * 60;
 /// settings file because a settings edit must never rewrite what has already been spent.
 pub const LEDGER_FILE: &str = "quota-ledger.toml";
 
+/// The token split one request reported, when the provider reported one.
+///
+/// The total is what is booked against an allowance; the split is what makes an *estimate* of cost
+/// possible, because input and output are priced differently. A provider that reports only a total
+/// leaves this absent, and an absent split is never filled in from the total: that would make an
+/// estimate look like a measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSplit {
+    /// Prompt tokens the provider counted.
+    pub input: u64,
+    /// Tokens the provider counted as the answer.
+    pub output: u64,
+}
+
 /// One charged amount against one quota.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Charge {
@@ -68,6 +82,12 @@ pub struct Charge {
     /// Reservation that produced the charge; `None` for usage reported from outside RCommander.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation: Option<String>,
+    /// The split the provider reported, when it reported one.
+    ///
+    /// Additive and optional: a charge written before this field existed loads with no split, and a
+    /// provider that reports only a total leaves it absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageSplit>,
 }
 
 /// Allowance held for one request until its result is reconciled.
@@ -448,6 +468,40 @@ impl QuotaLedger {
         }
     }
 
+    /// Every wait still in force at `now`, oldest first.
+    ///
+    /// An expired wait is not a limit any more, so it is not reported as one: a status surface that
+    /// listed it would tell the owner something is blocked when it is not.
+    pub fn active_waits(&self, now: i64) -> Vec<&Wait> {
+        let mut waits: Vec<&Wait> = self
+            .state
+            .waits
+            .values()
+            .filter(|wait| wait.until > now)
+            .collect();
+        waits.sort_by_key(|wait| wait.until);
+        waits
+    }
+
+    /// Every charge that counts in `quota_id`'s current window, oldest first.
+    ///
+    /// This is the same window arithmetic [`Self::remaining`] uses, exposed so a status surface can
+    /// report measured usage without a second, drifting implementation of "which charges count".
+    pub fn charges_in_window(&self, quota_id: &str, now: i64) -> Vec<Charge> {
+        let Some(quota) = self.quotas.get(quota_id) else {
+            return Vec::new();
+        };
+        let Some(window) = self.window(quota, now) else {
+            return Vec::new();
+        };
+        self.state
+            .charges
+            .iter()
+            .filter(|charge| charge.quota_id == quota_id && charge.at >= window.start)
+            .cloned()
+            .collect()
+    }
+
     /// Expose a token allowance only when the ledger knows both the limit and the window.
     pub fn capacity(&self, quota_id: &str, now: i64) -> Option<crate::provider_capacity::Snapshot> {
         let total = self.quotas.get(quota_id)?.tokens;
@@ -538,6 +592,20 @@ impl QuotaLedger {
     /// `reported = None` means the provider said nothing about usage, which is exactly the case
     /// that must not be treated as free: the reservation is charged in full.
     pub fn settle(&mut self, id: &str, reported: Option<u64>) -> Result<SettleReport, LedgerError> {
+        self.settle_with(id, reported, None)
+    }
+
+    /// Reconcile one reservation, recording the token split the provider reported.
+    ///
+    /// The total is still what the allowance is charged; the split is kept beside it so a status
+    /// surface can separate a measurement (these tokens were spent) from an estimate (this is what
+    /// they may have cost, at the prices the owner configured).
+    pub fn settle_with(
+        &mut self,
+        id: &str,
+        reported: Option<u64>,
+        usage: Option<UsageSplit>,
+    ) -> Result<SettleReport, LedgerError> {
         let reservation = self
             .state
             .reservations
@@ -552,6 +620,7 @@ impl QuotaLedger {
                 at: reservation.at,
                 tokens: charged,
                 reservation: Some(reservation.id.clone()),
+                usage,
             });
         }
         self.dirty = true;
@@ -713,6 +782,9 @@ impl QuotaLedger {
             at: now,
             tokens,
             reservation: None,
+            // Usage reported from outside this ledger is a total; it carries no split, and inventing
+            // one would turn an invoice figure into a detailed measurement it is not.
+            usage: None,
         });
         self.dirty = true;
         Ok(())

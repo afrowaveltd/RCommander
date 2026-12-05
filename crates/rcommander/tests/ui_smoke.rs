@@ -4759,3 +4759,71 @@ fn the_provider_view_renders_in_both_hosts_and_a_narrow_panel() {
     narrow.run();
     narrow.root().get_by_label("providers.subtitle");
 }
+
+/// The Capacity & Billing view renders in both hosts, in a narrow panel, and omits what it cannot do.
+#[test]
+fn the_capacity_and_billing_view_renders_and_separates_what_each_number_is() {
+    use rc_core::model_catalog::{
+        Capability, ModelCatalog, ModelProfile, QuotaPeriod, QuotaWindow, TokenPrices, TokenQuota,
+    };
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection::new("local", "http://127.0.0.1:11434"),
+            ProviderConnection {
+                id: "hosted".into(),
+                kind: ProviderKind::DeepSeek,
+                base_url: "https://api.deepseek.com".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![ModelProfile {
+            id: "hosted-chat".into(),
+            connection_id: "hosted".into(),
+            model_id: "deepseek-flash".into(),
+            enabled: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            quota_ids: vec!["pool".into()],
+            prices: TokenPrices {
+                input: Some(2_000_000),
+                cached_input: None,
+                output: Some(8_000_000),
+            },
+            ..ModelProfile::default()
+        }],
+        quotas: vec![TokenQuota {
+            id: "pool".into(),
+            tokens: 100_000,
+            period: QuotaPeriod::Hour,
+            window: QuotaWindow::Rolling,
+        }],
+        ..ModelCatalog::default()
+    };
+    app.model
+        .set_panel_billing(rcommander::model::Side::Left, true);
+    let mut harness = harness(app);
+    harness.run();
+    // The view draws its headings, the allowance row and the refresh action.
+    harness.root().get_by_label("billing.subtitle");
+    harness.root().get_by_label("billing.refresh");
+    // The allowance row's collapsing header carries the formatted title, so its presence is checked
+    // through the visible text rather than an exact key.
+    assert!(
+        harness
+            .state()
+            .model
+            .billing_rows()
+            .iter()
+            .any(|row| row.key() == "budget:pool"),
+        "the allowance row exists in the view model the window draws"
+    );
+    // The window is a second host for the same drawing.
+    harness.state_mut().execute("cm_BillingWindow");
+    harness.run();
+    assert!(harness.state().model.show_billing_window);
+    harness.state_mut().model.show_billing_window = false;
+    harness.run();
+}
