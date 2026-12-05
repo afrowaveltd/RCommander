@@ -458,6 +458,22 @@ pub enum Resolution {
     NeedsHuman,
 }
 
+/// One recorded move of a workload from one provider to another.
+///
+/// Labels only, never credentials or endpoints with embedded secrets: this is the history an owner
+/// reads to understand why their work keeps moving, and a history that leaks is worse than none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverRecord {
+    /// The provider the workload left.
+    pub from: String,
+    /// The provider the workload moved to.
+    pub to: String,
+    /// Why the move happened, when the reason was established.
+    pub reason: crate::provider_capacity::PauseKind,
+    /// Unix seconds.
+    pub at: i64,
+}
+
 /// One workload: an ordered set of steps with a shared objective.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
@@ -471,6 +487,14 @@ pub struct Workload {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity_pause: Option<crate::provider_capacity::Pause>,
+    /// Every provider handover this workload has performed, in order.
+    ///
+    /// Recorded durably rather than kept in one run's memory, because "previous handovers" is what
+    /// tells the owner whether a provider keeps failing them and is the evidence behind the rule
+    /// that a failing destination is not returned to repeatedly. The field is additive: a record
+    /// written before it existed loads with no history rather than failing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handovers: Vec<HandoverRecord>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
     /// What the last publication actually proved about crash durability.
@@ -492,6 +516,7 @@ impl Workload {
             objective: objective.into(),
             provider: None,
             capacity_pause: None,
+            handovers: Vec::new(),
             steps: Vec::new(),
             last_durability: None,
             updated: now,
@@ -1236,6 +1261,47 @@ impl Journal {
         Ok(workload)
     }
 
+    /// Every record in the journal, including the ones this build cannot read.
+    ///
+    /// [`Journal::ids`] deliberately lists only records that parse, which is right for a caller
+    /// that wants to act on them. A *status view* needs the opposite: a record that cannot be read
+    /// is still the owner's work, so it is reported beside the readable ones instead of vanishing
+    /// from the list. Reusing the same directory walk keeps one definition of "a journal record".
+    pub fn scan(&self) -> (Vec<Workload>, Vec<(String, String)>) {
+        let mut readable = Vec::new();
+        let mut unreadable = Vec::new();
+        let Ok(read) = std::fs::read_dir(&self.directory) else {
+            return (readable, unreadable);
+        };
+        for path in read
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+        {
+            let name = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_default();
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match serde_json::from_str::<Workload>(&text) {
+                    Ok(workload) if workload.version > SCHEMA_VERSION => unreadable.push((
+                        name,
+                        WorkloadError::NewerSchema(workload.version).to_string(),
+                    )),
+                    Ok(workload) => readable.push(workload),
+                    Err(error) => unreadable.push((name, error.to_string())),
+                },
+                Err(error) => unreadable.push((name, error.to_string())),
+            }
+        }
+        readable.sort_by(|left, right| left.id.cmp(&right.id));
+        unreadable.sort_by(|left, right| left.0.cmp(&right.0));
+        (readable, unreadable)
+    }
+
     /// Every workload id the journal holds, read from the records themselves so a
     /// normalised file name can never be mistaken for the identifier.
     pub fn ids(&self) -> Vec<String> {
@@ -1828,6 +1894,64 @@ impl<'a> Session<'a> {
             workload.capacity_pause = Some(pause);
             Ok(())
         })
+    }
+
+    /// Re-point a workload at another provider *and* record why, in one journalled transition.
+    ///
+    /// A handover is history the owner reads later, so the move and its reason are committed
+    /// together: a record that says the workload is on provider B but does not say it left
+    /// provider A cannot answer "why does my work keep moving". The `from` label comes from the
+    /// durable pause, which is the only thing that knows where the work actually stopped.
+    pub fn hand_over_to(
+        &mut self,
+        provider: &str,
+        reason: crate::provider_capacity::PauseKind,
+        now: i64,
+    ) -> Result<HandoverRecord, WorkloadError> {
+        if provider.trim().is_empty() {
+            return Err(WorkloadError::NotPersisted(
+                "workload.provider_required".into(),
+            ));
+        }
+        if contains_secret(provider) {
+            return Err(WorkloadError::SecretInLabel("provider".into()));
+        }
+        let Some(from) = self
+            .workload
+            .capacity_pause
+            .as_ref()
+            .map(|pause| pause.provider.clone())
+            .or_else(|| self.workload.provider.clone())
+        else {
+            return Err(WorkloadError::WrongState {
+                step: String::new(),
+                state: "not_paused",
+                wanted: "paused",
+            });
+        };
+        let record = HandoverRecord {
+            from: from.clone(),
+            to: provider.to_string(),
+            reason,
+            at: now,
+        };
+        self.now = now;
+        let stored = record.clone();
+        self.transact(move |workload| {
+            for step in &mut workload.steps {
+                if matches!(
+                    step.state,
+                    StepState::Prepared | StepState::Interrupted | StepState::Pending
+                ) {
+                    step.provider = Some(stored.to.clone());
+                }
+            }
+            workload.provider = Some(stored.to.clone());
+            workload.capacity_pause = None;
+            workload.handovers.push(stored);
+            Ok(())
+        })?;
+        Ok(record)
     }
 
     /// Re-point a workload at another provider without carrying the old one's credentials.

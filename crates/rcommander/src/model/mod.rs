@@ -37,6 +37,7 @@ pub mod search;
 pub mod sessions;
 pub mod sources;
 pub mod surfaces;
+pub mod workloadpane;
 pub mod workspacereview;
 use sources::{SourceAction, SourceMenuAction};
 pub use surfaces::{FnKey, Surface};
@@ -158,6 +159,11 @@ pub struct Panel {
     /// The listing is untouched while the chat is shown, so switching back restores the directory,
     /// the cursor and the selection exactly.
     pub chat: bool,
+    /// Show the workload status in this panel instead of the file list (Priority A1).
+    ///
+    /// The listing is untouched while the status view is shown, exactly as for the chat, and the
+    /// two surfaces are mutually exclusive because one pane cannot be two things at once.
+    pub workload: bool,
 }
 
 impl Panel {
@@ -197,6 +203,7 @@ impl Panel {
             error: None,
             path_edit: None,
             chat: false,
+            workload: false,
         }
     }
 
@@ -524,6 +531,11 @@ pub struct Model {
     pub show_agent_panel: bool,
     /// The agent chat window is open (Phase 16.1).
     pub show_chat_panel: bool,
+    /// The workload status window is open (Priority A1).
+    ///
+    /// Separate from a panel already showing the status view: the panel and the window are two
+    /// places for the same durable view, and opening one must not close the other.
+    pub show_workload_window: bool,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -784,6 +796,7 @@ impl Model {
             next_job_id: 1,
             show_agent_panel: false,
             show_chat_panel: false,
+            show_workload_window: false,
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,

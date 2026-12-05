@@ -627,6 +627,21 @@ impl Model {
             "cm_srcchat" | "cm_leftchat" => self.toggle_panel_chat(crate::model::Side::Left),
             "cm_trgchat" | "cm_rightchat" => self.toggle_panel_chat(crate::model::Side::Right),
             "cm_chatpane" | "cm_chatbesidefiles" => self.open_chat_beside_files(),
+            // The workload status surface (Priority A1). The panel commands reuse the same
+            // beside-the-files rule as the chat, and the window is independent of both panels.
+            "cm_workloadpane" | "cm_workloadbesidefiles" => self.open_workload_beside_files(),
+            "cm_workloadfiles" | "cm_closeworkloadpane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_workload(side)
+                        && matches!(self.set_panel_workload(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
+            "cm_workloadwindow" => self.open_workload_window(),
             "cm_chatfiles" | "cm_closechatpane" => {
                 let focus = self.focus;
                 let mut outcome = self.set_panel_chat(focus, false);

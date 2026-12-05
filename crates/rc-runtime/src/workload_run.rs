@@ -506,6 +506,14 @@ mod tests {
         // The journal really moved: the pause is gone and the provider is the replacement.
         assert!(session.workload().capacity_pause.is_none());
         assert_eq!(session.workload().provider.as_deref(), Some("replacement"));
+        // The move is in the durable history, with the reason it happened, so a status view can
+        // answer "why does my work keep moving" after a restart.
+        let history = &session.workload().handovers;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].from, "exhausted");
+        assert_eq!(history[0].to, "replacement");
+        assert_eq!(history[0].reason, PauseKind::CapacityExhaustion);
+        assert_eq!(history[0].at, now);
     }
 
     #[test]
@@ -1016,5 +1024,106 @@ mod tests {
             now,
         );
         assert!(blank.is_err());
+    }
+
+    #[test]
+    fn every_handover_is_kept_in_the_durable_history_with_its_own_reason() {
+        // "Previous handovers" is a status field the owner reads, so it must survive a restart and
+        // must say what caused each move rather than only that a move happened.
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("history", "finish the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("exhausted", now).unwrap();
+            record_pause(
+                &mut session,
+                "exhausted",
+                PauseReason::capacity_exhaustion(),
+                None,
+                now,
+            )
+            .unwrap();
+            let mut ledger = HandoverLedger::new(2);
+            let first = hand_over(
+                &mut session,
+                &catalogue(),
+                &QuotaLedger::new(&[]).unwrap(),
+                &requirement(),
+                now,
+                |connection, _| connection.id == "account-b",
+                &mut ledger,
+            )
+            .unwrap();
+            assert!(first.resumed(), "{first:?}");
+            record_pause(
+                &mut session,
+                "replacement",
+                PauseReason::network_interruption("reset by peer"),
+                None,
+                now + 10,
+            )
+            .unwrap();
+            let second = hand_over(
+                &mut session,
+                &catalogue(),
+                &QuotaLedger::new(&[]).unwrap(),
+                &requirement(),
+                now + 10,
+                |connection, _| connection.id == "account-c",
+                &mut ledger,
+            )
+            .unwrap();
+            assert!(second.resumed(), "{second:?}");
+        }
+        // Read back from disk, as a restarted application would.
+        let mut reloaded = journal.load("history").unwrap();
+        let session = Session::open(&mut reloaded, &journal, now + 20).unwrap();
+        let history = &session.workload().handovers;
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].from, "exhausted");
+        assert_eq!(history[0].to, "replacement");
+        assert_eq!(history[0].reason, PauseKind::CapacityExhaustion);
+        assert_eq!(history[1].from, "replacement");
+        assert_eq!(history[1].to, "refusing");
+        assert_eq!(history[1].reason, PauseKind::NetworkInterruption);
+        assert_eq!(history[1].at, now + 10);
+    }
+
+    #[test]
+    fn a_handover_that_leaves_a_credential_in_the_history_is_refused() {
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("leaky", "finish the report", now);
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session.resume_with("exhausted", now).unwrap();
+        record_pause(
+            &mut session,
+            "exhausted",
+            PauseReason::capacity_exhaustion(),
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(
+            session
+                .hand_over_to(
+                    "authorization: Bearer sk-abcdef0123456789abcdef0123456789",
+                    PauseKind::CapacityExhaustion,
+                    now
+                )
+                .is_err()
+        );
+        assert!(session.workload().handovers.is_empty());
+        // A workload that is not paused has nothing to hand over from and says so.
+        session.resume_with("exhausted", now).unwrap();
+        assert!(
+            session
+                .hand_over_to("account-b", PauseKind::CapacityExhaustion, now)
+                .is_ok(),
+            "an assigned workload may be re-pointed, but only with a reason to record"
+        );
     }
 }

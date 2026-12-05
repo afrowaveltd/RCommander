@@ -920,6 +920,16 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
             false,
         );
     }
+    // A panel showing the workload status needs its own way back to the files, exactly as the
+    // chat pane does: the surface must never be a one-way door.
+    if model.any_panel_shows_workload() {
+        push(
+            model.t("agent.pane.files"),
+            "cm_WorkloadFiles",
+            Some(Icon::List),
+            false,
+        );
+    }
     push(model.t("cmd.secrets"), "cm_Secrets", Some(Icon::Lock), true);
     push(
         model.t("cmd.config"),

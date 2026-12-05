@@ -569,25 +569,26 @@ pub fn remaining_basis_points(used_percent: u8) -> Option<u16> {
     (used_percent <= 100).then(|| u16::from(100 - used_percent) * 100)
 }
 
-/// Rebind a capacity-paused workload through the existing router. The caller must
-/// verify local weights or hold fresh disclosure approval for each exact candidate.
-/// This function records the handover. The caller still projects fresh context and
-/// uses the ordinary dispatch broker to send it.
-pub fn resume_on_route(
-    session: &mut crate::workload::Session<'_>,
+/// Restrict a catalogue to the connections a paused workload could legitimately move to.
+///
+/// This is the *one* definition of "eligible replacement", shared by the handover that performs
+/// the move and the review that only shows the owner what would happen. Two implementations would
+/// eventually disagree, and the one the owner reads must be the one the code acts on.
+///
+/// A candidate is excluded when it is the same connection the workload just failed on, when it is
+/// only a different spelling of that same endpoint under the same account, and when `permits` says
+/// this exact destination is not authorized. `permits` is asked per exact candidate, so a grant for
+/// one endpoint never authorizes another.
+pub fn eligible_replacements(
+    session: &crate::workload::Session<'_>,
     catalogue: &crate::model_catalog::ModelCatalog,
-    ledger: &crate::quota::QuotaLedger,
-    requirement: &crate::routing::Workload,
-    now: i64,
     mut permits: impl FnMut(
         &crate::providers::ProviderConnection,
         &crate::providers::ResolvedModel,
     ) -> bool,
-) -> Result<Option<crate::providers::ResolvedModel>, crate::workload::WorkloadError> {
-    let Some(pause) = session.workload().capacity_pause.as_ref() else {
-        return Ok(None);
-    };
-    let Some(previous) = catalogue
+) -> Option<crate::model_catalog::ModelCatalog> {
+    let pause = session.workload().capacity_pause.as_ref()?;
+    let previous = catalogue
         .models
         .iter()
         .find(|model| model.id == pause.provider)
@@ -596,10 +597,7 @@ pub fn resume_on_route(
                 .connections
                 .iter()
                 .find(|connection| connection.id == model.connection_id)
-        })
-    else {
-        return Ok(None);
-    };
+        })?;
     let previous_url = crate::providers::normalize_base_url(&previous.base_url).ok();
     let mut eligible = catalogue.clone();
     for model in &mut eligible.models {
@@ -617,6 +615,97 @@ pub fn resume_on_route(
                 })
         });
     }
+    Some(eligible)
+}
+
+/// Review which replacements the router would choose, without moving anything.
+///
+/// The paused workload, its confirmed progress and the journal are read and not written, so an
+/// owner can look at what a handover would do before allowing it. The candidates come from the
+/// same eligibility and routing code `resume_on_route` uses, in the order the router would take
+/// them, so the review cannot promise a destination the handover would refuse.
+pub fn review_replacements(
+    session: &crate::workload::Session<'_>,
+    catalogue: &crate::model_catalog::ModelCatalog,
+    ledger: &crate::quota::QuotaLedger,
+    requirement: &crate::routing::Workload,
+    now: i64,
+    permits: impl FnMut(&crate::providers::ProviderConnection, &crate::providers::ResolvedModel) -> bool,
+) -> Vec<Replacement> {
+    let Some(eligible) = eligible_replacements(session, catalogue, permits) else {
+        return Vec::new();
+    };
+    let mut ranked = Vec::new();
+    // The router is asked for one candidate at a time, each time excluding those already taken, so
+    // the ranking comes from the router itself rather than a second ordering invented here.
+    let mut remaining = eligible.clone();
+    while let Some(binding) = crate::routing::choose(&remaining, ledger, requirement, now)
+        .model_id()
+        .and_then(|id| crate::providers::resolve(&remaining, id).ok())
+    {
+        let account = eligible
+            .connections
+            .iter()
+            .find(|connection| connection.id == binding.connection_id)
+            .and_then(|connection| connection.account.clone());
+        ranked.push(Replacement {
+            connection_id: binding.connection_id.clone(),
+            model_id: binding.model_id.clone(),
+            provider_model: binding.provider_model.clone(),
+            base_url: binding.base_url.clone(),
+            kind: binding.kind,
+            account,
+            local: binding.local,
+            shared_quotas: binding.quota_ids.clone(),
+        });
+        for model in &mut remaining.models {
+            if model.id == binding.model_id {
+                model.enabled = false;
+            }
+        }
+    }
+    ranked
+}
+
+/// One candidate destination a paused workload could continue on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    pub connection_id: String,
+    /// The catalogue id the handover would record.
+    pub model_id: String,
+    /// The name that would go in the request, which may repeat across connections.
+    pub provider_model: String,
+    /// The endpoint the work would be disclosed to. Shown to the owner because a handover is a
+    /// disclosure, not an internal detail.
+    pub base_url: String,
+    pub kind: crate::providers::ProviderKind,
+    /// The owner's label for the account this connection bills to, when one is set.
+    pub account: Option<String>,
+    /// The owner's classification, never inferred from price.
+    pub local: bool,
+    /// Quota groups this candidate shares. A candidate sharing the exhausted group's quota is not
+    /// independent capacity, and the review says so rather than showing it as a fresh start.
+    pub shared_quotas: Vec<String>,
+}
+
+/// Rebind a capacity-paused workload through the existing router. The caller must
+/// verify local weights or hold fresh disclosure approval for each exact candidate.
+/// This function records the handover. The caller still projects fresh context and
+/// uses the ordinary dispatch broker to send it.
+pub fn resume_on_route(
+    session: &mut crate::workload::Session<'_>,
+    catalogue: &crate::model_catalog::ModelCatalog,
+    ledger: &crate::quota::QuotaLedger,
+    requirement: &crate::routing::Workload,
+    now: i64,
+    permits: impl FnMut(&crate::providers::ProviderConnection, &crate::providers::ResolvedModel) -> bool,
+) -> Result<Option<crate::providers::ResolvedModel>, crate::workload::WorkloadError> {
+    let Some(kind) = session.workload().capacity_pause.as_ref().map(Pause::kind) else {
+        return Ok(None);
+    };
+    let Some(eligible) = eligible_replacements(session, catalogue, permits) else {
+        return Ok(None);
+    };
     let decision = crate::routing::choose(&eligible, ledger, requirement, now);
     let Some(binding) = decision
         .model_id()
@@ -624,8 +713,8 @@ pub fn resume_on_route(
     else {
         return Ok(None);
     };
-    crate::executor::reconcile_after_interruption(session, "provider capacity handover")?;
-    session.resume_with(&binding.model_id, now)?;
+    crate::executor::reconcile_after_interruption(session, "provider handover")?;
+    session.hand_over_to(&binding.model_id, kind, now)?;
     Ok(Some(binding))
 }
 
@@ -1095,5 +1184,136 @@ mod tests {
         ))
         .unwrap();
         assert!(!text.contains("snapshot"), "{text}");
+    }
+
+    #[test]
+    fn reviewing_replacements_changes_nothing_and_promises_only_what_the_handover_would_do() {
+        use crate::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
+        use crate::providers::ProviderConnection;
+        use crate::quota::QuotaLedger;
+        use crate::routing;
+        use crate::workload::{Journal, Session, Workload};
+
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("review", "perform the authorized task", now);
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session.resume_with("exhausted", now).unwrap();
+        session
+            .checkpoint_pause(
+                Pause::on_disappearance(
+                    "exhausted",
+                    PauseReason::provider_process_ended("exit status 137"),
+                    None,
+                ),
+                now,
+            )
+            .unwrap();
+        let model = |id: &str, connection: &str| ModelProfile {
+            id: id.into(),
+            connection_id: connection.into(),
+            model_id: id.into(),
+            enabled: true,
+            context_tokens: Some(8_192),
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        };
+        let catalogue = ModelCatalog {
+            models: vec![
+                model("exhausted", "account-a"),
+                model("same-connection", "account-a"),
+                model("replacement", "account-b"),
+                model("another", "account-c"),
+            ],
+            connections: vec![
+                ProviderConnection::new("account-a", "https://a.example.test"),
+                ProviderConnection::new("account-b", "https://b.example.test"),
+                ProviderConnection::new("account-c", "https://c.example.test"),
+            ],
+            routes: vec![RoutingPreference {
+                task: "chat".into(),
+                model_ids: ["exhausted", "same-connection", "replacement", "another"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ..RoutingPreference::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let ledger = QuotaLedger::new(&[]).unwrap();
+        let mut requirement = routing::Workload::text("chat", 128, 128);
+        requirement.allow_remote = true;
+        let before = serde_json::to_string(session.workload()).unwrap();
+
+        let reviewed =
+            review_replacements(&session, &catalogue, &ledger, &requirement, now, |_, _| {
+                true
+            });
+        assert_eq!(
+            reviewed
+                .iter()
+                .map(|candidate| candidate.model_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["replacement", "another"],
+            "the failed connection and its other model are not candidates"
+        );
+        assert_eq!(reviewed[0].connection_id, "account-b");
+        assert_eq!(reviewed[0].base_url, "https://b.example.test");
+        // The review read the record and wrote nothing at all.
+        assert_eq!(
+            serde_json::to_string(session.workload()).unwrap(),
+            before,
+            "reviewing a replacement must not move the workload"
+        );
+        assert!(session.workload().capacity_pause.is_some());
+
+        // A destination nobody authorized is not offered.
+        let refused =
+            review_replacements(&session, &catalogue, &ledger, &requirement, now, |c, _| {
+                c.id == "account-a"
+            });
+        assert!(refused.is_empty());
+
+        // The first reviewed candidate is exactly what the real handover then picks.
+        let moved = resume_on_route(
+            &mut session,
+            &catalogue,
+            &ledger,
+            &requirement,
+            now,
+            |c, _| c.id == "account-b",
+        )
+        .unwrap()
+        .expect("an authorized destination exists");
+        assert_eq!(moved.model_id, reviewed[0].model_id);
+        assert_eq!(moved.connection_id, reviewed[0].connection_id);
+    }
+
+    #[test]
+    fn a_workload_that_is_not_paused_has_no_replacements_to_review() {
+        use crate::model_catalog::ModelCatalog;
+        use crate::quota::QuotaLedger;
+        use crate::routing;
+        use crate::workload::{Journal, Session, Workload};
+
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("running", "do the work", now);
+        let session = Session::open(&mut record, &journal, now).unwrap();
+        let ledger = QuotaLedger::new(&[]).unwrap();
+        let mut requirement = routing::Workload::text("chat", 128, 128);
+        requirement.allow_remote = true;
+        assert!(
+            review_replacements(
+                &session,
+                &ModelCatalog::default(),
+                &ledger,
+                &requirement,
+                now,
+                |_, _| true
+            )
+            .is_empty()
+        );
     }
 }

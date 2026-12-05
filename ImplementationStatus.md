@@ -13,6 +13,81 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Priority A1 — the workload status view in the application
+
+Priority A1 required the runtime's workload capabilities to reach the graphical application, with a
+status view that reuses the executor's authoritative progress instead of counting again, and with
+owner controls for pause, resume, cancel and replacement review.
+
+**The board (`rc-runtime::workload_board`).** `Entry` carries the objective, the provider connection
+label, the executor's own `progress()` counts, every step line with its recorded state and reason,
+the current step and its last recorded operation, the provider's capacity reading when it made one,
+the suspension reason and its observation, the option set, and the handover history. `list()` reads
+the profile's journal and returns the readable workloads *and* the records it could not parse: an
+unreadable record is still the owner's work, so it is reported beside the others instead of
+vanishing. `Journal::scan` was added for that, so the directory walk keeps one definition of a
+journal record.
+
+`Options` deliberately separates two continuations that must not be merged: `can_resume` is the
+*owner* saying "continue", available whenever work is paused, and `can_hand_over` is the
+*application* moving the work on its own, which is never offered for a cancellation or an
+unexplained stop. Merging them would either trap the owner with work they may not restart or let the
+application restart work they stopped.
+
+**Durable handover history.** `Workload.handovers` is a new additive field (`serde(default,
+skip_serializing_if`) so existing records load with no history. `Session::hand_over_to` commits the
+move, the reason and the history entry in one journalled transition, and `resume_on_route` now uses
+it, so a status view can answer "why does my work keep moving" after a restart.
+
+**One definition of an eligible replacement.** The eligibility filter inside `resume_on_route` became
+`provider_capacity::eligible_replacements`, and the new `review_replacements` shares it and the
+router, returning ranked `Replacement`s (connection, catalogue id, provider model name, endpoint,
+kind, account label, locality, shared quota groups) without writing anything. A review therefore
+cannot promise a destination the handover would refuse; a test asserts the reviewed first candidate
+is exactly what the handover then chooses.
+
+**The view (`crates/rcommander/src/ui/workload_view.rs`).** One drawing function serves the left
+panel, the right panel and a detached window, so there is no second window framework. It renders
+from the board only: progress bar from the executor's counts, the current step and operation,
+completed/outstanding/blocked steps with their recorded reasons under each blocked row, the capacity
+reading only when a provider reported one, the suspension reason in words with its observation, and
+the handover list. Controls come from `Options`, and an unavailable control is *absent* rather than
+greyed out — the same capability-driven rule Phase 39.2 requires of provider views. When only a
+person may continue, the view says so instead of leaving a missing button unexplained.
+
+**The surface in the model (`model/workloadpane.rs`).** `Panel.workload` is a new field; the status
+view and the chat are mutually exclusive in one pane in *both* directions, because two surfaces
+cannot share a pane and stacking them would hide whichever was looked at last. Showing the view
+leaves the listing, selection and location untouched, so returning to the files lands where the user
+was. `cm_WorkloadPane`/`cm_WorkloadBesideFiles`, `cm_WorkloadFiles`/`cm_CloseWorkloadPane` and
+`cm_WorkloadWindow` are registered in the Show and Agent menus, and a "Show files" entry appears
+while the pane is showing, exactly as for the chat, so the surface is never a one-way door.
+
+**Owner actions.** `cancel_workload` records `OwnerCancelled`; `resume_workload` reconciles and
+re-points at the same provider; `review_workload_replacements` and `hand_over_workload` use the
+application's own catalogue and durable token ledger, with the existing disclosure rule
+(`connection.looks_local() || agent.allow_remote_models`) evaluated per exact connection. The
+handover allowance stays the bounded default of one.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`.
+`cargo test --locked -p rc-runtime --lib workload_board` 9 passed;
+`cargo test --locked -p rc-runtime --lib workload_run` 17 passed;
+`cargo test --locked -p rc-core --lib provider_capacity` 23 passed;
+`cargo test --locked -p rc-core --lib` 747 passed;
+`cargo test --locked -p rcommander --lib workload` 7 view tests plus the pane suites passed;
+`cargo test --locked -p rcommander --test ui_smoke workload` 3 passed (panel, window and a 360×420
+narrow render); `cargo test --locked -p rc-i18n --lib` 68 passed after the 48 new keys were added to
+all three packs and mirrored byte-identically into `crates/rc-i18n/locales/`;
+`cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean; `cargo test --locked --workspace -j 8` **2818 passed, 0 failed, 13 ignored** (2790 before, so
+the 28 new tests are the only change in count).
+
+**Not claimed.** No live provider, no real process death and no real mouse/keyboard session is
+involved: the evidence is synthetic fixtures plus headless egui rendering. Nothing yet *starts* a
+workload from the GUI (the executor entry point is still driven by the chat and by tests), and the
+replacement review shows candidates only after an owner asks for it; both are recorded as the next
+steps rather than implied by this increment.
+
 ## 2026-12-05 — Priority A2 (abrupt provider disappearance) — verified pause reasons
 
 Priority A2 of the 2026-12-05 assignment asked for a durable pause representation that distinguishes

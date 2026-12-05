@@ -2743,6 +2743,101 @@ fn the_panel_command_opens_the_chat_beside_the_files() {
     );
 }
 
+#[test]
+fn the_workload_status_opens_in_either_panel_and_gives_the_files_back() {
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    harness.state_mut().model.focus = rcommander::model::Side::Left;
+    // "Beside the files" puts the status view in the passive panel, so the files being looked at
+    // stay visible — exactly the arrangement the chat uses.
+    harness.state_mut().execute("cm_WorkloadPane");
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .model
+            .panel_shows_workload(rcommander::model::Side::Left)
+    );
+    assert!(
+        harness
+            .state()
+            .model
+            .panel_shows_workload(rcommander::model::Side::Right)
+    );
+    // The view draws, and it says there is nothing recorded rather than inventing a workload.
+    harness.root().get_by_label("workload.title");
+    harness.root().get_by_label("workload.empty");
+    // Closing it gives the panel back its listing and removes its own way-back button.
+    harness.state_mut().execute("cm_WorkloadFiles");
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .model
+            .panel_shows_workload(rcommander::model::Side::Right)
+    );
+    harness.root().get_by_label("alpha.txt");
+    assert!(
+        harness
+            .root()
+            .query_all_by_label("agent.pane.files")
+            .count()
+            == 0,
+        "no workload pane, no pane button"
+    );
+}
+
+#[test]
+fn the_workload_status_opens_in_its_own_window_independently_of_the_panels() {
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    // The window is a third host for the same durable view: opening it does not disturb the
+    // panels, and closing it does not close them.
+    harness.state_mut().execute("cm_WorkloadWindow");
+    harness.run();
+    assert!(harness.state().model.show_workload_window);
+    assert!(!harness.state().model.any_panel_shows_workload());
+    // The window draws the view: the body is identified by its subtitle, because the window title
+    // and the body heading are deliberately the same words.
+    harness.root().get_by_label("workload.subtitle");
+    harness.root().get_by_label("workload.empty");
+    // Both file panels are still showing their listings underneath.
+    harness.root().get_by_label("alpha.txt");
+    harness.state_mut().model.show_workload_window = false;
+    harness.run();
+    harness.state_mut().execute("cm_WorkloadPane");
+    harness.run();
+    assert!(harness.state().model.any_panel_shows_workload());
+    assert!(
+        !harness.state().model.show_workload_window,
+        "opening a panel does not reopen the window"
+    );
+}
+
+#[test]
+fn the_workload_status_renders_in_a_narrow_panel() {
+    // A panel can be a few hundred pixels wide on a small display. The view must lay out and draw
+    // there rather than requiring a wide window.
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.focus = rcommander::model::Side::Left;
+    app.model
+        .set_panel_workload(rcommander::model::Side::Left, true);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
+        .with_max_steps(16)
+        .with_size(egui::Vec2::new(360.0, 420.0))
+        .build_ui_state(
+            move |ui, app: &mut RCommanderApp| {
+                let mut frame = eframe::Frame::_new_kittest();
+                <RCommanderApp as eframe::App>::ui(app, ui, &mut frame);
+            },
+            app,
+        );
+    harness.run();
+    harness.root().get_by_label("workload.subtitle");
+}
+
 /// Every character the shipped help topics use must be drawable with the fonts we ship.
 ///
 /// The app draws a "tofu" box for a character nothing can render, which is how a menu path written

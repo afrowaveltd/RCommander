@@ -18,15 +18,19 @@ impl Model {
 
     /// Show or hide the chat in a panel; the listing stays loaded either way.
     pub fn set_panel_chat(&mut self, side: Side, chat: bool) -> CommandOutcome {
-        let shown = match side {
-            Side::Left => &mut self.left.chat,
-            Side::Right => &mut self.right.chat,
+        let panel = match side {
+            Side::Left => &mut self.left,
+            Side::Right => &mut self.right,
         };
-        if *shown == chat {
+        if panel.chat == chat {
             return CommandOutcome::None;
         }
-        *shown = chat;
+        panel.chat = chat;
         if chat {
+            // One pane cannot be two surfaces. Showing the chat where the workload status was
+            // replaces it rather than stacking the two and hiding whichever the user looked at
+            // last, which would leave no way back to it.
+            panel.workload = false;
             // The conversation is what the user wants to look at, so the pane takes the focus.
             self.focus = side;
             let text = self.t("agent.pane.opened");

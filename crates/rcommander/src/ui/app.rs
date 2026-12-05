@@ -1080,6 +1080,13 @@ impl RCommanderApp {
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
+                    if self.model.panel_shows_workload(*side) {
+                        // The panel keeps its listing, selection and history while the status
+                        // view is shown, so returning to the files lands where the user was.
+                        crate::ui::workload_view::embedded(ui, &mut self.model, &palette);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
                     let response = panel_view::show(
                         ui,
                         &mut self.model,
@@ -1654,6 +1661,12 @@ impl eframe::App for RCommanderApp {
                 workspace,
             ) {
                 self.model.show_chat_panel = false;
+            }
+        }
+        if self.model.show_workload_window {
+            let palette = self.palette.clone();
+            if crate::ui::workload_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_workload_window = false;
             }
         }
         if self.model.show_agent_panel {
