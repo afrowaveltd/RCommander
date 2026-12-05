@@ -13,6 +13,75 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Priority B1/B2/B3 — the Goose reuse decision and the declarative definition format
+
+Priority B1 required the actual upstream structure to be investigated before any compatibility
+claim, and B3 required provider-neutral architecture with generic declarative definitions. Both are
+recorded, and the second is now code.
+
+**The investigation (`Docs/ProviderReuseInvestigation-2026-12-05.md`).** Pinned to
+`aaif-goose/goose` revision `fa09753f35bfbfc42686c79b2f7e59268ceb9e56` (v1.62.0, 2026-12-04).
+Three findings changed the plan:
+
+1. **The crates named in the assignment no longer exist.** `crates/goose-providers` and
+   `crates/goose-provider-types` were renamed to `crates/oi-kit-providers` and
+   `crates/oi-kit-provider-types` in commit `6e2a515` (2026-11-19, *"rename GDK to oi-kit (Open
+   Intelligence Kit)"*). This is precisely the assumption-from-documentation failure the plan warns
+   about, caught by reading the tree instead.
+2. **The crate is not adoptable, and not for a stylistic reason.** `oi-kit-providers` requires
+   `tokio` 1.48, `reqwest` 0.13.2, `rmcp` 3.9.0 and `async-trait`, and it ships its own
+   `reqwest`-based `api_client`. `rc-llm` is synchronous and `rc-network` is the single owner of the
+   scoped transport, proxy resolution and TLS. Adopting the crate would put a second HTTP stack in
+   the application that does not consult that ownership — which fails B5's proxy, egress and
+   disclosure requirements by construction, however good the provider code is.
+3. **The genuinely reusable part is data.** The README states the intent directly — most
+   OpenAI-compatible services are "a JSON file in `src/declarative/definitions/`", 58 of them at
+   this revision — and `declarative.rs` defines the schema. Data has no transport and no runtime, so
+   it can be read by a synchronous adapter that uses the existing transport.
+
+**Licensing verified (B2).** Apache-2.0 at repository level, with the unmodified Apache-2.0
+`LICENSE` text and **no root `NOTICE` file**; `authors = ["AAIF <ai-oss-tools@block.xyz>"]`. The
+recorded decision is to reuse the *format* and treat upstream's files as evidence for public
+endpoints and model names rather than copying 58 files wholesale, with anything copied verbatim
+getting a `Docs/ThirdPartyNotices.md` entry. RCommander's own code stays MIT. Apache-2.0 → MIT
+distribution is compatible provided notices are preserved, which the planned acknowledgement
+section (PCX.7) requires anyway. **Honest limitation:** crates.io metadata could not be queried from
+this environment (HTTP 403), so no claim is made about whether the crates are published there.
+
+**The format, implemented (`rc-core::provider_definition`).** `ProviderDefinition` reads the
+upstream field names — `name`, `engine`, `display_name`, `description`, `api_key_env`, `base_url`,
+`models`, `headers`, `timeout_seconds`, `supports_streaming`, `requires_auth`, `dynamic_models`,
+`env_vars`, `setup` — and resolves `${NAME}` placeholders from owner-configured values or the
+definition's own non-secret defaults. Three engines exist and only three are accepted (`openai`,
+`ollama`, `anthropic`, each with its documented `_compatible` alias); an unrecognised engine is a
+refusal, not a guess.
+
+Two boundaries are enforced rather than documented. **A command is never a credential source**:
+`auth` present is `DefinitionError::CommandCredential`, so the upstream ability to spawn a command
+for a token is refused rather than quietly implemented, and `api_key_env` is recorded only as a
+*hint naming where a credential lives* — never as its value. A secret-valued `env_vars` default is
+dropped rather than carried into a settings document, and a credential pasted into a `headers`
+value is refused. **A name is not evidence of locality**: `is_loopback` is decided from the resolved
+address, so `ollama_cloud` pointing at `https://ollama.com` is a remote disclosure while a
+definition *called* "Ollama Cloud" that points at `127.0.0.1` is not.
+
+The upstream `dynamic_models` rule is kept exactly — `false` with an empty static list is an error,
+because the static list is then the whole truth and there is nothing to select — and a price stated
+as `null` stays absent (`is_priced()` is false) rather than becoming zero, while a stated price keeps
+its exact value with no rounding or unit conversion.
+
+**Verification.** Linux x86_64, Rust 1.97.1:
+`cargo test --locked -p rc-core --lib provider_definition` 12 passed;
+`cargo test --locked -p rc-core --lib` 759 passed;
+`cargo clippy --locked -p rc-core --all-targets -- -D warnings` clean; `cargo fmt --all --check`
+clean.
+
+**Not claimed.** No provider adapter speaks to any service yet, no definition is shipped, and no
+live compatibility is asserted. The next executable step is a synchronous declarative adapter in
+`rc-llm` behind the existing `Provider` trait, plus the connection kind that a definition needs in
+order not to be dead code — the same prerequisite the Phase 25.11 A1 investigation recorded for the
+DeepSeek balance reader.
+
 ## 2026-12-05 — Priority A1 — the workload status view in the application
 
 Priority A1 required the runtime's workload capabilities to reach the graphical application, with a

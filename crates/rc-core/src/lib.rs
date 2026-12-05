@@ -52,6 +52,7 @@ pub mod plugin;
 pub mod policy;
 pub mod prompt;
 pub mod provider_capacity;
+pub mod provider_definition;
 pub mod provider_fit;
 pub mod providers;
 pub mod quicksearch;
