@@ -33,10 +33,21 @@ claimed. The two opt-in live Codex tests were **not** re-run at this revision; t
 sources are unchanged from `9a29a53`, where the live payload is recorded, but that is continuity
 rather than fresh evidence.
 
-Cross-compilation is not native runtime verification: no Windows machine produced these results, and
-none is claimed. Hosted CI was dispatched on `development/saturday-workspace-followup`
-(run [`47544611741`](https://github.com/afrowaveltd/RCommander/actions/runs/47544611741)); its outcome
-is recorded separately when it settles rather than being implied by the local gates.
+Cross-compilation is not native runtime verification on this machine: the Windows GNU target was
+compiled and checked here, no Windows machine produced the *local* results.
+
+**Hosted CI passed** at `05fe60b` — the implementation commit this increment's code work ended on.
+[Run 47544611741](https://github.com/afrowaveltd/RCommander/actions/runs/47544611741), branch
+`development/saturday-workspace-followup`, **success**: the Linux workspace job (rustfmt, the
+authentication guard, the model and tool contract tests, the full workspace suite, strict Clippy and
+the release build) and the **native Windows** authentication-guard job both succeeded. The two opt-in
+jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch without those inputs.
+
+A second run at the final head `c90d62e` — the per-run handover-allowance fix and the documentation —
+also **passed**: [run 47546395901](https://github.com/afrowaveltd/RCommander/actions/runs/47546395901),
+Linux workspace and native Windows authentication guard both `success`, the two opt-in jobs skipped.
+So the exact implementation revision recorded in this document has green hosted CI on Linux and on
+native Windows, in addition to the local Linux gates.
 
 ## 2026-12-05 — Priority A3 — the optional model-assisted rescue worker
 

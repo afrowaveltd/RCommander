@@ -126,11 +126,16 @@ Test counts by increment: 2773 at baseline → 2790 (A2, +17) → 2818 (A1, +28)
 `provider_definition` +12 and A3's `workload_rescue` +11) → 2842 (the per-run handover allowance
 test, which also caught a real defect: the route requirement ignored the owner's remote setting).
 
+**Hosted CI passed twice.** [Run 47544611741](https://github.com/afrowaveltd/RCommander/actions/runs/47544611741)
+at `05fe60b` and [run 47546395901](https://github.com/afrowaveltd/RCommander/actions/runs/47546395901)
+at the final head `c90d62e`: the Linux workspace job and the **native Windows** authentication-guard
+job both succeeded; the two opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are
+on a dispatch without those inputs. The Windows job runs natively, so Windows is covered for the
+authentication guard specifically — not for the whole suite, and not for the new GUI surface.
+
 **Not run in this continuation, and therefore not claimed:** any live provider integration, any live
-inference, and native Windows runtime verification. Cross-compilation is not native runtime
-verification and is not reported as such. Hosted CI was triggered by `workflow_dispatch` on
-`development/saturday-workspace-followup` (run id `47544611741`); its result is recorded in
-ImplementationStatus when it settles, not assumed here.
+inference, and the two opt-in live Codex tests. The capacity adapter sources are unchanged from
+`9a29a53`, where the live payload is recorded, but that is continuity rather than fresh evidence.
 
 ### Known risks and honest gaps
 
