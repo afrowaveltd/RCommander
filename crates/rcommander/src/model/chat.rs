@@ -154,6 +154,7 @@ pub struct ChatSession {
     pub(super) original_encoding: String,
     progressive: Option<ProgressiveSession>,
     workspace_checkpoint: Option<workspace_checkpoint::LiveCheckpoint>,
+    workspace_drain: Option<std::thread::JoinHandle<()>>,
     /// True for the turn that asks the model to propose edits of the working copies.
     ///
     /// It selects the instruction and the range-by-range reading, and is cleared as soon as the
@@ -664,6 +665,7 @@ struct ChatJob {
     turn_lines: usize,
     usage: ChatUsage,
     workspace: Option<WorkspaceProcessing>,
+    routed_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -1061,9 +1063,16 @@ impl Model {
         &mut self.chat_session
     }
 
-    /// True while an answer is streaming.
+    /// True while a request is active or a stopped workspace request is settling.
     pub fn chat_is_running(&self) -> bool {
-        self.chat_session.job.is_some()
+        self.chat_session.job.is_some() || self.chat_workspace_is_stopping()
+    }
+
+    pub(crate) fn chat_workspace_is_stopping(&self) -> bool {
+        self.chat_session
+            .workspace_drain
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
     }
 
     pub fn chat_usage(&self) -> Option<ChatUsageSnapshot> {
@@ -1545,7 +1554,11 @@ impl Model {
         approved_remote: Option<std::sync::Arc<remote::RemoteRun>>,
     ) -> CommandOutcome {
         if self.chat_is_running() || self.verification_gate.is_busy() {
-            let message = self.t("ai.chat.busy");
+            let message = self.t(if self.chat_workspace_is_stopping() {
+                "workspace.read_stopping"
+            } else {
+                "ai.chat.busy"
+            });
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
@@ -1952,6 +1965,7 @@ impl Model {
         // learns its connection from the router, so the key comes back from there; the legacy path
         // keys it on the single configured provider.
         let estimate_key;
+        let mut routed_worker = None;
         if routed {
             match self.spawn_routed_chat(
                 history,
@@ -1961,7 +1975,10 @@ impl Model {
                 &control,
                 &sender,
             ) {
-                Ok(key) => estimate_key = key,
+                Ok((key, worker)) => {
+                    estimate_key = key;
+                    routed_worker = Some(worker);
+                }
                 Err(message) => {
                     if !continuing && self.chat_session.input.is_empty() {
                         self.chat_session.input = input;
@@ -2377,6 +2394,7 @@ impl Model {
             turn_lines: turn_start,
             usage: ChatUsage::default(),
             workspace: active_workspace.then(WorkspaceProcessing::default),
+            routed_worker,
         });
         CommandOutcome::Ok
     }
@@ -2660,7 +2678,7 @@ impl Model {
         automatic_round: Option<super::toolchat::ToolRound>,
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, std::thread::JoinHandle<()>), String> {
         let (original_round, progressive) = original;
         let reviewed = history.reviewed.clone();
         let agent = &self.settings.agent;
@@ -2857,7 +2875,7 @@ impl Model {
                     .effective_capabilities()
                     .contains(&rc_core::model_catalog::Capability::ToolCalling)
         });
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             if reviewed.is_some() {
                 round.tools.clear();
             } else if private_turn {
@@ -3104,7 +3122,7 @@ impl Model {
             }
             worker_control.cancel();
         });
-        Ok(estimate_key)
+        Ok((estimate_key, worker))
     }
 
     /// A localized sentence for a routing decision that produced no model.
@@ -3254,6 +3272,17 @@ impl Model {
     pub fn poll_chat(&mut self) -> bool {
         // Tool decisions taken on the worker thread belong in the one audit log, which lives here.
         self.drain_chat_audit();
+        if self
+            .chat_session
+            .workspace_drain
+            .as_ref()
+            .is_some_and(|worker| worker.is_finished())
+        {
+            self.chat_session.workspace_drain = None;
+            if self.chat_session.job.is_none() {
+                return true;
+            }
+        }
         // The job is moved out for the duration of the poll so the transcript and the
         // status line can be written without borrowing the session twice.
         let Some(mut job) = self.chat_session.job.take() else {
@@ -3858,11 +3887,15 @@ impl Model {
         self.chat_authorization_invalidated
             .store(true, std::sync::atomic::Ordering::Release);
         self.chat_authorization_invalidated = Default::default();
-        let job = self.chat_session.job.take();
-        if let Some(job) = &job {
+        let mut job = self.chat_session.job.take();
+        if let Some(job) = &mut job {
             self.chat_session.last_usage = job.usage.snapshot(Instant::now());
+            if job.workspace.is_some() {
+                self.chat_session.workspace_drain = job.routed_worker.take();
+            }
         }
         let had_job = job.is_some();
+        drop(job);
         self.drop_tool_questions();
         if had_job {
             self.finish_workspace_checkpoint(workspace_checkpoint::State::Paused);
@@ -4684,6 +4717,10 @@ mod tests {
                 assert_eq!(model.chat_workspace_pause_pending(), Some(true));
             } else {
                 assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+                assert!(
+                    model.chat_is_running(),
+                    "the stopped request still owns the quota ledger while its worker is blocked"
+                );
             }
             release.send(()).unwrap();
             settle(&mut model);
@@ -8767,6 +8804,7 @@ mod tests {
                 turn_lines: 0,
                 usage: ChatUsage::default(),
                 workspace: None,
+                routed_worker: None,
             });
             sender.send(ChatEvent::Chunk("partial".into())).unwrap();
             if limited {
@@ -8821,6 +8859,7 @@ mod tests {
             turn_lines: 0,
             usage: ChatUsage::default(),
             workspace: None,
+            routed_worker: None,
         });
         assert!(model.chat_waiting().unwrap().ask);
         model.chat_continue_waiting();

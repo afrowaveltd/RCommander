@@ -13,6 +13,29 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Metered workspace cancellation and live acceptance
+
+The edit-recovery revision passed Linux workspace tests (2,722 passed,
+11 ignored), rustfmt, strict Clippy, release build and Windows GNU cross-check.
+Its Linux all-target run exposed one existing intermittent Stop/Continue
+failure. After Stop, the chat immediately allowed Continue while the cancelled
+routed request still held the quota ledger. The strengthened test holds the
+second inference request at that boundary, reproduces the race and verifies
+that cancellation preserves only confirmed coverage. The chat now waits for
+that worker to finish while showing a localized settling message. The focused
+Linux chat suite passed with 126 passed and 1 opt-in test ignored.
+
+The repeated loopback `flint:latest` test took 787.16 seconds. At 768 tokens it
+returned 3,516 bytes of separate reasoning and zero content. At 2,048 tokens
+it returned an edit proposal. After a later length stop at 2,048 tokens, a retry
+at 2,240 returned another report. The following reply exhausted 2,240 tokens
+with reasoning and zero content. The engine confirmed 450 of 46,249 bytes and
+reported an incomplete analysis. Nothing was written. The old fixture's final
+log sentence incorrectly said no range report was usable. Its exact coverage
+and transcript show two usable reports. The fixture now reports partial
+coverage accurately. A full edit and original promotion on this model are
+unverified.
+
 ## 2026-12-05 — Phase 25.11 capacity pause in the headless executor
 
 The executor checks structured capacity before admitting each ready step.
@@ -102,8 +125,10 @@ request and disclosure rules.
 Linux x86_64, Rust 1.97.1: rustfmt passed; chat model tests 124 passed,
 1 ignored; `cargo test --locked -p rc-llm` 40 passed, 7 ignored; Windows GNU
 `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
-passed. The real loopback `flint:latest` run and full workspace checks are in
-progress. The historical failure below documents the earlier revision.
+passed. The exact reasoning revision `cb7cb8c` also passed workspace tests
+(2,720 passed, 11 ignored), all-target tests (2,697 passed, 11 ignored), strict
+Clippy and release compilation. The repeated live result is recorded above.
+The historical failure below documents the earlier revision.
 
 ## 2026-12-05 — Saturday roadmap decisions
 

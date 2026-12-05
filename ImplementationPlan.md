@@ -1935,20 +1935,19 @@ obtain fresh remote consent when necessary. Confirm ranges only after their
 findings and scope have been published atomically. Record uncertain in-flight
 work separately from confirmed coverage.
 
-**Defect found by live acceptance (2026-12-04, backlog, not yet implemented).** A
+**Reasoning-aware recovery (2026-12-04/05).** A
 *thinking* model can spend the whole output reserve on hidden reasoning and return
 an empty answer with a length stop. Against the installed `flint:latest` (39.8 B,
 thinking capability reported by the provider) the progressive workspace pass sent
 `max_output=768`, then `2048` on its retry ladder, and got `content=0,
 done_reason=length` both times; coverage correctly stayed at 0 of 46,249 bytes and
 the run reported `workspace.read_output_exhausted`. A direct HTTP probe of the same
-endpoint with a larger budget answers normally, so the gap is the reserve, not the
-transport or the model. The range pass needs an output reserve that accounts for
-the reasoning a model actually spends — either from the declared reasoning budget
-when the capability evidence names one, or by growing the reserve past
-`context/2` for a model that stops on length with no content — with a test that
-reproduces the empty-length reply first. Recorded here so it is not lost; it is not
-part of the 16.10c completion claim.
+endpoint with a larger budget answered normally. Local range analysis now
+separates provider reasoning from visible content and retries with a larger
+reserve when that reserve fits alongside the minimum prompt. Automated
+reproduction preceded the fix. On the repeated `flint:latest` run, two reports
+were confirmed in the 4,096-token context and a later range exhausted the
+available reserve. Full acceptance for that reasoning model remains open.
 
 Automatic progression displays confirmed bytes, the active range and the
 bytes waiting. Pause finishes the active range at its next durable checkpoint.

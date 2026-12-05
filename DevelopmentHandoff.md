@@ -10,13 +10,21 @@ The reasoning fixture reproduced two empty length stops at 768 and 2,048
 tokens. The Ollama fixture reproduced dropped reasoning. Both focused suites
 now pass after adapter and recovery changes. The Windows GNU compile check
 passed. Logs sit under `/home/sa-admin/.cache/rcommander-saturday-build/evidence`.
-The isolated live `flint:latest` test is running. Check `live-flint.log` for actual
-coverage and proposal results.
+The isolated live `flint:latest` test confirmed 450 of 46,249 bytes in 787.16
+seconds. It proposed changing `MODE=old` to `MODE=new` in the first report, then
+exhausted the bounded reserve on a later range. The log's summary line was
+inaccurate when any prefix was confirmed. The test now prints the exact
+confirmed count, and neither file was written. See `live-flint.log`.
 
 Two red fixtures showed that checkpoint recovery and reviewed remote approval
 lost the scoped edit instructions. Both now pass, and the full Linux chat suite
 passed 126 tests with 1 ignored. The PowerShell 7.7.0 public parser consulted
 module availability during parsing, so no validator row was added.
+
+The edit revision's all-target suite reproduced the old Stop/Continue race
+once while a stopped routed worker held the ledger. The cancellation
+regression now blocks admission until that worker settles. The focused chat
+suite passed after the change.
 
 Live routing now reads owner-entered context, prices, priority and a timed
 credit reading from the catalogue. The 13 focused routing tests passed.

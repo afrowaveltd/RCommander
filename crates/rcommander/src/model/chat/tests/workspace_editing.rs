@@ -516,9 +516,9 @@ fn live_local_model_edits_a_script_larger_than_its_context() {
         std::io::stdout()
             .write_all(
                 format!(
-                    "LIVE RESULT: the model produced no usable range report; \
-                     confirmed bytes stayed at {}. Nothing was written and no coverage was claimed.\n",
-                    coverage.covered_bytes
+                    "LIVE RESULT: incomplete analysis. Confirmed {} of {} bytes. \
+                     The proposal run wrote neither the copy nor the original.\n",
+                    coverage.covered_bytes, coverage.total_bytes
                 )
                 .as_bytes(),
             )

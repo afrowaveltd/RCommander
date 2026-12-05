@@ -197,6 +197,7 @@ fn body(
     let compact = placement.is_some();
     let actions = ChatActions::default();
     let running = model.chat_is_running();
+    let stopping = model.chat_workspace_is_stopping();
     if ui_state.clipboard_feedback == Some("ai.chat.clipboard.truncated")
         && !model.chat().has_clipboard_draft()
     {
@@ -212,7 +213,9 @@ fn body(
     let label_empty = model.t("ai.chat.empty");
     let label_placeholder = model.t("ai.chat.placeholder");
     let label_prompts = model.t("prompt.pick");
-    let send_hint = if running {
+    let send_hint = if stopping {
+        model.t("workspace.read_stopping")
+    } else if running {
         model.t("ai.chat.running")
     } else {
         model.t("ai.chat.hint")
@@ -240,6 +243,7 @@ fn body(
             clear = true;
         }
         if running
+            && !stopping
             && ui
                 .small_button(RichText::new(&label_stop).color(palette.warning))
                 .clicked()
@@ -296,7 +300,11 @@ fn body(
     ui.separator();
 
     let mut wait_status = None;
-    if let Some(wait) = model.chat_waiting() {
+    if stopping {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+        wait_status = Some(model.t("workspace.read_stopping"));
+    } else if let Some(wait) = model.chat_waiting() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
         let label = model.t(wait.status_key());
