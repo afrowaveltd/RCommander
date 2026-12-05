@@ -543,7 +543,7 @@ fn multi_source_analysis_lists_sources_and_asks_about_a_changed_selection() {
             );
             // The four answers are present and localized.
             click(&mut harness, "ai.chat.sources_add");
-            harness.run();
+            settle(&mut harness);
             assert!(
                 harness.state().0.chat_source_consent().is_none(),
                 "{language}/{embedded}: answering must close the question"
@@ -553,7 +553,6 @@ fn multi_source_analysis_lists_sources_and_asks_about_a_changed_selection() {
                 3,
                 "{language}/{embedded}: Add merges the new source"
             );
-            settle(&mut harness);
         }
     }
 }

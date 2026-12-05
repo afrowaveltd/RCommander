@@ -96,7 +96,7 @@ pub enum Decision {
     Chosen {
         model_id: String,
         grant: Grant,
-        reason: ChoiceReason,
+        reason: Box<ChoiceReason>,
         /// Candidates examined before this one, with their reasons.
         skipped: Vec<Skipped>,
     },
@@ -250,7 +250,7 @@ pub fn choose(
                 return Decision::Chosen {
                     model_id: entry.id.clone(),
                     grant,
-                    reason: ChoiceReason {
+                    reason: Box::new(ChoiceReason {
                         preference: candidate.preference,
                         price_class: entry.price_class,
                         local: entry.local,
@@ -258,7 +258,7 @@ pub fn choose(
                         estimated_cost_microusd: estimate(entry),
                         remaining_credit_microusd: entry.remaining_credit(now),
                         equivalent: candidate.equivalent.clone(),
-                    },
+                    }),
                     skipped,
                 };
             }

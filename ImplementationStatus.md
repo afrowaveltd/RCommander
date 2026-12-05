@@ -13,6 +13,18 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Gate diagnostics at `66b7dbb`
+
+The initial Linux `--all-targets` run passed 2,704 tests with 11 ignored.
+The concurrent workspace run exposed a UI fixture calling the idle-render
+helper while an inference spinner was active. The fixture now steps the
+live UI until the request settles, keeping its localization, consent and
+source assertions. The focused case passed. Strict Clippy also found that
+the extended routing decision grew its largest variant to 296 bytes. The
+decision now boxes the explanatory data. Windows GNU exposed a dead-code
+warning for a non-Windows proxy fallback. Its construction now lives with
+its only caller in the non-Windows implementation.
+
 ## 2026-12-05 — Metered workspace cancellation and live acceptance
 
 The edit-recovery revision passed Linux workspace tests (2,722 passed,

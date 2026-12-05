@@ -26,6 +26,12 @@ once while a stopped routed worker held the ledger. The cancellation
 regression now blocks admission until that worker settles. The focused chat
 suite passed after the change.
 
+The combined gate run at `66b7dbb` found a separate UI harness race plus a
+strict Clippy enum-size error and a Windows-only unused proxy fallback.
+The fixture now steps until the inference thread settles, the router boxes
+its explanatory data, and the fallback is constructed in its supported
+build. Exact-head results go in ImplementationStatus.
+
 Live routing now reads owner-entered context, prices, priority and a timed
 credit reading from the catalogue. The 13 focused routing tests passed.
 Configured route order remains the default. Actual provider balance adapters,
