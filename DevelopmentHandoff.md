@@ -1,4 +1,119 @@
 
+## 2026-12-05 — Owner approval, workload creation, rescue review and native DeepSeek
+
+### Original goal
+
+Eight priorities: record the owner's 2030 architectural decisions (0); build the worker-to-window
+approval channel and enable the artifact capability under it (1); turn an owner's objective into a
+durable workload with the Phase 25.12 manager review (2); give the rescue proposal a dedicated review
+surface (3); deliver a complete native DeepSeek connection (4); finish the provider-identity
+separation (5); expand declarative providers (6); and begin the provider-management views (7). The
+stated objective was a workload created by the user, approved through the GUI, safely executed and
+durably recorded — and then the DeepSeek vertical slice.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `58fd70f`, equal to `origin` |
+| Working tree | clean |
+| Baseline suite | `cargo test --locked --workspace -j 16` → **2892 passed, 0 failed, 13 ignored** |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+| Disk | `/dev/sdb2`; the failed USB volume was not used and no second checkout was created |
+
+### Commits in this continuation
+
+| Revision | Scope |
+| --- | --- |
+| `dd12677` | Approval channel in the runtime: structured request, four answers, the run asks before the step is recorded as started, `runtime.artifact` as the first consequential capability |
+| `c8776db` | The application half: the approval dialog, pending-question registry, board action, three languages |
+| `4f08dcd` | Priority 0: the 2030 roadmap decisions and Phase 40 |
+| `d0350e0` | Workload creation: wording review, plan proposal, durable assignment record, the New Workload dialog |
+| `040e398` | The recovery review surface |
+| `46aaf38` | The native DeepSeek connection over its documented API |
+| `a2fe8b9` | Billing identity separated from capacity identity; the shared-quota accounting audit |
+
+All are pushed to the development branch; the exact verified revision is recorded in
+ImplementationStatus.
+
+### What priorities 1–3 actually produced
+
+**The approval channel is one structured question, not a prompt.** A worker asks about a named
+operation: workload, approved revision, step, operation, capability, exact input, target, permission,
+consequences, reversibility, and a fingerprint of the whole binding. The owner answers once, for the
+run in that directory, no, or later. The five properties that matter are enforced by tests: silence is
+never consent; the binding is what is answered; a scope is stated and memory-only; the policy engine
+still decides first; and the wait is bounded by the timeout and by the run's own cancel/shutdown.
+
+**A deferral is a pause, not a cancellation.** The run asks *before* the executor records the step as
+started, so a deferral leaves the step pending and resumable rather than half-executed — a design
+point that came out of noticing that the per-effect seam marks a started step as needing human
+reconciliation.
+
+**Workload creation keeps the owner's words.** The wording review is deterministic and always
+available; unbounded wording ("at any cost"), missing completion conditions and contradictions are
+named with a suggested replacement, capped at six. The original objective, the approved revision, the
+owner decision and the concerns they read are four separate durable facts, and a later change adds a
+revision rather than editing the old one.
+
+**The recovery review separates evidence from suggestion.** The upper half is the record; the lower
+half is a proposal whose provenance is stated before it, with any refusal shown as the reason the
+record's version stands.
+
+### What priority 4 actually produced
+
+A dedicated DeepSeek connection kind and client, implemented against the currently published
+documentation rather than the previous continuation's assumption. The documents have moved on:
+discovery exposes per-model context and output limits, the reasoning field is `reasoning_content`, and
+the balance endpoint returns per-currency amounts. The adapter keeps reasoning separate, keeps usage
+to what the provider reported, refuses to send a bearer token anywhere but TLS or loopback, and keeps
+the balance a currency amount that is never turned into a token allowance. The application path is
+complete — credential, discovery gating, connection button, balance reading — but **not live-tested**:
+no authorized credential exists in this session, so the live acceptance is recorded as pending rather
+than claimed.
+
+### What priority 5 actually produced
+
+Billing identity is now a fact of its own, and the review reports `SameAccount` distinctly from
+`Shared` and from `Confirmed`. Credential identity is derived and exposed. `shared_quota_groups()`
+answers the duplicate-accounting question headlessly.
+
+### What is not implemented, and is not claimed
+
+- **Priority 6 is not started.** No declarative definition is connected to the transport, no upstream
+  definition is shipped, and there is no Ollama Cloud connection.
+- **Priority 7 is not started.** No Providers view and no Capacity & Billing view exist; provider
+  information still reaches the owner through the existing options page.
+- **No live provider integration of any kind was exercised.** Every test uses a scripted backend or a
+  loopback fake server. Paid inference was not requested and no credentials were searched for.
+
+### Verification at the end of this continuation
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2936 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2913 passed, 0 failed, 13 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+The 13 ignored tests are the same opt-in live tests as before; none was run here. Cross-compilation is
+not native runtime verification and no Windows machine ran these tests: the new approval dialog, the
+New Workload dialog and the recovery review have **no** native Windows evidence.
+
+### Next executable step
+
+1. **Priority 7**, the Providers and Capacity & Billing views, because they are now the last
+   owner-approved interface gap and the provider facts they need all exist.
+2. **Priority 6**, starting with Ollama Cloud as an independent connection and an honest statement of
+   which definitions are merely parsed.
+3. **A live DeepSeek acceptance**, when the owner authorizes a credential and a bounded budget: one
+   discovery call, one short completion, one balance read, recorded as live evidence separate from
+   the fixture tests.
+
+
 ## 2026-12-05 — The GUI-driven workload loop, real capacity and bounded rescue
 
 ### Original goal

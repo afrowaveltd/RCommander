@@ -13,6 +13,131 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Owner approval, workload creation, rescue review and the native DeepSeek connection
+
+The assignment asked for eight priorities: record the owner's 2030 architectural decisions (0), a
+worker-to-window approval channel with the artifact capability as its first consequential operation
+(1), workload creation from an owner's objective with the Phase 25.12 manager review (2), a dedicated
+rescue review surface (3), a native DeepSeek connection (4), the rest of the provider-identity
+separation (5), declarative provider expansion (6) and the first provider-management views (7). This
+section records what reached the application, with its evidence, and what did not.
+
+### Verified starting state
+
+Branch `development/saturday-workspace-followup`, HEAD `58fd70f` (equal to `origin`), working tree
+clean, no new checkout. Baseline re-measured before any change: `cargo test --locked --workspace -j 16`
+→ **2892 passed, 0 failed, 13 ignored**, exactly the count the previous handoff recorded.
+
+### Commits in this continuation
+
+| Revision | Scope | Verified |
+| --- | --- | --- |
+| `dd12677` | Priority 1 (runtime): `rc-runtime::workload_approval`, the approval bridge in the run loop, `runtime.artifact` as the first consequential capability, 10 tests | rc-runtime suite |
+| `c8776db` | Priority 1 (application): the approval dialog, the pending-question registry, the board's "review the request" action, EN/CS/AR, 5 tests | app suite, UI smoke |
+| `4f08dcd` | Priority 0: the 2030 roadmap decision table and Phase 40 with step IDs 40.1–40.6 | Markdown only |
+| `d0350e0` | Priority 2: `rc-runtime::workload_proposal`, the durable `AssignmentRecord`, the New Workload dialog, 12 tests | workspace |
+| `040e398` | Priority 3: the recovery review surface and its UI smoke test, 3 tests | workspace |
+| `46aaf38` | Priority 4: `rc_llm::deepseek`, the connection kind, credential wiring, discovery gating, the balance reading, 14 tests | workspace |
+| `a2fe8b9` | Priority 5: billing identity separated from capacity identity, credential identity exposed, shared-quota accounting audit, 3 tests | workspace |
+
+### What is implemented and verified
+
+**Priority 1 — the approval channel.** A worker thread has exactly one way to ask the owner: a
+structured `ApprovalRequest` naming the workload, the approved assignment revision, the step, the
+operation, the capability, the exact input, the target, the permission, the consequences,
+reversibility and a fingerprint of the whole binding. The answer is `Approve(Once)`,
+`Approve(Session)`, `Deny` or `Defer`. Five properties are enforced by tests rather than documented:
+silence is never consent (timeout, closed dialog, shutdown and cancellation are all "not approved");
+the binding is what is answered, so an approval for one target cannot authorize another; a session
+scope is bounded to one capability in one directory for the run and is memory-only; the policy engine
+still decides whether the operation is permitted *before* anyone is asked; and every wait is bounded
+by the timeout and by the run's own signals.
+
+The run asks *before* the executor records the step as started, so a deferral leaves the step
+`Pending` and resumable instead of half-executed — and a read-only step inside an effect-capable
+workload asks nothing at all. `runtime.artifact` is the first capability enabled this way: one
+external effect per step, created through the guarded placement, verified by fingerprint, never
+replacing an existing file. In the window the question is a dialog of its own with the whole binding,
+closing it is not an answer, and the board can reopen it.
+
+**Priority 2 — workload creation.** `rc_runtime::workload_proposal` produces the reviewable proposal:
+the wording review Phase 25.12.3 requires, the plan, the capabilities and prerequisites, the expected
+result and the limits. The review is deterministic and needs no model; it recognises unbounded,
+incomplete and contradictory wording and proposes better wording for each, capped at six concerns so
+a long objective cannot bury the owner. A routine objective with a completion condition is quiet. The
+owner's words and the agreed words are different fields in the durable record
+(`Workload.assignment` → `AssignmentRecord`), and a later change adds a revision instead of editing
+the old one. The dialog prepares the proposal on a worker thread, shows the complete proposed
+assignment rather than a list of diffs, and creates the workload through the existing journal without
+executing anything.
+
+**Priority 3 — the recovery review.** A surface of its own, in two named halves. The upper half is the
+durable record — confirmed steps, outstanding steps, unconfirmed effects, the last provider and the
+recorded suspension reason — and exists with no model. The lower half is the proposal with its
+provenance stated first (model-and-checked, record-only, or record-only-because-the-model-failed), and
+a refusal is shown as the reason the record's version stands. Neither offered action replays an
+uncertain effect.
+
+**Priority 4 — the native DeepSeek connection.** A dedicated `ProviderKind::DeepSeek` with its own
+endpoint, credential, discovery, balance and account, implemented in `rc_llm::deepseek` over the
+protocol the provider publishes today (`GET /models`, `POST /chat/completions`, `GET /user/balance`,
+verified against `https://api-docs.deepseek.com`). The endpoint is validated rather than assumed (a
+bearer token goes over TLS or to this machine), reasoning stays its own field, usage is what the
+provider reported, and the balance stays a currency amount that is never converted into a token
+allowance. The application path is wired end to end: credential from the encrypted store keyed by
+kind, connection and endpoint; discovery to a provider the device does not host gated by the owner's
+remote setting; a connection button and a balance reading on the models page.
+
+**Priority 5 — identity separation.** `ProviderConnection` now distinguishes the capacity group from
+the account group; the review reports `Confirmed`, `Shared`, `SameAccount` and `Unknown` separately, so
+a shared bill is never presented as independent capacity and an account statement never softens a
+shared allowance. Credential identity is derived and exposed (`credential_slot`), and
+`ModelCatalog::shared_quota_groups()` reports each declared group with the models that would book
+against it and whether they book together — the duplicate-accounting question, answered without
+rewriting the owner's configuration.
+
+### What is *not* implemented — stated plainly
+
+- **Priority 6 is not started.** No declarative provider definition is connected to `rc-llm` or
+  `rc-network`, no upstream definition is shipped, and there is no Ollama Cloud connection. The
+  investigation from the previous continuation is unchanged, and the distinction the assignment
+  requires — definition available, configuration supported, protocol implemented, fixture-tested,
+  live-tested, fully integrated — currently holds exactly one entry: DeepSeek is fixture-tested and
+  **not** live-tested.
+- **Priority 7 is not started.** No Providers view and no Capacity & Billing view exist. The provider
+  information that reaches the owner today arrives through the existing options page (connections,
+  discovery, the DeepSeek key field and the balance reading) rather than through the capability-driven
+  views Phase 39.3 specifies.
+- **No live provider evidence for anything new.** Every new test uses a scripted backend or a loopback
+  fake server. No inference server was contacted, no paid inference was requested, and the DeepSeek
+  live acceptance remains pending: no authorized credential is available to this session.
+- **The approval channel asks per step, not per operation.** A step's declared effects are shown
+  together and the owner approves that binding; an operation that was not in the approved plan is
+  asked about separately. One question per operation would be noisier without being safer.
+- **A session-scope approval is memory-only.** It disappears with the run, on purpose; nothing about
+  it survives a restart, so nothing can be silently re-authorized.
+
+### Verification at the end of this continuation
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2936 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2913 passed, 0 failed, 13 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+Focused suites, measured individually: `workload_approval` 9 (inside `workload_exec`) ·
+`workload_exec` 24 (15 previous + 9 approval) · `workload_proposal` 7 · `deepseek` 11 ·
+`model::workloadrun` 26 · `ui_smoke` 109 · `provider_capacity` 25 · `model_catalog` 8.
+One pre-existing intermittent was observed once and did not reproduce in three subsequent runs:
+`model::tests::compare_directories_marks_differences` failed in a single full-suite run under load and
+passes in isolation and in the following runs. It is unrelated to this continuation's changes and is
+recorded rather than claimed fixed.
+
 ## 2026-12-05 — Priority A1/A2/D — the GUI-driven workload loop, real capacity and bounded rescue
 
 The assignment asked for the Phase 25.11 runtime to reach the graphical application as a *usable
