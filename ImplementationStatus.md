@@ -110,19 +110,29 @@ application run surface 7, capacity adapters 3, durable allowance 2, UI smoke 1)
 Cross-compilation is not native runtime verification. The Windows GNU target was compiled and checked
 here; no Windows machine ran these tests, and the new GUI surface has no native Windows evidence.
 
-**Hosted CI passed** at the final revision `bb7126a`:
-[run 47557166205](https://github.com/afrowaveltd/RCommander/actions/runs/47557166205), branch
+**Hosted CI passed** at the final code revision `e037ec1`:
+[run 47562610449](https://github.com/afrowaveltd/RCommander/actions/runs/47562610449), branch
 `development/saturday-workspace-followup`, `workflow_dispatch`. The **Linux workspace** job (rustfmt,
 the authentication guard, the model and tool contract tests, the full workspace suite, strict Clippy
 and the release build) and the **native Windows** authentication-guard job both succeeded; the two
 opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch without those
-inputs. An earlier dispatch at `157879d` was cancelled by this run's start, which is what the
-workflow's own `cancel-in-progress` concurrency setting does for two runs of one ref; the revision
-whose green result is claimed here is exactly the pushed head.
+inputs.
 
-The native Windows job runs the authentication guard, not the whole suite: it is evidence that the
-guard compiles and behaves on Windows, and **not** evidence for the new workload-execution surface or
-the new views on Windows. That surface has no native Windows verification in this continuation.
+The path to that result is recorded because it found a real defect. Two earlier dispatches are part
+of the evidence rather than hidden: [run 47557166205](https://github.com/afrowaveltd/RCommander/actions/runs/47557166205)
+at `bb7126a` succeeded on both jobs; [run 47559697617](https://github.com/afrowaveltd/RCommander/actions/runs/47559697617)
+at the documentation-only `80fa713` **failed** the Windows job on
+`rc-research::service::tests::replacing_a_grant_requires_a_new_retrieval_even_when_the_path_still_matches`
+with `An existing connection was forcibly closed by the remote host. (os error 10054)`. That test and
+its fixture were not touched by this continuation; the in-process page fixture read the socket once
+and then answered and closed, so a request that arrived in two segments met a reset. `e037ec1` makes
+the fixture read the complete request head within a bound before answering, which is what the fixture
+should always have done, and the Windows job then passed. The assertion itself is unchanged.
+
+The native Windows job runs the authentication guard and a named set of transport tests, not the
+whole suite: it is evidence about those on Windows, and **not** evidence for the new
+workload-execution surface or the new views. That surface has no native Windows verification in this
+continuation.
 
 ## 2026-12-05 — Full gate run at `05fe60b` (internal-disk worktree)
 

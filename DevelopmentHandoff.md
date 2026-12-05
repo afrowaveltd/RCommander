@@ -31,6 +31,7 @@ and safely recoverable or transferable to another eligible connection.
 | `82f924a` | Bounded rescue prompt + application rescue integration and an optional rescue-model selector (+6) | full workspace |
 | `11bc069` | ImplementationStatus and this handoff, plus one additive note in the plan | documentation |
 | `7c37589` | Priority 7's first step: an explicit validated shared-capacity group and an honest independence report (+3) | full workspace |
+| `e037ec1` | The `rc-research` loopback fixture reads the whole request head, removing the Windows `10054` race the hosted gate hit | rc-research, full workspace |
 
 All of these are local commits on the development branch; they are pushed at the end of this
 continuation and the exact pushed revision is recorded in ImplementationStatus.
@@ -109,11 +110,20 @@ The 13 ignored tests are the same opt-in live tests as before; none was run here
 Cross-compilation is not native runtime verification: no Windows machine ran these tests, and the new
 GUI surface has no native Windows evidence at all.
 
-**Hosted CI passed** at the pushed head `bb7126a`:
-[run 47557166205](https://github.com/afrowaveltd/RCommander/actions/runs/47557166205) — Linux workspace
-**success**, native Windows authentication guard **success**, the two opt-in jobs skipped. The Windows
-job covers the authentication guard specifically; it does not exercise the new workload-execution
-surface or the new views.
+**Hosted CI passed** at the final code revision `e037ec1`:
+[run 47562610449](https://github.com/afrowaveltd/RCommander/actions/runs/47562610449) — Linux workspace
+**success**, native Windows authentication guard **success**, the two opt-in jobs skipped.
+
+One earlier dispatch failed, and the reason is worth keeping: at the documentation-only `80fa713` the
+Windows job failed `rc-research`'s loopback fixture with `os error 10054` (connection forcibly closed).
+That fixture was not touched by this continuation, but it read the socket once and then answered and
+closed, so a request arriving in two segments met a reset. `e037ec1` makes it read the whole request
+head, within a bound, before answering; the assertion is unchanged and the following Windows job
+passed. An earlier dispatch at `157879d` was cancelled by a newer run of the same ref, which is the
+workflow's own `cancel-in-progress` setting.
+
+The Windows job covers the authentication guard and its named transport tests; it does not exercise
+the new workload-execution surface or the new views.
 
 ### Next concrete executable step
 
