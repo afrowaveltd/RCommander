@@ -693,6 +693,16 @@ existing work (16.1 surfaces and lifecycle, 16.0f–16.0h broker and approvals,
 27 capability discovery, 32 checkpoints, 39 provider ecosystem) and reuses those
 owners rather than opening a parallel architecture.
 
+**Primary integration goal (owner clarification, 2026-12-05):** build one
+excellent, independently usable toolbox, then make its capabilities available
+to the human and the embedded workers. Do not embed a separate assistant into
+every feature; make the assistant able to work with every eligible feature.
+Native commands, selections, previews, editors, search results and installed
+application capabilities form one coherent workplace. AI is optional and
+extends ordinary file management rather than replacing it. The consolidation
+gate in Phase 41 makes this cross-cutting goal testable, reusing Phases 9, 10,
+16, 17, 18, 27, 31 and 40 rather than creating parallel subsystems.
+
 **Four capability-resolution levels, in order.** Every such feature answers the
 same question the same way, and the fourth level is a truthful report rather
 than an attempt:
@@ -9134,6 +9144,263 @@ application behaves identically as a purely local tool.
 **Dependencies:** 16.1, 16.0f–16.0h, 16.16–16.21, 21.1, 25.5–25.12, 27, 32, 39.
 Ordered after the Phase 39 foundations; no step here blocks ordinary file
 management, basic chat or the existing workload execution path.
+
+## Phase 41 — One toolbox for humans and agents: UI consolidation, document/media workflows and Craft Suite (owner direction, 2026-12-05, recorded)
+
+**Main goal: integration, not another chatbot.** First build an excellent
+toolbox; then hand the same toolbox to the user and to the embedded workers.
+Do not put a separate agent into every application or dialog. Have an agent
+that can work with all eligible tools and surfaces, discover what it lacks,
+and hand its work back to the human in ordinary RCommander UI. An assistant
+is an additional way to operate the application, not a second application.
+RCommander remains an excellent two-pane file manager with AI disabled,
+offline, and with no optional plugin or external service installed.
+
+Schedule this consolidation pass after the current provider/workload
+integration increment and practical acceptance work (Phase 39, 25.11–25.12).
+Record now; do not interrupt or expand the currently accepted workload.
+These are acceptance contracts for existing and pending phases, not a new
+broker, command framework, viewer, editor, search engine, registry or policy
+engine. Retain historical completion evidence; verify actual coverage before
+marking any of the steps done. Prioritize a small complete human-to-agent-to-
+human workflow over adding many disconnected features.
+
+### 41.1 — UI, menus and ordinary file-manager consolidation
+
+Inventory the actual command catalogue, visible menu entries, toolbars, key
+bindings, context menus, dialogs and available panel types. Identify missing
+entry points, misleading labels, dead controls, needless duplication,
+incorrect grouping and inconsistent focus/selection behavior. Keep the
+function-key row and deliberate menu/shortcut aliases; duplication that helps
+discoverability is not automatically a defect. Group actions by user intent
+(file, selection, search, view, tools, AI, system, settings, help are candidate
+groups, not a fixed menu specification). Preserve native context-menu rules
+and platform-specific capabilities.
+
+Exercise navigation, back/forward, parent, tabs, active/other panel, selection,
+sorting, filtering, local/remote paths, copy/move/rename/delete, conflict
+handling, archives, checksums, compare, search, F3/F4 and terminal integration.
+Use the existing command dispatcher, operation services and context-sensitive
+key map (Phases 9, 10, 10.10–10.11, 14.9, 16.10). A missing or unavailable
+capability is not a clickable illusion. Ordinary operations must not depend
+on a model. Review narrow windows, keyboard-only operation, focus, detached
+views, high contrast, EN/CS/AR and RTL.
+
+**DoD:** a checked inventory mapping each exposed command to its actual
+implementation, context and test; corrected regressions and user-facing
+help; representative no-AI end-to-end file-management scenarios on Windows
+and Linux, distinguishing headless tests from real desktop acceptance.
+No unrelated major refactor without the existing review process.
+
+### 41.2 — One search workflow, classical and semantic
+
+Classical name/mask/content/metadata searching stays deterministic and
+available without AI. Add an intelligent search route for a human description
+(e.g. "the document where I described the WireGuard server configuration",
+without knowing its filename). Reuse the native search and bounded inventory
+services to shortlist candidates before extracting content or invoking a
+model. Use Phase 17 extraction/rendering and Phase 31 local source-linked
+retrieval when available, not a second index or unrestricted background crawl.
+Make scope, depth, file types, exclusions, resource budgets, cancellation and
+coverage visible. Never silently send documents, OCR, embeddings or paths to
+a remote provider; apply destination-bound disclosure to the actual data.
+
+Both modes produce structured, stable, selectable results with source
+identity, path or virtual locator, provenance and relevant excerpt/evidence.
+AI relevance is a proposal, not proof; distinguish matches, candidates and
+unread/unsupported/denied/partial sources. The user can open the containing
+directory, select and scroll to the actual entry, preview with F3, edit with
+F4 where applicable, copy/move, or ask the agent for the next operation.
+
+**Panel contract (owner request):** classical search reveals the accepted
+result in the initiating active file panel by default; intelligent search
+reveals it in the other suitable file panel by default, preserving the
+conversation/working context. For a single accepted result, navigate and
+highlight automatically. For multiple results retain the result list and
+reveal the selected result; do not jump directories on every streaming hit.
+Offer an explicit destination override, resolve the initiating side and
+source stably across async work, and handle chat/virtual/detached/unavailable
+panels with a clear fallback rather than silently destroying their context.
+Opening the parent directory is not opening or executing the file. Revalidate
+existence, source, permissions and selection at navigation time.
+
+**DoD:** same native result-navigation command for both routes; tests for
+both pane orientations, single/multiple results, case-insensitive exact
+name and mask search, hidden/remote/virtual entries where supported,
+changed/missing files, stale async results, cancellation, preserved selection
+and context, and no-AI/offline search. Semantic tests use known relevant and
+irrelevant fixture documents, with exact source links and explicit coverage.
+
+### 41.3 — Shared context and actions: selection, F3, F4, agent
+
+Extend the existing pane-neutral WorkspaceContext and guarded source,
+working-copy, preview/diff and promotion contracts (16.3–16.4,
+16.7, 16.10–16.10c, 17, 25). A user can ask an agent about selected files
+or directories, a current F3 page/region/byte range, F4 text selection,
+cursor or current buffer, and the other panel as a source or destination.
+Capture an explicit, inspectable snapshot identifying the surface, selected
+resource, source revision/fingerprint, selection and authorized scope;
+context switching does not widen it. Unsaved editor changes must be
+distinguished from saved bytes and exposed only with the owner's explicit
+choice. Support both panel orientations, floating/detached surfaces and
+multiple documents; no implicit scanning of unrelated open buffers.
+
+Examples: "explain this paragraph", "fix this selected function", "translate
+these files", "compare these two sheets", "find similar pictures", "put the
+reviewed output in the other panel". Agent proposals become native
+review/diff/preview actions, with exact target, backup, collision behavior,
+safe placement and verified result. An accepted artifact is visible and
+selected in the appropriate file panel, available to F3/F4 or a registered
+application, with a link back to its provenance. Never silently save a dirty
+buffer, overwrite a changed source or make unsupported edits.
+
+Use one underlying operation implementation for equivalent native UI,
+keyboard, CLI, MCP and agent actions, with caller-appropriate authorization.
+Not every internal command is an agent capability: expose only appropriate
+typed, scoped actions through the existing catalogue and execution broker.
+Do not give a model arbitrary UI automation, raw command dispatch, blanket
+filesystem access or the human's standing permissions. Use the existing
+approval channel, audit, checkpoint and recovery machinery.
+
+**DoD:** headless and UI acceptance demonstrating selection → agent →
+reviewed change → editor/preview/panel → user verification, including both
+sides, detached view, stale sources, unsaved buffer handling, denied remote
+disclosure, rejected changes, backup and restoration. The same basic
+operations work without AI and require no duplicate execution path.
+
+### 41.4 — Document capabilities beyond plain text
+
+Use the existing viewer, renderer/plugin contract and bounded progressive
+source processing to extend actual agent-readable content beyond text and
+scripts. Record a per-format, per-operation capability matrix: metadata,
+preview, structured extraction, analysis, editing and creation are separate
+capabilities. A format being viewable does not imply agent-readable content
+or safe editable round trips. Prefer reuse of trusted native parsers and
+installed applications over duplicating sophisticated document engines.
+
+First practical targets: PDF (including page/text mapping and scanned-page
+OCR where available), spreadsheets XLSX/ODS and legacy XLS, documents
+DOCX/ODT and legacy DOC, then PPTX/ODP and other supported formats. Keep
+legacy formats explicitly unsupported where no verified authorized
+integration exists (17.4); this is a requirement to investigate and support
+through suitable providers, not a claim that the native viewer already
+handles them. Preserve sheets, cells, values, formula text, tables, page
+and slide identity, source locations and relevant embedded media when
+supported. Distinguish extraction from rendered appearance and formula
+results from formula source; never execute document macros, active content
+or external links just to read a document. Encrypted/corrupt, unsupported,
+partially extracted, and missing-tool cases are reported rather than guessed.
+
+Use the existing context assembler, progressive reads and evidence tracking
+for large documents, including a text-only model receiving an authorized
+structured extraction. All generated or edited artifacts use the review/
+verification pipeline, preserve original files by default and state format
+fidelity limits. Keep passive F3 fast, bounded and independently useful.
+
+**DoD:** real safe fixture documents for each claimed format, known values
+and source locations, corrupt/encrypted/unsupported input, budgets and
+cancellation, no active content or unauthorized egress, visible F3 and
+agent-readable content from the same authorized source; verify actual
+output formats with independent readers where practical.
+
+### 41.5 — Images, audio, video and other specialist media
+
+Make existing and future native thumbnail/viewer/metadata capabilities
+available to the agent where appropriate. Add bounded image pixels/regions,
+metadata, OCR, audio transcripts/time ranges, video keyframes/selected
+segments and structured timeline information via native services or
+authorized specialist integrations. Preserve spatial/temporal provenance
+and distinguish observed evidence from model inference. Select models and
+tools by genuine supported modality; a text-only model may use extracted
+metadata or transcripts, but cannot claim to have seen or heard unprovided
+media. Do not upload entire files or assume consent for derivatives.
+Support cancellation, progress, size/duration/pixel budgets, codec/licence
+review, unknown/unsupported formats and resource-aware scheduling.
+
+Enable transformations, creation and editing only where an actual capable
+tool exists; specialist operations may be performed by an installed app
+through MCP rather than reimplemented in RC. Long rendering/transcoding
+jobs reuse asynchronous job and workload contracts. Keep source immutable
+until reviewed promotion. Return artifacts with preview/launch actions and
+verified format, never fake a result when an engine is absent.
+
+**DoD:** image, audio and video fixtures with known regions/timecodes;
+appropriate local or explicitly authorized extraction, agent-visible
+evidence and output artifact review; unsupported modality and denied
+disclosure tests; no implicit execution, no fictitious render or playback.
+
+### 41.6 — Craft Suite: first reference application ecosystem
+
+Craft Suite is the first reference integration, not a required dependency.
+Reuse Phase 18.2a–18.3's declarative universal panels, renderer registry,
+16.31–16.37's MCP broker and Phase 27's installed-application registration,
+capability lookup and on-demand activation. Preserve the existing Craft
+suite catalogue in Phase 18; do not guess actual tool names, product
+features, version compatibility or launch arguments.
+
+Inventory actual installed Craft applications, versions, documented MCP
+registrations and live advertised schemas with the owner. Catalogue what
+each really supports (read/preview/extract/edit/create/export/publish,
+dirty-document lifecycle, progress/cancel and supported formats).
+Prioritize document and media workflows requested here while respecting the
+existing risk/value ordering in Phase 18: start with read-only listing,
+small artifacts and safe extraction (PDFCraft/GridCraft and LightCraft/
+PhotoCraft when available), then additional document/presentation/design
+and mail integrations, then render-heavy video/animation/3D and other
+specialist applications as verified capability and job infrastructure
+permit. Include audio tools where a verified implementation exists. A
+missing application or capability is a legitimate gap, not an instruction
+to invent a server or silently install it.
+
+Expose semantic, provider-neutral capability lookup (e.g. spreadsheet.create,
+document.extract, image.inspect; illustrative identifiers only). Bind to an
+actual authorized tool and its current schema; native implementations,
+Craft apps and other compatible applications remain interchangeable where
+their capabilities genuinely match. Prefer reviewed declarative manifests
+and version/compatibility limits over product-specific hardcoding. Installed
+does not mean trusted, discovered does not mean authorized, and a cached
+tool schema does not prove a live capability. No separate agent per app;
+the existing agent may discover and orchestrate many tools.
+
+**DoD:** fixture-based manifest and MCP tests, plus separately recorded
+live acceptance with available Craft apps; prove one source/preview workflow
+and one reviewed artifact workflow through the same shared broker, including
+activation, version/schema changes, cancellation, unavailable/denied tool,
+dirty document and result verification. Do not mark the suite integrated
+from a mock, a name list or a successful handshake alone.
+
+### 41.7 — End-to-end shared workplace acceptance
+
+Reference scenario: select a directory of DiskChecker PDF certificates;
+ask the agent to compare verified measurements by manufacturer and age,
+prepare a spreadsheet with charts and an English presentation. Reuse
+native search/selection, PDF extraction (PDFCraft if supported), GridCraft
+or another authorized spreadsheet engine, and DeckCraft or another
+presentation engine. Verify data, units and calculations against the
+originals; report missing or partial records. Keep private identifiers out
+of external disclosure unless separately approved. Each resulting file
+appears in the chosen panel and can be previewed, inspected or edited by
+the human. An equivalent smaller fixture is sufficient for the first
+vertical slice; actual tools and capabilities must be verified before
+promising the full scenario.
+
+Acceptance is not "the model said it finished". A person can follow source
+evidence, see the actual artifacts, reproduce key checks, decline/defer an
+operation, cancel, resume safely and continue manually. Test operation
+with AI disabled, local model and authorized remote model separately;
+do not infer native Windows GUI acceptance from cross-compilation.
+Update ImplementationStatus and help per slice with supported formats,
+native/optional/external status, limits and exact tests. Work through
+41.1–41.3 first, develop 41.4–41.6 as paired vertical slices, then 41.7.
+No premature mandate to implement every media editor or every Craft app.
+
+**Dependencies / reuse:** Phases 8–10 (MCP/native UI), 14.9 (focus/keys),
+16.0–16.0h (policy and broker), 16.3–16.10c (source, workspace copies,
+preview and editor), 16.31–16.37 (MCP and tool catalogue), 17 (viewer and
+extraction), 18 (plugins and Craft suite), 25 (durable work and approvals),
+27 (discovery), 31 (local knowledge), 39 (providers), 40 (working environment).
+All 41.x items are planned consolidation/acceptance work, not new verified
+features. This roadmap does not change the current accepted workload.
 
 ## Ideas backlog (not scheduled yet, cheapest value first)
 
