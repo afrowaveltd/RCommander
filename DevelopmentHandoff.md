@@ -29,8 +29,10 @@ and safely recoverable or transferable to another eligible connection.
 | `1859e48` | `rc-runtime::workload_planner` (12 tests), `rc-runtime::workload_exec` (15), durable handover allowance (+2) | rc-runtime suite |
 | `f26c6b6` | Application run surface: start/pause/stop from the board, live status, tightened options, real capacity adapter, durable allowance in the manual path, EN/CS/AR (+41 overall) | app suite, `ui_smoke`, i18n packs |
 | `82f924a` | Bounded rescue prompt + application rescue integration and an optional rescue-model selector (+6) | full workspace |
+| `11bc069` | ImplementationStatus and this handoff, plus one additive note in the plan | documentation |
+| `7c37589` | Priority 7's first step: an explicit validated shared-capacity group and an honest independence report (+3) | full workspace |
 
-All three are local commits on the development branch; they are pushed at the end of this
+All of these are local commits on the development branch; they are pushed at the end of this
 continuation and the exact pushed revision is recorded in ImplementationStatus.
 
 ### What priority 1 actually produced
@@ -76,9 +78,13 @@ and chosen from the existing models settings page.
 
 ### What is not implemented, and is not claimed
 
-- **Priorities 4–8 are not started.** No declarative definition speaks to a service, no native
-  DeepSeek connection exists, there is no Ollama Cloud connection, shared quota groups are still the
-  owner's label, and no Phase 39 management view was begun.
+- **Priorities 4, 5, 6 and 8 are not started.** No declarative definition speaks to a service, no
+  native DeepSeek connection exists, there is no Ollama Cloud connection, and no Phase 39 management
+  view was begun.
+- **Priority 7 is a first step.** A connection can now state an explicit shared-capacity group; a
+  candidate in the exhausted group is refused as a handover destination, and each reviewed
+  alternative reports whether its capacity is confirmed separate, unknown, or shared. Credential,
+  billing and provider-reported account identity are still not separate facts.
 - **The run is read-only by construction.** Consequential capabilities need an approval channel from
   the worker to the window; until that exists, a plan may not declare an external effect and the
   runner's approval callback refuses rather than allows.
@@ -93,8 +99,8 @@ and chosen from the existing models settings page.
 | Check | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | Pass |
-| Workspace tests | `cargo test --locked --workspace -j 16` | **2889 passed, 0 failed, 13 ignored** |
-| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2866 passed, 0 failed, 13 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2892 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2869 passed, 0 failed, 13 ignored** |
 | Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
 | Release build | `cargo build --locked --workspace --release -j 16` | Pass |
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
@@ -113,7 +119,8 @@ GUI surface has no native Windows evidence at all.
    already produces a reviewable step list, and the journal already records it.
 3. **Priority 5**, native DeepSeek, which is the prerequisite for the balance reader and for a
    capacity adapter that reports a percentage rather than availability.
-4. **Priorities 4, 6, 7, 8** in that order, as Phase 39 already records them.
+4. **The rest of priority 7**, then **priorities 4, 6, 8** in that order, as Phase 39 already records
+   them.
 
 
 ## 2026-12-05 — Provider ecosystem, application integration and AI management

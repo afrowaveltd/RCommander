@@ -60,11 +60,16 @@ Verified behaviour worth naming, because each is a rule the plan states and a te
 
 ### What is *not* implemented — stated plainly
 
-- **Priorities 4–8 are not started in this continuation.** No declarative provider definition is
-  connected to `rc-llm`/`rc-network`, no native DeepSeek connection exists, Ollama Cloud does not
-  exist, shared quota groups are still the owner's `account` label plus model `quota_ids`, and no
-  Phase 39 management view was begun. The previous handoff's Priority B work
+- **Priorities 4, 5, 6 and 8 are not started in this continuation.** No declarative provider
+  definition is connected to `rc-llm`/`rc-network`, no native DeepSeek connection exists, Ollama Cloud
+  does not exist, and no Phase 39 management view was begun. The previous handoff's Priority B work
   (`rc-core::provider_definition`) is unchanged and still speaks to no service.
+- **Priority 7 is a first step, not the whole separation.** A connection may now state an explicit
+  shared-capacity group (`ProviderConnection.quota_group`), a shared-group candidate is excluded from
+  the automatic handover, and each reviewed alternative reports `Independence::Confirmed`, `Unknown`
+  or `Shared(group)`. What is still missing is the rest of the separation the assignment names:
+  credential identity, billing identity, provider-reported account identifiers and a model
+  deployment record distinct from the connection. Those remain the owner's label plus this group.
 - **The run is read-only.** A plan may not declare an externally consequential operation, and the
   runner's `ask` callback refuses rather than allows. Consequential capabilities need the approval
   channel a GUI run does not have yet; that is the next increment, not a hidden gap.
@@ -86,19 +91,19 @@ Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `
 | Check | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | Pass |
-| Workspace tests | `cargo test --locked --workspace -j 16` | **2889 passed, 0 failed, 13 ignored** |
-| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2866 passed, 0 failed, 13 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2892 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2869 passed, 0 failed, 13 ignored** |
 | Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
 | Release build | `cargo build --locked --workspace --release -j 16` | Pass |
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
 
 Focused suites: `workload_planner` 12 · `workload_exec` 15 · `workload_run` 19 · `workload_board` 10 ·
 `workload_rescue` 13 · `capacity` 25 (2 ignored, the opt-in live Codex tests) · `model::workloadrun`
-11 · `ui_smoke` 106 · `rc-i18n` 68.
+11 · `ui_smoke` 106 · `rc-i18n` 68 · `provider_capacity` 25 · `rc-core::providers` 13.
 
 Test counts by increment: 2842 at baseline → 2883 (planner 12, run loop 15, run-state board 1,
 application run surface 7, capacity adapters 3, durable allowance 2, UI smoke 1) → 2889 (rescue prompt
-2, application rescue 4).
+2, application rescue 4) → 2892 (shared capacity groups 3).
 
 Cross-compilation is not native runtime verification. The Windows GNU target was compiled and checked
 here; no Windows machine ran these tests, and the new GUI surface has no native Windows evidence.
