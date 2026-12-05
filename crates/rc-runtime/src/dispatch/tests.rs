@@ -813,3 +813,47 @@ fn routed_strata_reserves_the_same_budget_it_sends_over_http() {
     assert_eq!(receipt.charged, Some(109));
     assert!(!receipt.remote);
 }
+
+#[test]
+fn a_cloud_balance_read_is_refused_for_a_connection_that_documents_none() {
+    // The refusal is the honest half of the capability contract: a local server has no balance
+    // endpoint, so asking it for one would invent a reading. No network call is made.
+    let backend = LlmBackend::default();
+    let connection = ProviderConnection::new("local", "http://127.0.0.1:11434");
+    let error = backend
+        .hosted_balance(&connection, &rc_llm::StreamControl::default())
+        .unwrap_err();
+    assert!(error.contains("Ollama Cloud"), "{error}");
+    // A DeepSeek connection has its own reader, so the cloud entry point declines it too.
+    let mut deepseek = ProviderConnection::new("deep", "https://api.deepseek.com");
+    deepseek.kind = ProviderKind::DeepSeek;
+    assert!(
+        backend
+            .hosted_balance(&deepseek, &rc_llm::StreamControl::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn a_cloud_connection_is_built_with_its_credential_and_endpoint() {
+    // The provider selection uses the native client for a cloud connection, with the credential from
+    // the store keyed by kind, connection and endpoint. The client is constructed, not called.
+    let connection = ProviderConnection {
+        id: "cloud".into(),
+        kind: ProviderKind::OllamaCloud,
+        base_url: "https://ollama.com".into(),
+        ..ProviderConnection::default()
+    };
+    let slot = connection.provider_secret_id().unwrap();
+    let mut credentials = ProviderCredentials::default();
+    credentials.insert(slot, "test-key".into());
+    let backend = LlmBackend {
+        credentials,
+        ..LlmBackend::default()
+    };
+    let provider = backend.provider_for_connection(&connection);
+    assert_eq!(provider.kind(), "ollama");
+    // The kind label stays the protocol's name; the connection is what says it is Hosted.
+    assert!(connection.is_hosted_kind());
+    assert!(connection.needs_credential());
+}

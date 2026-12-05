@@ -248,7 +248,7 @@ pub struct Inputs<'a> {
 /// Public because the application asks the same question before it starts a read: a connection whose
 /// kind documents no balance is never asked for one.
 pub fn documents_balance(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::DeepSeek)
+    matches!(kind, ProviderKind::DeepSeek | ProviderKind::OllamaCloud)
 }
 
 /// Build the rows for the view.

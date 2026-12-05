@@ -12,10 +12,12 @@ pub use http::StreamControl;
 pub use rc_network::http;
 
 mod deepseek;
+mod ollama_cloud;
 mod ollama_generation;
 mod openai_chat;
 mod strata;
 pub use deepseek::{Balance, BalanceLine, DeepSeekProvider};
+pub use ollama_cloud::{Balance as CloudBalance, Usage as CloudUsage};
 pub use strata::StrataProvider;
 #[cfg(test)]
 mod strata_tests;
@@ -576,6 +578,8 @@ pub fn inference_destination(
             "{}/chat/completions",
             base.strip_suffix("/v1").unwrap_or(base)
         ),
+        // The cloud endpoint speaks the same native protocol as a local server.
+        ProviderKind::OllamaCloud => format!("{base}/api/chat"),
     };
     LogicalDestination::parse(&url).map_err(|error| LlmError::new(error.to_string()))
 }
@@ -646,6 +650,11 @@ pub struct OllamaProvider {
     timeout: Duration,
     generation_timeout: Option<Duration>,
     proxy: http::ProxySettings,
+    /// A credential, when this client talks to the hosted service rather than a local server.
+    ///
+    /// The local API needs none; the cloud endpoint requires it. Keeping it on the same client means
+    /// the cloud connection reuses the native protocol instead of a second implementation of it.
+    api_key: Option<String>,
 }
 
 impl Default for OllamaProvider {
@@ -661,7 +670,34 @@ impl OllamaProvider {
             timeout: DEFAULT_TIMEOUT,
             generation_timeout: None,
             proxy: http::ProxySettings::default(),
+            api_key: None,
         }
+    }
+
+    /// Attach a credential for the hosted service.
+    ///
+    /// The credential is only ever sent over TLS or to this machine: a bearer token on a plaintext
+    /// remote address would be a downgrade this adapter refuses, whatever the owner typed.
+    pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
+        self.api_key = Some(key.into());
+        self
+    }
+
+    /// The request options, including the credential when one applies.
+    fn options(&self) -> Result<http::RequestOptions, LlmError> {
+        let mut options = http::RequestOptions::new();
+        if let Some(key) = &self.api_key {
+            let target = http::Target::parse(&self.base_url).map_err(LlmError::from_http)?;
+            if !target.is_loopback() && !target.is_tls() {
+                return Err(LlmError::new(
+                    "an Ollama credential needs HTTPS, or a loopback fixture",
+                ));
+            }
+            options = options
+                .header("Authorization", &format!("Bearer {key}"))
+                .map_err(LlmError::from_http)?;
+        }
+        Ok(options)
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -685,24 +721,65 @@ impl OllamaProvider {
         provider_client(&self.base_url, &self.proxy)
     }
 
+    /// Read the hosted account's documented balance and quota windows.
+    ///
+    /// The local API has no such endpoint, so this is meaningful only for a cloud connection; a local
+    /// server answers 404 and that becomes a structured error rather than a fabricated reading.
+    pub fn balance(&self) -> Result<crate::CloudBalance, LlmError> {
+        let response = self.get("/api/balance")?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, "/api/balance"));
+        }
+        let value: serde_json::Value = serde_json::from_str(&response.body)
+            .map_err(|_| LlmError::new("the balance answer is not JSON"))?;
+        ollama_cloud::parse_balance(&value).map_err(|error| LlmError::new(error.reason()))
+    }
+
+    /// Read the hosted account's documented usage statistics for one range.
+    pub fn usage(&self, range: &str) -> Result<crate::CloudUsage, LlmError> {
+        let path = format!("/api/usage?range={range}");
+        let response = self.get(&path)?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, &path));
+        }
+        let value: serde_json::Value = serde_json::from_str(&response.body)
+            .map_err(|_| LlmError::new("the usage answer is not JSON"))?;
+        ollama_cloud::parse_usage(&value).map_err(|error| LlmError::new(error.reason()))
+    }
+
     fn get(&self, path: &str) -> Result<http::Response, LlmError> {
+        let options = self.options()?;
+        let budget = http::Budget::new(self.timeout);
+        let limit = budget.response_bytes;
         self.client()?
-            .get(
+            .send(
+                "GET",
                 path,
-                http::Budget::new(self.timeout),
+                None,
+                &options,
+                budget,
                 &StreamControl::default(),
             )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
             .map_err(LlmError::from_http)
     }
 
     fn post(&self, path: &str, body: &str) -> Result<http::Response, LlmError> {
+        let options = self.options()?;
+        let budget = http::Budget::new(self.timeout);
+        let limit = budget.response_bytes;
         self.client()?
-            .post_json(
+            .send(
+                "POST",
                 path,
-                body,
-                http::Budget::new(self.timeout),
+                Some(body),
+                &options,
+                budget,
                 &StreamControl::default(),
             )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
             .map_err(LlmError::from_http)
     }
 }
@@ -1010,9 +1087,20 @@ impl Provider for OllamaProvider {
         validate_generation(request)?;
         let body = chat_body(request);
         let budget = http::Budget::new(self.generation_timeout.unwrap_or(self.timeout));
+        let options = self.options()?;
+        let limit = budget.response_bytes;
         let response = self
             .client()?
-            .post_json("/api/chat", &body, budget, &StreamControl::default())
+            .send(
+                "POST",
+                "/api/chat",
+                Some(&body),
+                &options,
+                budget,
+                &StreamControl::default(),
+            )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
             .map_err(LlmError::from_http)?;
         if !response.is_success() {
             return Err(LlmError::from_response(response, "/api/chat"));
@@ -1226,8 +1314,23 @@ impl OllamaProvider {
             })
             .map_err(|error| LlmError::new(error.to_string()))?;
         } else {
-            self.client()?
-                .post_json_stream("/api/chat", &body, budget, control, &mut on_line)
+            // The same streaming transport as before, now carrying this client's options so a cloud
+            // connection uses its credential on every path and not only on the unary one.
+            let options = self.options()?;
+            let limit = budget.response_bytes;
+            let mut response = self
+                .client()?
+                .send("POST", "/api/chat", Some(&body), &options, budget, control)
+                .map_err(LlmError::from_http)?;
+            if !response.is_success() {
+                let error = response.complete(limit).map_err(LlmError::from_http)?;
+                return Err(LlmError::from_response(error, "/api/chat"));
+            }
+            response
+                .for_each_line(limit, &mut |line| {
+                    on_line(line);
+                    Ok(http::LineAction::Continue)
+                })
                 .map_err(LlmError::from_http)?;
         }
         if let Some(error) = failure {

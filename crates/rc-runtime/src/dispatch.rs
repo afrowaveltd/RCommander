@@ -359,6 +359,26 @@ impl LlmBackend {
                 }
                 Box::new(provider)
             }
+            ProviderKind::OllamaCloud => {
+                // The hosted service speaks the native protocol, so the same client is used with a
+                // credential and a hosted endpoint instead of a second implementation.
+                let mut provider =
+                    rc_llm::OllamaProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = self.timeout {
+                    provider = provider.with_timeout(timeout);
+                }
+                if let Some(timeout) = self.generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                if let Some(key) = self
+                    .credentials
+                    .0
+                    .get(&providers::provider_secret_id(kind, id, base_url))
+                {
+                    provider = provider.with_api_key(key);
+                }
+                Box::new(provider)
+            }
             ProviderKind::DeepSeek => {
                 let mut provider =
                     rc_llm::DeepSeekProvider::new(base_url).with_proxy(self.proxy.clone());
@@ -380,6 +400,37 @@ impl LlmBackend {
                 Box::new(provider)
             }
         }
+    }
+
+    /// Read one hosted connection's documented account readings.
+    ///
+    /// Both hosted kinds are read through their provider's own documented endpoint: DeepSeek's
+    /// `/user/balance` and Ollama Cloud's `/api/balance`. Nothing is written, nothing is bought and
+    /// nothing is reset: these are reads.
+    pub fn hosted_balance(
+        &self,
+        connection: &providers::ProviderConnection,
+        control: &rc_llm::StreamControl,
+    ) -> Result<rc_llm::CloudBalance, String> {
+        if connection.kind != ProviderKind::OllamaCloud {
+            return Err("this connection is not an Ollama Cloud connection".to_string());
+        }
+        let endpoint = providers::normalize_base_url(&connection.base_url)
+            .unwrap_or_else(|_| connection.base_url.clone());
+        let mut provider = rc_llm::OllamaProvider::new(&endpoint).with_proxy(self.proxy.clone());
+        if let Some(timeout) = self.timeout {
+            provider = provider.with_timeout(timeout);
+        }
+        if let Some(key) = self.credentials.0.get(&providers::provider_secret_id(
+            connection.kind,
+            &connection.id,
+            &endpoint,
+        )) {
+            provider = provider.with_api_key(key);
+        }
+        let client = provider.balance().map_err(|error| error.to_string())?;
+        let _ = control;
+        Ok(client)
     }
 
     /// A DeepSeek balance reader for one connection, when that connection is one.

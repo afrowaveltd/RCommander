@@ -1766,3 +1766,6 @@ authors = ["RCommander contributors"]
 "billing.group.capacity" = "Skupina sdílené kapacity: {group}"
 "billing.group.billing" = "Sdílený účet: {group}"
 "billing.group.not_together" = "Tato připojení účtují proti různým limitům, takže by vlastní údaje aplikace počítaly útratu skupiny vícekrát."
+
+"ai.ollama_cloud.add_connection" = "Přidat připojení Ollama Cloud"
+"ai.ollama_cloud.key" = "Klíč API Ollama Cloud (uložen v šifrovaném úložišti, odesílán jen přes HTTPS)"

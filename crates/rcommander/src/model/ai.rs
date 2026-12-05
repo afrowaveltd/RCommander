@@ -89,6 +89,7 @@ pub fn provider_name(kind: ProviderKind) -> String {
         ProviderKind::Ollama => "Ollama".to_string(),
         ProviderKind::Strata => "Strata".to_string(),
         ProviderKind::DeepSeek => "DeepSeek".to_string(),
+        ProviderKind::OllamaCloud => "Ollama Cloud".to_string(),
     }
 }
 

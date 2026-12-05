@@ -2104,6 +2104,12 @@ mod provider_tests {
     }
 }
 
+/// One balance line read from a hosted provider, in the provider's own unit.
+///
+/// A named shape rather than a tuple: the fields are what a status surface shows, and a caller that
+/// swapped `granted` for `topped_up` would be misreporting the provider.
+type BalanceLine = (String, String, Option<String>, Option<String>);
+
 /// One provider balance reading the application obtained, with when it was taken.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BalanceReadingRow {
@@ -2194,21 +2200,66 @@ impl Model {
                 let mut readings = Vec::new();
                 let mut failure: Option<String> = None;
                 for connection in &hosted {
-                    match backend.deepseek_balance(connection, &control) {
-                        Ok(balance) => {
-                            for line in &balance.lines {
+                    // Each hosted kind is read through its own documented endpoint: DeepSeek's
+                    // /user/balance and Ollama Cloud's /api/balance state different shapes.
+                    let read: Result<(bool, Vec<BalanceLine>, bool), String> = match connection.kind
+                    {
+                        rc_core::providers::ProviderKind::OllamaCloud => {
+                            backend.hosted_balance(connection, &control).map(|balance| {
+                                let mut lines = Vec::new();
+                                if let Some(included) = &balance.included {
+                                    lines.push((
+                                        included.currency.to_string(),
+                                        included.amount.clone(),
+                                        balance.allowance.as_ref().map(|a| a.amount.clone()),
+                                        balance.purchased.as_ref().map(|p| p.amount.clone()),
+                                    ));
+                                } else if let Some(purchased) = &balance.purchased {
+                                    lines.push((
+                                        purchased.currency.to_string(),
+                                        purchased.amount.clone(),
+                                        None,
+                                        Some(purchased.amount.clone()),
+                                    ));
+                                }
+                                (true, lines, balance.is_empty())
+                            })
+                        }
+                        _ => backend
+                            .deepseek_balance(connection, &control)
+                            .map_err(|error| error.to_string())
+                            .map(|balance| {
+                                let lines = balance
+                                    .lines
+                                    .iter()
+                                    .map(|line| {
+                                        (
+                                            line.currency.clone(),
+                                            line.total.clone(),
+                                            line.granted.clone(),
+                                            line.topped_up.clone(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>();
+                                let empty = lines.is_empty();
+                                (balance.available, lines, empty)
+                            }),
+                    };
+                    match read {
+                        Ok((available, lines, empty)) => {
+                            for (currency, total, granted, topped_up) in lines {
                                 readings.push(BalanceReadingRow {
                                     connection: connection.id.clone(),
-                                    currency: line.currency.clone(),
-                                    total: line.total.clone(),
-                                    granted: line.granted.clone(),
-                                    topped_up: line.topped_up.clone(),
-                                    available: balance.available,
+                                    currency,
+                                    total,
+                                    granted,
+                                    topped_up,
+                                    available,
                                     at,
-                                    source: format!("{}/user/balance", connection.base_url),
+                                    source: format!("{}/api/balance", connection.base_url),
                                 });
                             }
-                            if balance.lines.is_empty() {
+                            if empty {
                                 // An account with no stated balance still states its availability.
                                 readings.push(BalanceReadingRow {
                                     connection: connection.id.clone(),
@@ -2216,9 +2267,9 @@ impl Model {
                                     total: String::new(),
                                     granted: None,
                                     topped_up: None,
-                                    available: balance.available,
+                                    available,
                                     at,
-                                    source: format!("{}/user/balance", connection.base_url),
+                                    source: format!("{}/api/balance", connection.base_url),
                                 });
                             }
                         }

@@ -1770,3 +1770,6 @@ authors = ["RCommander contributors"]
 "billing.group.capacity" = "Shared capacity group: {group}"
 "billing.group.billing" = "Shared account: {group}"
 "billing.group.not_together" = "These connections book against different allowances, so this application's own usage figures would count the group's spending more than once."
+
+"ai.ollama_cloud.add_connection" = "Add Ollama Cloud connection"
+"ai.ollama_cloud.key" = "Ollama Cloud API key (kept in the encrypted store, sent only over HTTPS)"

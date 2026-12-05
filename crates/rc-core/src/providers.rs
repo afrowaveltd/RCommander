@@ -41,6 +41,13 @@ pub enum ProviderKind {
     /// credential, the discovery metadata, the balance endpoint and the account are all DeepSeek's,
     /// and a connection that shares a protocol is not the same provider.
     DeepSeek,
+    /// Ollama's hosted cloud, which speaks the same native protocol as a local server.
+    ///
+    /// A separate connection kind from [`ProviderKind::Ollama`] even though the paths are the same:
+    /// the endpoint is a hosted service, the request carries a credential, the account and the
+    /// allowance are the service's, and the two must be configurable, routable and priced
+    /// independently. A local server that forwards a `-cloud` model is neither of these.
+    OllamaCloud,
 }
 
 impl ProviderKind {
@@ -50,6 +57,7 @@ impl ProviderKind {
             ProviderKind::Ollama => "ollama",
             ProviderKind::Strata => "strata",
             ProviderKind::DeepSeek => "deepseek",
+            ProviderKind::OllamaCloud => "ollama-cloud",
         }
     }
 
@@ -59,6 +67,8 @@ impl ProviderKind {
             Self::Strata => "http://127.0.0.1:8080",
             // The documented server address; the API is reached over HTTPS only.
             Self::DeepSeek => "https://api.deepseek.com",
+            // The documented direct cloud endpoint; a local server is a different connection kind.
+            Self::OllamaCloud => "https://ollama.com",
         }
     }
 
@@ -73,6 +83,14 @@ impl ProviderKind {
             // A hosted provider's model identifiers are exact: `deepseek-chat` and
             // `deepseek-reasoner` are different deployments, and so is every later revision.
             Self::DeepSeek => configured == observed,
+            // The cloud endpoint uses the same tag semantics as a local server, but the deployment
+            // behind a tag is the service's: a local `gemma4:31b` and a cloud one are different
+            // workers with different capacity and price, which is why they are different
+            // connections rather than one connection with two spellings.
+            Self::OllamaCloud => {
+                configured.strip_suffix(":latest").unwrap_or(configured)
+                    == observed.strip_suffix(":latest").unwrap_or(observed)
+            }
         }
     }
 
@@ -86,6 +104,8 @@ impl ProviderKind {
             "" | "ollama" => Some(ProviderKind::Ollama),
             "strata" => Some(ProviderKind::Strata),
             "deepseek" => Some(ProviderKind::DeepSeek),
+            // The documented spelling, plus the underscores an older settings file might carry.
+            "ollama-cloud" | "ollama_cloud" | "ollamacloud" => Some(ProviderKind::OllamaCloud),
             _ => None,
         }
     }
@@ -172,7 +192,18 @@ impl ProviderConnection {
     /// A hosted kind is never local however its URL is written: a loopback service that forwards
     /// inference somewhere else is a local *address*, not local inference.
     pub fn is_hosted_kind(&self) -> bool {
-        matches!(self.kind, ProviderKind::DeepSeek)
+        matches!(
+            self.kind,
+            ProviderKind::DeepSeek | ProviderKind::OllamaCloud
+        )
+    }
+
+    /// True when this connection kind authenticates with a stored credential.
+    pub fn needs_credential(&self) -> bool {
+        matches!(
+            self.kind,
+            ProviderKind::Strata | ProviderKind::DeepSeek | ProviderKind::OllamaCloud
+        )
     }
 
     /// True when the URL points at this machine, which is a *hint* for the first-run wizard.
@@ -360,6 +391,17 @@ impl std::fmt::Display for ResolveError {
     }
 }
 
+/// True when a provider model name carries the documented cloud marker.
+///
+/// Ollama serves a cloud model through a local server under a name like `gpt-oss:120b-cloud`, so the
+/// immediate address being loopback proves nothing about where the inference or the data processing
+/// happens. Such a model is treated as remote whatever the owner's classification says: a loopback
+/// endpoint is not a locality proof, and the documented marker is the only signal this build has.
+pub fn carries_cloud_marker(provider_model: &str) -> bool {
+    let name = provider_model.trim().to_ascii_lowercase();
+    name.ends_with("-cloud") || name.ends_with(":cloud")
+}
+
 /// Turn one catalogue model into something a transport can dial.
 pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, ResolveError> {
     let model = catalog
@@ -389,7 +431,9 @@ pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, 
         kind: connection.kind,
         base_url,
         provider_model: model.model_id.clone(),
-        local: model.local,
+        // A cloud model reached through a loopback server is remote inference: the marker is
+        // documented by the provider, and locality is never inferred from an address.
+        local: model.local && !carries_cloud_marker(&model.model_id),
         quota_ids: model.quota_ids.clone(),
     })
 }
@@ -989,6 +1033,80 @@ mod tests {
         plain.quota_group = None;
         let text = toml::to_string(&plain).unwrap();
         assert!(!text.contains("quota_group"), "{text}");
+    }
+
+    #[test]
+    fn a_cloud_model_forwarded_through_a_local_server_is_never_local() {
+        // The assignment's distinction, as a rule: a loopback endpoint does not prove that inference
+        // or data processing stays on this machine. `gpt-oss:120b-cloud` served by a local Ollama is a
+        // remote model, whatever the owner's classification says, because the provider documents the
+        // marker and nothing else in this build can tell.
+        let catalogue = ModelCatalog {
+            connections: vec![ProviderConnection::new("local", "http://127.0.0.1:11434")],
+            models: vec![
+                ModelProfile {
+                    id: "local-model".into(),
+                    connection_id: "local".into(),
+                    model_id: "qwen2.5-coder:7b".into(),
+                    enabled: true,
+                    local: true,
+                    ..ModelProfile::default()
+                },
+                ModelProfile {
+                    id: "cloud-model".into(),
+                    connection_id: "local".into(),
+                    model_id: "gpt-oss:120b-cloud".into(),
+                    enabled: true,
+                    // The owner marked it local, which is a mistake this rule corrects: the address is
+                    // loopback but the model is not.
+                    local: true,
+                    ..ModelProfile::default()
+                },
+            ],
+            ..ModelCatalog::default()
+        };
+        let local = resolve(&catalogue, "local-model").unwrap();
+        assert!(local.local, "a genuinely local model stays local");
+        let cloud = resolve(&catalogue, "cloud-model").unwrap();
+        assert!(
+            !cloud.local,
+            "a documented cloud model is remote however its address reads"
+        );
+        // The predicate itself, so the rule is stated once.
+        assert!(carries_cloud_marker("gpt-oss:120b-cloud"));
+        assert!(carries_cloud_marker("gemma4:31b-cloud"));
+        assert!(carries_cloud_marker("model:cloud"));
+        assert!(!carries_cloud_marker("qwen2.5-coder:7b"));
+        assert!(!carries_cloud_marker("cloudy:7b"));
+    }
+
+    #[test]
+    fn the_cloud_connection_is_its_own_hosted_kind_with_same_tag_semantics() {
+        let cloud = ProviderConnection {
+            id: "cloud".into(),
+            kind: ProviderKind::OllamaCloud,
+            base_url: ProviderKind::OllamaCloud.default_url().to_string(),
+            ..ProviderConnection::default()
+        };
+        assert!(cloud.is_hosted_kind());
+        assert!(cloud.needs_credential());
+        assert!(!cloud.looks_local());
+        assert_eq!(ProviderKind::OllamaCloud.label(), "ollama-cloud");
+        assert_eq!(
+            ProviderKind::parse("ollama-cloud"),
+            Some(ProviderKind::OllamaCloud)
+        );
+        assert_eq!(
+            ProviderKind::parse("ollama_cloud"),
+            Some(ProviderKind::OllamaCloud)
+        );
+        assert_eq!(ProviderKind::default(), ProviderKind::Ollama);
+        // The tag semantics match a local server, because the protocol is the same; the deployment
+        // behind a tag does not, which is why these are two connections rather than one.
+        assert!(ProviderKind::OllamaCloud.matches_model_id("gemma4:31b", "gemma4:31b:latest"));
+        assert!(!ProviderKind::OllamaCloud.matches_model_id("gemma4:31b", "gemma4:27b"));
+        // A local connection is a different kind and stays non-hosted.
+        assert!(!ProviderConnection::new("local", "http://127.0.0.1:11434").is_hosted_kind());
     }
 
     #[test]

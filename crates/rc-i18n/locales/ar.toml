@@ -1713,3 +1713,6 @@ authors = ["RCommander contributors"]
 "billing.group.capacity" = "مجموعة السعة المشتركة: {group}"
 "billing.group.billing" = "الحساب المشترك: {group}"
 "billing.group.not_together" = "هذه الاتصالات تُحتسب على حدود مختلفة، لذا ستحسب أرقام هذا التطبيق إنفاق المجموعة أكثر من مرة."
+
+"ai.ollama_cloud.add_connection" = "إضافة اتصال Ollama Cloud"
+"ai.ollama_cloud.key" = "مفتاح Ollama Cloud (يُحفظ في المخزن المشفر ويُرسل عبر HTTPS فقط)"

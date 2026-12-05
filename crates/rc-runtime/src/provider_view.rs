@@ -138,12 +138,18 @@ pub const CAPABILITY_PRICING: &str = "providers.capability.pricing";
 
 /// True when this kind authenticates with a stored credential.
 pub fn needs_credential(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::Strata | ProviderKind::DeepSeek)
+    matches!(
+        kind,
+        ProviderKind::Strata | ProviderKind::DeepSeek | ProviderKind::OllamaCloud
+    )
 }
 
 /// True when this kind documents a read-only monetary balance.
+///
+/// Ollama Cloud documents one (`/api/balance`), so the two hosted kinds both report a balance and the
+/// local server still reports none.
 pub fn documents_balance(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::DeepSeek)
+    matches!(kind, ProviderKind::DeepSeek | ProviderKind::OllamaCloud)
 }
 
 /// True when this kind meters nothing and reports no quota.

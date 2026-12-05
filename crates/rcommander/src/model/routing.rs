@@ -175,7 +175,9 @@ impl Model {
         let reaches_remote = !connection.looks_local()
             && matches!(
                 connection.kind,
-                providers::ProviderKind::Strata | providers::ProviderKind::DeepSeek
+                providers::ProviderKind::Strata
+                    | providers::ProviderKind::DeepSeek
+                    | providers::ProviderKind::OllamaCloud
             );
         if reaches_remote && !self.settings.agent.allow_remote_models {
             return Err(self.t("ai.strata.remote_denied"));
@@ -255,7 +257,9 @@ impl Model {
             // local inference server has no key to find.
             let authenticates = matches!(
                 connection.kind,
-                providers::ProviderKind::Strata | providers::ProviderKind::DeepSeek
+                providers::ProviderKind::Strata
+                    | providers::ProviderKind::DeepSeek
+                    | providers::ProviderKind::OllamaCloud
             );
             if authenticates
                 && let Ok(slot) = connection.provider_secret_id()

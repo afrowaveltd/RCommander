@@ -2167,7 +2167,8 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             }
         });
         let wants_key = (connection.kind == ProviderKind::Strata && connection.looks_local())
-            || connection.kind == ProviderKind::DeepSeek;
+            || connection.kind == ProviderKind::DeepSeek
+            || connection.kind == ProviderKind::OllamaCloud;
         if wants_key {
             ui.horizontal_wrapped(|ui| {
                 let key_slot = ui.make_persistent_id((
@@ -2235,6 +2236,13 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         // pointed at another URL.
         if ui.button(model.t("ai.deepseek.add_connection")).clicked() {
             add = Some(ProviderKind::DeepSeek);
+        }
+        // Ollama Cloud is its own connection kind, not a local server pointed at a hosted address.
+        if ui
+            .button(model.t("ai.ollama_cloud.add_connection"))
+            .clicked()
+        {
+            add = Some(ProviderKind::OllamaCloud);
         }
     });
     if let Some(kind) = add {
