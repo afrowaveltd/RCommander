@@ -272,23 +272,23 @@ impl Status {
 }
 
 /// Read the status of one workload from its durable record.
+///
+/// The counts come from the executor's own progress function rather than a second tally, so a
+/// status surface and the executor cannot disagree about what "three of five done" means.
 pub fn status(session: &Session<'_>) -> Status {
     let workload = session.workload();
-    let mut completed = 0;
-    let mut blocked = Vec::new();
-    for step in &workload.steps {
-        if step.state == StepState::Completed {
-            completed += 1;
-        }
-        if step.state == StepState::Blocked {
-            blocked.push((step.spec.id.clone(), step.errors.last().cloned()));
-        }
-    }
+    let (completed, total) = rc_core::executor::progress(session);
+    let blocked = workload
+        .steps
+        .iter()
+        .filter(|step| step.state == StepState::Blocked)
+        .map(|step| (step.spec.id.clone(), step.errors.last().cloned()))
+        .collect();
     Status {
         workload: workload.id.clone(),
         objective: workload.objective.clone(),
         completed,
-        total: workload.steps.len(),
+        total,
         provider: workload.provider.clone(),
         pause: workload.capacity_pause.clone(),
         next: workload.next_ready().map(|spec| spec.id.clone()),
