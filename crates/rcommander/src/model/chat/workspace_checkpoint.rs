@@ -143,6 +143,11 @@ fn workspace_id(workspace: &Workspace) -> Result<&str, String> {
         .ok_or_else(|| "Invalid workspace identity.".to_owned())
 }
 
+/// A workspace name with one separator, for comparing a record with a manifest.
+fn portable(name: &str) -> String {
+    name.replace('\\', "/")
+}
+
 fn manifest_digest(workspace: &Workspace) -> Result<String, String> {
     let manifest = serde_json::to_vec(workspace).map_err(|error| error.to_string())?;
     Ok(hash_bytes(&manifest, Algorithm::Sha256))
@@ -432,7 +437,9 @@ impl LiveCheckpoint {
             .iter()
             .zip(&workspace.files)
             .find_map(|(source, file)| {
-                if source.relative != file.relative {
+                // Compare portably: an older record may hold a Windows-formatted name, and that
+                // is a spelling difference, not a different file.
+                if portable(&source.relative) != portable(&file.relative) {
                     Some(format!(
                         "the analysis names {:?}, the workspace names {:?}",
                         source.relative, file.relative

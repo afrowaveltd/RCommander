@@ -19,6 +19,20 @@ use rc_runtime::original_analysis::{
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// A workspace-relative name with `/` separators, as the manifest writes them.
+///
+/// Built from components rather than by replacing characters, so a Unix name that contains a
+/// backslash stays the name it is.
+fn portable_relative(path: &std::path::Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// One source inside a running turn, with the state that belongs to it alone.
 #[derive(Clone)]
 pub(super) struct ProgressiveSource {
@@ -110,7 +124,10 @@ impl ProgressiveSession {
                     .and_then(|workspace| frozen.path.strip_prefix(&workspace.directory).ok())
                     .map_or_else(
                         || frozen.name.clone(),
-                        |relative| relative.display().to_string(),
+                        // The manifest names copies with `/` on every platform, so the session does
+                        // too: a Windows path rendered with `\` would not match the manifest and
+                        // the owner would read `project\a.txt` where the workspace is `a.txt`.
+                        portable_relative,
                     ),
                 path: frozen.path.clone(),
                 target: frozen.handle.clone(),
