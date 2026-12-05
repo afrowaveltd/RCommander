@@ -59,7 +59,7 @@ pub struct Inspection {
     pub objective: String,
     /// The provider label the workload was last prepared under. A label, never a secret.
     pub provider: Option<String>,
-    /// Why further work stopped for capacity, when that is what happened.
+    /// The durable pause, with the reason that was actually observed, when the workload is paused.
     pub capacity_pause: Option<Pause>,
     pub confirmed: Vec<Confirmed>,
     pub unfinished: Vec<Unfinished>,
@@ -190,10 +190,23 @@ pub fn deterministic(inspection: &Inspection) -> Proposal {
         ));
     }
     if let Some(pause) = &inspection.capacity_pause {
+        // The blocker names the reason that was actually observed. Telling the owner their quota
+        // ran out when the provider's process died sends them to the wrong remedy.
+        let advice = if pause.awaits_owner_decision() {
+            "only the owner can continue it"
+        } else if pause.kind().is_provider_side() {
+            "a replacement may be authorized, or the same provider retried when it answers"
+        } else {
+            "it can be continued"
+        };
         blockers.push(format!(
-            "the provider {} paused the workload for capacity; a replacement must be authorized",
+            "the workload is paused because {} ({}); {advice}",
+            pause.kind().as_str(),
             pause.provider
         ));
+        if let Some(detail) = &pause.reason.detail {
+            blockers.push(format!("the recorded observation was: {detail}"));
+        }
     }
     Proposal {
         origin: Origin::Deterministic,
@@ -312,7 +325,8 @@ fn summarize(inspection: &Inspection) -> String {
     }
     if let Some(pause) = &inspection.capacity_pause {
         summary.push_str(&format!(
-            " The provider {} paused this workload for capacity.",
+            " It is paused because {} ({}).",
+            pause.kind().as_str(),
             bounded(&pause.provider)
         ));
     }
@@ -515,12 +529,11 @@ mod tests {
                 .add(StepSpec::new("write", "write it").accepting("written"))
                 .unwrap();
             session
-                .checkpoint_capacity(
-                    Pause {
-                        provider: "account-a".into(),
-                        snapshot: crate::provider_capacity::Snapshot::new(200, Some(9_000))
-                            .unwrap(),
-                    },
+                .checkpoint_pause(
+                    Pause::on_capacity(
+                        "account-a",
+                        crate::provider_capacity::Snapshot::new(200, Some(9_000)).unwrap(),
+                    ),
                     now,
                 )
                 .unwrap();
@@ -686,5 +699,74 @@ mod tests {
         );
         assert_eq!(proposal.refused, Some(Refusal::Empty));
         assert_eq!(proposal.origin, Origin::Deterministic);
+    }
+
+    #[test]
+    fn the_rescue_report_names_the_reason_that_was_observed_not_a_guessed_one() {
+        // A dead process and an exhausted quota need different remedies. The deterministic report
+        // must say which happened rather than calling both "out of capacity".
+        let cases = [
+            (
+                crate::provider_capacity::PauseReason::capacity_exhaustion(),
+                "capacity_exhaustion",
+                true,
+            ),
+            (
+                crate::provider_capacity::PauseReason::provider_process_ended("exit status 137"),
+                "provider_process_ended",
+                true,
+            ),
+            (
+                crate::provider_capacity::PauseReason::owner_cancelled(),
+                "owner_cancelled",
+                false,
+            ),
+            (
+                crate::provider_capacity::PauseReason::unknown(),
+                "unknown",
+                false,
+            ),
+        ];
+        for (reason, expected, automatic) in cases {
+            let profile = tempfile::tempdir().unwrap();
+            let journal = Journal::in_profile(profile.path());
+            let now = 1_000;
+            let mut record = Workload::new("reasoned", "finish the report", now);
+            {
+                let mut session = Session::open(&mut record, &journal, now).unwrap();
+                session
+                    .checkpoint_pause(
+                        Pause::on_disappearance("account-a", reason.clone(), None),
+                        now,
+                    )
+                    .unwrap();
+            }
+            let proposal = deterministic(&inspect(&record));
+            let blocker = proposal
+                .blockers
+                .iter()
+                .find(|blocker| blocker.contains(expected))
+                .unwrap_or_else(|| panic!("{expected} is not named in {:?}", proposal.blockers));
+            if automatic {
+                assert!(
+                    blocker.contains("replacement may be authorized"),
+                    "{blocker}"
+                );
+            } else {
+                assert!(blocker.contains("only the owner"), "{blocker}");
+            }
+            // The observation, when there is one, is separate evidence rather than being
+            // spliced into the sentence that names the reason.
+            if let Some(detail) = reason.detail {
+                assert!(
+                    proposal
+                        .blockers
+                        .iter()
+                        .any(|blocker| blocker.contains(&detail)),
+                    "{detail} is not recorded in {:?}",
+                    proposal.blockers
+                );
+            }
+        }
     }
 }

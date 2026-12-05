@@ -13,6 +13,70 @@ cargo test --workspace
 
 ---
 
+## 2026-12-05 — Priority A2 (abrupt provider disappearance) — verified pause reasons
+
+Priority A2 of the 2026-12-05 assignment asked for a durable pause representation that distinguishes
+capacity exhaustion from a provider that stopped answering, a dropped connection, a provider process
+that ended, an owner cancellation, an orderly application shutdown, another verified reason and an
+unknown reason, while staying compatible with the journal records already on disk.
+
+**The vocabulary (`rc-core::provider_capacity`).** `PauseKind` has exactly those eight variants.
+`PauseReason` pairs the kind with an optional bounded observation, so "the process ended" can carry
+`exit status 137` while "out of quota" carries nothing extra — the reading is already in the
+snapshot. Three predicates keep the categories apart instead of collapsing them into one boolean:
+`is_provider_side()` (only the four causes a provider actually caused, so a cancellation is never
+reported as "the provider ran out"), `continues_without_owner_decision()` (false for cancellation,
+`OtherVerified` and `Unknown`, because resuming work somebody stopped — or work nobody can explain —
+on its own is the failure this predicate prevents), and `is_verified()`.
+
+**`Pause` now carries its reason and an optional reading.** `snapshot` became `Option<Snapshot>`,
+because a provider that disappeared reported nothing and a fabricated zero would make a crash look
+like an exhausted quota; the field is `skip_serializing_if`-none, so an existing record serialises
+byte-for-byte as before. `reason` uses `#[serde(default = … CapacityExhaustion)]`: before this
+field existed the *only* producer of `capacity_pause` was the executor's capacity threshold
+checkpoint, so a record without a reason is a capacity pause by construction rather than by
+guesswork — and the test pins that reasoning. A reason this build does not recognise deserialises
+to `PauseKind::Unknown` through `#[serde(other)]` instead of failing the whole record, because an
+unreadable reason must not cost the owner the recoverable journal.
+
+**One recorder, one recovery path.** `Session::checkpoint_capacity` became the public
+`Session::checkpoint_pause`, and `rc_runtime::workload_run::record_pause` is the single
+application-facing entry point that writes any of the eight reasons through it. Because the
+durable state is the same, a disappearance enters `resume_on_route`, `hand_over`,
+`reconcile_after_interruption` and `rescue::inspect` exactly as a capacity pause does — there is no
+second recovery implementation to drift. The observation and the provider label are both refused
+when credential-shaped, so a pause cannot become a place secrets leak from.
+
+**What an automatic handover may no longer do.** `hand_over` now checks the recorded reason *before*
+it examines any candidate, and returns `Handover::OwnerMustDecide { from, kind }` for a cancellation,
+an unverified reason or an unknown one — nothing is examined, authorized or written. `Reason`
+likewise stopped calling every suspension a capacity one: `CapacitySuspended { provider }` became
+`Suspended { provider, kind }`, `is_capacity_suspension()` is now true only for a real
+`CapacityExhaustion`, and `is_suspension()` covers the rest. `Status` grew `pause_kind()`,
+`pause_detail()` and `awaits_owner_decision()`.
+
+**The rescue report follows the same rule.** Its deterministic blockers and summary name the kind
+that was observed and give advice that matches it ("a replacement may be authorized" against "only
+the owner can continue it"), with the observation as separate evidence.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`.
+`cargo test --locked -p rc-core --lib provider_capacity` 21 passed;
+`cargo test --locked -p rc-core --lib rescue` 12 passed;
+`cargo test --locked -p rc-runtime --lib workload_run` 15 passed;
+`cargo fmt --all --check` clean;
+`cargo clippy --locked -p rc-core -p rc-runtime --all-targets -- -D warnings` clean;
+`cargo test --locked --workspace -j 8` **2790 passed, 0 failed, 13 ignored** (2773 before this
+increment, so the 17 new tests are the only change in count).
+
+The behaviour these tests prove, specifically: five different disappearance reasons all hand over
+through the same path; a disappearance records no fabricated percentage; an owner cancellation, an
+unverified reason and an unknown reason are each refused automatically with nothing examined and the
+pause and confirmed progress untouched; a *new process* reading the journal off disk finds the pause
+and completes the handover; a step that had already started is not replayed (it becomes `Blocked`
+with nothing ready) while a step that never started is offered again; and a credential-shaped
+observation is refused before it reaches the journal. This is synthetic-fixture evidence only: no
+GUI surface, no live provider and no real process death is involved yet.
+
 ## 2026-12-05 — Phase 39 recorded: provider ecosystem and AI service management
 
 The owner's provider-ecosystem decisions are recorded in the plan, in two places

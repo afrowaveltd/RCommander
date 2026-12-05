@@ -128,7 +128,263 @@ impl WarningThreshold {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pause {
     pub provider: String,
-    pub snapshot: Snapshot,
+    /// The provider's own reading, when it made one.
+    ///
+    /// A disappearing provider reports nothing, so this stays `None` rather than carrying a
+    /// fabricated zero: "the process died" and "it said 0 percent is left" are different facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Snapshot>,
+    /// Why work stopped, as far as this application actually observed.
+    ///
+    /// A record written before this field existed was written by the executor's capacity
+    /// threshold checkpoint — the only producer that existed then — so it deserializes as
+    /// [`PauseKind::CapacityExhaustion`] rather than as unknown. See [`Pause::reason`].
+    #[serde(default = "legacy_pause_reason")]
+    pub reason: PauseReason,
+}
+
+/// The verified reason a workload is paused.
+///
+/// The categories are deliberately separate events in the owner's day, and the application must
+/// not report one as another: a provider whose process died, a provider that is out of quota, a
+/// dropped connection and a deliberate cancellation all leave the same durable *state* but demand
+/// different next steps from the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseKind {
+    /// The provider's reported capacity crossed the owner's threshold, including full exhaustion.
+    /// Which of the two is in [`Pause::snapshot`], not implied by this variant.
+    CapacityExhaustion,
+    /// The provider did not answer a probe it answers normally.
+    ProviderUnavailable,
+    /// The transport between this application and the provider failed.
+    NetworkInterruption,
+    /// The provider's process ended.
+    ProviderProcessEnded,
+    /// The owner stopped the work; only the owner restarts it.
+    OwnerCancelled,
+    /// The application stopped at a safe point because it is shutting down.
+    ApplicationShutdown,
+    /// Something else was actually observed, and the observation is recorded.
+    OtherVerified,
+    /// Nothing established why work stopped.
+    ///
+    /// A reason this build does not recognise also lands here rather than failing the whole
+    /// journal, because an unreadable reason must not cost the owner the recoverable record.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PauseKind {
+    /// Every kind, in reporting order.
+    pub const ALL: [PauseKind; 8] = [
+        PauseKind::CapacityExhaustion,
+        PauseKind::ProviderUnavailable,
+        PauseKind::NetworkInterruption,
+        PauseKind::ProviderProcessEnded,
+        PauseKind::OwnerCancelled,
+        PauseKind::ApplicationShutdown,
+        PauseKind::OtherVerified,
+        PauseKind::Unknown,
+    ];
+
+    /// Stable identifier used by localisation and the durable journal.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PauseKind::CapacityExhaustion => "capacity_exhaustion",
+            PauseKind::ProviderUnavailable => "provider_unavailable",
+            PauseKind::NetworkInterruption => "network_interruption",
+            PauseKind::ProviderProcessEnded => "provider_process_ended",
+            PauseKind::OwnerCancelled => "owner_cancelled",
+            PauseKind::ApplicationShutdown => "application_shutdown",
+            PauseKind::OtherVerified => "other_verified",
+            PauseKind::Unknown => "unknown",
+        }
+    }
+
+    /// Localisation key for a status surface. Never a provider name.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            PauseKind::CapacityExhaustion => "workload.pause.capacity_exhaustion",
+            PauseKind::ProviderUnavailable => "workload.pause.provider_unavailable",
+            PauseKind::NetworkInterruption => "workload.pause.network_interruption",
+            PauseKind::ProviderProcessEnded => "workload.pause.provider_process_ended",
+            PauseKind::OwnerCancelled => "workload.pause.owner_cancelled",
+            PauseKind::ApplicationShutdown => "workload.pause.application_shutdown",
+            PauseKind::OtherVerified => "workload.pause.other_verified",
+            PauseKind::Unknown => "workload.pause.unknown",
+        }
+    }
+
+    /// True when the provider, rather than a person, is why nothing is running.
+    pub fn is_provider_side(self) -> bool {
+        matches!(
+            self,
+            PauseKind::CapacityExhaustion
+                | PauseKind::ProviderUnavailable
+                | PauseKind::NetworkInterruption
+                | PauseKind::ProviderProcessEnded
+        )
+    }
+
+    /// True when continuing is the application's decision to offer, not the owner's to make first.
+    ///
+    /// A cancellation, an unverified reason and an unknown reason all keep the workload stopped
+    /// until a person explicitly says to continue: silently restarting work somebody stopped, or
+    /// work nobody can explain, is the failure this predicate prevents.
+    pub fn continues_without_owner_decision(self) -> bool {
+        matches!(
+            self,
+            PauseKind::CapacityExhaustion
+                | PauseKind::ProviderUnavailable
+                | PauseKind::NetworkInterruption
+                | PauseKind::ProviderProcessEnded
+                | PauseKind::ApplicationShutdown
+        )
+    }
+
+    /// True when this kind is an observation rather than an inference.
+    pub fn is_verified(self) -> bool {
+        self != PauseKind::Unknown
+    }
+}
+
+/// Why a workload is paused, plus the observation that established it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseReason {
+    pub kind: PauseKind,
+    /// A bounded, non-secret observation such as a transport error label. Never a credential and
+    /// never a guess about the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl Default for PauseReason {
+    fn default() -> Self {
+        Self::unknown()
+    }
+}
+
+impl PauseReason {
+    /// The provider reported its own capacity below the owner's threshold.
+    pub fn capacity_exhaustion() -> Self {
+        Self::bare(PauseKind::CapacityExhaustion)
+    }
+
+    /// The provider stopped answering.
+    pub fn provider_unavailable(detail: impl Into<String>) -> Self {
+        Self::observed(PauseKind::ProviderUnavailable, detail)
+    }
+
+    /// The transport to the provider failed.
+    pub fn network_interruption(detail: impl Into<String>) -> Self {
+        Self::observed(PauseKind::NetworkInterruption, detail)
+    }
+
+    /// The provider's process ended.
+    pub fn provider_process_ended(detail: impl Into<String>) -> Self {
+        Self::observed(PauseKind::ProviderProcessEnded, detail)
+    }
+
+    /// The owner cancelled the run.
+    pub fn owner_cancelled() -> Self {
+        Self::bare(PauseKind::OwnerCancelled)
+    }
+
+    /// The application is shutting down at a safe point.
+    pub fn application_shutdown() -> Self {
+        Self::bare(PauseKind::ApplicationShutdown)
+    }
+
+    /// Some other observation, recorded as it was made.
+    pub fn other_verified(detail: impl Into<String>) -> Self {
+        Self::observed(PauseKind::OtherVerified, detail)
+    }
+
+    /// Nothing established the reason.
+    pub fn unknown() -> Self {
+        Self::bare(PauseKind::Unknown)
+    }
+
+    fn bare(kind: PauseKind) -> Self {
+        Self { kind, detail: None }
+    }
+
+    fn observed(kind: PauseKind, detail: impl Into<String>) -> Self {
+        let detail = bounded_observation(detail.into());
+        Self {
+            kind,
+            detail: (!detail.is_empty()).then_some(detail),
+        }
+    }
+
+    /// The kind, for matching.
+    pub fn kind(&self) -> PauseKind {
+        self.kind
+    }
+
+    /// True when the reason is an observation rather than a default.
+    pub fn is_verified(&self) -> bool {
+        self.kind.is_verified()
+    }
+}
+
+/// A transport detail is evidence, so it is kept short and stripped of control characters before
+/// it can reach the journal or a status surface.
+fn bounded_observation(detail: String) -> String {
+    detail
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(MAX_OBSERVATION_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Long enough for a real transport label, short enough to stay evidence rather than a log.
+const MAX_OBSERVATION_CHARS: usize = 160;
+
+/// A pause recorded before [`Pause`] carried a reason was written by the executor's capacity
+/// threshold checkpoint, because nothing else wrote that field.
+fn legacy_pause_reason() -> PauseReason {
+    PauseReason::capacity_exhaustion()
+}
+
+impl Pause {
+    /// A pause caused by the provider's own capacity reading.
+    pub fn on_capacity(provider: impl Into<String>, snapshot: Snapshot) -> Self {
+        Self {
+            provider: provider.into(),
+            snapshot: Some(snapshot),
+            reason: PauseReason::capacity_exhaustion(),
+        }
+    }
+
+    /// A pause caused by something that was observed but produced no capacity reading.
+    ///
+    /// `snapshot` is `None` unless the provider really did report one, so a disappeared provider
+    /// never appears to have told this application how much capacity it had left.
+    pub fn on_disappearance(
+        provider: impl Into<String>,
+        reason: PauseReason,
+        snapshot: Option<Snapshot>,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            snapshot,
+            reason,
+        }
+    }
+
+    /// The verified kind.
+    pub fn kind(&self) -> PauseKind {
+        self.reason.kind
+    }
+
+    /// True when a person must decide before work continues.
+    pub fn awaits_owner_decision(&self) -> bool {
+        !self.reason.kind.continues_without_owner_decision()
+    }
 }
 
 /// Whether the provider answered the read-only capacity probe at all.
@@ -598,11 +854,8 @@ mod tests {
         let mut record = Workload::new("capacity-handover", "perform the authorized task", now);
         let mut session = Session::open(&mut record, &journal, now).unwrap();
         session.resume_with("exhausted", now).unwrap();
-        let pause = Pause {
-            provider: "exhausted".into(),
-            snapshot: Snapshot::new(0, None).unwrap(),
-        };
-        session.checkpoint_capacity(pause.clone(), now).unwrap();
+        let pause = Pause::on_capacity("exhausted", Snapshot::new(0, None).unwrap());
+        session.checkpoint_pause(pause.clone(), now).unwrap();
         let model = |id: &str, connection: &str, context: u64| ModelProfile {
             id: id.into(),
             connection_id: connection.into(),
@@ -659,5 +912,188 @@ mod tests {
         assert_eq!(resumed.model_id, "replacement");
         assert_eq!(session.workload().provider.as_deref(), Some("replacement"));
         assert!(session.workload().capacity_pause.is_none());
+    }
+
+    #[test]
+    fn every_kind_of_pause_reason_has_its_own_stable_identity() {
+        let mut strings = std::collections::BTreeSet::new();
+        let mut keys = std::collections::BTreeSet::new();
+        for kind in PauseKind::ALL {
+            assert!(
+                strings.insert(kind.as_str()),
+                "{kind:?} shares an identifier"
+            );
+            assert!(keys.insert(kind.label_key()), "{kind:?} shares a label key");
+            assert!(kind.label_key().starts_with("workload.pause."));
+        }
+        assert_eq!(strings.len(), 8);
+        assert_eq!(
+            PauseKind::CapacityExhaustion.as_str(),
+            "capacity_exhaustion"
+        );
+        assert_eq!(PauseKind::Unknown.as_str(), "unknown");
+    }
+
+    #[test]
+    fn the_four_provider_side_reasons_are_the_ones_a_provider_caused() {
+        for kind in PauseKind::ALL {
+            let provider_side = matches!(
+                kind,
+                PauseKind::CapacityExhaustion
+                    | PauseKind::ProviderUnavailable
+                    | PauseKind::NetworkInterruption
+                    | PauseKind::ProviderProcessEnded
+            );
+            assert_eq!(kind.is_provider_side(), provider_side, "{kind:?}");
+        }
+        // A cancellation and an orderly shutdown are not provider faults, and must never be
+        // reported as "the provider ran out".
+        assert!(!PauseKind::OwnerCancelled.is_provider_side());
+        assert!(!PauseKind::ApplicationShutdown.is_provider_side());
+        assert!(PauseKind::ProviderProcessEnded.is_provider_side());
+    }
+
+    #[test]
+    fn a_cancellation_and_an_unexplained_pause_keep_the_work_stopped_until_a_person_decides() {
+        for kind in PauseKind::ALL {
+            let automatic = matches!(
+                kind,
+                PauseKind::CapacityExhaustion
+                    | PauseKind::ProviderUnavailable
+                    | PauseKind::NetworkInterruption
+                    | PauseKind::ProviderProcessEnded
+                    | PauseKind::ApplicationShutdown
+            );
+            assert_eq!(
+                kind.continues_without_owner_decision(),
+                automatic,
+                "{kind:?}"
+            );
+        }
+        // These three are the cases where resuming on its own would restart work somebody
+        // stopped, or work nobody can explain.
+        for kind in [
+            PauseKind::OwnerCancelled,
+            PauseKind::OtherVerified,
+            PauseKind::Unknown,
+        ] {
+            assert!(!kind.continues_without_owner_decision(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_reason_is_not_a_verified_one() {
+        assert!(!PauseKind::Unknown.is_verified());
+        assert!(PauseKind::ProviderUnavailable.is_verified());
+        assert!(PauseKind::OwnerCancelled.is_verified());
+        assert!(Pause::on_disappearance("p", PauseReason::unknown(), None).awaits_owner_decision());
+        assert!(
+            !Pause::on_disappearance("p", PauseReason::provider_unavailable("gone"), None)
+                .awaits_owner_decision()
+        );
+    }
+
+    #[test]
+    fn a_journal_record_written_before_the_reason_existed_is_a_capacity_pause() {
+        // The exact shape the previous schema produced: a provider and a snapshot, no reason.
+        // Nothing else in this application ever wrote `capacity_pause`, so the only honest
+        // reading of such a record is the capacity threshold that wrote it.
+        let legacy = serde_json::json!({
+            "provider": "account-a",
+            "snapshot": Snapshot::new(1_500, Some(9_000)).unwrap(),
+        });
+        let pause: Pause = serde_json::from_value(legacy).unwrap();
+        assert_eq!(pause.provider, "account-a");
+        assert_eq!(pause.kind(), PauseKind::CapacityExhaustion);
+        assert!(pause.reason.is_verified());
+        assert!(!pause.awaits_owner_decision());
+        // The reading itself survived, so the status surface can still show the share.
+        assert_eq!(
+            pause.snapshot.and_then(Snapshot::remaining_basis_points),
+            Some(1_500)
+        );
+    }
+
+    #[test]
+    fn a_reason_this_build_does_not_know_stays_unknown_without_losing_the_record() {
+        // A newer build (or a hand-edited journal) names a reason this one has never heard of.
+        // Failing the whole deserialisation would cost the owner the recoverable record.
+        let future = serde_json::json!({
+            "provider": "account-a",
+            "snapshot": null,
+            "reason": { "kind": "quantum_flux_inversion", "detail": "unexpected" },
+        });
+        let pause: Pause = serde_json::from_value(future).unwrap();
+        assert_eq!(pause.kind(), PauseKind::Unknown);
+        assert_eq!(pause.provider, "account-a");
+        assert!(pause.snapshot.is_none());
+        assert!(
+            pause.awaits_owner_decision(),
+            "an unknown reason needs a person"
+        );
+    }
+
+    #[test]
+    fn a_disappeared_provider_never_appears_to_have_reported_its_capacity() {
+        // The single most important distinction in this module: a process that died said
+        // nothing, so there is no reading to show and no percentage to invent.
+        let pause = Pause::on_disappearance(
+            "account-a",
+            PauseReason::provider_process_ended("exit status 137"),
+            None,
+        );
+        assert!(pause.snapshot.is_none());
+        assert_eq!(pause.kind(), PauseKind::ProviderProcessEnded);
+        assert_eq!(
+            pause.reason.detail.as_deref(),
+            Some("exit status 137"),
+            "the observation is kept, because it is evidence"
+        );
+        // A capacity pause always carries its reading.
+        let capacity = Pause::on_capacity("account-b", Snapshot::new(0, None).unwrap());
+        assert!(capacity.snapshot.is_some());
+        assert_eq!(capacity.kind(), PauseKind::CapacityExhaustion);
+    }
+
+    #[test]
+    fn an_observation_is_bounded_and_stripped_before_it_can_be_stored() {
+        let noisy = format!("{}\u{0}\u{7}", "x".repeat(500));
+        let pause =
+            Pause::on_disappearance("account-a", PauseReason::network_interruption(noisy), None);
+        let detail = pause.reason.detail.expect("the observation is kept");
+        assert_eq!(detail.chars().count(), MAX_OBSERVATION_CHARS);
+        assert!(!detail.chars().any(char::is_control));
+        // An empty observation is a missing observation, not an empty string in the journal.
+        let blank =
+            Pause::on_disappearance("account-a", PauseReason::other_verified("  \u{0} "), None);
+        assert!(blank.reason.detail.is_none());
+        assert_eq!(blank.kind(), PauseKind::OtherVerified);
+    }
+
+    #[test]
+    fn a_pause_round_trips_through_the_journal_with_its_reason_and_reading() {
+        for pause in [
+            Pause::on_capacity("account-a", Snapshot::new(400, Some(1_000)).unwrap()),
+            Pause::on_disappearance(
+                "account-b",
+                PauseReason::provider_unavailable("probe timed out"),
+                None,
+            ),
+            Pause::on_disappearance("account-c", PauseReason::owner_cancelled(), None),
+            Pause::on_disappearance("account-d", PauseReason::application_shutdown(), None),
+            Pause::on_disappearance("account-e", PauseReason::unknown(), None),
+        ] {
+            let text = serde_json::to_string(&pause).unwrap();
+            let back: Pause = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, pause, "the record survived {text}");
+        }
+        // An absent reading is absent on the wire too, rather than serialised as a fake one.
+        let text = serde_json::to_string(&Pause::on_disappearance(
+            "account-b",
+            PauseReason::unknown(),
+            None,
+        ))
+        .unwrap();
+        assert!(!text.contains("snapshot"), "{text}");
     }
 }

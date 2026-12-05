@@ -830,12 +830,9 @@ pub fn run(
             .capacity(phase)
             .filter(|sample| resources.capacity_warning.reached(*sample))
         {
-            let pause = crate::provider_capacity::Pause {
-                provider: phase.to_owned(),
-                snapshot,
-            };
+            let pause = crate::provider_capacity::Pause::on_capacity(phase.to_owned(), snapshot);
             let now = chrono::Local::now().timestamp();
-            return match session.checkpoint_capacity(pause.clone(), now) {
+            return match session.checkpoint_pause(pause.clone(), now) {
                 Ok(()) => (outcomes, StopReason::ProviderCapacity(pause)),
                 Err(error) => (outcomes, StopReason::Journal(error.to_string())),
             };

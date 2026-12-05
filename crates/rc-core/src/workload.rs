@@ -1801,13 +1801,27 @@ impl<'a> Session<'a> {
         })
     }
 
-    pub(crate) fn checkpoint_capacity(
+    /// Durably record why work is paused, at a safe point, before anything else happens.
+    ///
+    /// One entry point for every verified reason. A capacity reading, a provider that stopped
+    /// answering, a dropped connection, a process that ended, an owner cancellation and an
+    /// orderly application shutdown all leave the *same* durable state through this method, which
+    /// is what makes them enter the same recovery path instead of five different ones.
+    ///
+    /// The provider label is refused when it is empty or credential-shaped; a pause is a record,
+    /// not a place to leak a secret.
+    pub fn checkpoint_pause(
         &mut self,
         pause: crate::provider_capacity::Pause,
         now: i64,
     ) -> Result<(), WorkloadError> {
         if pause.provider.trim().is_empty() || contains_secret(&pause.provider) {
             return Err(WorkloadError::SecretInLabel("provider".into()));
+        }
+        if let Some(detail) = &pause.reason.detail
+            && contains_secret(detail)
+        {
+            return Err(WorkloadError::SecretInLabel("reason".into()));
         }
         self.now = now;
         self.transact(|workload| {

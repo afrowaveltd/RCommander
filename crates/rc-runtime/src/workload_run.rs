@@ -10,9 +10,14 @@
 //!   run, whether it worked or not.
 //! * **A bounded allowance.** A run may hand over only as many times as the caller allows, so a
 //!   sequence of providers cannot be walked through automatically in one run.
+//! * **One durable recorder for every interruption.** [`record_pause`] writes the verified reason a
+//!   workload stopped — exhausted capacity, a provider that stopped answering, a dropped
+//!   connection, a process that ended, an owner cancellation or an orderly shutdown — through the
+//!   same journalled entry point, so all of them enter the same recovery path instead of one path
+//!   per failure mode.
 //! * **Understandable status.** [`status`] reports progress and the reason work stopped, and
-//!   [`reason`] keeps a deliberate cancellation and an automatic capacity suspension distinct:
-//!   they are different events in the owner's day and must not be reported as one.
+//!   [`reason`] keeps a deliberate cancellation and an automatic suspension distinct: they are
+//!   different events in the owner's day and must not be reported as one.
 //!
 //! Nothing here decides authority. The caller still supplies the destination-bound permission for
 //! every exact candidate, through the same closure `resume_on_route` already takes, so a grant for
@@ -20,7 +25,7 @@
 
 use rc_core::executor::StopReason;
 use rc_core::model_catalog::ModelCatalog;
-use rc_core::provider_capacity::Pause;
+use rc_core::provider_capacity::{Pause, PauseKind, PauseReason, Snapshot};
 use rc_core::providers::{ProviderConnection, ResolvedModel};
 use rc_core::quota::QuotaLedger;
 use rc_core::routing;
@@ -79,7 +84,7 @@ impl HandoverLedger {
     }
 }
 
-/// What happened to a capacity-paused workload when the application tried to continue it.
+/// What happened to a paused workload when the application tried to continue it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Handover {
     /// Nothing was paused, so nothing was changed.
@@ -91,6 +96,12 @@ pub enum Handover {
     NoEligibleDestination { from: String, examined: usize },
     /// This run already used its automatic handovers; the owner must decide.
     AllowanceUsed { from: String, attempts: u8 },
+    /// The recorded reason is not one this application may act on by itself.
+    ///
+    /// A cancellation and an unexplained pause land here, and nothing is examined, authorized or
+    /// written: restarting work somebody stopped, or work nobody can explain, is the failure this
+    /// variant exists to prevent.
+    OwnerMustDecide { from: String, kind: PauseKind },
 }
 
 impl Handover {
@@ -108,9 +119,42 @@ impl Handover {
             Handover::AllowanceUsed { .. } => {
                 Some("this run already used its automatic provider handovers")
             }
+            Handover::OwnerMustDecide { .. } => {
+                Some("the owner must decide before this workload continues")
+            }
             Handover::NotPaused | Handover::Resumed { .. } => None,
         }
     }
+
+    /// Localisation key for the stored pause reason, when the refusal came from one.
+    pub fn pause_label_key(&self) -> Option<&'static str> {
+        match self {
+            Handover::OwnerMustDecide { kind, .. } => Some(kind.label_key()),
+            _ => None,
+        }
+    }
+}
+
+/// Durably record why a workload stopped, through the one journalled entry point.
+///
+/// Every interruption is recorded here, whatever caused it, which is what makes "the provider
+/// disappeared" and "the provider reported it was out of capacity" enter the *same* recovery path
+/// rather than two paths that drift apart. `snapshot` is the provider's own reading when it made
+/// one, and `None` when it did not: a process that died reported nothing, and a fabricated zero
+/// would make a crash look like an exhausted quota.
+///
+/// The provider label and the observation are both refused when they are credential-shaped; a
+/// pause is a record, not a place to leak a secret.
+pub fn record_pause(
+    session: &mut Session<'_>,
+    provider: &str,
+    reason: PauseReason,
+    snapshot: Option<Snapshot>,
+    now: i64,
+) -> Result<Pause, WorkloadError> {
+    let pause = Pause::on_disappearance(provider, reason, snapshot);
+    session.checkpoint_pause(pause.clone(), now)?;
+    Ok(pause)
 }
 
 /// Continue a capacity-paused workload on an eligible binding, or leave it suspended.
@@ -130,6 +174,14 @@ pub fn hand_over(
     let Some(pause) = session.workload().capacity_pause.clone() else {
         return Ok(Handover::NotPaused);
     };
+    // A pause this application is not entitled to act on is refused *before* anything is
+    // examined, so a cancellation cannot be turned into a provider switch by a later handover.
+    if pause.awaits_owner_decision() {
+        return Ok(Handover::OwnerMustDecide {
+            from: pause.provider.clone(),
+            kind: pause.kind(),
+        });
+    }
     if ledger.spent() {
         return Ok(Handover::AllowanceUsed {
             from: pause.provider,
@@ -166,16 +218,18 @@ pub fn hand_over(
 
 /// Why a run stopped, in terms an application can present without inventing anything.
 ///
-/// A cancellation and a capacity suspension are separate variants on purpose: the owner stopped
-/// one, and the application stopped the other.
+/// A cancellation and a suspension are separate variants on purpose: the owner stopped one, and
+/// the application stopped the other. Within a suspension the recorded [`PauseKind`] says whether
+/// the provider ran out of capacity, stopped answering, was interrupted on the network or ended
+/// its process — and those are not the same news for the owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// Every step finished.
     Finished,
     /// The owner cancelled this run.
     Cancelled,
-    /// The provider reported no remaining capacity and no replacement was authorized.
-    CapacitySuspended { provider: String },
+    /// The workload is durably paused, with the reason that was actually observed.
+    Suspended { provider: String, kind: PauseKind },
     /// A person must decide about a step.
     AwaitingHuman { step: String },
     /// A step needed a capability no tool provides.
@@ -195,17 +249,32 @@ pub enum Reason {
 }
 
 impl Reason {
+    /// True when the workload is durably paused rather than finished or refused.
+    pub fn is_suspension(&self) -> bool {
+        matches!(self, Reason::Suspended { .. })
+    }
+
     /// True when the application, not the owner, paused the work for capacity.
+    ///
+    /// A provider that died is a suspension but not a capacity reading, and saying otherwise
+    /// would tell the owner their quota ran out when the process simply stopped.
     pub fn is_capacity_suspension(&self) -> bool {
-        matches!(self, Reason::CapacitySuspended { .. })
+        matches!(
+            self,
+            Reason::Suspended {
+                kind: PauseKind::CapacityExhaustion,
+                ..
+            }
+        )
     }
 
     /// True when the run may continue by asking once more.
     pub fn resumable(&self) -> bool {
-        matches!(
-            self,
-            Reason::StepLimit(_) | Reason::AwaitingHuman { .. } | Reason::CapacitySuspended { .. }
-        )
+        match self {
+            Reason::StepLimit(_) | Reason::AwaitingHuman { .. } => true,
+            Reason::Suspended { kind, .. } => kind.continues_without_owner_decision(),
+            _ => false,
+        }
     }
 }
 
@@ -214,8 +283,9 @@ pub fn reason(stop: &StopReason) -> Reason {
     match stop {
         StopReason::Finished => Reason::Finished,
         StopReason::Cancelled => Reason::Cancelled,
-        StopReason::ProviderCapacity(pause) => Reason::CapacitySuspended {
+        StopReason::ProviderCapacity(pause) => Reason::Suspended {
             provider: pause.provider.clone(),
+            kind: pause.kind(),
         },
         StopReason::AwaitingHuman { step } => Reason::AwaitingHuman { step: step.clone() },
         StopReason::MissingCapability(missing) => Reason::MissingCapability {
@@ -251,7 +321,7 @@ pub struct Status {
     pub total: usize,
     /// The provider label the workload was last prepared under.
     pub provider: Option<String>,
-    /// Why work is paused for capacity, when it is.
+    /// Why work is paused, when it is.
     pub pause: Option<Pause>,
     /// The step the record says is ready next.
     pub next: Option<String>,
@@ -260,9 +330,28 @@ pub struct Status {
 }
 
 impl Status {
-    /// True when the provider, not the owner, is why nothing is running.
+    /// True when a durable pause is why nothing is running.
     pub fn suspended_for_capacity(&self) -> bool {
         self.pause.is_some()
+    }
+
+    /// The verified kind of pause, when the workload is paused.
+    pub fn pause_kind(&self) -> Option<PauseKind> {
+        self.pause.as_ref().map(Pause::kind)
+    }
+
+    /// The provider's observation behind the pause, when it recorded one.
+    pub fn pause_detail(&self) -> Option<&str> {
+        self.pause
+            .as_ref()
+            .and_then(|pause| pause.reason.detail.as_deref())
+    }
+
+    /// True when only a person may continue this workload.
+    pub fn awaits_owner_decision(&self) -> bool {
+        self.pause
+            .as_ref()
+            .is_some_and(Pause::awaits_owner_decision)
     }
 
     /// True when the record holds no unfinished step.
@@ -348,10 +437,10 @@ mod tests {
             let mut session = Session::open(&mut record, &journal, now).unwrap();
             session.resume_with("exhausted", now).unwrap();
         }
-        record.capacity_pause = Some(Pause {
-            provider: "exhausted".into(),
-            snapshot: Snapshot::new(0, Some(9_000)).unwrap(),
-        });
+        record.capacity_pause = Some(Pause::on_capacity(
+            "exhausted",
+            Snapshot::new(0, Some(9_000)).unwrap(),
+        ));
         record
     }
 
@@ -477,10 +566,10 @@ mod tests {
         }
         // The replacement then runs out of capacity too, which the executor would record at its
         // next safe point; the fixture records the same durable state directly.
-        record.capacity_pause = Some(Pause {
-            provider: "replacement".into(),
-            snapshot: Snapshot::new(500, None).unwrap(),
-        });
+        record.capacity_pause = Some(Pause::on_capacity(
+            "replacement",
+            Snapshot::new(500, None).unwrap(),
+        ));
         let now = 3_000;
         let mut session = Session::open(&mut record, &journal, now).unwrap();
         // Even though account-b would be permitted again, it was already tried in this run.
@@ -554,15 +643,16 @@ mod tests {
     #[test]
     fn a_cancellation_and_a_capacity_suspension_are_never_reported_as_the_same_event() {
         let cancelled = reason(&StopReason::Cancelled);
-        let suspended = reason(&StopReason::ProviderCapacity(Pause {
-            provider: "account-a".into(),
-            snapshot: Snapshot::new(0, None).unwrap(),
-        }));
+        let suspended = reason(&StopReason::ProviderCapacity(Pause::on_capacity(
+            "account-a",
+            Snapshot::new(0, None).unwrap(),
+        )));
         assert_eq!(cancelled, Reason::Cancelled);
         assert_eq!(
             suspended,
-            Reason::CapacitySuspended {
-                provider: "account-a".into()
+            Reason::Suspended {
+                provider: "account-a".into(),
+                kind: PauseKind::CapacityExhaustion,
             }
         );
         assert_ne!(cancelled, suspended);
@@ -621,5 +711,310 @@ mod tests {
         assert!(!status.finished());
         assert_eq!(status.next.as_deref(), Some("write"));
         assert!(status.blocked.is_empty());
+    }
+
+    /// A workload on `account-a` whose provider disappeared for `reason`.
+    ///
+    /// The pause is written through the same durable entry point the application uses, so these
+    /// tests exercise the real recording path rather than a field assignment.
+    fn disappeared(profile: &tempfile::TempDir, reason: PauseReason) -> Workload {
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("interrupted", "finish the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("exhausted", now).unwrap();
+            record_pause(&mut session, "exhausted", reason, None, now).unwrap();
+        }
+        record
+    }
+
+    #[test]
+    fn a_provider_that_stopped_answering_enters_the_same_recovery_as_a_capacity_pause() {
+        // The plan requires immediate disappearance to reuse the planned-handover path. Two
+        // different reasons, one recovery mechanism: this test proves the second one is not a
+        // separate code path with its own bugs.
+        for reason in [
+            PauseReason::capacity_exhaustion(),
+            PauseReason::provider_unavailable("connection refused"),
+            PauseReason::network_interruption("reset by peer"),
+            PauseReason::provider_process_ended("exit status 137"),
+            PauseReason::application_shutdown(),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut record = disappeared(&profile, reason.clone());
+            let journal = Journal::in_profile(profile.path());
+            let now = 2_000;
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            let quota = QuotaLedger::new(&[]).unwrap();
+            let mut ledger = HandoverLedger::default();
+            let outcome = hand_over(
+                &mut session,
+                &catalogue(),
+                &quota,
+                &requirement(),
+                now,
+                |connection, _| connection.id == "account-b",
+                &mut ledger,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                Handover::Resumed {
+                    from: "exhausted".into(),
+                    to: "replacement".into()
+                },
+                "{reason:?} must hand over like a capacity pause"
+            );
+            assert!(session.workload().capacity_pause.is_none());
+        }
+    }
+
+    #[test]
+    fn a_disappearance_is_recorded_without_inventing_a_capacity_reading() {
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("vanished", "finish the report", now);
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        record_pause(
+            &mut session,
+            "exhausted",
+            PauseReason::provider_process_ended("exit status 137"),
+            None,
+            now,
+        )
+        .unwrap();
+        let pause = session.workload().capacity_pause.clone().expect("recorded");
+        assert_eq!(pause.kind(), PauseKind::ProviderProcessEnded);
+        assert!(
+            pause.snapshot.is_none(),
+            "a provider that died reported nothing, so there is no percentage to show"
+        );
+        let status = status(&session);
+        assert!(status.suspended_for_capacity());
+        assert_eq!(status.pause_kind(), Some(PauseKind::ProviderProcessEnded));
+        assert!(!status.awaits_owner_decision());
+    }
+
+    #[test]
+    fn an_owner_cancellation_is_never_continued_automatically() {
+        // Cancelling and running out of capacity are different events, and an automatic
+        // handover must never restart work the owner stopped.
+        for reason in [
+            PauseReason::owner_cancelled(),
+            PauseReason::unknown(),
+            PauseReason::other_verified("operator pulled the plug"),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut record = disappeared(&profile, reason.clone());
+            let journal = Journal::in_profile(profile.path());
+            let now = 2_000;
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            let quota = QuotaLedger::new(&[]).unwrap();
+            let mut ledger = HandoverLedger::default();
+            let outcome = hand_over(
+                &mut session,
+                &catalogue(),
+                &quota,
+                &requirement(),
+                now,
+                // Everything is authorized: the refusal must come from the reason, not from a
+                // missing permission.
+                |_, _| true,
+                &mut ledger,
+            )
+            .unwrap();
+            let Handover::OwnerMustDecide { from, kind } = outcome else {
+                panic!("{reason:?} must not resume on its own, got another outcome");
+            };
+            assert_eq!(from, "exhausted");
+            assert_eq!(kind, reason.kind());
+            assert_eq!(ledger.attempts(), 0, "nothing was tried");
+            // The pause and the confirmed progress are untouched.
+            assert!(session.workload().capacity_pause.is_some());
+            assert_eq!(session.workload().provider.as_deref(), Some("exhausted"));
+        }
+    }
+
+    #[test]
+    fn a_restarted_application_finds_the_same_pause_and_can_hand_over() {
+        // "Verify recovery after application termination and restart": nothing may be needed
+        // from the dead process's memory.
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("restart", "finish the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("exhausted", now).unwrap();
+            session
+                .add(rc_core::workload::StepSpec::new("write", "write it").accepting("written"))
+                .unwrap();
+            record_pause(
+                &mut session,
+                "exhausted",
+                PauseReason::network_interruption("reset by peer"),
+                None,
+                now,
+            )
+            .unwrap();
+        }
+        // The process is gone: everything below reads the journal from disk.
+        let mut reloaded = journal.load("restart").expect("the record is on disk");
+        let later = 5_000;
+        let mut session = Session::open(&mut reloaded, &journal, later).unwrap();
+        let status = status(&session);
+        assert_eq!(status.pause_kind(), Some(PauseKind::NetworkInterruption));
+        assert_eq!(status.total, 1);
+        assert_eq!(status.completed, 0);
+        assert_eq!(status.next.as_deref(), Some("write"));
+        // The same pause is enough for the replacement path to run in the new process.
+        let quota = QuotaLedger::new(&[]).unwrap();
+        let mut ledger = HandoverLedger::default();
+        let outcome = hand_over(
+            &mut session,
+            &catalogue(),
+            &quota,
+            &requirement(),
+            later,
+            |connection, _| connection.id == "account-b",
+            &mut ledger,
+        )
+        .unwrap();
+        assert!(outcome.resumed(), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_step_that_had_already_started_is_not_replayed_after_a_disappearance() {
+        // An externally consequential operation whose outcome is unknown must never be repeated
+        // automatically; the existing reconciliation protocol turns it into a step a human must
+        // resolve, and the handover must not quietly undo that.
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("mid-effect", "upload the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("exhausted", now).unwrap();
+            session
+                .add(rc_core::workload::StepSpec::new("upload", "upload it").accepting("uploaded"))
+                .unwrap();
+            session.prepare("upload", "exhausted", now).unwrap();
+            session.begin("upload", now).unwrap();
+            record_pause(
+                &mut session,
+                "exhausted",
+                PauseReason::provider_process_ended("exit status 137"),
+                None,
+                now,
+            )
+            .unwrap();
+        }
+        let later = 2_000;
+        let mut session = Session::open(&mut record, &journal, later).unwrap();
+        let quota = QuotaLedger::new(&[]).unwrap();
+        let mut ledger = HandoverLedger::default();
+        let outcome = hand_over(
+            &mut session,
+            &catalogue(),
+            &quota,
+            &requirement(),
+            later,
+            |connection, _| connection.id == "account-b",
+            &mut ledger,
+        )
+        .unwrap();
+        assert!(outcome.resumed(), "{outcome:?}");
+        // The step did not become pending again: it is blocked, with its recorded reason, and
+        // nothing is ready to run.
+        let status = status(&session);
+        assert_eq!(status.completed, 0);
+        assert_eq!(status.next, None, "an unknown effect must not be replayed");
+        assert_eq!(status.blocked.len(), 1);
+        assert_eq!(status.blocked[0].0, "upload");
+        assert!(
+            session
+                .workload()
+                .step("upload")
+                .is_some_and(|step| step.state == StepState::Blocked),
+            "the interrupted step stays blocked until a human resolves it"
+        );
+    }
+
+    #[test]
+    fn a_step_that_never_started_is_offered_again_after_a_disappearance() {
+        // The other half of the rule: a step that certainly did not run is safe to prepare
+        // again, so a disappearance costs no confirmed work.
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("not-started", "finish the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("exhausted", now).unwrap();
+            session
+                .add(rc_core::workload::StepSpec::new("write", "write it").accepting("written"))
+                .unwrap();
+            session.prepare("write", "exhausted", now).unwrap();
+            record_pause(
+                &mut session,
+                "exhausted",
+                PauseReason::provider_unavailable("connection refused"),
+                None,
+                now,
+            )
+            .unwrap();
+        }
+        let later = 2_000;
+        let mut session = Session::open(&mut record, &journal, later).unwrap();
+        let quota = QuotaLedger::new(&[]).unwrap();
+        let mut ledger = HandoverLedger::default();
+        hand_over(
+            &mut session,
+            &catalogue(),
+            &quota,
+            &requirement(),
+            later,
+            |connection, _| connection.id == "account-b",
+            &mut ledger,
+        )
+        .unwrap();
+        let status = status(&session);
+        assert!(status.blocked.is_empty());
+        assert_eq!(status.next.as_deref(), Some("write"));
+    }
+
+    #[test]
+    fn a_pause_reason_may_not_carry_a_credential() {
+        // The reason is evidence, not a place for a token, and the journal is not a secret store.
+        let profile = tempfile::tempdir().unwrap();
+        let journal = Journal::in_profile(profile.path());
+        let now = 1_000;
+        let mut record = Workload::new("leak", "finish the report", now);
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        let attempt = record_pause(
+            &mut session,
+            "exhausted",
+            PauseReason::other_verified(
+                "authorization: Bearer sk-abcdef0123456789abcdef0123456789",
+            ),
+            None,
+            now,
+        );
+        assert!(
+            attempt.is_err(),
+            "a credential-shaped observation is refused"
+        );
+        assert!(session.workload().capacity_pause.is_none());
+        // A provider label is checked by the same rule that already owned it.
+        let blank = record_pause(
+            &mut session,
+            "  ",
+            PauseReason::provider_unavailable("gone"),
+            None,
+            now,
+        );
+        assert!(blank.is_err());
     }
 }
