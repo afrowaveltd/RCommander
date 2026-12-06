@@ -41,6 +41,29 @@ using fixtures from earlier configuration formats.
 
 **Owner decision, 2026-11-29:** [Controlled self-development and cross-phase extensions](Docs/OwnerDecisions-2026-11-29.md) defines the 1.0 end-to-end gate, additive work items R1–R9 and revised integration priorities. [Independent source review](Docs/NetworkResearchReview-2026-11-29.md) defines the blocking hardening queue before public research/download exposure. Preserve existing phase IDs and historical status; the addendum supersedes conflicting earlier release scope or ordering.
 
+### Current integration sequence (owner direction, 2026-12-06)
+
+The following is an explicit continuation of the dependency-ordered roadmap,
+not a replacement for Stages A–K or existing acceptance gates. Preserve
+Phase 41 (external contractors). The previously proposed shared-toolbox
+Phase 41 in documentation PR #74 is now **Phase 42**; its requirements
+are incorporated here with stable 42.1–42.8 IDs.
+
+| Next integration increment | Stable references | Exit gate |
+| --- | --- | --- |
+| Practical provider/workload acceptance | 39, 25.11–25.12 | Owner-authorized bounded live DeepSeek/Ollama Cloud and real GUI acceptance where available; honest pending evidence; finish remaining provider views in useful slices |
+| Shared workplace consolidation | 42.1–42.3, 42.8; Stages A/B | excellent no-AI file manager, consistent menus and common native/agent actions, search navigation, F3/F4 and local MCP |
+| Rich tools and reference integrations | 42.4–42.7; Stages E/G/I/J as applicable | actual document/media extraction and reviewed artifacts, Craft Suite first reference, real schemas and verification |
+| Guided project lifecycle | 43.1–43.5, then 43.6–43.10; Stages D/F/K | small end-to-end project, adaptive dialogue, living plan, human/agent feedback, verified second pass and documentation |
+| Optional background lifecycle and native scheduling | 44.1–44.4, 25.7–25.9, 32.4 | safe close/restart, native activation and report/notify/exit without mandatory daemon |
+| Later TUI and optional headless frontend | 44.5, 25.5/25.10 | same core after stable GUI, explicit lifecycle, no compulsory service |
+
+Independent ready slices may proceed in parallel, and lifecycle safety
+belongs in the current runtime work where required. Complete each small
+vertical slice before broad expansion. These entries are planned work, not
+claims of implementation. No roadmap entry implicitly expands an approved
+workload or authorizes external or privileged operations.
+
 ### Compact chat and original-analysis details (owner request, 2026-12-02)
 
 **Ready, small independent usability slice:** [#62](https://github.com/afrowaveltd/RCommander/issues/62), Stage A/K, cross-reference 14.8/14.9 and 16 chat UI. Build on the verified original-analysis foundation (#56/#60/#61). No dependency on multi-file analysis (#57), document creation (#58), or the provider-independent generation settings follow-up (#53).
@@ -692,6 +715,16 @@ existing work (16.1 surfaces and lifecycle, 16.0f–16.0h broker and approvals,
 16.16–16.21 prompt manager, 21.1 system information, 25.5–25.12 durable work,
 27 capability discovery, 32 checkpoints, 39 provider ecosystem) and reuses those
 owners rather than opening a parallel architecture.
+
+**Primary integration goal (owner clarification, 2026-12-05):** build one
+excellent, independently usable toolbox, then make its capabilities available
+to the human and the embedded workers. Do not embed a separate assistant into
+every feature; make the assistant able to work with every eligible feature.
+Native commands, selections, previews, editors, search results and installed
+application capabilities form one coherent workplace. AI is optional and
+extends ordinary file management rather than replacing it. The consolidation
+gate in Phase 42 makes this cross-cutting goal testable, reusing Phases 9, 10,
+16, 17, 18, 27, 31 and 40 rather than creating parallel subsystems.
 
 **Four capability-resolution levels, in order.** Every such feature answers the
 same question the same way, and the fourth level is a truthful report rather
@@ -9232,6 +9265,735 @@ worker; no code path keys behaviour on a contributor identity.
 **Dependencies:** 16.27–16.30, 16.0f–16.0h, 16.36–16.37, 25.5–25.12, 25.11, and the Phase 40
 capability-resolution levels that decide whether a missing capability is worth delegating at all.
 Ordered after the Phase 39/40 foundations; no step here blocks anything that exists today.
+
+## Phase 42 — One toolbox for humans and agents: UI consolidation, document/media workflows and Craft Suite (owner direction, 2026-12-05, recorded)
+
+**Main goal: integration, not another chatbot.** First build an excellent
+toolbox; then hand the same toolbox to the user and to the embedded workers.
+Do not put a separate agent into every application or dialog. Have an agent
+that can work with all eligible tools and surfaces, discover what it lacks,
+and hand its work back to the human in ordinary RCommander UI. An assistant
+is an additional way to operate the application, not a second application.
+RCommander remains an excellent two-pane file manager with AI disabled,
+offline, and with no optional plugin or external service installed.
+
+Schedule this consolidation pass after the current provider/workload
+integration increment and practical acceptance work (Phase 39, 25.11–25.12).
+Record now; do not interrupt or expand the currently accepted workload.
+These are acceptance contracts for existing and pending phases, not a new
+broker, command framework, viewer, editor, search engine, registry or policy
+engine. Retain historical completion evidence; verify actual coverage before
+marking any of the steps done. Prioritize a small complete human-to-agent-to-
+human workflow over adding many disconnected features.
+
+### 42.1 — UI, menus and ordinary file-manager consolidation
+
+Inventory the actual command catalogue, visible menu entries, toolbars, key
+bindings, context menus, dialogs and available panel types. Identify missing
+entry points, misleading labels, dead controls, needless duplication,
+incorrect grouping and inconsistent focus/selection behavior. Keep the
+function-key row and deliberate menu/shortcut aliases; duplication that helps
+discoverability is not automatically a defect. Group actions by user intent
+(file, selection, search, view, tools, AI, system, settings, help are candidate
+groups, not a fixed menu specification). Preserve native context-menu rules
+and platform-specific capabilities.
+
+Exercise navigation, back/forward, parent, tabs, active/other panel, selection,
+sorting, filtering, local/remote paths, copy/move/rename/delete, conflict
+handling, archives, checksums, compare, search, F3/F4 and terminal integration.
+Use the existing command dispatcher, operation services and context-sensitive
+key map (Phases 9, 10, 10.10–10.11, 14.9, 16.10). A missing or unavailable
+capability is not a clickable illusion. Ordinary operations must not depend
+on a model. Review narrow windows, keyboard-only operation, focus, detached
+views, high contrast, EN/CS/AR and RTL.
+
+**DoD:** a checked inventory mapping each exposed command to its actual
+implementation, context and test; corrected regressions and user-facing
+help; representative no-AI end-to-end file-management scenarios on Windows
+and Linux, distinguishing headless tests from real desktop acceptance.
+No unrelated major refactor without the existing review process.
+
+### 42.2 — One search workflow, classical and semantic
+
+Classical name/mask/content/metadata searching stays deterministic and
+available without AI. Add an intelligent search route for a human description
+(e.g. "the document where I described the WireGuard server configuration",
+without knowing its filename). Reuse the native search and bounded inventory
+services to shortlist candidates before extracting content or invoking a
+model. Use Phase 17 extraction/rendering and Phase 31 local source-linked
+retrieval when available, not a second index or unrestricted background crawl.
+Make scope, depth, file types, exclusions, resource budgets, cancellation and
+coverage visible. Never silently send documents, OCR, embeddings or paths to
+a remote provider; apply destination-bound disclosure to the actual data.
+
+Both modes produce structured, stable, selectable results with source
+identity, path or virtual locator, provenance and relevant excerpt/evidence.
+AI relevance is a proposal, not proof; distinguish matches, candidates and
+unread/unsupported/denied/partial sources. The user can open the containing
+directory, select and scroll to the actual entry, preview with F3, edit with
+F4 where applicable, copy/move, or ask the agent for the next operation.
+
+**Panel contract (owner request):** classical search reveals the accepted
+result in the initiating active file panel by default; intelligent search
+reveals it in the other suitable file panel by default, preserving the
+conversation/working context. For a single accepted result, navigate and
+highlight automatically. For multiple results retain the result list and
+reveal the selected result; do not jump directories on every streaming hit.
+Offer an explicit destination override, resolve the initiating side and
+source stably across async work, and handle chat/virtual/detached/unavailable
+panels with a clear fallback rather than silently destroying their context.
+Opening the parent directory is not opening or executing the file. Revalidate
+existence, source, permissions and selection at navigation time.
+
+**DoD:** same native result-navigation command for both routes; tests for
+both pane orientations, single/multiple results, case-insensitive exact
+name and mask search, hidden/remote/virtual entries where supported,
+changed/missing files, stale async results, cancellation, preserved selection
+and context, and no-AI/offline search. Semantic tests use known relevant and
+irrelevant fixture documents, with exact source links and explicit coverage.
+
+### 42.3 — Shared context and actions: selection, F3, F4, agent
+
+Extend the existing pane-neutral WorkspaceContext and guarded source,
+working-copy, preview/diff and promotion contracts (16.3–16.4,
+16.7, 16.10–16.10c, 17, 25). A user can ask an agent about selected files
+or directories, a current F3 page/region/byte range, F4 text selection,
+cursor or current buffer, and the other panel as a source or destination.
+Capture an explicit, inspectable snapshot identifying the surface, selected
+resource, source revision/fingerprint, selection and authorized scope;
+context switching does not widen it. Unsaved editor changes must be
+distinguished from saved bytes and exposed only with the owner's explicit
+choice. Support both panel orientations, floating/detached surfaces and
+multiple documents; no implicit scanning of unrelated open buffers.
+
+Examples: "explain this paragraph", "fix this selected function", "translate
+these files", "compare these two sheets", "find similar pictures", "put the
+reviewed output in the other panel". Agent proposals become native
+review/diff/preview actions, with exact target, backup, collision behavior,
+safe placement and verified result. An accepted artifact is visible and
+selected in the appropriate file panel, available to F3/F4 or a registered
+application, with a link back to its provenance. Never silently save a dirty
+buffer, overwrite a changed source or make unsupported edits.
+
+Use one underlying operation implementation for equivalent native UI,
+keyboard, CLI, MCP and agent actions, with caller-appropriate authorization.
+Not every internal command is an agent capability: expose only appropriate
+typed, scoped actions through the existing catalogue and execution broker.
+Do not give a model arbitrary UI automation, raw command dispatch, blanket
+filesystem access or the human's standing permissions. Use the existing
+approval channel, audit, checkpoint and recovery machinery.
+
+**DoD:** headless and UI acceptance demonstrating selection → agent →
+reviewed change → editor/preview/panel → user verification, including both
+sides, detached view, stale sources, unsaved buffer handling, denied remote
+disclosure, rejected changes, backup and restoration. The same basic
+operations work without AI and require no duplicate execution path.
+
+### 42.4 — Document capabilities beyond plain text
+
+Use the existing viewer, renderer/plugin contract and bounded progressive
+source processing to extend actual agent-readable content beyond text and
+scripts. Record a per-format, per-operation capability matrix: metadata,
+preview, structured extraction, analysis, editing and creation are separate
+capabilities. A format being viewable does not imply agent-readable content
+or safe editable round trips. Prefer reuse of trusted native parsers and
+installed applications over duplicating sophisticated document engines.
+
+First practical targets: PDF (including page/text mapping and scanned-page
+OCR where available), spreadsheets XLSX/ODS and legacy XLS, documents
+DOCX/ODT and legacy DOC, then PPTX/ODP and other supported formats. Keep
+legacy formats explicitly unsupported where no verified authorized
+integration exists (17.4); this is a requirement to investigate and support
+through suitable providers, not a claim that the native viewer already
+handles them. Preserve sheets, cells, values, formula text, tables, page
+and slide identity, source locations and relevant embedded media when
+supported. Distinguish extraction from rendered appearance and formula
+results from formula source; never execute document macros, active content
+or external links just to read a document. Encrypted/corrupt, unsupported,
+partially extracted, and missing-tool cases are reported rather than guessed.
+
+Use the existing context assembler, progressive reads and evidence tracking
+for large documents, including a text-only model receiving an authorized
+structured extraction. All generated or edited artifacts use the review/
+verification pipeline, preserve original files by default and state format
+fidelity limits. Keep passive F3 fast, bounded and independently useful.
+
+**DoD:** real safe fixture documents for each claimed format, known values
+and source locations, corrupt/encrypted/unsupported input, budgets and
+cancellation, no active content or unauthorized egress, visible F3 and
+agent-readable content from the same authorized source; verify actual
+output formats with independent readers where practical.
+
+### 42.5 — Images, audio, video and other specialist media
+
+Make existing and future native thumbnail/viewer/metadata capabilities
+available to the agent where appropriate. Add bounded image pixels/regions,
+metadata, OCR, audio transcripts/time ranges, video keyframes/selected
+segments and structured timeline information via native services or
+authorized specialist integrations. Preserve spatial/temporal provenance
+and distinguish observed evidence from model inference. Select models and
+tools by genuine supported modality; a text-only model may use extracted
+metadata or transcripts, but cannot claim to have seen or heard unprovided
+media. Do not upload entire files or assume consent for derivatives.
+Support cancellation, progress, size/duration/pixel budgets, codec/licence
+review, unknown/unsupported formats and resource-aware scheduling.
+
+Enable transformations, creation and editing only where an actual capable
+tool exists; specialist operations may be performed by an installed app
+through MCP rather than reimplemented in RC. Long rendering/transcoding
+jobs reuse asynchronous job and workload contracts. Keep source immutable
+until reviewed promotion. Return artifacts with preview/launch actions and
+verified format, never fake a result when an engine is absent.
+
+**DoD:** image, audio and video fixtures with known regions/timecodes;
+appropriate local or explicitly authorized extraction, agent-visible
+evidence and output artifact review; unsupported modality and denied
+disclosure tests; no implicit execution, no fictitious render or playback.
+
+### 42.6 — Craft Suite: first reference application ecosystem
+
+Craft Suite is the first reference integration, not a required dependency.
+Reuse Phase 18.2a–18.3's declarative universal panels, renderer registry,
+16.31–16.37's MCP broker and Phase 27's installed-application registration,
+capability lookup and on-demand activation. Preserve the existing Craft
+suite catalogue in Phase 18; do not guess actual tool names, product
+features, version compatibility or launch arguments.
+
+Inventory actual installed Craft applications, versions, documented MCP
+registrations and live advertised schemas with the owner. Catalogue what
+each really supports (read/preview/extract/edit/create/export/publish,
+dirty-document lifecycle, progress/cancel and supported formats).
+Prioritize document and media workflows requested here while respecting the
+existing risk/value ordering in Phase 18: start with read-only listing,
+small artifacts and safe extraction (PDFCraft/GridCraft and LightCraft/
+PhotoCraft when available), then additional document/presentation/design
+and mail integrations, then render-heavy video/animation/3D and other
+specialist applications as verified capability and job infrastructure
+permit. Include audio tools where a verified implementation exists. A
+missing application or capability is a legitimate gap, not an instruction
+to invent a server or silently install it.
+
+Expose semantic, provider-neutral capability lookup (e.g. spreadsheet.create,
+document.extract, image.inspect; illustrative identifiers only). Bind to an
+actual authorized tool and its current schema; native implementations,
+Craft apps and other compatible applications remain interchangeable where
+their capabilities genuinely match. Prefer reviewed declarative manifests
+and version/compatibility limits over product-specific hardcoding. Installed
+does not mean trusted, discovered does not mean authorized, and a cached
+tool schema does not prove a live capability. No separate agent per app;
+the existing agent may discover and orchestrate many tools.
+
+**DoD:** fixture-based manifest and MCP tests, plus separately recorded
+live acceptance with available Craft apps; prove one source/preview workflow
+and one reviewed artifact workflow through the same shared broker, including
+activation, version/schema changes, cancellation, unavailable/denied tool,
+dirty document and result verification. Do not mark the suite integrated
+from a mock, a name list or a successful handshake alone.
+
+### 42.7 — End-to-end shared workplace acceptance
+
+Reference scenario: select a directory of DiskChecker PDF certificates;
+ask the agent to compare verified measurements by manufacturer and age,
+prepare a spreadsheet with charts and an English presentation. Reuse
+native search/selection, PDF extraction (PDFCraft if supported), GridCraft
+or another authorized spreadsheet engine, and DeckCraft or another
+presentation engine. Verify data, units and calculations against the
+originals; report missing or partial records. Keep private identifiers out
+of external disclosure unless separately approved. Each resulting file
+appears in the chosen panel and can be previewed, inspected or edited by
+the human. An equivalent smaller fixture is sufficient for the first
+vertical slice; actual tools and capabilities must be verified before
+promising the full scenario.
+
+Acceptance is not "the model said it finished". A person can follow source
+evidence, see the actual artifacts, reproduce key checks, decline/defer an
+operation, cancel, resume safely and continue manually. Test operation
+with AI disabled, local model and authorized remote model separately;
+do not infer native Windows GUI acceptance from cross-compilation.
+Update ImplementationStatus and help per slice with supported formats,
+native/optional/external status, limits and exact tests. Work through
+42.1–42.3 first, develop 42.4–42.6 as paired vertical slices, then 42.7.
+No premature mandate to implement every media editor or every Craft app.
+
+**Dependencies / reuse:** Phases 8–10 (MCP/native UI), 14.9 (focus/keys),
+16.0–16.0h (policy and broker), 16.3–16.10c (source, workspace copies,
+preview and editor), 16.31–16.37 (MCP and tool catalogue), 17 (viewer and
+extraction), 18 (plugins and Craft suite), 25 (durable work and approvals),
+27 (discovery), 31 (local knowledge), 39 (providers), 40 (working environment).
+All 42.x items are planned consolidation/acceptance work, not new verified
+features. This roadmap does not change the current accepted workload.
+
+### 42.8 — Broad native toolkit and local MCP; proportionate decisions
+
+The toolkit defines the system's practical strength. Inventory native
+actions and expose suitable typed, scoped operations through the existing
+local MCP server and agent capability catalogue, not a second application
+API or raw unrestricted shell. Cover file/panel/editor/viewer/search,
+network diagnostics and connections, SSH/SFTP, credential-reference
+operations, system diagnostics/package/service management, databases,
+Git, documents/media and workflow controls as actual implementations
+become available. Native commands and agents share underlying services;
+the permissions differ by caller and approved task. Keep credential
+material in its custodian; an agent can request use of a key reference,
+not extract the private key. Match schemas, scopes and error reporting
+to actual supported operations, including remote vs local identities.
+Do not make every human-only command callable by an agent automatically.
+
+A clear objective does not prove access rights: inspect the environment
+and verify the actual authenticated identity and allowed operations.
+An agent must ask when the user's intent or materially consequential
+scope is ambiguous. Technical uncertainty is resolved by authorized
+inspection/documentation where possible; ordinary delegated implementation
+choices do not require needless dialogs. Explain significant risks and
+alternatives, request proportionate approval, and allow approval of a
+clearly bounded related plan where supported by existing policy. A
+recommendation or scope-level approval never authorizes undisclosed
+destinations, elevation, changed targets or unrelated operations.
+Never require confirmation of every harmless technical substep when
+the operation is already in scope. Reuse 25.12, 40.3 and 43.1.
+
+Reference administrator workflow: the owner connects to an explicitly
+authorized Linux test server using an existing account with verified
+sudo capability and requests a key-based root connection, then restriction
+of other login methods after verification. Clarify whether the restriction
+applies only to root or every account, what alternatives remain, and
+whether there is an independent recovery/console route. Prefer retaining
+ordinary user plus sudo where appropriate; respect a verified and
+explicitly approved administrative choice. Use the existing SSH,
+credential and remote-system tools (13, 19, 20, 21, 29), not a bespoke
+one-off root-login tool. Plan and test in a disposable VM first;
+require explicit approval for privilege/access-policy changes, preserve
+the existing authorized session and a verified recovery route, keep
+private keys local, validate the proposed configuration, verify a
+separate new connection before restricting old methods, and verify
+both allowed and denied access. If safe recovery or verification is
+not available, report and stop rather than lock the owner out. Do not
+change other users' access by inference. No real server changes are
+authorized by this roadmap example.
+
+Second reference: VMware fails after a Debian kernel update. Use
+read-only inspection to identify the running kernel, installed matching
+headers, VMware version and actual module/build error; propose an
+appropriate repair using supported package/module tools, with explicit
+approval for privileged changes. Verify module and application
+behavior; do not assume every failure is missing headers or every
+version is compatible. This is a manual on-demand task, not a reason to
+install a background monitor.
+
+**DoD:** native/MCP operation inventory, schema/permission tests,
+successful and denied fixture calls using the same operation service,
+credential reference without secret leakage, ambiguity resolved before
+consequential changes, and isolated recovery/lockout-prevention
+acceptance for the administrator scenario. Real remote operation
+evidence is separate from simulated tests.
+
+## Phase 43 — RCHarness Project Lifecycle: guided, iterative professional development (owner direction, 2026-12-06, recorded)
+
+**Purpose:** reproduce the owner's actual successful development process in
+RCommander, rather than treating a one-sentence project idea as an instruction
+to immediately generate code. The ten stages below are the first built-in
+software-development methodology, a versioned reusable workflow template for
+RCHarness, not ten mandatory screens, a second scheduler or a second agent
+engine. Other methodologies can later reuse the same runtime for education,
+documents, infrastructure, research and creative work. Small routine tasks
+keep the proportionate ordinary workload path. Project creation and planning
+do not by themselves authorize execution, installation, expenditure or data
+disclosure. All items are planned until their evidence is recorded.
+
+Reuse 16.16–16.21 prompt/workload/runtime contracts, 16.27–16.30 teams,
+RCHarness's existing Blackboard, project memory and TDD contracts, 25.5–25.12
+durable execution, capacity and assignment governance, 32 workflow graphs,
+36 toolchain/integrity and 40.2–40.4 environment preparation and native
+structured decisions. Phase 42 supplies the common toolkit and human/agent
+workplace. Phase 41 contractors are optional workers, not prerequisites.
+Phase 38 may improve the methodology's instructions through measured
+experiments after the functional foundation; the project methodology does not
+wait for the entire Academy.
+
+### 43.1 — Discussion and requirements, before implementation
+
+Start with the user's objective in their own words. No production code,
+scaffolding, dependency installation or project changes merely because a
+project idea was submitted. Read-only inspection/research is allowed only
+within existing scope and policy. Analyze the whole request and prior
+approved decisions first. Identify goals, required features, platforms,
+constraints, exclusions, quality targets, available hardware and budget,
+deployment/distribution needs and acceptance criteria as relevant. Ask only
+about material unresolved uncertainty. Do not ask again for answers already
+provided, verified facts available through authorized inspection, or
+implementation details already delegated. Distinguish an explicit requirement,
+an unambiguous logical implication, a preference, a tentative assumption, a
+learning objective and a delegated technical decision. Record provenance;
+a plausible inference is not an explicit user requirement.
+
+**Understand the reason before proposing alternatives.** If the user proposes
+an apparently unsuitable technology, first consider whether its purpose is
+already clear; otherwise ask why it was chosen and which properties matter.
+The answer may reveal an educational goal, prior experience, familiarity,
+deployment constraint, performance need or simple preference. Examine real
+compatibility and trade-offs, recommend the closest suitable alternative
+when beneficial, and respect the user's final informed choice. Explain
+impossible or unsafe requirements truthfully rather than pretending to meet
+them. No silent substitution of the requested product; no repeated challenge
+to a settled decision without a material new fact. Reuse 25.12.3 manager
+review and 40.3 structured decision proposals.
+
+For each material choice offer contextually relevant options, concise
+explanations and a recommendation when justified, plus **My own proposal**,
+**Decide for me**, and **Can we talk about it?**. These options are always
+available for genuine design choices, not a mandatory form for every message.
+Discussion opens a two-way conversation in the same decision context; either
+party can ask questions, revisit reasons and refine alternatives. Return to
+the decision when ready; discussing, delegating or recommending is not
+authorization to execute. The user can defer or cancel. Preserve answers
+across interruption. A decision record includes original wording, reason,
+alternatives, recommendation, final choice, explicit/delegated authority,
+constraints, revision, dependencies and reopening conditions. Retain the
+existing original/edited/accept/cancel assignment choices.
+
+Reference case: a modern original brick-breaker inspired by Arkanoid, many
+levels, multiplatform, GPU-accelerated graphics, antialiasing and different
+level themes. If the owner proposes assembly, ask why when not already
+known, and determine target devices, graphics quality, hardware resource
+limits and portability priorities. Assembly may be an explicit learning
+objective or a platform constraint, or simply the only language the owner
+knows. Explain architecture-specific effort and graphics integration;
+consider native C/C++ and appropriate graphics libraries or C#/.NET and a
+suitable game framework when they fit. Offer to explain unfamiliar code,
+teach the language during development or add useful function-level
+documentation if the user wants it. Do not insist on a particular language.
+Do not promise compatibility, low resource use or licensing suitability
+without evidence. Use original assets/code and verify distribution rights.
+
+Counterexamples: a real pointer-manipulation learning project already
+narrows the language choice; do not offer ordinary Python as an equivalent
+solution or ask why pointers are needed. A Windows-only project does not need
+a question about Linux support. If the objective is also native performance
+and no separately installed dependencies, consider Win32 C/C++, applicable
+system-provided .NET Framework, or supported self-contained modern .NET/AOT;
+verify target OS/runtime versions, libraries, deployment and measured
+performance. Windows-only alone does not logically require those additional
+constraints. If the user explicitly names their existing PostgreSQL
+database, do not repeat the database-choice question unless a real conflict
+emerges.
+
+Adapt communication to the user's experience and learning preferences
+(result-oriented, collaborative, educational or expert collaboration are
+illustrative profiles). Quality, verification and authority are identical
+across profiles; only explanation and degree of participation change. Offer
+source explanations and meaningful comments, not indiscriminate noise.
+Planning finishes when the user and agent have sufficient shared understanding
+to make a responsible plan, not after a fixed number of questions. A complete
+objective may proceed directly to plan review. Record unresolved assumptions
+and ask about any blocker before implementation.
+
+**DoD:** fixtures for complete and incomplete objectives, implied vs assumed
+constraints, reason-dependent language choices, custom and delegated choices,
+discussion round trips, cancellation, restart, expert and beginner profiles;
+no redundant or irrelevant technology questions; no implementation effect
+before planning/authorization. Test the reference examples with scripted
+models and separate qualified live review where authorized.
+
+### 43.2 — Implementation Plan: a versioned hierarchical contract
+
+Generate a human-readable ImplementationPlan.md with a machine-readable
+projection of the same authoritative project graph, not competing plans.
+Use stable node IDs and nested phases/substeps, dependencies, scope,
+requirements, expected outputs, assigned role, budgets, prerequisites,
+Definition of Done, test strategy and evidence references. Separate a
+proposal from an approved revision and separate requirements from status.
+Preserve existing repository conventions; import or extend a real project
+plan rather than replacing it with a boilerplate template. Validate
+dependencies and feasibility, surface cycles, gaps and missing tools,
+and present the complete plan for owner review before implementation.
+Support a collapsible tree in the project UI and a readable Markdown export
+that remains useful without RC.
+
+**DoD:** tree/graph round trip, stable IDs on insertion and reordering,
+dependency validation, approved revision binding, invalid plan refusal,
+reopen/import without executing, and preservation of historical evidence.
+
+### 43.3 — Assemble workers and divide responsibilities
+
+After agreement on the plan, identify needed skills and recruit/configure
+appropriate native agents, external runtimes or humans through the existing
+team/role and contractor contracts. Define ownership, workspaces, interfaces,
+dependencies, communication routes, review independence and resource
+reservations. A single qualified model may take distinct roles with the
+weaker independence honestly disclosed. Do not select roles or providers
+by brand loyalty or require unnecessary paid models. Present a team plan
+with expected costs/resources and ask for material owner decisions.
+
+**DoD:** one- and multi-worker fixture teams, role changes and capacity
+handover without losing task ownership, distinct reviewer evidence,
+missing capability and denied disclosure, no duplicate work or self-grant.
+
+### 43.4 — Phased, test-first, interruptible development
+
+Execute dependency-ready approved nodes in small coherent increments.
+For each behavior change use Red–Green–Refactor where applicable: establish
+baseline, define observable tests before implementation, implement, verify,
+review and commit/document the result. Record true test commands, revision,
+platform, pass/fail/skip, limitations, artifacts and outstanding issues in
+ImplementationStatus.md and the existing ledger. Update help as behavior
+changes. A checkpoint and verified evidence are required before a step is
+complete. Preserve safe cancellation, suspension, restart and provider
+replacement without losing decisions, source evidence or replaying effects.
+Do not hide failures, fabricate tests or discard other workers' changes.
+
+Three owner-selectable working modes, switchable during a project:
+automatic within approved plan and boundaries; interactive with regular
+demonstrations, owner questions and manual tests; stepwise with specified
+nodes and explicit gates (e.g. do 5 and 6, discuss 7 next). Mode changes
+affect coordination, not underlying permissions or quality. Freeze new
+dispatch as needed and settle active units safely. Wait only for decisions
+that block dependent work; independent authorized nodes may proceed.
+
+**DoD:** one small real project through all modes, switching while active,
+interruption between test/implementation/commit, verified recovery,
+budget/permission boundaries, failure evidence and provider handover.
+
+### 43.5 — Feedback and living plan; repeat 43.2–43.5
+
+After each meaningful increment the owner may inspect, test, approve,
+reject, suggest an improvement or propose new scope. Agents can issue a
+specific manual test assignment and pause affected nodes, with instructions,
+expected behavior, exact build/revision, relevant environment, and feedback
+(pass/fail/not tested plus free text and optional approved evidence).
+A human observation is labelled human evidence; do not claim an automated
+or agent visual test from it. Record responses durably and route defects
+back to the responsible worker.
+
+Changes are proposed, reviewed and versioned, not silently applied. Add
+nested subpoints rather than renumbering history. Identify impact on
+dependencies, already verified behavior, estimates, team assignments and
+tests; invalidate/reopen only affected evidence while preserving history.
+Accept, edit, defer or reject changes. Unapproved ideas enter backlog.
+Repeat plan/team/implementation/feedback as needed until the agreed
+functional scope is achieved. A new idea is not a failure of planning and
+does not silently expand an already accepted work unit.
+
+**DoD:** interactive fixture with a user-discovered UI defect and a new
+feature idea; reviewed revision, targeted regression and dependency
+revalidation, rejected/deferred change, manual feedback after restart,
+independent work continuing while a dependent node waits.
+
+### 43.6 — Complete testing and acceptance
+
+After functional scope is achieved, freeze feature additions for the
+acceptance pass. Run the complete agreed test matrix: unit, integration,
+end-to-end, platform, install/update, failure/recovery, security, and other
+project-relevant checks. Record exact version, environment, commands,
+observations and gaps. Agents may assign targeted tests to the human where
+they cannot observe visual quality, accessibility, actual hardware or real
+usage; provide concrete test cases and a clear way to report results.
+Distinguish automated, fixture, live, manual and not-run evidence. A failed
+mandatory gate returns to the appropriate earlier node and is retested;
+no unsupported claim of completion.
+
+**DoD:** acceptance matrix with a failing gate, human-only check, missing
+platform and repaired regression; release stays blocked until agreed gates
+are met or the owner explicitly revises the scope and records the limitation.
+
+### 43.7 — Re-Check and Optimization: a distinct second pass
+
+No new functional scope during this pass. Inspect the complete product
+for maintainability, duplication, lifecycle/resource handling, memory use
+and leaks, allocations/cache, CPU/GPU utilization, latency, thread
+management/synchronization/races/deadlocks, stability, security,
+dependencies, compatibility and distribution. Select relevant metrics,
+workloads and measurement tools; measure a baseline before changing
+behavior and repeat comparable measurements after changes. Record the
+environment, tool, method, results and trade-offs; no fabricated benchmark
+or performance gain. Independent review preferred. Reuse AGENTS.md
+refactoring governance for major changes; preserve behavior with regression
+tests and a recoverable baseline. If a necessary feature change is found,
+reopen the plan explicitly rather than hiding new scope as optimization.
+
+**DoD:** at least one reproducible before/after measurement and verified
+improvement or documented decision to retain baseline, plus regression
+and concurrency/lifecycle checks appropriate to the reference project.
+
+### 43.8 — Complete user and technical documentation
+
+Produce and verify documentation against the actual implemented product,
+not the initial aspirations. Include installation, prerequisites, supported
+platforms, use, examples, troubleshooting, limitations, architecture,
+build/test/recovery procedures, licence and third-party notices as relevant.
+Documentation has been maintained throughout; this is the completion and
+consistency pass. The user chooses language(s) and depth, including
+educational explanations when wanted.
+
+Suggested portable human-readable documents (adapt to project scale and
+existing conventions, do not create empty boilerplate or competing stores):
+ProjectSpecification.md, Architecture.md, ImplementationPlan.md,
+ImplementationStatus.md, DecisionLog.md, TestPlan.md, TestResults.md,
+DevelopmentHandoff.md, OptimizationReport.md, UserGuide.md, ReleaseNotes.md.
+Render/project existing canonical structured records and evidence where
+possible. Do not require RC to read or continue the project.
+
+**DoD:** verify documented commands and reference examples against the
+candidate revision; cross-check actual capabilities, limitations and
+evidence; no secrets or unreviewed private transcripts in export.
+
+### 43.9 — Final polish
+
+Review usability, interaction consistency, localization, accessibility,
+visual appearance, error messages, startup and installer experience with
+the owner where relevant. Fix agreed defects and retest affected behavior.
+Do not quietly add major features; propose a future release or reopen an
+approved plan node. Use actual screenshots/manual feedback where required,
+not invented visual verification.
+
+**DoD:** agreed polish checklist, real user or qualified reviewer feedback
+where necessary, targeted regression and final same-revision acceptance.
+
+### 43.10 — Completion and handoff
+
+Present the final scope, tested artifacts, evidence, remaining limitations,
+known risks, instructions and suggested future work. Obtain the owner's
+acceptance; build/package/distribute only within authorized scope, with
+appropriate separate publication approval. Preserve project sources, docs,
+decision history, verification and recoverable workspace state; no
+mandatory service or RC account to use the finished product. The project
+may be closed, archived or reopened as a new approved revision.
+
+**DoD:** a small reference project progresses through the entire lifecycle
+from one sentence to verified product and documentation, including
+iteration, manual test, pause/reopen and independent checks; final artifacts
+are usable outside RC. Distinguish fixture proof from a genuine live
+project and platform acceptance.
+
+**Delivery order:** define the methodology and shared decision record on
+the existing workload graph first (43.1–43.2); then team binding and
+interactive iteration (43.3–43.5); then complete quality/release gates
+(43.6–43.10). Begin with a small project, not a giant new orchestration
+subsystem. Reuse existing implemented features and the Phase 42 toolkit;
+only demand capabilities actually required by the reference project.
+
+## Phase 44 — On-demand operation, native schedules, notifications and later frontends (owner direction, 2026-12-06, recorded)
+
+Clarifies and extends 25.5–25.10 (especially 25.7–25.9), 32.4, and the
+existing headless-first and future TUI contracts. Persistent knowledge and
+work state do not require a persistent process. The default is manual,
+on-demand operation: no mandatory daemon, background inference, service,
+watchdog, autostart, polling or external notification infrastructure.
+The runtime's internal dependency scheduler remains the owner of work
+dispatch; the operating system owns time-based process activation.
+
+### 44.1 — Closing the navigator while work is active
+
+With no active work, close normally. With active work, show actual tasks
+and current safe boundary; ask whether to **Postpone and exit** (drain,
+durable checkpoint), **Finish accepted work in the background and exit**
+(detach GUI, retain only the necessary runtime for this work), or stay
+open. Preserve an explicit cancel/stop path. Never silently continue
+background work or discard edits. Background continuation uses one
+authenticated runtime owner and existing journal; reopen/reattach instead
+of duplicating execution. Show a system tray/process indicator when
+supported, with status, pause/stop, reopen and pending decisions. If
+unattended work needs an ungranted approval, record the question and pause
+the dependent operation; do not keep an idle process forever waiting for a
+human. When the authorized queue completes or reaches a safe blocked
+state, persist results and terminate unless the owner explicitly chose
+another bounded lifetime. No hidden restart/watchdog. Support explicit
+"finish these tasks and shut yourself down".
+
+**DoD:** real GUI close with no work, postpone, continue, reopen,
+approval-needed, final process exit and no surviving unintended child
+process; crash/restart and duplicate-claim protection.
+
+### 44.2 — System-native scheduled activation
+
+The task board/workflow editor may register explicitly approved native
+schedules (Windows Task Scheduler, Linux systemd user timers, cron
+where appropriate; future platform adapters only when supported).
+A schedule launches the authorized RC headless/CLI task at its due time,
+without an always-running RC scheduler process. Use stable task and
+workflow revision IDs, actual execution identity, approved arguments,
+time zone, next activation, missed-run rules, bounded concurrency and
+budgets. Prefer deterministic tools for ordinary maintenance; use AI
+only when necessary and authorized. Example: a daily system-update
+check or separately authorized installation procedure. No unattended
+privilege escalation, secret in scheduler command arguments or blanket
+approval for changing future operations. Revalidate each run against
+current permissions, targets and relevant package/update policy.
+A task that cannot proceed safely without a person reports and pauses.
+
+Provide create/list/edit/disable/remove/test-run with actual OS state,
+safe reversible registration and cleanup on uninstall or portable opt-out.
+Do not claim tasks run while the machine is off or while the platform
+cannot launch the requested identity. No automatic service creation
+from defining a workflow.
+
+**DoD:** mock clock/timezone/missed-run/concurrent-trigger tests, actual
+native registration and activation on supported systems with isolated
+harmless jobs, disable/remove, no RC process between scheduled jobs,
+and correct behavior for sleeping/offline hosts and revoked permissions.
+
+### 44.3 — Safe system shutdown and restart
+
+On supported OS shutdown/logoff signals, stop admitting new units,
+finish only the current safe unit if time and policy allow, verify and
+persist its receipt, then flush a durable checkpoint and exit. Respect
+the OS deadline; do not promise completion of an arbitrary operation
+or indefinite shutdown inhibition. If the current effect cannot be
+verified, record the precise interrupted/uncertain state and reconcile
+before any retry at the next authorized activation. Existing pre/post
+checkpoints are mandatory throughout work, not only on shutdown.
+Restore saved context first without executing recorded operations.
+Reuse 25.7–25.8 and the CK.1–CK.6 contract; handle forced kill and power
+loss truthfully.
+
+**DoD:** ordinary close, OS shutdown with sufficient/insufficient time,
+forced termination, interrupted external effect, recovery and no
+duplicate effect on Windows/Linux with platform-specific evidence.
+
+### 44.4 — Completion: notify, then exit
+
+Use the operating system's native local notification mechanism (Windows
+notifications, Linux desktop notification service where available).
+After completion, safe pause or failure, verify what can be verified,
+persist outcome and a concise report in the existing task ledger, submit
+a privacy-friendly system notification, then exit. A notification may
+open the corresponding task on demand if the platform supports it.
+No custom push server, ongoing polling or permanent tray process after
+work finishes. Notification delivery can fail or be unavailable without
+a desktop session; the durable task report is authoritative and visible
+on next launch. Distinguish notification submission from actual display
+or receipt. Do not expose confidential paths, data or credentials in
+notification text.
+
+**DoD:** success, partial/failed/blocked result, absent notification
+service, no logged-in desktop, notification action, persisted report and
+actual process exit. Report notification and task outcome independently.
+
+### 44.5 — TUI after the usable GUI; optional headless frontend
+
+After the agreed GUI/native integration and relevant practical acceptance
+are stable, develop TUI over the same headless services, commands,
+context, permissions and evidence, not a duplicate implementation.
+CLI and optional headless execution support on-demand work, native
+scheduled activation and explicitly authorized remote/MCP clients.
+Headless does not mean daemon: a bounded foreground or background
+process may finish and exit by itself. Any longer-lived service mode
+is separately optional, visible, explicitly enabled and easy to stop,
+disable and uninstall; it must not resurrect itself contrary to the
+owner's decision. Expose authorized safe stop/exit through every
+supported frontend, without granting arbitrary process authority.
+Keep GUI, TUI, CLI and agent behavior consistent where their actual
+capabilities allow; explain unavailable interactive features.
+
+**DoD:** same operation and denied operation via multiple frontends,
+shared checkpoint recovery, optional headless activation and automatic
+exit, no mandatory service and no unapproved startup entry; actual TUI
+and platform-specific evidence before claiming parity.
+
+**Delivery order:** 44.1, 44.3 and 44.4 extend the existing Stage D
+runtime lifecycle work; 44.2 extends Stage J optional triggers (can be
+delivered as an independent bounded slice after safe lifecycle);
+44.5 follows a stable usable GUI and Phase 42 integration. No ordinary
+file-management or provider feature requires a persistent service.
 
 ## Ideas backlog (not scheduled yet, cheapest value first)
 
