@@ -10375,9 +10375,17 @@ the one unimplemented capability reporting itself.
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | clean |
 | Workspace tests | `cargo test --locked --workspace -j 16` | **3,172 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,149 passed, 0 failed, 15 ignored** |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47691753245` | `04b0ea2` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47691755653` | `04b0ea2` | **success** |
 
 ### Recorded gaps, not claimed as done
 

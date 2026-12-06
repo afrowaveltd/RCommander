@@ -126,6 +126,13 @@ Verifying real coverage needs a character-map parser in production code, which t
 | Quality gates `47686623329` | `862ed5d` | **success** (authentication guard, Windows test build, Linux workspace; opt-in jobs skipped by design) |
 | Windows portable test build `47686625864` | `862ed5d` | **success** |
 
+### Hosted verification
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47691753245` | `04b0ea2` | **success** (authentication guard, Windows test build, Linux workspace; opt-in jobs skipped by design) |
+| Windows portable test build `47691755653` | `04b0ea2` | **success** |
+
 ### What is not done, and is not claimed
 
 - **No live provider request was made.** The live acceptance is prepared (`Docs/LiveProviderAcceptance.md`
@@ -2233,6 +2240,7 @@ were one-way doors, and seven clipboard/path copies were unreachable. All fixed,
 | --- | --- |
 | `cargo fmt --all --check` | clean |
 | `cargo test --locked --workspace` | **3,172 passed, 0 failed, 15 ignored** (baseline 3,158 preserved, 14 added) |
+| `cargo test --locked --workspace --all-targets` | **3,149 passed, 0 failed, 15 ignored** |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
