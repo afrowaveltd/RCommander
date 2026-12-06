@@ -690,7 +690,7 @@ mod tests {
             .insert("engine".into(), ServiceState::Stopped);
         model.release_local_service();
         assert!(!model.service_is_running());
-        assert_eq!(model.service_owned_by("engine"), false);
+        assert!(!model.service_owned_by("engine"));
     }
 
     #[test]

@@ -682,8 +682,8 @@ impl Probe for SequenceProbe {
     }
 }
 
-/// A plan for a real program that does nothing for a while.
-#[cfg(unix)]
+/// A plan naming one program. It is data, so every platform can build it; only the tests that
+/// actually spawn something are Unix-only.
 fn sleep_plan(program: &str, args: &[&str]) -> StartPlan {
     StartPlan {
         connection: "test".to_string(),

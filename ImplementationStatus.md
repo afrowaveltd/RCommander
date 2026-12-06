@@ -9519,3 +9519,109 @@ real loopback SFTP round trip, any live or paid provider, and the hosted CI gate
 
 Disk: 206 GB free at the end, unchanged. `target/` stayed under 18 GB in the standard layout;
 no duplicate target directory was created and no `cargo clean` was run.
+
+## 2026-12-06 — Local inference provider lifecycle (owner report; LIS.1–LIS.5)
+
+The owner's report was practical: Strata is configured as a local provider, Strata is not running,
+and the application could only say so — a request failed with a transport error and the owner had to
+leave the window, find the server's own command and come back. The requested outcome was that
+RCommander offers that startup, and performs it when the owner approves.
+
+It is implemented as one **provider-neutral lifecycle mechanism**, not a Strata-shaped exception:
+`rc-runtime::local_service`, with Strata and Ollama as rows in one engine table.
+
+| Step | What exists | Where |
+| --- | --- | --- |
+| LIS.1 | Bounded read-only identification with six states: nothing listening, engine booting, engine ready, a foreign listener, a non-local endpoint, or could not be told. Loopback only; identity requires the engine's own branded answer | `local_service/engines.rs`, `local_service/probes.rs` |
+| LIS.2 | A start plan built from the existing catalogue, or a refusal naming what is missing: program resolved on the owner's search path through the existing `system_info::Host`, arguments from the engine's documented command, run configuration from the engine's own listing | `local_service/plan.rs`, `local_service/profiles.rs` |
+| LIS.3 | A supervised start: bounded, cancellable readiness loop, the child stopped on timeout, cancel, early exit and drop; a refusal before spawning when the endpoint already answers or answers as something else | `local_service/process.rs` |
+| LIS.4 | The reviewed offer in the application: the exact command is shown before anything runs; the Providers view reports the last observed state and offers check / start / stop-own-service; a refused request on a local connection offers the same reviewed start once per session; every start is written to the existing audit chain | `rcommander/src/model/local_service.rs`, `ui/provider_view.rs`, `ui/app.rs`, `model/chat.rs` |
+| LIS.5 | Strata's documented `serve --profile … --host … --port …` and Ollama's `serve` with `OLLAMA_HOST`; a third engine would be a table row | `local_service/engines.rs` |
+
+Decisions worth recording, because each replaces a plausible alternative:
+
+- **Nothing starts without a reviewed command.** There is no timer, scheduler, retry or automatic
+  start in `rc-runtime::local_service`, and the window has no path from a failed request to a spawned
+  process that skips the dialog. Automatic start remains out of scope (plan LIS, PCX.4).
+- **A start is only for an endpoint that does not answer.** `launch` identifies first and refuses
+  `AlreadyRunning` or `Foreign` *before* spawning, so a start never fights a service for a port and
+  never restarts one that works.
+- **Only loopback.** A LAN or public endpoint is `Remote`; it is not dialled by the identification and
+  has no plan at all.
+- **The supervisor owns only what it started.** `Supervised::drop` stops its own child, and there is
+  no adoption path. The application stops its service on exit and offers "Stop the started service" in
+  the view; a service the owner started is never touched.
+- **A probe that could not decide is not "not running".** `Unknown` is a distinct state, so a proxy or
+  policy failure cannot masquerade as a stopped engine and invite a start.
+- **The view does not probe.** The Providers view draws the last explicit observation; opening it
+  still sends no request anywhere.
+
+### Fixture evidence (all offline, no socket, no process except where marked)
+
+| Check | Count |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib local_service` | 30 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::local_service` | 8 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib ui::provider_view` | 7 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::chat::tests::only_a_refused` | 1 passed |
+| `cargo test --locked -p rc-i18n --lib` | 68 passed (EN/CS/AR key and placeholder parity) |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+The fixtures cover: refusal, timeout, error status, a foreign OpenAI-compatible answer, a booting
+engine, a ready engine, a remote endpoint that is never dialled (asserted by an empty request log),
+bounded provider evidence, the exact Strata and Ollama plans, an IPv6 loopback, an owner-named run
+configuration that is not installed, an ambiguous installation, a missing program, a hosted kind, an
+HTTPS endpoint, a start that times out (child reaped), a child that exits (status reported), a ready
+service whose pid is gone after `drop`, a cancel that spawns nothing, `AlreadyRunning` and `Foreign`
+refusals before spawning, a failing listing, and the once-per-session offer. Process-spawning tests are
+Unix-only and compiled out on Windows rather than pretended.
+
+### Live acceptance on the owner's machine
+
+Bounded, opt-in (`RCOMMANDER_LIVE_LOCAL_START=1`), synthetic prompt, 96-token cap, and the service
+stopped at the end. Commands: `cargo test --locked -p rc-runtime --test local_service_live -- --ignored --nocapture`.
+
+| Engine | Observed |
+| --- | --- |
+| Strata 0.2.23 (CLI `/home/sa-admin/.local/bin/strata`, models present) | Before: `Stopped`. Plan: `/home/sa-admin/.local/bin/strata serve --profile /home/sa-admin/.local/share/strata/install/strata-iq3_s.json --host 127.0.0.1 --port 8080`. Started: pid 36047, readiness evidence `qwen3.8-flash-next-iq3_s`. Inference over the ordinary adapter: content `OK`, 2 completion tokens, `finish_reason=stop`. After `stop`: `Stopped`. Total 78 s including the cold engine load. |
+| Ollama 0.40.16 (already running on 11434) | Before: `Ready { evidence: "0.40.16" }` from both documented identity reads. Plan: `/usr/local/bin/ollama serve (OLLAMA_HOST=127.0.0.1:11434)`. No start was performed: `the service was already running, so nothing was started`. |
+
+Two further live facts, recorded because they are evidence about the mechanism rather than about the
+engines:
+
+- The ambiguity refusal fires against the real installation: with three installed run configurations
+  and no model named on the connection, `start_plan` refuses with
+  `strata has several run configurations (…) and the connection's model matches none` and starts
+  nothing. The live test only proceeds because it stands in for the owner's catalogue and says which
+  model it named.
+- A start that the engine itself refuses is reported with the engine's own words. Under this
+  workspace-only sandbox the child exited with `strata: local file operation failed: Strata could not
+  use /home/sa-admin/.local/state/strata/runtime/.activity.lock: Read-only file system (OSError)`, and
+  the mechanism reported exactly that as `Exited { status: 6, evidence }` with no service left behind.
+
+### Gates at this revision
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 3,021 passed, 0 failed, 15 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,998 passed, 0 failed, 15 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (11 pre-existing warnings, none in the new files) |
+
+The 15 ignored tests are the opt-in live checks (seven Strata adapter, one live GitHub, one loopback
+SFTP, one UI snapshot, two Codex app-server) plus the new local-service acceptance. Not run and not
+claimed here: the other ignored checks, native Windows or macOS execution, the hosted CI gates, and any
+paid provider.
+
+### Not implemented, and not implied
+
+Stopping or restarting a service the owner started; automatic start from routing, capacity or an
+unattended workload; installing or updating an engine or a model; model download; GPU or memory
+admission for the engine that was started; PCX.3's full autodetection across nonstandard ports; and
+persisting a per-connection program or run-configuration override. The last is the obvious next slice:
+`StartOptions` already accepts both, so that work changes storage and the settings page rather than
+the lifecycle contract.
