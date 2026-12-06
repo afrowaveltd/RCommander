@@ -101,6 +101,43 @@ fn the_installed_engine_can_be_identified_started_and_used() {
         }
     };
     eprintln!("plan: {}", plan.command_line());
+
+    // The unattended-start contract, checked against the real installation: an approval that names the
+    // command this build derives now authorizes a start without another dialog; any difference does not.
+    let mut approved = connection.clone();
+    approved.startup = Some(rc_core::providers::StartupConfig {
+        program: Some(plan.program.to_string_lossy().into_owned()),
+        run_configuration: plan
+            .run_configuration
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        arguments: Vec::new(),
+        automatic: true,
+        approved_command: plan.command_line(),
+        // Any instant: the comparison is about the command, not the clock.
+        approved_at: 1_795_780_800,
+    });
+    assert!(
+        rc_runtime::local_service::may_start_automatically(&approved, &plan),
+        "the reviewed command authorizes an unattended start"
+    );
+    let mut changed = approved.clone();
+    changed
+        .startup
+        .as_mut()
+        .expect("a configuration")
+        .approved_command = "/somewhere/else serve".to_string();
+    assert!(
+        !rc_runtime::local_service::may_start_automatically(&changed, &plan),
+        "a changed command needs a fresh review"
+    );
+    let mut manual = approved.clone();
+    manual.startup.as_mut().expect("a configuration").automatic = false;
+    assert!(
+        !rc_runtime::local_service::may_start_automatically(&manual, &plan),
+        "approving a command is not approving automatic startup"
+    );
+    eprintln!("unattended-start contract: approved=automatic, changed=reviewed, manual=asked");
     assert_eq!(
         plan.endpoint, url,
         "the plan must serve the endpoint asked for"

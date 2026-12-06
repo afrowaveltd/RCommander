@@ -8658,6 +8658,15 @@ assumed: a forced re-check of `rc-core` emitted
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0, `target/release/rcommander` (39 MB) |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-network` | linked, exit 0 |
 
 The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP
@@ -8947,6 +8956,15 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-runtime` | linked, exit 0 |
 
 The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP cases. Not
@@ -9393,6 +9411,15 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core` | linked, exit 0 |
 
 The ten ignored tests remain the pre-existing opt-in live-provider and live-SFTP cases. Not
@@ -9511,6 +9538,15 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core` | linked, exit 0 |
 
 The ten ignored tests remain the pre-existing opt-in live-provider and live-SFTP cases. Not
@@ -9737,6 +9773,15 @@ implemented.
 | All targets | `cargo test --locked --workspace --all-targets` | **3,019 passed, 0 failed, 15 ignored** |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 
 New deterministic tests (all offline, no socket, no process except where noted):
 
@@ -9762,9 +9807,9 @@ state `locality_override: Some(Remote)`, because the old construction no longer 
 
 ### Known limitations
 
-- No live acceptance yet for the automatic-start path (the bounded Strata cold start from LIS.1–LIS.5
-  remains the live evidence for the mechanism itself); the automatic path is covered by fixtures that
-  assert the exact decision, not by a real engine.
+- The automatic-start *decision* is now checked live against the real installation (approved / changed /
+  manual), but the full application path — a prompt typed in the window, refused, the engine started
+  unattended and the prompt resumed — is covered by fixtures, not yet by a recorded GUI session.
 - Windows is cross-checked only; the automatic-start fixtures and the lifecycle process fixtures are
   Unix-only by design.
 - Phase 42–44 stay untouched.

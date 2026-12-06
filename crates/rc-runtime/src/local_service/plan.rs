@@ -86,6 +86,20 @@ impl StartPlan {
     }
 }
 
+/// True when this connection may be started without asking again.
+///
+/// One implementation, used by the application and by the live acceptance, because it is the whole
+/// guarantee behind unattended startup: the plan derived *now* is the command the owner reviewed. A
+/// changed program, run configuration, argument or endpoint is a materially different command and needs a
+/// fresh review — approving a command is not approving whatever it later becomes.
+pub fn may_start_automatically(connection: &ProviderConnection, plan: &StartPlan) -> bool {
+    connection.startup.as_ref().is_some_and(|startup| {
+        startup.automatic
+            && startup.approved()
+            && startup.approved_command.trim() == plan.command_line().trim()
+    })
+}
+
 /// Why a connection has no start plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanError {

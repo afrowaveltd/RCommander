@@ -659,14 +659,8 @@ impl Model {
     /// endpoint needs a fresh review — the point is to run what was approved, not to run something
     /// approved-shaped.
     pub fn service_may_start_automatically(&self, connection: &str, plan: &StartPlan) -> bool {
-        let Some(configured) = self.configured_connection(connection) else {
-            return false;
-        };
-        configured.startup.as_ref().is_some_and(|startup| {
-            startup.automatic
-                && startup.approved()
-                && startup.approved_command.trim() == plan.command_line().trim()
-        })
+        self.configured_connection(connection)
+            .is_some_and(|configured| local_service::may_start_automatically(configured, plan))
     }
 
     /// Start the configured engine because a request needs it, without a second dialog.

@@ -46,7 +46,9 @@ mod profiles;
 mod tests;
 
 pub use engines::{LocalEngine, ServiceState, identify};
-pub use plan::{PlanError, StartOptions, StartPlan, find_program, plan_for, start_plan};
+pub use plan::{
+    PlanError, StartOptions, StartPlan, find_program, may_start_automatically, plan_for, start_plan,
+};
 pub use probes::{Answer, HttpProbe, Probe};
 pub use process::{LaunchRequest, StartError, Supervised, launch};
 pub use profiles::{CliProfiles, Profiles, RunProfile};
