@@ -224,9 +224,15 @@ impl RCommanderApp {
             theme::install_icon_font(ctx);
             (installed, failures)
         };
+        // A right-to-left interface needs a face that can actually draw Arabic. When none installed can,
+        // say so instead of drawing boxes in silence: the user can then install a font, and the message
+        // is the difference between a limitation and a mystery.
+        let mut failures = failures;
         if rtl {
             let discovered = self.model.font_choices();
-            theme::install_arabic_fallback(ctx, &discovered, &installed);
+            if !theme::install_arabic_fallback(ctx, &discovered, &installed) {
+                failures.push(theme::arabic_fallback_missing().to_string());
+            }
         }
         theme::install_text_styles(ctx, &self.model.settings.fonts, font_size, &installed);
         ctx.set_visuals(theme::visuals(&self.palette, theme_name == "dark"));
