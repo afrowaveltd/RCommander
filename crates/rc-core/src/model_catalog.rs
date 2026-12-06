@@ -169,6 +169,15 @@ pub struct ModelProfile {
     /// entry is entirely the owner's, or the provider has not been listed yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed: Option<ObservedMetadata>,
+    /// What the provider last said about *where its weights are*, when it was ever asked.
+    ///
+    /// This is a different fact from [`Self::observed`] and from the configuration: a listing says which
+    /// models exist, this says where their inference runs, and `None` means the question was never put to
+    /// the provider. It is stored so a settings view can tell "this follows from your configuration" from
+    /// "the provider confirmed it at 12:04" **without** making a request merely to open a window, and so
+    /// the classification always uses the freshest evidence there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_locality: Option<crate::locality::RuntimeLocality>,
 }
 
 impl ModelProfile {
@@ -267,6 +276,23 @@ pub struct RoutingPreference {
     pub fallback_token_budget: Option<u64>,
     /// At the next safe checkpoint, prefer the original binding after recovery.
     pub return_to_primary: bool,
+    /// The owner pinned this route, so an automatic proposal must leave it alone.
+    ///
+    /// A lock is the owner's decision about one responsibility — the one thing an automatic assignment
+    /// may not optimise away. It is stored here, with the route, rather than in a second store: a locked
+    /// route and a route a proposal produced are the same kind of record.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    /// The reasoning setting this route's work should run with, where the provider documents one.
+    ///
+    /// `None` means "no opinion": the model's own preference or the provider's default applies. It is
+    /// never invented for a provider without a documented control (`crate::generation`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<crate::generation::ReasoningSetting>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

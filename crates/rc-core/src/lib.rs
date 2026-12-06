@@ -45,6 +45,7 @@ pub mod locality;
 pub mod location;
 pub mod mask;
 pub mod mcptools;
+pub mod model_assignment;
 pub mod model_catalog;
 pub mod network;
 pub mod ops;

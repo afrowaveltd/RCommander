@@ -67,6 +67,13 @@ pub struct VerifiedReply {
     pub model: String,
     pub reply: ChatReply,
     pub receipt: Option<Receipt>,
+    /// What the provider said about *where this model's weights are*, when it answered the question.
+    ///
+    /// Returned rather than acted on here: recording it belongs to the caller that owns the catalogue,
+    /// and a read-only test must not change settings. It is the one place in a test flow where a
+    /// provider's own statement about its weights becomes available, so it is what keeps
+    /// "configuration implies" and "the provider confirmed" distinguishable later without asking again.
+    pub locality_evidence: Option<ModelDetails>,
 }
 
 /// The deadline starts when generation starts. Provider activity extends the
@@ -203,7 +210,7 @@ pub fn test_highlighted(
     {
         return Err(VerificationError::LocalityUnknown);
     }
-    if let Some(details) = evidence
+    if let Some(details) = evidence.as_ref()
         && !details.capabilities.is_empty()
         && !details
             .capabilities
@@ -214,7 +221,7 @@ pub fn test_highlighted(
     }
     if let Some(id) = binding {
         let ledger = ledger.ok_or(VerificationError::LedgerUnavailable)?;
-        return test_routed(
+        let mut reply = test_routed(
             provider,
             &agent.model_catalog,
             ledger,
@@ -226,7 +233,9 @@ pub fn test_highlighted(
                 now,
             },
             run,
-        );
+        )?;
+        reply.locality_evidence = evidence;
+        return Ok(reply);
     }
     let request = ChatRequest::new(model, vec![Message::user("Reply with OK.")])
         .max_output_tokens(1024)
@@ -236,7 +245,7 @@ pub fn test_highlighted(
             .chat_stream_controlled(&request, control, event)
             .map_err(|error| provider_failure(error.notice.as_ref(), error.transport.as_ref()))
     })?;
-    verified_reply(model, reply, None)
+    verified_reply(model, reply, None, evidence)
 }
 
 pub(crate) struct TestRequest<'a> {
@@ -290,7 +299,7 @@ pub(crate) fn test_routed(
     })?;
     match outcome {
         DispatchOutcome::Answered { reply, receipt } if receipt.save_error.is_none() => {
-            verified_reply(test.model, reply, Some(receipt))
+            verified_reply(test.model, reply, Some(receipt), None)
         }
         DispatchOutcome::Answered { .. } | DispatchOutcome::NotPersisted { .. } => {
             Err(VerificationError::LedgerUnavailable)
@@ -320,6 +329,7 @@ fn verified_reply(
     model: &str,
     reply: ChatReply,
     receipt: Option<Receipt>,
+    locality_evidence: Option<ModelDetails>,
 ) -> Result<VerifiedReply, VerificationError> {
     if reply.content.trim().is_empty() {
         return Err(VerificationError::EmptyResponse);
@@ -328,6 +338,7 @@ fn verified_reply(
         model: model.into(),
         reply,
         receipt,
+        locality_evidence,
     })
 }
 

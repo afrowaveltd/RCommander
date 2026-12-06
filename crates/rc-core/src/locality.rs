@@ -23,10 +23,15 @@
 //!    this machine does not run, whatever address reaches them.
 //! 2. **The provider's own cloud model marker.** An Ollama `…-cloud`/`…:cloud` model is remote
 //!    inference even when the server in front of it is on loopback.
-//! 3. **The provider's verified answer about its own weights.** This is the only evidence that proves
+//! 3. **An owner's restriction.** "Treat this as remote" is always safe and is never overruled.
+//! 4. **The provider's verified answer about its own weights.** This is the only evidence that proves
 //!    *inference locality* rather than network position; a provider that says its weights are
-//!    elsewhere is not on this computer even when its socket is.
-//! 4. **The endpoint's network position**, which is weaker: loopback is on this computer, a private
+//!    elsewhere is not on this computer even when its socket is. It also outranks a *positive* owner
+//!    statement, because a statement is a decision about disclosure and the provider is the only party
+//!    that can observe where the weights are.
+//! 5. **An owner's positive statement**, honoured only where the endpoint is on this computer and
+//!    nothing observed contradicted it.
+//! 6. **The endpoint's network position**, which is weaker: loopback is on this computer, a private
 //!    address is on this network, anything else is remote — and a bare host name is none of those
 //!    until it is resolved, so it stays [`Locality::Unknown`].
 //!
@@ -177,13 +182,49 @@ pub enum Freshness {
     NeverObserved,
 }
 
+impl Freshness {
+    /// True when a provider actually answered the question, rather than the answer following from
+    /// configuration.
+    ///
+    /// A view uses this to distinguish "this follows from your configuration" from "the provider
+    /// confirmed it", which are different claims even when they reach the same verdict.
+    pub fn was_observed(self) -> bool {
+        !matches!(self, Freshness::NeverObserved)
+    }
+}
+
 /// What a provider itself said about one model, the strongest evidence available.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeLocality {
+    /// The endpoint that answered, so an observation cannot describe a different one.
+    ///
+    /// A stored answer about the server at `127.0.0.1:11434` is not evidence about the server the owner
+    /// configured afterwards. The comparison is made where the classification happens, so a moved
+    /// endpoint falls back to configuration instead of inheriting a stale claim.
+    pub endpoint: String,
     /// True when the provider reported that the model's weights are on this computer.
     pub local_weights: bool,
     /// When the observation was made.
     pub at: i64,
+}
+
+impl RuntimeLocality {
+    /// True when this observation was made against `base_url`.
+    pub fn describes(&self, base_url: &str) -> bool {
+        same_endpoint(&self.endpoint, base_url)
+    }
+}
+
+/// Compare two configured endpoints without re-resolving anything.
+fn same_endpoint(left: &str, right: &str) -> bool {
+    fn canonical(url: &str) -> String {
+        let trimmed = url.trim().trim_end_matches('/').to_ascii_lowercase();
+        match trimmed.split_once("://") {
+            Some((scheme, rest)) => format!("{scheme}://{}", rest.trim_end_matches('/')),
+            None => format!("http://{}", trimmed.trim_end_matches('/')),
+        }
+    }
+    canonical(left) == canonical(right)
 }
 
 /// An owner's explicit statement about one model's locality.
@@ -342,30 +383,28 @@ pub fn classify(facts: &Facts<'_>) -> LocalityEvidence {
         .with_detail("the provider marks this model as cloud inference");
     }
     let scope = endpoint_scope(facts.base_url);
-    // 3. An owner's own statement, in the one direction that cannot become a false claim: it may always
-    //    mark a model as leaving the machine, and may only assert on-device inference where the endpoint
-    //    is on this computer.
-    match facts.owner {
-        Some(OwnerLocality::Remote) => {
-            return LocalityEvidence::new(
-                Locality::Remote,
-                LocalitySource::OwnerStatement,
-                Freshness::NeverObserved,
-            )
-            .with_detail("you classified this model as remote");
-        }
-        Some(OwnerLocality::OnDevice) if scope == EndpointScope::Loopback => {
-            return LocalityEvidence::new(
-                Locality::OnDevice,
-                LocalitySource::OwnerStatement,
-                Freshness::NeverObserved,
-            );
-        }
-        // A statement cannot move a remote service onto this machine; the evidence decides instead.
-        Some(OwnerLocality::OnDevice) | None => {}
+    // 3. Before anything else a person decided: a restriction. Marking a model as leaving the machine is
+    //    always safe and is never talked out of it by a loopback address, so it is honoured first.
+    if facts.owner == Some(OwnerLocality::Remote) {
+        return LocalityEvidence::new(
+            Locality::Remote,
+            LocalitySource::OwnerStatement,
+            Freshness::NeverObserved,
+        )
+        .with_detail("you classified this model as remote");
     }
-    // 4. What the provider said about its own weights outranks network position, in both directions.
-    if let Some(runtime) = facts.runtime {
+    // 4. What the provider said about its own weights outranks network position **and** outranks a
+    //    positive owner statement. Both are answers to one question — where the inference runs — and only
+    //    the provider can observe it: an earlier checkbox or an explicit override is a decision about
+    //    disclosure, not a measurement, and it cannot turn "my weights are elsewhere" into on-device
+    //    inference. This is the direction that matters, because "on this computer" is what releases
+    //    private content. An observation of a *different* endpoint is not evidence about this one and is
+    //    treated as absent, so a moved endpoint falls back to what the configuration implies.
+    if let Some(runtime) = facts
+        .runtime
+        .as_ref()
+        .filter(|runtime| runtime.describes(facts.base_url))
+    {
         let freshness = Freshness::Observed { at: runtime.at };
         return match (runtime.local_weights, scope) {
             (true, EndpointScope::Loopback) => LocalityEvidence::new(
@@ -399,7 +438,16 @@ pub fn classify(facts: &Facts<'_>) -> LocalityEvidence {
             .with_detail("the provider reported that its weights are not on this computer"),
         };
     }
-    // 4. Network position, the weakest evidence, and only for a provider whose protocol serves its own
+    // 5. An owner's own statement, in the one direction that can widen: it may assert on-device inference
+    //    where the endpoint is on this computer, and only where nothing observed contradicted it.
+    if facts.owner == Some(OwnerLocality::OnDevice) && scope == EndpointScope::Loopback {
+        return LocalityEvidence::new(
+            Locality::OnDevice,
+            LocalitySource::OwnerStatement,
+            Freshness::NeverObserved,
+        );
+    }
+    // 6. Network position, the weakest evidence, and only for a provider whose protocol serves its own
     //    installation. A bare loopback socket is not proof that inference stayed here, so a kind this
     //    build cannot vouch for stays Unknown rather than claiming either answer.
     match scope {
@@ -557,6 +605,7 @@ mod tests {
         // The provider said its weights are on this computer: that is the strongest evidence there is.
         let verified = Facts {
             runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:8080".into(),
                 local_weights: true,
                 at: 100,
             }),
@@ -571,6 +620,7 @@ mod tests {
         // where it forwards to is not something this build can see. Unknown, not remote.
         let forwarded = Facts {
             runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:11434".into(),
                 local_weights: false,
                 at: 100,
             }),
@@ -606,6 +656,7 @@ mod tests {
         // A LAN endpoint that says its weights are local to *it* is still local network.
         let lan = Facts {
             runtime: Some(RuntimeLocality {
+                endpoint: "http://192.168.1.10:11434".into(),
                 local_weights: true,
                 at: 5,
             }),
@@ -707,6 +758,139 @@ mod tests {
         };
         assert_eq!(classify(&lan).locality, Locality::LocalNetwork);
         assert!(!classify(&lan).locality.is_on_device());
+    }
+
+    #[test]
+    fn a_positive_owner_statement_never_overrides_the_provider_saying_its_weights_are_elsewhere() {
+        // The two facts answer the same question, and only one party can actually know it. An owner who
+        // once ticked "local" — or stated it explicitly — cannot turn a provider that reports its weights
+        // elsewhere into on-device inference, because a statement is not an observation. This is the
+        // direction that matters: "on this computer" is what releases private content, so a contradiction
+        // must leave the question open and demand the ordinary authorization.
+        let contradicted = Facts {
+            owner: Some(OwnerLocality::OnDevice),
+            runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:11434".into(),
+                local_weights: false,
+                at: 500,
+            }),
+            ..facts(ProviderKind::Ollama, "http://127.0.0.1:11434", "gemma4:31b")
+        };
+        let evidence = classify(&contradicted);
+        assert!(
+            !evidence.locality.is_on_device(),
+            "the owner's earlier statement must not survive the provider's own answer"
+        );
+        assert_eq!(evidence.locality, Locality::Unknown);
+        assert_eq!(evidence.source, LocalitySource::Undetermined);
+        assert!(
+            !evidence.locality.leaves_this_computer(),
+            "unknown is not an accusation of remote inference"
+        );
+        assert!(
+            evidence
+                .detail
+                .unwrap_or_default()
+                .contains("not on this computer"),
+            "the reason names the contradiction"
+        );
+        // The same statement beside a provider that *confirms* local weights is not a contradiction: the
+        // classification is then the verified one, and the evidence says which fact produced it.
+        let confirmed = Facts {
+            owner: Some(OwnerLocality::OnDevice),
+            runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:8080".into(),
+                local_weights: true,
+                at: 500,
+            }),
+            ..facts(ProviderKind::Strata, "http://127.0.0.1:8080", "qwen")
+        };
+        let evidence = classify(&confirmed);
+        assert_eq!(evidence.locality, Locality::OnDevice);
+        assert_eq!(
+            evidence.source,
+            LocalitySource::VerifiedLocalWeights,
+            "a verified answer is reported as one, not as the owner's earlier statement"
+        );
+    }
+
+    #[test]
+    fn what_the_configuration_implies_and_what_the_provider_confirmed_stay_distinguishable() {
+        // A settings view must be able to say "this follows from your configuration" or "the provider
+        // confirmed this at 12:04" — and it must be able to say it without asking the provider anything.
+        let configured = classify(&facts(
+            ProviderKind::Ollama,
+            "http://127.0.0.1:11434",
+            "gemma4:31b",
+        ));
+        let confirmed = classify(&Facts {
+            runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:11434".into(),
+                local_weights: true,
+                at: 1_700_000_000,
+            }),
+            ..facts(ProviderKind::Ollama, "http://127.0.0.1:11434", "gemma4:31b")
+        });
+        // The same verdict, from different evidence — and the evidence says which.
+        assert_eq!(configured.locality, confirmed.locality);
+        assert_eq!(configured.source, LocalitySource::LoopbackEndpoint);
+        assert_eq!(confirmed.source, LocalitySource::VerifiedLocalWeights);
+        assert_eq!(configured.freshness, Freshness::NeverObserved);
+        assert_eq!(
+            confirmed.freshness,
+            Freshness::Observed { at: 1_700_000_000 }
+        );
+        assert!(
+            !configured.freshness.was_observed() && confirmed.freshness.was_observed(),
+            "a reader can tell the two apart"
+        );
+    }
+
+    #[test]
+    fn an_observation_of_another_endpoint_is_not_evidence_about_this_one() {
+        // The owner changed the endpoint. What the previous server answered describes the previous
+        // server, so it is not silently applied to the new address — and it is not silently dropped
+        // either: the classification falls back to what the current configuration implies.
+        let moved = Facts {
+            runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:11434".into(),
+                local_weights: true,
+                at: 900,
+            }),
+            ..facts(ProviderKind::Ollama, "http://127.0.0.1:11435", "gemma4:31b")
+        };
+        let evidence = classify(&moved);
+        assert_eq!(evidence.freshness, Freshness::NeverObserved);
+        assert_eq!(
+            evidence.locality,
+            Locality::OnDevice,
+            "the current address is still loopback"
+        );
+        assert_eq!(evidence.source, LocalitySource::LoopbackEndpoint);
+        // The same rule in the direction that matters: a stale "weights elsewhere" cannot follow a model
+        // to a new local engine, and a stale "on this computer" cannot follow it to a hosted endpoint.
+        let stale_elsewhere = Facts {
+            runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:11434".into(),
+                local_weights: false,
+                at: 900,
+            }),
+            ..facts(ProviderKind::Ollama, "http://127.0.0.1:11435", "gemma4:31b")
+        };
+        assert_eq!(classify(&stale_elsewhere).locality, Locality::OnDevice);
+        let stale_local = Facts {
+            runtime: Some(RuntimeLocality {
+                endpoint: "http://127.0.0.1:11434".into(),
+                local_weights: true,
+                at: 900,
+            }),
+            ..facts(ProviderKind::Ollama, "https://api.example.test", "gemma4")
+        };
+        let evidence = classify(&stale_local);
+        assert!(
+            !evidence.locality.is_on_device(),
+            "an old local observation cannot vouch for a new hosted endpoint"
+        );
     }
 
     #[test]

@@ -9024,6 +9024,85 @@ outbound policy), 21.1 (system information), 27.1–2 (discovery). Ordered after
 Phase 25.11 application integration; no step here blocks ordinary file management
 or basic chat, and no provider is required for the application to work.
 
+#### 39.10 — Automatic model assignment (owner direction, 2026-12-06, recorded)
+
+The owner finds the Models and Routes configuration unnecessarily complicated even as an
+experienced technical user. The goal is to **transfer technical complexity from the user to the
+application**: an explicit **Select automatically** action in Routing proposes an assignment of
+available models to existing workload responsibilities, explains why, and lets the owner confirm
+or change each one. It reuses the shared provider catalogue, hardware discovery, the locality
+resolver, routing, capability admission, the generation-configuration contract and the existing
+workload identifiers. It is **not** a second settings store and **not** a second routing engine.
+
+Three rules come before any preference:
+
+- **Eligibility before preference (§39.10.1).** A candidate that cannot safely or practically do
+  the work is removed first: required capability, actual context requirement, output capacity,
+  locality and disclosure permission, provider availability, whether an authorized start is
+  possible at all, memory and hardware limits, quota and budget, and the owner's existing
+  restrictions. **A high suitability score never overrides a mandatory requirement.**
+- **Evidence-based suitability, with its uncertainty (§39.10.2).** For eligible candidates the
+  proposal weighs verified task-specific quality where any exists, previous practical results,
+  reasoning support, context capacity, measured inference performance, end-to-end completion
+  performance where available, resource requirements, expected startup overhead, cost, remaining
+  capacity, specialization and reliability. Parameter count is a signal, not a verdict: a
+  usable local 30B model may be the better choice for complex file analysis while a 4B model is
+  the better choice for classification. The largest or most expensive model is never assumed
+  best; no benchmark score or price is invented; where evidence is incomplete the proposal
+  states what it is uncertain about and what its recommendation rests on.
+- **Generation configuration, not just a model (§39.10.3).** A proposal names the provider and
+  connection, the model, the reasoning level *only where the provider supports one*, the
+  context and output constraints, the relevant cost and capacity constraints, and an ordered
+  list of eligible alternatives. The same capable model may be proposed with a high reasoning
+  setting for planning and a lower one for routine work. The existing generation-configuration
+  contract and provider-specific capabilities are preserved; no unsupported reasoning level is
+  manufactured.
+
+Modest hardware is a first-class case (§39.10.4): a user with a single small local model still
+receives a useful proposal, one model covering several responsibilities sequentially; where that
+model cannot satisfy a responsibility's mandatory requirement the limitation is reported
+honestly, and a separate model per role is never required.
+
+Owner control is preserved (§39.10.5): the proposal is reviewed before it is applied and never
+overwrites configuration on its own; individual assignments may be kept or locked so a later
+proposal optimises only the remaining responsibilities; and cancelling a proposal changes
+nothing. A locked assignment is honoured as an input, not re-litigated. The three levels stay
+distinct while sharing one suitability and admission contract: the **default configuration**
+recommendation (this step), **project-specific worker selection** by RCHarness (43), and
+**runtime selection and fallback** for an individual workload (25.11). The complete project team
+manager is not part of this step.
+
+Automatic assignment is **not** an authorization: it never discloses a file, purchases capacity,
+downloads a model, starts a provider without the reviewed approval of LIS.7, or changes a provider
+permission. Existing workload and task identifiers are reused; no duplicate role is invented for
+functionality the catalogue already represents.
+
+**DoD:** the eligibility gate is tested before the preference stage for every mandatory
+requirement; a high score cannot outrank a hard requirement; one small local model yields a
+usable multi-role proposal; a stopped-but-authorized local provider is proposed without being
+started; an over-memory model is excluded with its reason; a cheaper model wins where the
+evidence says so; missing benchmark and price information is reported as missing rather than
+filled in; exhausted quota, private-data restrictions and unsupported reasoning settings are
+respected; locked assignments are preserved; cancelling changes nothing and confirming persists
+exactly what was reviewed.
+
+#### 39.11 — Provider neutrality and recommendations (owner direction, 2026-12-06, recorded)
+
+Recorded as policy in [Docs/ProviderNeutrality.md](../Docs/ProviderNeutrality.md), which is
+binding on routing, admission, the recommendation surface and 39.10: users may choose any
+supported provider; every provider receives equivalent integration quality; recommendations
+rest on stated evidence, suitability, cost and productivity and are revisable; no provider gets
+an artificial ranking bonus from its name; and a commercial relationship must never determine a
+technical recommendation. Marketing tiers cannot decide routing — DeepSeek Flash is the standing
+example, being both the cheaper tier and the better documented choice for some work. Practical
+development experience is distinguished from standardized benchmark evidence, and no benchmark
+result is claimed before one exists (Phase 45). Recommendations are versioned, attributable and
+replaceable **data**, not vendor-specific preference rules.
+
+**DoD:** no vendor-named preference branch in routing or admission; a recommendation names its
+basis; a missing price or benchmark is reported as missing; a test proves two providers with
+equal capability and evidence are treated identically.
+
 ### External agent systems as contractors (owner direction, 2026-12-06)
 
 RCommander must be able to work with *complete external agent systems*, not only with individual
@@ -9994,6 +10073,183 @@ runtime lifecycle work; 44.2 extends Stage J optional triggers (can be
 delivered as an independent bounded slice after safe lifecycle);
 44.5 follows a stable usable GUI and Phase 42 integration. No ordinary
 file-management or provider feature requires a persistent service.
+
+## Phase 45 — RC Model Benchmark, model identity and community tuning (owner direction, 2026-12-06, recorded)
+
+**Purpose:** turn "which model should do this work here?" from an opinion into *evidence*.
+RCommander already records what a provider reports (39.2, 39.8), what the hardware can host
+(39.5, 21.1), what a local engine costs to start (LIS.1–LIS.10) and what the owner pays
+(25.11). What it does not have is a *standardized practical measurement* of whether a model
+actually does a job well — so recommendations and the automatic assignment in 39.10 rest on
+configuration, declared capability and published prices, and must report that as the limit of
+their evidence.
+
+This phase is **planned**. Nothing below is claimed as implemented. It is additive to Phase 38
+(measured instruction experiments), Phase 39 (provider ecosystem, capability contract, model
+library, recommendations) and Phase 43 (the RCHarness project lifecycle whose execution,
+monitoring and evidence infrastructure the benchmark reuses). It introduces no second
+evaluation framework, no second project engine and no second provider stack: a benchmark run is
+one more ordinary workload with an ordinary journal, and a tuning profile is data, not code.
+
+The two governing rules, which apply to every step below:
+
+- **Safety and mandatory correctness are not tradeable.** A cheap or fast result is never
+  accepted when it is wrong, incomplete, unsafe or untruthfully reported, and no weighting may
+  let cost or speed compensate for a failure of correctness.
+- **Nothing is invented.** A measurement exists only when it was taken. Where evidence is
+  missing, absent, stale or incomparable, the surface says so and the recommendation says what
+  it is based on instead.
+
+### 45.1 — RC Model Benchmark: one bounded, standardized practical task
+
+Once RCHarness provides the project lifecycle and monitoring infrastructure it needs (43.1–43.10),
+implement a benchmark that asks a model to perform a **bounded but meaningful development task**
+and then measures what actually happened. Every run uses:
+
+- identical, versioned task definitions;
+- an identical initial workspace state, restored per run;
+- standardized available tools, permissions and disclosure rules;
+- deterministic acceptance tests that decide correctness, not a model's self-assessment;
+- a standardized simulated user that answers clarification questions consistently;
+- defined time, token and cost limits, enforced and reported;
+- a clean session with no previous benchmark results, cached answers or conversation history.
+
+Some requirements are intentionally **incomplete or ambiguous**, because how a model handles
+ambiguity is a first-class property: it must ask for the answers that matter, decide the
+technical details it may decide, and neither guess silently nor interrogate the user.
+
+Measured dimensions: correctness and completeness against the acceptance tests; planning and
+task decomposition; handling of ambiguity; tool usage; repair of its own failed tests; code
+quality and maintainability; reliability and truthfulness of reporting; end-to-end completion
+time; token consumption; actual cost where available; and the human assistance that was
+actually required.
+
+Profiles, versioned with the definitions: the initial profile is **Maximum Capability** — the
+highest reasoning setting the provider supports, and for a model without configurable reasoning
+its normal documented behaviour. Nothing is claimed about a reasoning setting the provider does
+not expose (39.2). Later profiles may evaluate balanced, economical and repeated-run consistency
+behaviour, which is a different question from a single best-case run.
+
+Cache information is captured where the provider reports it, and **actual API charges are kept
+distinct from an estimated normalized charge without caching**. A hypothetical uncached
+execution time is never presented as a measurement.
+
+**DoD:** the same task, workspace and acceptance tests produce a comparable record across two
+providers and one local engine; a run that exceeds a limit is recorded as failed rather than
+truncated into a pass; an ambiguous requirement yields a clarification record; a wrong but
+fast answer never scores above a correct one; the records contain no benchmark-run leakage
+between runs.
+
+### 45.2 — Model identity and reproducibility
+
+A measurement without identity is an anecdote. Every record captures the exact model and
+provider revision where the provider exposes one, the benchmark definition version, the
+RCHarness version, the generation configuration used, and the identity of this application's
+build.
+
+For a local model it additionally captures the exact artifact or revision where available, the
+quantization, the inference engine and its version, the relevant CPU, GPU, memory and
+acceleration characteristics actually used, the context and runtime configuration, and
+cold-start and warm inference measurements where they were taken.
+
+What a provider does not expose is **not guessed**: internal hosted-model configuration,
+undisclosed revision changes, hardware behind a hosted service. One verified hosted-model
+result is a legitimate initial reference for that revision; repeated measurements then establish
+consistency and detect a provider changing a model underneath a stable name.
+
+**DoD:** two records for the same binding and the same configuration are comparable field by
+field; a record with an unknown field says unknown rather than filling it in; a changed local
+artifact produces a different identity rather than overwriting the earlier one.
+
+### 45.3 — Community benchmark catalogue (optional, Afrowave)
+
+Plan an **optional public Afrowave catalogue** of submitted benchmark results, with
+independently verified results structurally distinguished from community submissions — a
+verified result and a single submitted claim are different evidence and must never be averaged
+into one number.
+
+Published material states the benchmark version, the sample count, the observed variation, the
+relevant configuration and what was *not* measured. Users compare quality, performance, cost
+and task-specific suitability; the catalogue does not publish one universal ranking, because a
+universal ranking is exactly the marketing abstraction this project refuses.
+
+**Failed and incomplete attempts are kept as evidence** rather than deleted: "this model did
+not finish within the limit on this hardware" is a useful, honest result.
+
+Submission is voluntary and structurally limited: no private documents, no credentials, no
+personal identifiers, no unrelated conversation content. Local functionality never depends on
+the community service — RCommander works with no network, and the catalogue is optional evidence
+that must be explicitly enabled. A submission is a deliberate reviewed action, never an
+implicit side effect of running a benchmark.
+
+**DoD:** a local catalogue works with the service unreachable; a submission cannot contain a
+document body or a credential by construction; verified and community records render
+distinguishably; a failed attempt remains visible.
+
+### 45.4 — RC Model Tuning: orchestration over native calibration
+
+Plan a shared orchestration contract for **local** inference optimization, which prefers a
+provider's own supported calibration facilities over reimplementing its optimization
+algorithms. Strata is the first reference integration because the owner already uses its
+installation-time tuning; its actual installed version and its officially documented
+calibration interfaces are investigated before anything is orchestrated. No command, flag or
+parameter is guessed, and an interface that does not exist is reported as unsupported rather
+than approximated.
+
+The orchestration contract covers: a baseline measurement on this hardware; a native
+calibration plan obtained from the engine itself; bounded execution with cancellation and
+resource limits; review of the results before anything is applied; application of an approved
+configuration; a practical benchmark afterwards (45.1); comparison against the baseline; and
+rollback to the previous configuration.
+
+The distinction between **runtime optimization** and **weight fine-tuning** is preserved: this
+step covers runtime and engine configuration only. Weight training and adapter training are
+separate future capabilities with their own authorization, cost and evidence requirements.
+
+**DoD:** calibration is refused with a stated reason where the installed engine does not support
+it; an interrupted calibration leaves the previous configuration in force; the before/after
+comparison is reported with the measurement conditions; rollback is verified.
+
+### 45.5 — Community tuning profiles
+
+Plan portable, versioned, declarative tuning profiles: data, not code. A profile identifies the
+compatible model artifacts, quantization, engine versions and hardware requirements, the tuning
+parameters, the optimization objective and the before/after evidence behind it.
+
+Profiles are **validated before application** — schema, applicability to the installed engine
+and hardware, parameter bounds and provenance — and arbitrary community scripts are never
+executed automatically. RCommander should eventually discover profiles that fit the user's
+hardware, *propose* their use, verify them locally, and optionally submit an improved result;
+every step that changes the machine's configuration is a reviewed action.
+
+Provider-native profile formats are reused through validated adapters where practical, rather
+than defining a competing format for something an engine already expresses.
+
+The guiding principle: one community member's verified optimization work can benefit many
+others, without anyone having to trust an unverified script.
+
+**DoD:** a stale, mismatched or out-of-bounds profile is refused with a reason; a proposed
+profile changes nothing until confirmed; a locally improved result can be submitted only
+explicitly, with the private material excluded by construction.
+
+### 45.6 — Dependencies and delivery order
+
+**Dependencies:** 38 (measured experiment methodology), 39.2/39.8 (capability and usage
+contracts), 39.5 (hardware discovery and estimates), 39.10 (the suitability and admission
+contracts the benchmark evidence feeds), 43.1–43.10 (project lifecycle, monitoring, durable
+evidence), 25.5–25.12 (durable execution, capacity, accounting), 21.1 (system information),
+LIS.1–LIS.10 (local engine identity, start, measurement conditions).
+
+**Order:** 45.1 and 45.2 are one slice — a measurement and its identity are useless apart.
+45.3 follows once local records exist and are comparable. 45.4 follows the same rule as the rest
+of the application for any external engine interface: investigate the installed version's
+actual documented interface first, then orchestrate it. 45.5 follows 45.3 and 45.4, because a
+profile without a catalogue and without calibration is data nobody can use.
+
+**Not in this phase:** automated model procurement or downloading on the owner's behalf
+(39.4 covers installation), any use of benchmark evidence to widen permissions or authorize
+disclosure, an AI-based judge that replaces deterministic acceptance tests, and weight
+fine-tuning.
 
 ## Ideas backlog (not scheduled yet, cheapest value first)
 

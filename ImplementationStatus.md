@@ -8657,7 +8657,7 @@ assumed: a forced re-check of `rc-core` emitted
 | All targets | `cargo test --locked --workspace --all-targets` | 2,443 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0, `target/release/rcommander` (39 MB) |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
 
 Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
@@ -8955,7 +8955,7 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | All targets | `cargo test --locked --workspace --all-targets` | 2,505 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
 
 Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
@@ -9410,7 +9410,7 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | All targets | `cargo test --locked --workspace --all-targets` | 2,594 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
 
 Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
@@ -9537,7 +9537,7 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | All targets | `cargo test --locked --workspace --all-targets` | 2,615 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
 
 Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
@@ -9772,7 +9772,7 @@ implemented.
 | Workspace tests | `cargo test --locked --workspace` | **3,043 passed, 0 failed, 15 ignored** |
 | All targets | `cargo test --locked --workspace --all-targets` | **3,020 passed, 0 failed, 15 ignored** |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
 
 Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
@@ -9813,3 +9813,165 @@ state `locality_override: Some(Remote)`, because the old construction no longer 
 - Windows is cross-checked only; the automatic-start fixtures and the lifecycle process fixtures are
   Unix-only by design.
 - Phase 42–44 stay untouched.
+
+## 2026-12-06 — Model Library and automatic assignment: the contract, the review, the roadmap
+
+Continuation on `development/saturday-workspace-followup` from `5ed58906`. The owner approved the
+delivered locality and provider-lifecycle work, confirmed that Strata and Ollama both run as ordinary
+user-owned processes (so operating-system service management is not a priority), and asked for four
+things: the two locality details a source review named, the Model Library management view, an explicit
+automatic model assignment with review, and a recorded provider-neutrality policy plus a benchmark and
+tuning roadmap.
+
+### Quality gates on the starting revision, and the regression they found
+
+Both runs the coordinator left open were checked at `5ed58906`.
+
+| Run | Conclusion |
+| --- | --- |
+| 47641576565 — Quality gates | **failure** at `Linux workspace` → *Test the workspace*; the Windows authentication guard and the Windows test build succeeded, the two opt-in jobs were skipped by design |
+| 47641601111 — Windows portable test build | **success** (Windows x64 compiled and the artifact uploaded) |
+
+The three failures were `model::local_service::automatic_tests` and they appeared only on the runner,
+not on the machine the fixtures were written on. Reproduced locally by running the test binary with an
+empty `PATH`. Two defects behind one symptom:
+
+- **A fixture defect.** Three fixtures derived a start plan from a connection with *no* startup
+  configuration, so the plan asked the ambient search path for `ollama`. They passed only where the
+  engine happened to be installed.
+- **A product defect, which is the one that matters.** `offer_service_start` built its plan from
+  `StartOptions::default()` instead of from the connection, so the review an owner sees after a failed
+  request ignored the program, run configuration and arguments stored on that connection. Since
+  approving a review *stores* what was reviewed, answering that dialog would have replaced the owner's
+  configuration with the defaults of whichever engine was installed. It now derives the plan through
+  `local_service::start_plan` from the connection itself — the same entry point the unattended path
+  uses. Approving also blanked the owner's extra arguments, which both dropped their choice and made
+  every later derivation differ from the approved command, so such an owner could never start
+  unattended; the configuration the plan was derived from is now preserved.
+
+Fixtures no longer reach the ambient search path. New tests: the review offers the configured program;
+a configured program is planned without the engine on the search path; approval keeps the arguments and
+authorises that exact command later (which is the unattended-start guarantee, stated as a test).
+
+### The two locality details from the source review
+
+- **A positive legacy statement can no longer override verified runtime evidence.**
+  `rc_core::locality::classify` decided an owner statement *before* what the provider reported about its
+  own weights, so a stored `local: true` (or an explicit `locality_override`) could turn a provider that
+  says "my weights are elsewhere" into on-device inference — the direction that releases private
+  content. The order is now: hosted kind → cloud marker → an owner's **restriction** → the provider's
+  verified answer → an owner's **positive** statement → network position. Restricting still always wins;
+  a positive assertion is honoured only where the endpoint is on this computer *and* nothing observed
+  contradicted it.
+- **Configuration-derived and runtime-confirmed locality are distinguishable, and current evidence is
+  used without a network request.** `ModelProfile` gained `runtime_locality` — what the provider said
+  about its own weights, when it said it, and *which endpoint said it*. `providers::resolve` and
+  `providers::model_locality` pass it into the classification, `Freshness` reports
+  `Observed { at }` versus `NeverObserved`, and `Freshness::was_observed` lets a view say "the provider
+  confirmed this" rather than "this follows from your configuration". An observation about a different
+  endpoint is not evidence about this one, so a moved endpoint falls back to configuration instead of
+  inheriting a stale claim. The one write path is `providers::record_runtime_locality`; the application
+  calls it after a successful model test, whose result now carries the provider's own answer
+  (`VerifiedReply::locality_evidence`). A settings view therefore reads the current answer and asks
+  nothing.
+
+### Automatic model assignment (39.10)
+
+`rc_core::model_assignment` is the headless `Select automatically` contract. It reuses the existing
+contracts rather than a second engine: [`provider_fit`] decides the shared eligibility rules
+(disabled, privacy, capability, reachability, quota, context, price), `admission` and `routing` keep
+their own decisions, `generation` supplies the reasoning contract, hardware discovery and the ledger
+supply facts, and the *result* is ordinary `RoutingPreference` routes keyed by the responsibility's own
+task identifier — the store that already existed.
+
+- Eleven responsibilities, each with its own hard requirement: planning/architecture, complex
+  reasoning, programming, code review, testing/diagnosis, document and file analysis, summarization,
+  classification, simple routine operations, translation, images and other media.
+- **Eligibility before preference.** Seven additions the shared evaluation cannot know: whether
+  inference is on this computer when the material says it must be, whether the engine can be started at
+  all, whether the answer has anywhere to go (`max_output_tokens`), and whether the model fits the
+  measured memory. A high score never revives an excluded candidate — each case is a test.
+- **Evidence with its uncertainty.** Suitability weighs verified task-specific quality (benchmark or
+  practical, and which), confirmed versus merely declared capability, room for the work, measured rate,
+  configured price, locality, documented reasoning support, owner specialty labels, measured
+  consistency, and the costs of a cold start. Missing facts are reported as `Uncertainty` and never
+  scored as zero or as fine. Headroom is deliberately capped: a window eight times larger than the work
+  needs is not eight times better, which keeps the largest model from winning every short task.
+- **A generation configuration, not only a model**: the reasoning level is proposed only from what the
+  provider documents (highest documented effort for planning, `Off` for routine work where the provider
+  supports it), together with a working context and an answer budget.
+- **Modest hardware works**: one 4k-context model covers what it genuinely can, and the responsibilities
+  it cannot serve are reported with the reason (its own context is too small) rather than silently
+  dropped or filled with a model that would fail mid-answer.
+- **Owner control**: the proposal is data; `propose` cannot write. `Selection`/`Assignment` carry the
+  reasons and the ordered alternatives. Locks are the existing `RoutingPreference.locked`, honoured as
+  input — a locked binding is kept even if it is no longer eligible, and the reason is stated. Locked
+  routes also gained an optional `reasoning` setting so a confirmed proposal and a hand-edited route
+  remain the same kind of record.
+
+### The reviewed Routing action
+
+`Select automatically…` sits beside the routes on the Models and Routes page and opens a review window
+(`ui/assignment_review.rs`, drawn from `app.rs`): every responsibility with its proposed binding, its
+reference-level reasons, a disclosure for the detailed evidence, its unknowns, its generation
+configuration and its eligible alternatives; each row can be ticked or moved to another eligible model,
+a locked row is shown and cannot be edited, and unassigned responsibilities state why nothing qualifies.
+Confirming writes only the ticked rows through the same validating route setters the page uses by hand.
+Cancelling — or closing the window — writes nothing at all. The routes list shows a responsibility's
+ordinary words ("Programming") with the stored identifier on hover.
+
+### Provider neutrality and the roadmap
+
+`Docs/ProviderNeutrality.md` records the standing policy (owner direction, 2026-12-06): users may choose
+any supported provider, every provider receives equivalent integration quality, recommendations rest on
+stated evidence, suitability, cost and productivity and are revisable, no provider receives an
+artificial ranking bonus from its name, and a commercial relationship must never determine a technical
+recommendation. It also records the current recommendation and splits its basis honestly: sustained
+practical experience (not a benchmark) plus the provider's own documentation, read 2026-12-06 —
+`deepseek-flash` and `deepseek-v4-pro`, 1M context, thinking and non-thinking modes, vision on Flash
+only, peak/off-peak pricing, and the retirement of `deepseek-chat`/`deepseek-reasoner` after
+24 July 2026. No benchmark score is claimed, because none exists yet, and prices are deliberately not
+stored as routing inputs. `ImplementationPlan.md` records 39.10, 39.11 and the new **Phase 45** (RC Model
+Benchmark, model identity and reproducibility, the optional community catalogue, RC Model Tuning over
+providers' own native calibration, community tuning profiles), cross-referenced to Phases 38, 39 and 43.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,068 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,045 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+| Ambient-path reproduction | the lifecycle test binary under `env -i PATH=<empty>` | 18 passed before the fix reproduced 3 failures; 18 passed after |
+
+New deterministic tests: 3 in `rc-core::locality` (positive statement versus verified contradiction;
+configuration versus confirmation distinguishable; an observation of another endpoint is not evidence
+about this one), 1 in `rc-core::providers` (a recorded observation is used, contradicts legacy, retires
+on a moved endpoint, and refuses an unknown binding), 2 in `rcommander::model::ai` (a successful test
+records what the provider said, with the dialled endpoint; a model outside the catalogue records
+nothing), 3 in `rcommander::model::local_service` (above), 12 in `rc-core/tests/model_assignment.rs`
+covering every case the assignment names, and 4 in `rcommander/tests/assignment_review.rs` (every stable
+code has words in EN/CS/AR; only reviewed rows are written; a lock is not overwritten; a discarded
+proposal changes nothing; a row can be moved to an alternative).
+
+### Not done, and not claimed
+
+- **The Model Library management view (39.3–39.5) is not implemented.** The distinctions the owner asked
+  for — available, enabled, installed local, downloadable, configured but unavailable, verified versus
+  declared versus unknown capability, measured performance, estimated resource requirements, and
+  capability-driven actions — exist in the underlying facts (the assignment contract already separates
+  verified from declared capability, measured from unknown, and estimated from absent) but there is no
+  Model Library surface yet. The Providers view and the Models and Routes page remain the only places
+  those facts are shown. This is the next slice and it needs: a headless `rc_runtime::model_library`
+  view model, a `ui/model_library_view.rs` reusing the embedded-left/embedded-right/detached pattern,
+  and the narrow-layout, keyboard, high-contrast and RTL tests 39.3 requires.
+- **No Model Library or assignment screenshot/live-GUI evidence was recorded**; the review window's
+  drawing is covered by the model-layer tests and the i18n guard, not by a UI snapshot run.
+- Ollama model installation, removal, storage location and catalog discovery (39.4) are untouched.
+- No live provider request was made. The DeepSeek facts in `Docs/ProviderNeutrality.md` are the
+  provider's published documentation, read on 2026-12-06, not a measured result.
+- Phase 45 is recorded, not implemented: no benchmark, catalogue, calibration orchestration or tuning
+  profile exists.

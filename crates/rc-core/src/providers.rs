@@ -565,16 +565,18 @@ pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, 
         return Err(ResolveError::ConnectionDisabled(connection.id.clone()));
     }
     // Locality is derived, never asked. The strongest available evidence decides it, in the order
-    // `crate::locality` documents: the provider kind, the provider's cloud model marker, what the
-    // provider said about its own weights, and finally the endpoint's network position. The stored
-    // `local` flag is *legacy information*: only a positive statement is carried over, because `false`
-    // was the default for every model this application discovered and never meant "remote".
+    // `crate::locality` documents: the provider kind, the provider's cloud model marker, an owner's
+    // restriction, what the provider said about its own weights, an owner's positive statement, and
+    // finally the endpoint's network position. The stored `local` flag is *legacy information*: only a
+    // positive statement is carried over, because `false` was the default for every model this
+    // application discovered and never meant "remote". The recorded observation is passed through so the
+    // authoritative binding, the views and the admission checks all read the same evidence.
     let locality = crate::locality::classify(&crate::locality::Facts {
         kind: connection.kind,
         base_url: &base_url,
         provider_model: &model.model_id,
         owner: crate::locality::owner_statement(model.local, model.locality_override),
-        runtime: None,
+        runtime: model.runtime_locality.clone(),
     });
     Ok(ResolvedModel {
         model_id: model.id.clone(),
@@ -588,12 +590,14 @@ pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, 
     })
 }
 
-/// Where one catalogue model's inference runs, from configuration alone.
+/// Where one catalogue model's inference runs, from what is already known.
 ///
 /// This is the same derivation [`resolve`] performs, exposed for callers that hold a catalogue model
 /// rather than a resolved binding: a settings page, a diagnostics check or a fallback candidate has to
-/// answer "is this local?" without dialing anything. A model naming a connection the catalogue does not
-/// hold has no evidence at all, and says so instead of guessing.
+/// answer "is this local?" **without dialing anything**. The recorded provider observation is used when
+/// there is one and its freshness is reported, so the answer can be current without the question being
+/// asked again; a model naming a connection the catalogue does not hold has no evidence at all, and says
+/// so instead of guessing.
 pub fn model_locality(
     catalog: &ModelCatalog,
     model: &crate::model_catalog::ModelProfile,
@@ -612,8 +616,40 @@ pub fn model_locality(
         base_url: &connection.base_url,
         provider_model: &model.model_id,
         owner: crate::locality::owner_statement(model.local, model.locality_override),
-        runtime: None,
+        runtime: model.runtime_locality.clone(),
     })
+}
+
+/// Record where a provider said the weights of one model are, at the endpoint it said it at.
+///
+/// This is the one write path for provider-observed locality, and it records *evidence*, not a decision:
+/// an observation never widens what may be disclosed — a separate authorization still governs that — and
+/// the classification rules stay in [`crate::locality`]. It reports whether it found the binding, so a
+/// caller never believes it recorded a fact about a model that is not in the catalogue.
+///
+/// The endpoint is stored with the answer because an observation describes the server that gave it; if
+/// the owner later configures a different address, the stored answer is no longer evidence about it.
+pub fn record_runtime_locality(
+    catalog: &mut ModelCatalog,
+    connection_id: &str,
+    provider_model: &str,
+    endpoint: &str,
+    local_weights: bool,
+    now: i64,
+) -> bool {
+    let Some(model) = catalog
+        .models
+        .iter_mut()
+        .find(|model| model.connection_id == connection_id && model.model_id == provider_model)
+    else {
+        return false;
+    };
+    model.runtime_locality = Some(crate::locality::RuntimeLocality {
+        endpoint: endpoint.trim().to_string(),
+        local_weights,
+        at: now,
+    });
+    true
 }
 
 /// Record what `connection_id` advertised at `now`, without ever overwriting an owner decision.
@@ -1306,5 +1342,98 @@ mod tests {
                 .iter()
                 .all(|model| model.id != "default:tiny:1b")
         );
+    }
+
+    #[test]
+    fn a_recorded_observation_is_used_and_a_contradiction_leaves_the_question_open() {
+        // The catalogue can hold what a provider said about its own weights. Until something asks, the
+        // answer follows from configuration; once the answer is recorded, it is used — and reported as
+        // an observation rather than as configuration.
+        let mut catalog = ModelCatalog {
+            connections: vec![ProviderConnection::new("engine", "http://127.0.0.1:11434")],
+            models: vec![ModelProfile {
+                id: "chosen".into(),
+                connection_id: "engine".into(),
+                model_id: "qwen3:8b".into(),
+                enabled: true,
+                // A legacy positive statement, which must not survive a contradiction.
+                local: true,
+                ..ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let before = resolve(&catalog, "chosen").unwrap();
+        assert!(before.local);
+        assert_eq!(
+            before.locality.source,
+            crate::locality::LocalitySource::OwnerStatement
+        );
+        assert_eq!(
+            before.locality.freshness,
+            crate::locality::Freshness::NeverObserved
+        );
+
+        // The provider confirms the weights are here: the verdict is the same and the evidence is not.
+        assert!(record_runtime_locality(
+            &mut catalog,
+            "engine",
+            "qwen3:8b",
+            "http://127.0.0.1:11434",
+            true,
+            NOON
+        ));
+        let confirmed = resolve(&catalog, "chosen").unwrap();
+        assert!(confirmed.local);
+        assert_eq!(
+            confirmed.locality.source,
+            crate::locality::LocalitySource::VerifiedLocalWeights
+        );
+        assert_eq!(
+            confirmed.locality.freshness,
+            crate::locality::Freshness::Observed { at: NOON }
+        );
+
+        // Now the provider says its weights are elsewhere. The owner's statement cannot overrule an
+        // observation, so the binding is not local and the private-data gate is not satisfied.
+        assert!(record_runtime_locality(
+            &mut catalog,
+            "engine",
+            "qwen3:8b",
+            "http://127.0.0.1:11434",
+            false,
+            NOON + 60
+        ));
+        let contradicted = resolve(&catalog, "chosen").unwrap();
+        assert!(!contradicted.local);
+        assert_eq!(
+            contradicted.locality.locality,
+            crate::locality::Locality::Unknown,
+            "a forwarding proxy is not an accusation of remoteness"
+        );
+        assert!(crate::admission::requires_remote_authorization(
+            &catalog,
+            catalog.models.iter().find(|m| m.id == "chosen").unwrap()
+        ));
+
+        // An observation describes the server that gave it. Moving the endpoint retires the answer
+        // instead of carrying it to the new address.
+        catalog.connections[0].base_url = "http://127.0.0.1:11435".into();
+        let moved = resolve(&catalog, "chosen").unwrap();
+        assert!(moved.local);
+        assert_eq!(
+            moved.locality.freshness,
+            crate::locality::Freshness::NeverObserved,
+            "the old server's answer does not describe the new one"
+        );
+
+        // And a recording that names no binding is refused rather than silently dropped.
+        assert!(!record_runtime_locality(
+            &mut catalog,
+            "engine",
+            "another-model",
+            "http://127.0.0.1:11435",
+            true,
+            NOON
+        ));
     }
 }

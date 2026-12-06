@@ -2586,11 +2586,24 @@ fn route_rows(
     palette: &crate::theme::Palette,
 ) {
     ui.add_space(10.0);
-    ui.label(
-        egui::RichText::new(model.t("ai.route.routes_heading"))
-            .strong()
-            .color(palette.accent),
-    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(model.t("ai.route.routes_heading"))
+                .strong()
+                .color(palette.accent),
+        );
+        // The one action that moves the complexity from the owner to the application (39.10): propose an
+        // assignment of the available models to the responsibilities, for review. Nothing is written
+        // here — the review is where it is confirmed or discarded.
+        if ui
+            .button(model.t("assignment.select_automatically"))
+            .on_hover_text(model.t("assignment.select_automatically.hint"))
+            .clicked()
+            && let CommandOutcome::Failed(message) = model.open_assignment_review()
+        {
+            state.routing_status = message;
+        }
+    });
     let routes: Vec<rc_core::model_catalog::RoutingPreference> =
         state.draft.agent.model_catalog.routes.clone();
     let labels = [
@@ -2602,7 +2615,15 @@ fn route_rows(
     let mut remove: Option<String> = None;
     for route in routes {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&route.task).monospace().strong());
+            // A route an automatic proposal wrote is keyed by a responsibility, so the owner sees
+            // "Programming" rather than "programming"; a hand-typed route keeps its own name.
+            let title = match rc_core::model_assignment::Responsibility::from_code(&route.task) {
+                Some(role) => ui
+                    .label(egui::RichText::new(model.t(role.label_key())).strong())
+                    .on_hover_text(egui::RichText::new(&route.task).monospace()),
+                None => ui.label(egui::RichText::new(&route.task).monospace().strong()),
+            };
+            let _ = title;
             ui.label(egui::RichText::new(&labels[0]).small());
             let mut text = route.model_ids.join(", ");
             if ui

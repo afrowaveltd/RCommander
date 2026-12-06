@@ -1701,3 +1701,136 @@ the reviewed-remote round trip compared resolution provenance instead of identit
 
 **Limitations.** The automatic-start path has fixtures but no live engine acceptance yet; Windows is
 cross-checked only, and the process-spawning fixtures are Unix-only. Phase 42–44 are untouched.
+
+## 2026-12-06 — Model Library and automatic assignment: locality details, the contract, the review
+
+### Original goal
+
+Continue Phase 39 on `development/saturday-workspace-followup` from the owner-approved locality and
+provider-lifecycle work. Verify the two gate runs the coordinator left open, fix any real regression, add
+the two locality regression cases a source review named, complete the Model Library management view,
+implement an explicit *Select automatically* action for Routing that proposes without overwriting,
+record a provider-neutrality policy and a benchmark/tuning roadmap, and preserve EN/CS/AR, accessibility,
+high-contrast themes and narrow layouts.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `5ed5890`, equal to `origin` |
+| Working tree | clean |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+
+Both open runs were checked: **47641601111** (Windows portable test build) **succeeded**; **47641576565**
+(Quality gates) **failed** at *Test the workspace* — three `model::local_service::automatic_tests`
+fixtures. The Windows authentication guard and the Windows test build passed; the two opt-in jobs were
+skipped, as designed.
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| `401a69b` | Stabilisation: the review offers the configured start command, and the fixtures stop using the ambient search path |
+| (this slice) | The two locality regression cases; the automatic assignment contract; the reviewed Routing action; the neutrality policy and Phase 45 |
+
+### The regression, and why it mattered
+
+Three lifecycle fixtures failed on the runner and passed locally. The difference was the ambient search
+path: the fixtures derived a start plan from a connection with no startup configuration, so they asked
+the real search path for `ollama`. Reproduced by running the same test binary under `env -i PATH=<empty>`.
+
+Underneath that fixture defect was a product defect. `offer_service_start` built its plan with
+`StartOptions::default()`, so the review shown after a failed request ignored the program, run
+configuration and arguments stored on the connection — and because approving a review *stores* what was
+reviewed, answering it would have replaced the owner's configuration with the defaults of whichever
+engine happened to be installed. Approving also blanked the owner's extra arguments, which both dropped
+their choice and made every later derivation differ from the approved command, so an owner with
+arguments could never get an unattended start. Both are fixed at the cause, and the unattended-start
+guarantee now has its own test.
+
+### The two locality decisions
+
+**A positive legacy statement no longer overrides verified runtime evidence.** The order was: owner
+statement, then what the provider said about its own weights. A stored `local: true` could therefore turn
+a provider reporting "my weights are elsewhere" into on-device inference — the direction that releases
+private content. The order is now: hosted kind → cloud marker → an owner's *restriction* → the provider's
+verified answer → an owner's *positive* statement → network position. Restriction still always wins; an
+assertion is honoured only where the endpoint is on this computer and nothing contradicted it.
+
+**Configuration and confirmation are distinguishable, and current evidence needs no request.** A model's
+profile now records what the provider said about its own weights, when, and *at which endpoint*
+(`ModelProfile::runtime_locality`), written through one function
+(`providers::record_runtime_locality`) from the one place the application learns it — a successful model
+test, whose result carries the provider's answer. The resolver uses it, `Freshness` reports
+`Observed { at }` versus `NeverObserved`, and an observation of a different endpoint is discarded rather
+than inherited. Opening a settings view reads the stored answer; it asks nothing.
+
+### Automatic assignment, in one paragraph
+
+`rc_core::model_assignment` reuses the existing contracts instead of a second engine: `provider_fit`
+decides the shared eligibility rules, `generation` supplies the reasoning contract, the ledger and
+hardware discovery supply facts, and the *result* is ordinary `RoutingPreference` routes keyed by
+responsibility. Eleven responsibilities carry their own hard requirements. Eligibility is decided
+before any candidate is compared, and adds the four things the shared evaluation cannot know: whether
+inference is on this computer when the material says it must be, whether the engine can be started at
+all, whether the answer has anywhere to go, and whether the model fits the measured memory. Suitability
+is scored only among eligible candidates and every contribution is recorded as a reason, with missing
+evidence reported as an uncertainty instead of being counted as zero or as fine. Context headroom is
+deliberately capped so a larger window cannot win a short task by existing. Reasoning levels come only
+from what a provider documents. A proposal is data: `propose` takes the catalogue by shared reference,
+locks are honoured as input, and confirming writes through the same validating setters the page uses by
+hand — so a confirmed proposal and a typed route are the same kind of record.
+
+### The review the owner sees
+
+`Select automatically…` beside the routes opens a window listing each responsibility with its proposed
+binding, the reasons that decided it, its unknowns, its generation configuration and its eligible
+alternatives. Rows can be ticked or moved to another eligible model; a locked row is shown and cannot be
+edited; a responsibility nothing can serve states why. The detailed evidence is one disclosure away
+rather than in the main line. Confirming writes only the ticked rows; cancelling, or closing the window,
+writes nothing.
+
+### Provider neutrality, recorded
+
+`Docs/ProviderNeutrality.md` records the policy and the current recommendation, with its basis split
+honestly into sustained practical experience and the provider's own documentation read on 2026-12-06
+(`deepseek-flash` and `deepseek-v4-pro`, 1M context, thinking and non-thinking modes, vision on Flash
+only, peak/off-peak pricing, and the retirement of `deepseek-chat`/`deepseek-reasoner` after 24 July
+2026). No benchmark score is claimed because none exists, and prices are deliberately not stored as
+routing inputs. `ImplementationPlan.md` gained 39.10, 39.11 and **Phase 45** (RC Model Benchmark, model
+identity, the optional community catalogue, RC Model Tuning over native calibration, community tuning
+profiles), cross-referenced to Phases 38, 39 and 43.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace` | **3,068 passed, 0 failed, 15 ignored** |
+| `cargo test --locked --workspace --all-targets` | **3,045 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| Lifecycle tests under `env -i PATH=<empty>` | reproduced the 3 CI failures before the fix; 18 passed after |
+
+### What is not done
+
+- **The Model Library management view (39.3–39.5) is the next slice and is not implemented.** The facts
+  the owner asked to distinguish all exist (the assignment contract already separates verified from
+  declared capability, measured from unknown, estimated from absent), but there is no Model Library
+  surface that shows them together. It needs a headless `rc_runtime::model_library` view model, a
+  `ui/model_library_view.rs` reusing the embedded-left/embedded-right/detached pattern, and the
+  narrow-layout, keyboard, high-contrast and RTL tests 39.3 demands. Ollama installation, removal,
+  storage location and catalogue discovery (39.4) are untouched.
+- The review window's drawing is covered by model-layer tests and the translation guard, not by a UI
+  snapshot run, and no live GUI session was recorded.
+- No live provider request was made; the DeepSeek facts are published documentation, not measurements.
+- Phase 45 is recorded only.
+
+### Recommended next step
+
+The Model Library view, as one coherent slice: the headless view model first (with fixtures for the
+owner's regression list — installed, downloadable, configured-but-unavailable, verified versus declared
+versus unknown capability, measured versus estimated, capability-driven action omission), then the view
+over the shared three-host surface lifecycle, then the accessibility and RTL evidence.

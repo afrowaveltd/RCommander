@@ -1723,6 +1723,14 @@ impl eframe::App for RCommanderApp {
                 self.model.show_billing_window = false;
             }
         }
+        if self.model.assignment_review_open() {
+            // The reviewed automatic assignment (39.10). It is a window rather than a modal dialog
+            // because the owner may want to look at the catalogue behind it before confirming; nothing
+            // is written until the confirm button, and closing it changes nothing.
+            if crate::ui::assignment_review::show(ctx, &mut self.model, &palette) {
+                self.model.assignment_review = None;
+            }
+        }
         if self.model.show_providers_window {
             // The same three-host arrangement as the workload board: one drawing function serves the
             // panel and the window, with no second window framework.

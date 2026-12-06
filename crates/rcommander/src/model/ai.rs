@@ -29,6 +29,9 @@ pub struct AiTestJob {
     proxy: rc_core::network::ProxySettings,
     /// The provider this test dialed, so a failure names the right server.
     kind: ProviderKind,
+    /// The endpoint this test dialed, so an observation it produced is recorded against the server that
+    /// answered rather than whichever connection is configured when the answer arrives.
+    endpoint: String,
 }
 
 pub fn verification_error_key(error: VerificationError) -> &'static str {
@@ -252,6 +255,7 @@ impl Model {
         // Read before the worker takes ownership: a failure message has to name the
         // provider that was actually dialed, not the one some later setting picks.
         let kind = ProviderKind::parse(provider.kind()).unwrap_or_default();
+        let endpoint = provider.base_url().to_string();
         if model.is_empty()
             || (!self.ai_models.models.is_empty()
                 && !self.ai_models.models.iter().any(|entry| entry.id == model))
@@ -305,9 +309,42 @@ impl Model {
             baseline,
             proxy: self.settings.proxy.clone(),
             kind,
+            endpoint,
         });
         self.report(self.tf("ai.testing", &[("model", &model)]));
         CommandOutcome::Ok
+    }
+
+    /// Store what the provider said about this model's weights, for the connection it was asked on.
+    ///
+    /// Only *evidence* is written: the disclosure rules and the classification order stay in
+    /// [`rc_core::locality`], and a model that is not in the catalogue records nothing. The endpoint that
+    /// answered is recorded with the answer, so a test that read its reply from a server the owner has
+    /// since replaced is never applied to the new one.
+    fn record_verified_locality(&mut self, reply: &VerifiedReply, endpoint: &str) {
+        let Some(details) = reply.locality_evidence.as_ref() else {
+            return;
+        };
+        let now = chrono::Local::now().timestamp();
+        let catalog = &mut self.settings.agent.model_catalog;
+        let Some((connection_id, provider_model)) = catalog
+            .models
+            .iter()
+            .find(|model| model.id == reply.model)
+            .map(|model| (model.connection_id.clone(), model.model_id.clone()))
+        else {
+            return;
+        };
+        if rc_core::providers::record_runtime_locality(
+            catalog,
+            &connection_id,
+            &provider_model,
+            endpoint,
+            details.local_weights,
+            now,
+        ) {
+            self.settings_dirty = true;
+        }
     }
 
     fn fail_ai_test(&mut self, key: &str) -> CommandOutcome {
@@ -340,12 +377,17 @@ impl Model {
             || agent.allow_remote_models != job.baseline.allow_remote_models
             || self.settings.proxy != job.proxy;
         let tested = job.kind;
+        let observed_endpoint = job.endpoint.clone();
         self.ai_test_job = None;
         match outcome {
             _ if stale => {
                 self.fail_ai_test(verification_error_key(VerificationError::Stale));
             }
             Ok(result) => {
+                // The test is also the moment a provider states where its weights are. Recording it
+                // keeps the locality a view shows current without a second request, and lets the
+                // surfaces distinguish what configuration implies from what the provider confirmed.
+                self.record_verified_locality(&result, &observed_endpoint);
                 let result = AiTestResult {
                     model: result.model,
                     content: result.reply.content,
@@ -636,6 +678,100 @@ mod tests {
             model.last_ai_test_error.as_deref(),
             Some("ai.test.generation_failed")
         );
+    }
+
+    #[test]
+    fn a_successful_test_records_what_the_provider_said_about_its_weights() {
+        // The distinction the settings view has to draw: after a test, the locality of that model is no
+        // longer merely implied by configuration — the provider answered. It is recorded with the
+        // endpoint that answered, so opening a view can show the current answer without a request.
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        model.set_ai_provider(Some(std::sync::Arc::new(FakeProvider {
+            models: two_models(),
+            fail: None,
+        })));
+        model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection::new(
+                "engine",
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "chat:3b".into(),
+                connection_id: "engine".into(),
+                model_id: "chat:3b".into(),
+                enabled: true,
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                ..rc_core::model_catalog::ModelProfile::default()
+            }],
+            ..rc_core::model_catalog::ModelCatalog::default()
+        };
+        // Before any test: the answer follows from configuration alone.
+        let before = rc_core::providers::model_locality(
+            &model.settings.agent.model_catalog,
+            &model.settings.agent.model_catalog.models[0],
+        );
+        assert_eq!(
+            before.freshness,
+            rc_core::locality::Freshness::NeverObserved
+        );
+        assert_eq!(
+            before.source,
+            rc_core::locality::LocalitySource::LoopbackEndpoint
+        );
+
+        assert_eq!(model.test_ai_model_named("chat:3b"), CommandOutcome::Ok);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while model.is_testing_model() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_ai_test();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            model.last_ai_test_error.is_none(),
+            "{:?}",
+            model.last_ai_test_error
+        );
+        let recorded = model.settings.agent.model_catalog.models[0]
+            .runtime_locality
+            .clone()
+            .expect("the provider's answer is recorded");
+        assert!(recorded.local_weights);
+        assert_eq!(recorded.endpoint, "http://127.0.0.1:11434");
+        assert!(model.settings_dirty, "the recorded evidence is persisted");
+        let after = rc_core::providers::model_locality(
+            &model.settings.agent.model_catalog,
+            &model.settings.agent.model_catalog.models[0],
+        );
+        assert_eq!(
+            after.source,
+            rc_core::locality::LocalitySource::VerifiedLocalWeights
+        );
+        assert!(after.freshness.was_observed());
+        assert!(after.locality.is_on_device());
+    }
+
+    #[test]
+    fn recording_an_answer_for_a_model_the_catalogue_does_not_hold_writes_nothing() {
+        // A test of a model that is not in the catalogue is a legitimate action; it must not invent an
+        // entry or attach the answer to some other model.
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        model.set_ai_provider(Some(std::sync::Arc::new(FakeProvider {
+            models: two_models(),
+            fail: None,
+        })));
+        model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog::default();
+        assert_eq!(model.test_ai_model_named("chat:3b"), CommandOutcome::Ok);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while model.is_testing_model() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_ai_test();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(model.settings.agent.model_catalog.models.is_empty());
     }
 
     #[test]

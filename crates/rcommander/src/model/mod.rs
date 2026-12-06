@@ -554,6 +554,11 @@ pub struct Model {
     pub show_providers_window: bool,
     /// The Capacity & Billing window is open (priority 1).
     pub show_billing_window: bool,
+    /// The reviewed automatic assignment, while the owner is looking at one (39.10).
+    ///
+    /// `None` means no review is open. The proposal itself lives here rather than in a settings field,
+    /// because a proposal is not configuration until the owner confirms it.
+    pub assignment_review: Option<crate::ui::assignment_review::AssignmentReview>,
     /// The automatic-handover allowance each workload has used in this application run.
     ///
     /// Kept here rather than created per click, so the bounded allowance means what it says: one
@@ -869,6 +874,7 @@ impl Model {
             show_workload_window: false,
             show_providers_window: false,
             show_billing_window: false,
+            assignment_review: None,
             workload_handovers: std::collections::BTreeMap::new(),
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             workload_approvals: workloadrun::WorkloadApprovals::default(),
