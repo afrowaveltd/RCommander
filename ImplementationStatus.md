@@ -9960,6 +9960,18 @@ proposal changes nothing; a row can be moved to an alternative), and 2 headless 
 it writes no route, confirming writes exactly the reviewed routes, and closing it without confirming
 leaves the catalogue byte-identical.
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47650151454` | `69ef023` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs (*Headless UI snapshots*, *Real SFTP*) skipped by design |
+| Windows portable test build `47650154386` | `69ef023` | **success** |
+
+Earlier runs are recorded for the record rather than as evidence: `47641576565` (the failure this
+assignment opened with), `47648215229` (the first run of this slice, which the intermittent above
+spoiled), and `47646742283`/`47648217983`, cancelled by the workflow's own `cancel-in-progress`
+concurrency group and superseded by the run above.
+
 ### An intermittent the hosted gate found, fixed at its cause
 
 The first hosted run on this slice failed `rc-runtime`'s

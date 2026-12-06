@@ -73,6 +73,13 @@ a difference. The fixture now pins both modification times, a new test states th
 (equal size with a different time is a difference), and five consecutive runs pass. Nothing was
 suppressed and no assertion was weakened.
 
+### Hosted verification
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47650151454` | `69ef023` | **success** (authentication guard, Windows test build, Linux workspace; the two opt-in jobs skipped by design) |
+| Windows portable test build `47650154386` | `69ef023` | **success** |
+
 ### The intermittent the gate found
 
 The first hosted run failed one `rc-runtime` fixture with *"Text file busy (os error 26)"*: it writes an
