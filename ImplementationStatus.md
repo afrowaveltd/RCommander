@@ -13,6 +13,35 @@ cargo test --workspace
 
 ---
 
+## 2026-12-06 — Owner-approved roadmap consolidation (planned, documentation only)
+
+The authoritative ImplementationPlan now includes an explicit current integration
+sequence and the primary RCommander 2030 integration goal: one shared toolkit
+for humans and embedded workers. Phase 41 retains the external-contractor
+contract. The contents of documentation PR #74 are incorporated as Phase 42
+with renumbered stable IDs and an additional broad native/local MCP acceptance
+contract (42.8). Phase 43 records the ten-stage RCHarness Project Lifecycle,
+including reason-aware adaptive discussion, versioned decisions and plans,
+interactive human tests, iterative test-first development and a separate
+optimization pass. Phase 44 clarifies on-demand execution, safe GUI close,
+system-native scheduling/shutdown, completion notifications followed by exit,
+and later TUI/optional headless frontends without mandatory services.
+
+These are approved roadmap requirements, **not implemented or newly verified
+capabilities**. See [roadmap commit 50ef767](https://github.com/afrowaveltd/RCommander/commit/50ef767255ca2b956cf9687a18866a918bafd8bc).
+Existing phase IDs, earlier evidence and accepted implementation scope remain
+intact. The current next increment is still practical provider/workload
+acceptance, then shared workplace consolidation (42.1–42.3, 42.8); see the
+new integration sequence for later dependencies and exit gates.
+
+Documentation-only verification: the original plan was recovered exactly by
+removing the three additive insertions; the PR #74 text was verified present
+with only its phase numbering changed. No source code or tests changed, and
+no compilation or test run is claimed for this documentation increment.
+The previous code revision and its verification remain as recorded below.
+
+---
+
 ## 2026-12-06 — Provider ecosystem completion and practical acceptance
 
 The assignment asked for eight priorities: record the external-contractor architecture (0), complete
