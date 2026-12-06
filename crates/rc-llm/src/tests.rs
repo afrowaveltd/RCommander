@@ -862,7 +862,10 @@ fn provider_text_in_a_frame_is_bounded_before_it_reaches_a_person() {
 fn only_the_kinds_that_implement_model_management_claim_it() {
     use rc_core::providers::ProviderKind;
     let ollama = ProviderKind::Ollama.model_management();
-    assert!(ollama.discover && ollama.install && ollama.remove && ollama.update && ollama.storage);
+    assert!(ollama.discover && ollama.install && ollama.storage);
+    // Removal and update are documented by the engine but not implemented here, so this build does not
+    // claim them: a capability a surface cannot perform must not be announced.
+    assert!(!ollama.remove && !ollama.update);
     // A provider this build cannot install on says so, so no surface offers a control that fails.
     for kind in [
         ProviderKind::Strata,

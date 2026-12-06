@@ -5443,3 +5443,116 @@ fn the_library_draws_in_a_high_contrast_theme() {
         "the palette in force is the high-contrast one the drawing used"
     );
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The reviewed model installation (Phase 39.4), drawn.
+// ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_installation_review_draws_its_facts_and_downloads_nothing_until_the_button() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    // One local engine this build can install on, with a model already in the catalogue so the review has
+    // a reported size to show.
+    app.model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+        connections: vec![rc_core::providers::ProviderConnection::new(
+            "engine",
+            "http://127.0.0.1:11434",
+        )],
+        models: vec![rc_core::model_catalog::ModelProfile {
+            id: "existing:7b".into(),
+            connection_id: "engine".into(),
+            model_id: "existing:7b".into(),
+            enabled: true,
+            capabilities: [rc_core::model_catalog::Capability::Text]
+                .into_iter()
+                .collect(),
+            observed: Some(rc_core::model_catalog::ObservedMetadata {
+                observed_at: 1_795_780_800,
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                unmapped: Default::default(),
+                parameters: Some("7B".into()),
+                size_bytes: Some(4_000_000_000),
+            }),
+            ..rc_core::model_catalog::ModelProfile::default()
+        }],
+        ..rc_core::model_catalog::ModelCatalog::default()
+    };
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    // The library offers the action because a provider implements it.
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    assert!(shows(&harness, "library.action.install"));
+    // Opening the review performs no network operation and shows the review, not a download.
+    assert_eq!(
+        harness.state_mut().model.open_install_review(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.state_mut().model.install_set_model("existing:7b");
+    harness.run();
+    assert!(shows(&harness, "install.title"));
+    assert!(shows(&harness, "install.fact.size"));
+    assert!(shows(&harness, "install.fact.destination"));
+    assert!(shows(&harness, "install.fact.present"));
+    // Nothing has been downloaded: no job, no catalogue change, no provider started.
+    assert!(!harness.state_mut().model.install_is_running());
+    assert_eq!(
+        harness.state_mut().model.settings.agent.model_catalog,
+        before
+    );
+    assert!(harness.state_mut().model.service_phase().is_none());
+    // An identifier that cannot be a model is refused in the window rather than at the engine.
+    harness.state_mut().model.install_set_model("not a model");
+    harness.run();
+    assert!(shows(&harness, "install.refused.identifier"));
+    assert!(
+        !harness
+            .state_mut()
+            .model
+            .install_draft()
+            .expect("a draft")
+            .can_install()
+    );
+}
+
+#[test]
+fn the_installation_window_is_not_offered_when_no_provider_can_install() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+        connections: vec![rc_core::providers::ProviderConnection {
+            id: "engine".into(),
+            kind: rc_core::providers::ProviderKind::Strata,
+            base_url: "http://127.0.0.1:8080".into(),
+            ..rc_core::providers::ProviderConnection::default()
+        }],
+        models: vec![rc_core::model_catalog::ModelProfile {
+            id: "qwen".into(),
+            connection_id: "engine".into(),
+            model_id: "qwen".into(),
+            enabled: true,
+            capabilities: [rc_core::model_catalog::Capability::Text]
+                .into_iter()
+                .collect(),
+            ..rc_core::model_catalog::ModelProfile::default()
+        }],
+        ..rc_core::model_catalog::ModelCatalog::default()
+    };
+    let mut harness = harness(app);
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    // The library draws, and offers no installation control at all.
+    assert!(shows(&harness, "library.title"));
+    assert!(!shows(&harness, "library.action.install"));
+    assert!(matches!(
+        harness.state_mut().model.open_install_review(),
+        rcommander::model::CommandOutcome::Failed(_)
+    ));
+}

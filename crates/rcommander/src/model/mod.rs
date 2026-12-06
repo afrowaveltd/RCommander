@@ -24,6 +24,7 @@ pub mod dialogs;
 pub mod egress;
 pub mod fonts;
 pub mod git;
+pub mod install;
 pub mod local_service;
 pub mod mcpservers;
 pub mod mcptools;
@@ -562,6 +563,12 @@ pub struct Model {
     pub show_billing_window: bool,
     /// The Model Library window is open (Phase 39.3–39.5).
     pub show_library_window: bool,
+    /// The reviewed installation window is open (Phase 39.4).
+    pub show_install_window: bool,
+    /// The installation under review, while its window is open.
+    pub install_draft: Option<crate::model::install::InstallDraft>,
+    /// The installation in flight, if one is running.
+    pub install_job: Option<crate::model::install::InstallJob>,
     /// Which rows the library shows. View state: it belongs to looking, not to the configuration.
     pub library_filter: rc_runtime::model_library::Filter,
     /// How the library orders its rows.
@@ -892,6 +899,9 @@ impl Model {
             show_providers_window: false,
             show_billing_window: false,
             show_library_window: false,
+            show_install_window: false,
+            install_draft: None,
+            install_job: None,
             library_filter: rc_runtime::model_library::Filter::default(),
             library_sort: rc_runtime::model_library::Sort::default(),
             library_show_advanced: false,

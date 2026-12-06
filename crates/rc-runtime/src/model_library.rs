@@ -62,10 +62,11 @@ pub struct Operations {
 pub fn operations(kind: ProviderKind) -> Operations {
     Operations {
         // Discovery goes through each provider's documented listing, which every adapter implements.
-        discover: true,
-        // Model installation, removal and storage management are Phase 39.4 and are not implemented.
-        install: false,
-        remove: false,
+        discover: kind.model_management().discover,
+        // Model management comes from the one capability contract (`ProviderKind::model_management`), so
+        // the library and the installer cannot disagree about what a provider can do.
+        install: kind.model_management().install,
+        remove: kind.model_management().remove,
         start: crate::local_service::LocalEngine::for_kind(kind).is_some(),
         credential: provider_view::needs_credential(kind),
         balance: provider_view::documents_balance(kind),
@@ -1227,8 +1228,18 @@ mod tests {
         ] {
             let ops = operations(kind);
             assert!(ops.discover, "{kind:?} can be listed");
-            assert!(!ops.install, "{kind:?} has no installation adapter yet");
+            // Installation is implemented for the reference provider and for nothing else, and removal
+            // for nothing at all yet — the table is the single source both the view and the installer read.
+            assert_eq!(
+                ops.install,
+                kind == ProviderKind::Ollama,
+                "{kind:?} installation"
+            );
             assert!(!ops.remove, "{kind:?} has no removal adapter yet");
+            let declared = kind.model_management();
+            assert_eq!(ops.install, declared.install, "{kind:?} install agrees");
+            assert_eq!(ops.remove, declared.remove, "{kind:?} remove agrees");
+            assert_eq!(ops.discover, declared.discover, "{kind:?} discovery agrees");
         }
         // Starting is only claimed by the kinds this build can start.
         assert!(operations(ProviderKind::Ollama).start);

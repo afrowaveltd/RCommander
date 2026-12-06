@@ -302,7 +302,7 @@ fn a_transfer_that_succeeds_without_the_model_being_installed_is_not_a_success()
 fn a_download_that_cannot_fit_is_refused_before_anything_is_requested() {
     let connection = connection();
     // A listing that reports a 4 TB model: the real volume cannot hold it with headroom.
-    let huge = vec![Model {
+    let huge = [Model {
         id: "huge:4000b".into(),
         size: Some(4_000_000_000_000),
         parameters: Some("4000B".into()),
@@ -311,7 +311,11 @@ fn a_download_that_cannot_fit_is_refused_before_anything_is_requested() {
     let small_disk = std::env::temp_dir();
     let _ = small_disk;
     let memory = MemoryFacts::known(Some(8_000_000_000), Some(16_000_000_000));
-    match review(&connection, "huge:4000b", Some(&huge), memory) {
+    let known = KnownModel {
+        present: false,
+        size_bytes: huge.first().and_then(|entry| entry.size),
+    };
+    match review(&connection, "huge:4000b", known, memory) {
         Err(InstallRefusal::NoRoom {
             needed_bytes,
             available_bytes,
@@ -334,7 +338,7 @@ fn a_download_that_cannot_fit_is_refused_before_anything_is_requested() {
 fn an_unknown_size_is_reported_as_unknown_and_does_not_stop_the_review() {
     let connection = connection();
     let memory = MemoryFacts::known(Some(8_000_000_000), Some(16_000_000_000));
-    let review = review(&connection, "qwen3:8b", Some(&[]), memory).expect("a review");
+    let review = review(&connection, "qwen3:8b", KnownModel::default(), memory).expect("a review");
     assert_eq!(review.expected_bytes, None);
     assert!(review.uncertainty.contains(&Uncertainty::Size));
     assert_eq!(review.fit, Fit::Unknown);
@@ -351,14 +355,18 @@ fn an_unknown_size_is_reported_as_unknown_and_does_not_stop_the_review() {
 #[test]
 fn a_review_of_a_model_already_present_says_so() {
     let connection = connection();
-    let listed = vec![Model {
+    let listed = [Model {
         id: "qwen3:8b".into(),
         size: Some(4_900_000_000),
         parameters: Some("8B".into()),
         capabilities: vec!["completion".into()],
     }];
     let memory = MemoryFacts::known(Some(8_000_000_000), Some(16_000_000_000));
-    let review = review(&connection, "qwen3:8b", Some(&listed), memory).expect("a review");
+    let known = KnownModel {
+        present: true,
+        size_bytes: listed.first().and_then(|entry| entry.size),
+    };
+    let review = review(&connection, "qwen3:8b", known, memory).expect("a review");
     assert!(review.already_present);
     assert_eq!(review.expected_bytes, Some(4_900_000_000));
     // And the memory estimate rests on the size the provider reported.
@@ -375,7 +383,7 @@ fn providers_without_an_installation_interface_are_refused_and_a_remote_engine_i
     };
     let memory = MemoryFacts::unavailable("fixture");
     assert_eq!(
-        review(&strata, "model", None, memory),
+        review(&strata, "model", KnownModel::default(), memory),
         Err(InstallRefusal::NotSupported {
             kind: "strata".into()
         })
@@ -383,21 +391,21 @@ fn providers_without_an_installation_interface_are_refused_and_a_remote_engine_i
     // A loopback kind pointed at another machine: the store and its disk are not this build's to inspect.
     let remote = ProviderConnection::new("far", "http://192.168.1.20:11434");
     assert_eq!(
-        review(&remote, "qwen3:8b", None, memory),
+        review(&remote, "qwen3:8b", KnownModel::default(), memory),
         Err(InstallRefusal::RemoteEngine)
     );
     // An identifier that cannot be a model name is refused before it reaches the engine.
     let local = connection();
     assert_eq!(
-        review(&local, "", None, memory),
+        review(&local, "", KnownModel::default(), memory),
         Err(InstallRefusal::NoModel)
     );
     assert!(matches!(
-        review(&local, "../etc/passwd", None, memory),
+        review(&local, "../etc/passwd", KnownModel::default(), memory),
         Err(InstallRefusal::BadIdentifier { .. })
     ));
     assert!(matches!(
-        review(&local, "a b", None, memory),
+        review(&local, "a b", KnownModel::default(), memory),
         Err(InstallRefusal::BadIdentifier { .. })
     ));
 }

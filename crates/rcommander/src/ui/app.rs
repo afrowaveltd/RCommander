@@ -1632,6 +1632,16 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_local_service() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // A model download is the longest operation the application runs: its worker writes progress and
+        // this reads it, so the window stays responsive while megabytes arrive.
+        if self.model.poll_install() {
+            let interval = if self.model.install_is_running() {
+                200
+            } else {
+                600
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval));
+        }
         if self.model.poll_workload_proposal() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         } else if self.model.proposing_workload() {
@@ -1734,6 +1744,14 @@ impl eframe::App for RCommanderApp {
             let palette = self.palette.clone();
             if crate::ui::billing_view::show(ctx, &mut self.model, &palette) {
                 self.model.show_billing_window = false;
+            }
+        }
+        if self.model.show_install_window {
+            // The reviewed installation (39.4): a window of its own because a download is a decision the
+            // owner comes back to, not a dialog that blocks the library behind it.
+            if crate::ui::install_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_install_window = false;
+                self.model.install_draft = None;
             }
         }
         if self.model.show_library_window {

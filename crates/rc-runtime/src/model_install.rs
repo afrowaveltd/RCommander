@@ -27,6 +27,17 @@ use rc_llm::http::StreamControl;
 use rc_llm::{LlmError, Provider, PullEvent, PullRequest};
 use std::time::{Duration, Instant};
 
+/// What the caller already knows about the identifier being installed.
+///
+/// The catalogue holds what the provider last reported, so a review can be built without asking the
+/// engine anything — which is what keeps opening a review free of network traffic. `present` says the
+/// provider is already listing it; `size_bytes` is the size the provider reported, when it reported one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KnownModel {
+    pub present: bool,
+    pub size_bytes: Option<u64>,
+}
+
 /// What this build can tell an owner before a download starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallReview {
@@ -142,7 +153,7 @@ fn home_directory() -> Option<std::path::PathBuf> {
 pub fn review(
     connection: &ProviderConnection,
     model: &str,
-    listed: Option<&[rc_llm::Model]>,
+    known: KnownModel,
     memory: MemoryFacts,
 ) -> Result<InstallReview, InstallRefusal> {
     let management = connection.kind.model_management();
@@ -165,18 +176,8 @@ pub fn review(
     if !connection.looks_local() {
         return Err(InstallRefusal::RemoteEngine);
     }
-    let already_present = listed.is_some_and(|models| {
-        models
-            .iter()
-            .any(|entry| connection.kind.matches_model_id(&entry.id, model))
-    });
-    let expected_bytes = listed
-        .and_then(|models| {
-            models
-                .iter()
-                .find(|entry| connection.kind.matches_model_id(&entry.id, model))
-        })
-        .and_then(|entry| entry.size);
+    let already_present = known.present;
+    let expected_bytes = known.size_bytes;
 
     let mut uncertainty = Vec::new();
     let mut destination = None;

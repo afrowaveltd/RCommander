@@ -123,13 +123,15 @@ impl ProviderKind {
     /// a button.
     pub fn model_management(self) -> ModelManagement {
         match self {
-            // The reference implementation: the engine documents a listing, a model pull, a removal and a
-            // model store whose location is configurable on the machine that runs the engine.
+            // The reference implementation. Installation is implemented; removal and update are
+            // *documented by the engine* but not implemented by this build, so they are declared false —
+            // a capability this build cannot perform must not grow a control, however supported the
+            // underlying engine is.
             ProviderKind::Ollama => ModelManagement {
                 discover: true,
                 install: true,
-                remove: true,
-                update: true,
+                remove: false,
+                update: false,
                 storage: true,
             },
             // Strata serves inference and lists its own models; it documents no installation interface,

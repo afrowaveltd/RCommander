@@ -94,6 +94,7 @@ enum Pending {
     AssignAutomatically,
     Discover(String),
     Providers,
+    Install,
 }
 
 fn header(
@@ -140,6 +141,16 @@ fn header(
         }
         if ui.button(model.t("library.action.providers")).clicked() {
             *pending = Some(Pending::Providers);
+        }
+        // Installation is offered only where a provider actually implements it, which is the same
+        // `operations` rule the rows follow.
+        if !model.installable_connections().is_empty()
+            && ui
+                .button(model.t("library.action.install"))
+                .on_hover_text(model.t("library.action.install.hint"))
+                .clicked()
+        {
+            *pending = Some(Pending::Install);
         }
     });
 }
@@ -572,6 +583,9 @@ fn apply(model: &mut Model, pending: Pending) {
         }
         Pending::Providers => {
             let _ = model.open_providers_beside_files();
+        }
+        Pending::Install => {
+            let _ = model.open_install_review();
         }
     }
 }
