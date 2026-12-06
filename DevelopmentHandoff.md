@@ -2188,3 +2188,70 @@ storage reporting. What remains in Phase 39 is 39.1 (reuse investigation evidenc
 estimates exist; a maintained recommendation list does not), 39.6's first-run setup beyond the wizard already
 delivered, and 39.8's extended statistics. None of them block Phase 42, whose UI consolidation and shared
 toolkit work can proceed on the surfaces this slice completed.
+
+## 2026-12-06 — Phase 42.1: command inventory, discoverability, and the no-AI path
+
+### Original goal
+
+Begin Phase 42 with the consolidation the owner asked for: build an inventory of the real command catalogue
+from the source rather than from a hand-kept list, review menus and discoverability, exercise the ordinary
+file manager without any AI, prepare the classification the shared toolbox needs, and — if capacity allowed —
+start Phase 42.2's deterministic search foundation.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `d4956b3`, equal to `origin` |
+| Verified production revision | `862ed5d` |
+| Baseline suite | **3,158** workspace tests |
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| `ed9f866` | The mechanically derived command inventory, five dead bindings removed, nine missing entry points added |
+| `a7bd0bb` | The no-AI acceptance fixtures and `Docs/CommandInventory.md` |
+
+### The decision worth reading
+
+The inventory is a **test**, not a document. It reads the dispatcher, the shell, the menu bar, the default
+keymap, the panel, the dialogs, the viewer and the editor, and fails when: a surface offers a command nothing
+handles, a default key names a command that does not exist, a handled command is unreachable without a stated
+reason, or the extraction itself stops being meaningful. Aliases are recognised by *sharing a dispatcher arm*
+with a reachable command, families by pattern, and test modules are cut — so the allow-list stays short and
+honest instead of becoming the place where gaps go to hide.
+
+That mechanism paid for itself immediately: five default keys pressed nothing, `Alt+F3` named a command that
+did not exist while the capability did, nine layout toggles had no entry point at all, two management panes
+were one-way doors, and seven clipboard/path copies were unreachable. All fixed, none papered over.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace` | **3,172 passed, 0 failed, 15 ignored** (baseline 3,158 preserved, 14 added) |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+### What is not done, and is not claimed
+
+- **Phase 42.1 is delivered; Phase 42.2 is not started.** The precise next slice — a headless
+  `reveal_in_panel` operation plus the classical/intelligent reveal policy, with RTL and initiating-surface
+  preservation — is specified in `Docs/CommandInventory.md` §7. This assignment's §6 allowed recording that
+  continuation point when the consolidation needed the capacity, and it did.
+- **History restores the directory and the cursor, not the selection.** Recorded as a gap and asserted as it
+  behaves, so it is visible rather than surprising.
+- **Four handled commands still have no entry point**, each a named gap in the inventory's allow-list.
+- **`Shift+F10` has no keyboard route to the row menu**; the dead binding was removed.
+- **No native-platform or real-desktop acceptance** was run: the evidence is headless fixtures, `kittest` UI
+  tests and cross-compilation, stated as such rather than implied.
+
+### Recommended next step
+
+The 42.2 foundation described in `Docs/CommandInventory.md` §7: one native reveal operation, the two search
+modes' reveal policy, and the fixtures for single-versus-multiple results, streaming without repeated jumps,
+RTL panel order and revalidation of a result that moved.

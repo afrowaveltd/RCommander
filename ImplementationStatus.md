@@ -10332,3 +10332,63 @@ removal review.
 - No live model was removed or updated. The owner's installed model was never touched: every removal and
   update fixture runs against a scripted provider, and the live evidence is the documented API plus the
   read-only probes recorded above.
+
+## 2026-12-06 — Phase 42.1: the command inventory, discoverability fixes and the no-AI path
+
+Continuation on `development/saturday-workspace-followup` from `d4956b3`. Phase 39's remaining tasks are
+recorded and deferred, the delivered provider-management work is untouched, and this slice begins Phase 42
+with the consolidation the owner asked for first: know what the toolbox actually contains, and make sure the
+plain file manager still works without any AI.
+
+### The inventory is a mechanism, not a list
+
+`crates/rcommander/tests/command_inventory.rs` reads eight production sources (dispatcher, shell, menu bar,
+default keymap, panel toolbar and row menus, command vocabulary, dialogs, viewer, editor) and holds four
+invariants: no surface offers a command nothing handles; every default binding names a command that exists;
+every handled command is reachable or declared internal **with a reason**; and the extraction stays
+meaningful (sizes, plus the Commander keys F3/F4/F5/F6/F7/F8/Tab asserted by *meaning*).
+
+It is derived rather than duplicated: aliases are recognised because they share a dispatcher arm with a
+reachable command, numbered and panel-prefixed families by pattern, and `#[cfg(test)]` blocks are cut so a
+fixture cannot satisfy an invariant or look like an offered feature. `INTERNAL` is short and every entry
+states why — a stale entry that has become reachable fails the test.
+
+**It found real defects, which were fixed:** five dead default bindings (`F9`, `Alt+F11`, `Alt+F12`,
+`Shift+F10`, `Ctrl+Shift+F5` named commands nothing handled); `Alt+F3` naming a command that did not exist
+while the capability did (now opens the entry with the system's program); nine layout toggles with no entry
+point at all (now on the **Show** menu); two management panes that were one-way doors (Providers and Capacity
+& Billing now have the same "files" control as the Model Library); and seven clipboard/path copies with no
+door (row menu and panel menu).
+
+### The no-AI path, verified
+
+`crates/rcommander/tests/no_ai_file_manager.rs` runs nine fixtures over temporary directories with the
+shipped defaults and **no provider configured**: two independent panels, focus switching that keeps the other
+panel's location and selection, history back and forward, a reviewed copy (dialog answered, source kept), a
+collision that stops at a question, rename through its dialog, a source that vanished between selection and
+copy, a cancelled transfer that stops and leaves the target alone, the viewer/editor/search entry points, and
+the one unimplemented capability reporting itself.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,172 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+### Recorded gaps, not claimed as done
+
+- **History restores the directory and the cursor, not the selection** (Total Commander keeps it). Asserted
+  as it currently behaves and recorded in `Docs/CommandInventory.md`.
+- **Four handled commands have no entry point** (`cm_SrcNegOrder`, `cm_SaveSelection`, `cm_ButtonAdd`,
+  `cm_ButtonAddDirectory`), in the inventory's allow-list with that reason.
+- **`Shift+F10` has no keyboard route to the row menu.** The dead binding was removed; a keyboard-opened
+  context menu needs egui-level work, which this slice does not attempt.
+- **Arabic shaping and bidirectional layout** remain separate acceptance requirements; the bundled face
+  provides glyph coverage only, and no test here measures shaping.
+- **No native-platform or real-desktop acceptance** was run for this slice: the evidence is headless plus
+  cross-compilation, stated as such.
+- Phase 42.2's deterministic foundation is the next slice, specified in `Docs/CommandInventory.md` §7.
