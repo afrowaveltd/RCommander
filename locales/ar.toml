@@ -2082,3 +2082,17 @@ authors = ["RCommander contributors"]
 "install.fact.replaces" = "يستبدل النسخة لديك: {digest}"
 
 "about.fonts" = "الخطوط المضمّنة: Font Awesome Free 6 (أيقونات CC BY 4.0، الخط SIL OFL 1.1)، Noto Sans Arabic (SIL OFL 1.1)"
+
+"cmd.vis_keybuttons" = "صف مفاتيح الوظائف"
+"cmd.vis_statusbar" = "شريط الحالة"
+"cmd.vis_cmdline" = "سطر الأوامر"
+"cmd.vis_dirtabs" = "تبويبات المجلدات"
+"cmd.vis_buttonbar" = "شريط الأزرار"
+"cmd.vis_drivebuttons" = "شريط الأقراص"
+
+"cmd.copy_name_clip" = "نسخ الاسم إلى الحافظة"
+"cmd.copy_path_clip" = "نسخ المسار إلى الحافظة"
+"cmd.copy_details_clip" = "نسخ التفاصيل إلى الحافظة"
+
+"cmd.copy_panel_path" = "نسخ مسار هذه اللوحة"
+"cmd.copy_other_path" = "نسخ مسار اللوحة الأخرى"

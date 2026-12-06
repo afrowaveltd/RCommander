@@ -98,6 +98,12 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_NewWorkload", "workload.proposal.menu"),
             ("cm_ThemeToggle", "toolbar.theme_toggle"),
             ("cm_ThemeNext", "cmd.themenext"),
+            ("cm_VisKeyButtons", "cmd.vis_keybuttons"),
+            ("cm_VisStatusBar", "cmd.vis_statusbar"),
+            ("cm_VisCmdLine", "cmd.vis_cmdline"),
+            ("cm_VisDirtabs", "cmd.vis_dirtabs"),
+            ("cm_VisButtonBar", "cmd.vis_buttonbar"),
+            ("cm_VisDriveButtons", "cmd.vis_drivebuttons"),
         ],
     ),
     (

@@ -354,6 +354,12 @@ impl Model {
             "cm_delete" => self.open_delete_dialog(self.settings.behavior.use_trash),
             "cm_deletepermanent" => self.open_delete_dialog(false),
             "cm_list" | "cm_listinternalonly" => self.open_viewer(),
+            // Commander's Alt+F3 shows the file with the system's own program. Enter already does that for
+            // a plain file; this gives it the key the convention expects, on the focused panel's entry.
+            "cm_listexternal" | "cm_openexternal" => match self.active().current() {
+                Some(entry) => CommandOutcome::OpenExternally(entry.path.clone()),
+                None => CommandOutcome::None,
+            },
             "cm_edit" => self.open_editor(false),
             "cm_editnewfile" | "cm_editnew" => self.open_editor(true),
             "cm_printfile" => {

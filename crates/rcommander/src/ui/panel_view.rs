@@ -844,6 +844,38 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
             separator,
         })
     };
+    // Copies of what the row *is*: its name, its full path, and the whole selection. They existed as
+    // commands with no entry point at all, which is the definition of undiscoverable.
+    push(
+        model.t("cmd.copy_name_clip"),
+        "cm_CopyNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_path_clip"),
+        "cm_CopyFullNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.tf("cmd.copy_details_clip", &[]),
+        "cm_CopyDetailsToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_panel_path"),
+        "cm_CopySrcPathToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_other_path"),
+        "cm_CopyTrgPathToClip",
+        Some(Icon::Copy),
+        false,
+    );
     push(
         model.t("cmd.mkdir"),
         "cm_MkDir",
@@ -932,13 +964,21 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
     }
     // The Model Library pane needs its own way back to the files, exactly as the chat and workload
     // panes do: a management surface must never be a one-way door.
-    if model.any_panel_shows_library() {
-        push(
-            model.t("agent.pane.files"),
-            "cm_LibraryFiles",
-            Some(Icon::List),
-            false,
-        );
+    // Every management pane needs its own way back to the files: a surface that can only be left by
+    // opening another one is a trap for anyone who does not know the other command exists.
+    for (shown, command) in [
+        (model.any_panel_shows_library(), "cm_LibraryFiles"),
+        (model.any_panel_shows_providers(), "cm_ProvidersFiles"),
+        (model.any_panel_shows_billing(), "cm_BillingFiles"),
+    ] {
+        if shown {
+            push(
+                model.t("agent.pane.files"),
+                command,
+                Some(Icon::List),
+                false,
+            );
+        }
     }
     push(model.t("cmd.secrets"), "cm_Secrets", Some(Icon::Lock), true);
     push(
@@ -1051,6 +1091,26 @@ fn row_menu_items(model: &Model, side: Side, entry: &Entry) -> Vec<MenuItem> {
         labelled(model.t("cmd.rename"), "cm_RenameOnly"),
         "cm_RenameOnly",
         Some(Icon::Tags),
+        false,
+    );
+    // Copies of what the row *is*: its name, its full path, and the whole selection. They existed as
+    // commands with no entry point at all, which is the definition of undiscoverable.
+    push(
+        model.t("cmd.copy_name_clip"),
+        "cm_CopyNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_path_clip"),
+        "cm_CopyFullNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.tf("cmd.copy_details_clip", &[]),
+        "cm_CopyDetailsToClip",
+        Some(Icon::Copy),
         false,
     );
     push(

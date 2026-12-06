@@ -242,20 +242,22 @@ impl KeyMap {
         bind("shift+alt+f7", "cm_SearchStandalone");
         bind("f8", "cm_Delete");
         bind("shift+f8", "cm_DeletePermanent");
-        bind("f9", "cm_MenuSource");
         // Norton Commander (and Total Commander in its DOS lineage) uses F10 to leave the program.
         // It used to be bound to a menu command that this application does not have, which made the
         // key do nothing at all — worse than either choice.
         bind("f10", "cm_Exit");
         bind("alt+f4", "cm_Exit");
+        // Three Commander keys are deliberately **not** bound, because this application has no command
+        // behind them and a key that does nothing is worse than a key that is free: F9 (focus the main
+        // menu — there is no menu-focus command), Alt+F11/Alt+F12 (breadcrumb bars — there is no breadcrumb
+        // view), and Shift+F10 (open a context menu — the row menu is opened by the pointer, and every
+        // action it offers is also on a key or in a menu). A binding whose command the dispatcher does not
+        // handle is caught by `tests::command_inventory` in the application crate.
         bind("alt+f8", "cm_ShowCmdLineHistory");
         bind("alt+f10", "cm_CDtree");
-        bind("alt+f11", "cm_SrcBreadcrumbar");
-        bind("alt+f12", "cm_TrgBreadcrumbar");
         bind("shift+f1", "cm_CustomColumnViewMenu");
         bind("shift+f2", "cm_CompareDirs");
         bind("shift+f4", "cm_EditNewFile");
-        bind("shift+f10", "cm_ContextMenu");
         bind("shift+esc", "cm_Minimize");
         // Panel display
         bind("ctrl+f1", "cm_SrcShort");
@@ -311,7 +313,6 @@ impl KeyMap {
         bind("alt+numpadadd", "cm_SelectCurrentNameExt");
         bind("alt+numminus", "cm_UnselectCurrentNameExt");
         // Misc
-        bind("ctrl+shift+f5", "cm_CreateShortcut");
         bind("ctrl+n", "cm_FtpNew");
         bind("ctrl+f", "cm_FtpConnect");
         bind("ctrl+shift+f", "cm_FtpDisconnect");

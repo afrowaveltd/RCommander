@@ -2135,3 +2135,17 @@ authors = ["RCommander contributors"]
 "install.fact.replaces" = "Nahradí revizi, kterou máte: {digest}"
 
 "about.fonts" = "Přibalené fonty: Font Awesome Free 6 (ikony CC BY 4.0, font SIL OFL 1.1), Noto Sans Arabic (SIL OFL 1.1)"
+
+"cmd.vis_keybuttons" = "Řádek funkčních kláves"
+"cmd.vis_statusbar" = "Stavový řádek"
+"cmd.vis_cmdline" = "Příkazový řádek"
+"cmd.vis_dirtabs" = "Karty složek"
+"cmd.vis_buttonbar" = "Panel tlačítek"
+"cmd.vis_drivebuttons" = "Panel disků"
+
+"cmd.copy_name_clip" = "Kopírovat název do schránky"
+"cmd.copy_path_clip" = "Kopírovat cestu do schránky"
+"cmd.copy_details_clip" = "Kopírovat podrobnosti do schránky"
+
+"cmd.copy_panel_path" = "Kopírovat cestu tohoto panelu"
+"cmd.copy_other_path" = "Kopírovat cestu druhého panelu"

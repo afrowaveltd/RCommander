@@ -2139,3 +2139,17 @@ authors = ["RCommander contributors"]
 "install.fact.replaces" = "This replaces the revision you have: {digest}"
 
 "about.fonts" = "Bundled fonts: Font Awesome Free 6 (CC BY 4.0 icons, SIL OFL 1.1 font), Noto Sans Arabic (SIL OFL 1.1)"
+
+"cmd.vis_keybuttons" = "Function key row"
+"cmd.vis_statusbar" = "Status bar"
+"cmd.vis_cmdline" = "Command line"
+"cmd.vis_dirtabs" = "Folder tabs"
+"cmd.vis_buttonbar" = "Button bar"
+"cmd.vis_drivebuttons" = "Drive bar"
+
+"cmd.copy_name_clip" = "Copy name to clipboard"
+"cmd.copy_path_clip" = "Copy path to clipboard"
+"cmd.copy_details_clip" = "Copy details to clipboard"
+
+"cmd.copy_panel_path" = "Copy this panel's path"
+"cmd.copy_other_path" = "Copy the other panel's path"
