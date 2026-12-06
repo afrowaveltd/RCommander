@@ -189,8 +189,7 @@ pub fn test_highlighted(
         // The derived answer: a genuinely on-device model earns the strong weight check even when the
         // owner never touched the old checkbox.
         .is_some_and(|entry| {
-            crate::model_verification::requires_remote_authorization(&agent.model_catalog, entry)
-                == false
+            !crate::model_verification::requires_remote_authorization(&agent.model_catalog, entry)
         });
     let require_local = !agent.allow_remote_models || (local_binding && loopback);
     (run.progress)(Progress::Inspecting);

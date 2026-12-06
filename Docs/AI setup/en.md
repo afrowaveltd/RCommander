@@ -74,3 +74,34 @@ until the address answers as that engine, and it stops the service when it
 exits or when you select **Stop the started service**. A service you started
 yourself is never adopted, stopped or restarted — this view simply reports that
 it is running and lets you use it.
+
+### Automatic locality and automatic startup
+
+RCommander works out where inference runs instead of asking. The status line under a
+conversation names the answering model's location — **Local computer**, **Local
+network**, **Remote or cloud**, or **Not yet verified** — and the same answer appears
+in the Providers view and beside each model in Options.
+
+There is no local/remote checkbox. The answer comes from evidence, strongest first: a
+hosted provider is remote whatever address reaches it; a model the provider marks as
+cloud stays remote even through a local server; what the provider says about its own
+weights outranks the address; a loopback address means this computer; a private address
+means your network, which is not the same thing; and a plain host name is not resolved,
+so it stays unverified. Hover a status to see the reason.
+
+"Remote model permission" in Agent settings stays a separate switch: it says what is
+allowed in general, never what a particular request did. Private files and clipboard
+content are handled separately and still require a model whose local weights were
+verified for that exact request.
+
+When you approve starting a local engine you can also allow it to start automatically
+when a request needs it. RCommander then starts exactly the command you reviewed,
+without asking again, and asks again if the program, run configuration, arguments or
+endpoint change. Your question is kept while the engine starts and is sent once it is
+ready, so you do not have to type it twice. The reviewed command is shown on the
+provider it belongs to, and stopping an engine RCommander started is always available
+without closing the application.
+
+An engine you started yourself is never started, stopped or restarted by RCommander. A
+provider registered as an operating-system service is recognised as running and used;
+RCommander does not install, enable or reconfigure services.

@@ -142,6 +142,7 @@ fn catalog(local: bool, pool_tokens: u64) -> ModelCatalog {
             } else {
                 "https://api.deepseek.com".into()
             },
+            startup: None,
             account: None,
             quota_group: None,
             account_group: None,

@@ -75,3 +75,34 @@ adresa neodpoví jako tento engine, a službu zastaví při svém ukončení neb
 volbě **Zastavit spuštěnou službu**. Služby, které jste spustili sami, se nikdy
 nepřevezmou, nezastaví ani nerestartují — pohled jen uvede, že běží, a nechá vás
 ji použít.
+
+### Automatické určení umístění a automatické spuštění
+
+RCommander zjišťuje, kde inference běží, místo aby se ptal. Stavový řádek pod
+konverzací uvádí umístění odpovídajícího modelu — **Místní počítač**, **Místní síť**,
+**Vzdálené nebo cloud** nebo **Zatím neověřeno** — a stejný údaj je v pohledu
+Poskytovatelé i u každého modelu v Možnostech.
+
+Zaškrtávací políčko místní/vzdálené neexistuje. Odpověď vychází z podkladů, od
+nejsilnějšího: hostovaný poskytovatel je vzdálený bez ohledu na adresu; model označený
+poskytovatelem jako cloudový zůstává vzdálený i přes místní server; to, co poskytovatel
+uvede o vlastních vahách, má přednost před adresou; adresa loopback znamená tento
+počítač; soukromá adresa znamená vaši síť, což není totéž; a prostý název hostitele se
+nepřekládá, takže zůstává neověřený. Důvod zobrazíte najetím na stav.
+
+„Povolení vzdálených modelů“ v nastavení agenta zůstává samostatným přepínačem: říká, co
+je obecně dovoleno, nikdy ne to, co udělal konkrétní požadavek. Soukromé soubory a obsah
+schránky se posuzují zvlášť a nadále vyžadují model, u kterého byly místní váhy ověřeny
+pro daný požadavek.
+
+Při schválení spuštění místního enginu můžete povolit i automatické spuštění, když ho
+požadavek potřebuje. RCommander pak spustí přesně ten příkaz, který jste zkontrolovali,
+bez dalšího dotazu, a zeptá se znovu, pokud se změní program, konfigurace spuštění,
+argumenty nebo koncový bod. Váš dotaz se během spouštění uchová a odešle se, jakmile je
+engine připraven, takže jej nemusíte psát dvakrát. Zkontrolovaný příkaz je vidět u
+poskytovatele, ke kterému patří, a zastavení enginu spuštěného RCommanderem je vždy
+dostupné bez zavření aplikace.
+
+Engine, který jste spustili sami, RCommander nikdy nespustí, nezastaví ani nerestartuje.
+Poskytovatel zaregistrovaný jako služba operačního systému je rozpoznán jako běžící a
+použit; RCommander služby neinstaluje, nepovoluje ani nepřekonfiguruje.

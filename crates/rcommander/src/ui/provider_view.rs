@@ -358,6 +358,47 @@ fn draw_service(
             *action = Some(ProviderViewAction::StopService);
         }
     });
+    // What the owner approved, and whether RCommander may repeat it. A reviewed command that differs
+    // from what this build would derive now is called out, because that is exactly when a start asks
+    // again instead of running unattended.
+    match &row.startup {
+        Some(startup) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(model.t("providers.startup.approved")).small());
+                let automatic = if startup.automatic {
+                    ui.label(
+                        RichText::new(model.t("providers.startup.automatic"))
+                            .small()
+                            .color(palette.accent),
+                    )
+                } else {
+                    ui.label(
+                        RichText::new(model.t("providers.startup.manual"))
+                            .small()
+                            .color(palette.hidden),
+                    )
+                };
+                automatic.on_hover_text(model.t("providers.startup.automatic.hint"));
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&startup.approved_command)
+                        .small()
+                        .monospace()
+                        .color(palette.hidden),
+                )
+                .wrap(),
+            )
+            .on_hover_text(model.t("providers.startup.command.hint"));
+        }
+        None => {
+            ui.label(
+                RichText::new(model.t("providers.startup.none"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+    }
     ui.label(
         RichText::new(model.t("providers.hint.service"))
             .small()
@@ -629,6 +670,39 @@ mod management_tests {
         let rows = model.provider_rows();
         // Nothing was checked, so nothing is claimed about either connection.
         assert!(rows.iter().all(|row| row.service.is_none()));
+    }
+
+    #[test]
+    fn the_reviewed_startup_is_inspectable_on_the_connection_it_belongs_to() {
+        // A standing permission that cannot be inspected is the kind of thing this project does not ship.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path());
+        assert!(
+            model.provider_rows()[0].startup.is_none(),
+            "a connection nobody reviewed claims no startup"
+        );
+        let connection = model.settings.agent.model_catalog.connections[0].clone();
+        model.settings.agent.model_catalog.connections[0].startup =
+            Some(rc_core::providers::StartupConfig {
+                program: Some("/fixture/bin/ollama".into()),
+                run_configuration: None,
+                arguments: vec!["--verbose".into()],
+                automatic: true,
+                approved_command: "/fixture/bin/ollama serve (OLLAMA_HOST=127.0.0.1:11434)".into(),
+                approved_at: 1_795_780_800,
+            });
+        let rows = model.provider_rows();
+        let startup = rows[0].startup.clone().expect("the reviewed startup");
+        assert!(startup.automatic);
+        assert_eq!(startup.approved_at, 1_795_780_800);
+        assert!(startup.approved_command.contains("ollama serve"));
+        assert_eq!(rows[0].id, connection.id);
+        // A hosted connection never carries one: there is no local engine to start.
+        let hosted = model
+            .provider_rows()
+            .into_iter()
+            .find(|row| row.id == "cloud");
+        assert!(hosted.is_none_or(|row| row.startup.is_none()));
     }
 
     #[test]

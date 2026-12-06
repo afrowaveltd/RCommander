@@ -110,6 +110,21 @@ impl Credential {
     }
 }
 
+/// The reviewed startup configuration one connection carries, in the words a view needs.
+///
+/// This is a *management* fact, not a lifecycle observation: it says what the owner approved and whether
+/// they let RCommander repeat it, which is what makes the automatic startup understandable rather than
+/// mysterious. It is absent until the owner has reviewed a start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupSummary {
+    /// The exact command line the owner reviewed.
+    pub approved_command: String,
+    /// True when a request may start this engine without asking again.
+    pub automatic: bool,
+    /// When it was approved (Unix seconds), so an old approval reads as old.
+    pub approved_at: i64,
+}
+
 /// Everything the Providers view shows about one connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderRow {
@@ -132,6 +147,8 @@ pub struct ProviderRow {
     pub enabled_models: usize,
     /// The capabilities this view may show, in reporting order. Unsupported ones are absent.
     pub capabilities: Vec<CapabilityLine>,
+    /// The reviewed startup configuration, when the owner has approved one.
+    pub startup: Option<StartupSummary>,
     /// Why this connection's locality is what it is: the source, the freshness and a bounded note.
     pub locality_evidence: Option<rc_core::locality::LocalityEvidence>,
     /// What the last explicit check found about this connection's local engine, when it has one.
@@ -359,6 +376,11 @@ fn row(
         models: models.len(),
         enabled_models,
         capabilities,
+        startup: connection.startup.as_ref().map(|startup| StartupSummary {
+            approved_command: startup.approved_command.clone(),
+            automatic: startup.automatic,
+            approved_at: startup.approved_at,
+        }),
         locality_evidence: explanation,
         // Filled by `rows_with_services`: this function derives everything it can from configuration,
         // and a lifecycle state is an observation, not a configuration fact.

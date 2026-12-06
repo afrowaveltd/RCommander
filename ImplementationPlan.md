@@ -51,7 +51,7 @@ are incorporated here with stable 42.1–42.8 IDs.
 
 | Next integration increment | Stable references | Exit gate |
 | --- | --- | --- |
-| Practical provider/workload acceptance | 39, 25.11–25.12 | Owner-authorized bounded live DeepSeek/Ollama Cloud and real GUI acceptance where available; honest pending evidence; finish remaining provider views in useful slices |
+| Practical provider/workload acceptance | 39, 39.9, 25.11–25.12, LIS.1–LIS.10 | Owner-authorized bounded live DeepSeek/Ollama Cloud and real GUI acceptance where available; honest pending evidence; derived locality and the reviewed startup visible on the provider they belong to. Delivered so far: the lifecycle (LIS.1–LIS.5), persistent configuration and authorized automatic startup (LIS.6–LIS.8), automatic locality (39.9). Planned: LIS.9–LIS.10. |
 | Shared workplace consolidation | 42.1–42.3, 42.8; Stages A/B | excellent no-AI file manager, consistent menus and common native/agent actions, search navigation, F3/F4 and local MCP |
 | Rich tools and reference integrations | 42.4–42.7; Stages E/G/I/J as applicable | actual document/media extraction and reviewed artifacts, Craft Suite first reference, real schemas and verification |
 | Guided project lifecycle | 43.1–43.5, then 43.6–43.10; Stages D/F/K | small end-to-end project, adaptive dialogue, living plan, human/agent feedback, verified second pass and documentation |
@@ -10142,10 +10142,64 @@ is explicitly out of scope.
 | LIS.5 | **Strata and Ollama adapters** as data over one engine table: Strata's documented `serve` command with its run configuration, Ollama's documented `serve` command with its documented host variable. A third local engine is a new table row, not a new code path. | Wire fixtures per adapter, plus an opt-in live acceptance against an engine the owner has installed; a provider whose start cannot be expressed honestly is reported as unavailable rather than started with guessed arguments |
 
 Out of scope for this workload, recorded so it is not quietly assumed: stopping
-or restarting a service the owner started, automatic start from routing,
-capacity or an unattended workload, installing or updating an engine or model,
-model download, GPU or memory admission for the started engine, and PCX.3's full
-autodetection across nonstandard ports.
+or restarting a service the owner started, installing or updating an engine or
+model, model download, GPU or memory admission for the started engine, and
+PCX.3's full autodetection across nonstandard ports.
+
+#### LIS.6–LIS.10 — Continuation (owner direction, 2026-12-06, approved)
+
+The owner reviewed the delivered lifecycle and approved its ownership rule. This
+continuation keeps every stable ID above and adds the next slice; it does not
+rewrite the verified mechanism.
+
+**Owner decision, recorded verbatim as the standing rule:** *keep local providers
+started by RCommander available throughout the working session by default, then
+restore their original running/stopped state when the runtime finishes; do not
+interfere with externally running providers.* Two consequences are explicit:
+per-request shutdown is **not** the default (a cold start costs a model load), and
+closing a GUI window is not the same event as the runtime finishing — a provider
+needed by authorized background work stays available until that work settles
+(settled by 44.1/44.3 rather than by a second lifecycle).
+
+| Step | Contract | Acceptance |
+| --- | --- | --- |
+| LIS.6 | Persistent startup configuration per connection: the program, the run configuration, extra arguments, whether automatic startup is authorized, and the exact command the owner reviewed, stored with the connection rather than in a second settings store | A configured installation starts with what the owner chose, an invalid value is refused with a reason, and an old profile keeps working without one |
+| LIS.7 | Authorized automatic startup: after an explicit review that includes the automatic choice, a later request starts the engine without asking again **iff** the plan derived now equals the command that was approved; otherwise the ordinary reviewed dialog returns. The waiting request is preserved and runs once after readiness, never replayed | Starts unattended exactly when approved and unchanged; asks again when the program, run configuration, arguments or endpoint change; no start from application startup, opening a view, or an unused catalogue entry; one start in flight at a time |
+| LIS.8 | Lifecycle boundaries: session-long availability, an explicit manual stop for releasing memory without closing the application, a stop when the runtime actually finishes, and no interference with an engine the owner runs | A started provider survives the session and is stopped at runtime exit; an externally started one is untouched by exit; the manual stop works and is the only stop control offered for an own service |
+| LIS.9 | Operating-system services: where a supported provider is registered as an actual OS service, this build **reports and reuses** it and does not create, install, enable, disable, start, stop or reconfigure it. Managing one needs privilege escalation and a run-time state restore that a portable application cannot promise | Evidence that a provider may be service-hosted is recorded; no service is touched; a bounded follow-up is defined rather than destabilizing the verified standalone mechanism |
+| LIS.10 | Shared automatic state restoration for a *stopped* service is **not** implemented; the follow-up records the contract it would need (detect ownership, authorize, restore the previous activation state, respect permissions) | Recorded as planned, never implied delivered |
+
+#### 39.9 — Automatic locality detection (owner clarification, 2026-12-06, recorded)
+
+This replaces the manual local/remote classification required by 39.2 and by the
+earlier provider work. The owner's rule: **RCommander determines technical facts
+automatically; the user decides whether a particular disclosure is acceptable.**
+
+Mandatory manual classification is removed. [`rc_core::locality`] derives one of
+four states from evidence, strongest first: the provider kind (a hosted service is
+remote whatever address reaches it); the provider's own cloud model marker; what
+the provider said about its own weights; the endpoint's network position; and
+otherwise an explicit *Unknown*. The four states are on-device, local network,
+remote/cloud and not yet verified — three would have to call a provider down the
+corridor either "local" or "cloud" and be wrong either way.
+
+Rules that are enforced rather than documented: a loopback socket alone never
+proves local inference, so a provider this build cannot vouch for stays Unknown; a
+private address is never described as on-device; a stopped provider stays a
+configured local provider whose readiness is unavailable; and the global remote
+permission is a separate fact that never determines the displayed locality of a
+selected model. The stored `local` flag is legacy information (true is honoured as
+an owner statement, false means no statement), and an explicit
+`ModelProfile.locality_override` may restrict freely but may only assert on-device
+inference where the endpoint is on this computer.
+
+**DoD:** derived states and their sources tested for local Strata (remote models
+off and on), local Ollama, Ollama cloud models through loopback, hosted providers
+at loopback addresses, LAN endpoints, IPv6, unknown names, forwarding proxies,
+stale and stopped observations, changed endpoints, configuration migration and an
+explicit owner statement; presentation and transport agree; private data still
+requires verified local weights; no ordinary local setup requires a locality
+decision.
 
 ## Working rules
 

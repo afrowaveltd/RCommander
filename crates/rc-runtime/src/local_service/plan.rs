@@ -22,16 +22,32 @@ const MAX_REASON: usize = 200;
 
 /// What the owner may override about a start.
 ///
-/// Both fields are empty by default, and the defaults are the documented answer for each engine: the
-/// program its package installs, and the run configuration its own listing reports. A later slice may
-/// persist these per connection; the plan already accepts them, so that slice changes storage rather
-/// than this contract.
+/// Everything is empty by default, and the defaults are the documented answer for each engine: the
+/// program its package installs, the run configuration its own listing reports, and no extra arguments.
+/// These are persisted per connection (`rc_core::providers::StartupConfig`), so an installation
+/// somewhere unusual is configured once rather than rediscovered with an argument every time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartOptions {
     /// A program the owner names instead of the engine's default, for an installation elsewhere.
     pub program: Option<PathBuf>,
     /// The run configuration the owner names instead of the discovered one.
     pub run_configuration: Option<PathBuf>,
+    /// Extra arguments, in order, appended after the engine's own documented ones.
+    pub arguments: Vec<String>,
+}
+
+impl StartOptions {
+    /// The options a reviewed connection carries, or the defaults.
+    pub fn from_connection(connection: &ProviderConnection) -> Self {
+        let Some(startup) = &connection.startup else {
+            return StartOptions::default();
+        };
+        StartOptions {
+            program: startup.program.as_ref().map(PathBuf::from),
+            run_configuration: startup.run_configuration.as_ref().map(PathBuf::from),
+            arguments: startup.arguments.clone(),
+        }
+    }
 }
 
 /// Everything needed to start one connection's local engine, with nothing invented.
@@ -139,10 +155,12 @@ impl std::error::Error for PlanError {}
 pub fn start_plan(
     connection: &ProviderConnection,
     models: &[String],
-    options: &StartOptions,
     host: &dyn Host,
     profiles: &dyn Profiles,
 ) -> Result<StartPlan, PlanError> {
+    // The configuration lives with the connection, so a caller cannot forget to pass it and silently
+    // start the engine with defaults the owner already changed.
+    let options = &StartOptions::from_connection(connection);
     plan_for(
         connection.kind,
         &connection.id,
@@ -203,9 +221,12 @@ pub fn plan_for(
     } else {
         (None, None)
     };
-    let command = engine
+    let mut command = engine
         .start_command(&target, run_configuration.as_deref())
         .map_err(|reason| PlanError::Refused { reason })?;
+    // The owner's extra arguments come last, so they can refine the engine's own command rather than
+    // replace a flag the engine requires.
+    command.args.extend(options.arguments.iter().cloned());
     Ok(StartPlan {
         connection: connection.to_string(),
         engine,

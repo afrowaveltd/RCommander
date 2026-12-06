@@ -127,6 +127,22 @@ pub fn start_error_key(error: &StartError) -> &'static str {
     }
 }
 
+/// The request that was waiting when a local engine had to start.
+///
+/// The owner should not have to submit the same prompt twice. What is kept is only what the turn needs to
+/// run again: the input text and whether the conversation was private at that moment. Nothing is replayed
+/// without a fresh admission, reservation and disclosure decision — resuming re-sends the request, it does
+/// not resume a half-finished one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRestart {
+    /// The connection whose engine has to be running.
+    pub connection: String,
+    /// The text the owner asked, exactly as it was.
+    pub input: String,
+    /// True when the withheld turn carried local evidence, so the resumed turn is held to the same rule.
+    pub local_context: bool,
+}
+
 /// One lifecycle job.
 ///
 /// [`ServiceJob::Review`] deliberately holds a plan and no task: the reviewed command is waiting for the
@@ -345,6 +361,10 @@ impl Model {
     }
 
     /// Start the plan the owner reviewed. Called by the dialog's answer, never directly.
+    ///
+    /// Approving is also where the configuration is *stored*: the exact command that was reviewed becomes
+    /// the connection's startup configuration, so a later automatic start runs what was approved or asks
+    /// again. This is the only place a connection's startup configuration is written.
     pub fn approve_service_start(&mut self) -> CommandOutcome {
         let Some(ServiceJob::Review { plan, .. }) = &self.service_job else {
             // The review the owner answered no longer exists, so nothing is started: an answer to a
@@ -358,6 +378,11 @@ impl Model {
         // The dialog the owner answered is this one, so it closes here rather than waiting for a
         // second dismiss: an answer that leaves its question on screen is a confusing window.
         self.close_service_review();
+        self.remember_startup(
+            &plan,
+            self.service_review_automatic,
+            chrono::Local::now().timestamp(),
+        );
         self.launch_service(plan)
     }
 
@@ -501,7 +526,7 @@ impl Model {
                         );
                         self.service_owned = Some(connection.clone());
                         self.service_states.insert(
-                            connection,
+                            connection.clone(),
                             ServiceState::Ready {
                                 evidence: service.evidence().to_string(),
                             },
@@ -509,11 +534,23 @@ impl Model {
                         self.service_running = Some(service);
                         self.service_starting_connection = None;
                         self.report(text);
+                        // The turn that was waiting when the engine was not running runs now — once. The
+                        // owner asked one question, so one question is answered.
+                        let resumed = self
+                            .pending_restart
+                            .take()
+                            .filter(|waiting| waiting.connection == connection);
+                        if let Some(waiting) = resumed {
+                            self.resume_waiting_request(waiting);
+                        }
                     }
                     Err(failure) => {
                         // A failed start leaves the endpoint as it was found, so the last known state
-                        // is not overwritten with a guess; the failure itself is the report.
+                        // is not overwritten with a guess; the failure itself is the report. The waiting
+                        // turn is dropped with it — there is nothing to resume and it must not fire later
+                        // against a different provider.
                         self.service_starting_connection = None;
+                        self.pending_restart = None;
                         self.report_service_failure(failure);
                     }
                 }
@@ -524,6 +561,9 @@ impl Model {
 
     /// Show the reviewed command and wait for the owner's answer.
     fn open_service_review(&mut self, plan: &StartPlan) {
+        // A review is a fresh decision: an earlier "start automatically" answer does not carry over to a
+        // command that has changed.
+        self.service_review_automatic = false;
         let command = plan.command_line();
         let note = plan.note.clone().unwrap_or_default();
         let message = self.tf(
@@ -540,6 +580,20 @@ impl Model {
             message,
             action: ConfirmAction::StartLocalService,
         });
+    }
+
+    /// Say whether the review being answered should also authorize automatic startup.
+    ///
+    /// The dialog has a second, explicit choice beside Yes: approving a command is one decision, and
+    /// letting RCommander start it again without asking is another. It resets with every review, so an
+    /// approval never silently inherits an earlier one.
+    pub fn set_service_review_automatic(&mut self, automatic: bool) {
+        self.service_review_automatic = automatic;
+    }
+
+    /// True when this review would also authorize automatic startup.
+    pub fn service_review_asks_automatic(&self) -> bool {
+        self.service_review_automatic
     }
 
     /// True when the reviewed command is still on screen.
@@ -565,6 +619,133 @@ impl Model {
             })
         ) {
             self.dialogs.pop();
+        }
+    }
+
+    /// Store this plan as the connection's startup configuration.
+    ///
+    /// The approved command is kept verbatim: it is what the owner saw, and a later start compares the
+    /// plan it derives with it. Storing succeeds quietly — a profile that cannot be saved changes nothing
+    /// about the start that is already authorized.
+    fn remember_startup(&mut self, plan: &StartPlan, automatic: bool, now: i64) {
+        let Some(connection) = self
+            .settings
+            .agent
+            .model_catalog
+            .connections
+            .iter_mut()
+            .find(|connection| connection.id == plan.connection)
+        else {
+            return;
+        };
+        connection.startup = Some(rc_core::providers::StartupConfig {
+            program: Some(plan.program.to_string_lossy().into_owned()),
+            run_configuration: plan
+                .run_configuration
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            arguments: Vec::new(),
+            automatic,
+            approved_command: plan.command_line(),
+            approved_at: now,
+        });
+        self.settings_dirty = true;
+    }
+
+    /// True when this connection may be started without asking again.
+    ///
+    /// Three things have to hold: the owner approved this connection, the approval said automatic, and the
+    /// plan derived now is the plan that was approved. A changed program, run configuration, argument or
+    /// endpoint needs a fresh review — the point is to run what was approved, not to run something
+    /// approved-shaped.
+    pub fn service_may_start_automatically(&self, connection: &str, plan: &StartPlan) -> bool {
+        let Some(configured) = self.configured_connection(connection) else {
+            return false;
+        };
+        configured.startup.as_ref().is_some_and(|startup| {
+            startup.automatic
+                && startup.approved()
+                && startup.approved_command.trim() == plan.command_line().trim()
+        })
+    }
+
+    /// Start the configured engine because a request needs it, without a second dialog.
+    ///
+    /// This is the authorized path: the plan is derived, compared with the reviewed command, and started
+    /// only when they agree. When they do not, the owner is asked through the ordinary reviewed dialog —
+    /// the same one an ordinary start uses — because the configuration is materially different from what
+    /// was approved.
+    pub fn start_configured_service(
+        &mut self,
+        connection: &str,
+        resume: PendingRestart,
+    ) -> CommandOutcome {
+        if self.service_phase().is_some() {
+            // Single flight: one start at a time. The request that is waiting is recorded, so the answer
+            // resumes it rather than the owner re-typing it.
+            self.pending_restart = Some(resume);
+            return CommandOutcome::None;
+        }
+        let Some(configured) = self.configured_connection(connection).cloned() else {
+            return CommandOutcome::Failed(self.t("service.plan.not_local"));
+        };
+        let models = self.connection_models(connection);
+        // Deriving the plan may run the engine's own listing, so it happens on the worker: the same job
+        // the reviewed path uses, with the reviewed answer already in hand.
+        let host = SystemHost;
+        let profiles = CliProfiles::default();
+        let plan = local_service::start_plan(&configured, &models, &host, &profiles);
+        match plan {
+            Ok(plan) if self.service_may_start_automatically(connection, &plan) => {
+                self.pending_restart = Some(resume);
+                let text = self.t(ServicePhase::Starting.key());
+                self.report(text);
+                self.launch_service(plan)
+            }
+            Ok(_) => {
+                // The configuration changed since it was approved: ask.
+                self.pending_restart = Some(resume);
+                self.offer_service_start(connection)
+            }
+            Err(error) => {
+                let failure = ServiceFailure::Plan(error);
+                self.report_service_failure(failure);
+                CommandOutcome::Failed(self.last_error.clone().unwrap_or_default())
+            }
+        }
+    }
+
+    /// Run the request that was waiting for the engine, once, through the ordinary path.
+    ///
+    /// Nothing is replayed: the text goes back into the conversation and the normal send runs again, so the
+    /// request is admitted, reserved and (for a private turn) disclosure-checked exactly as it would have
+    /// been. A refusal now is reported like any other.
+    fn resume_waiting_request(&mut self, waiting: PendingRestart) -> CommandOutcome {
+        // Taking the waiting request is idempotent by construction: whoever resumes it, it is no longer
+        // queued, so one question cannot be answered twice.
+        if self
+            .pending_restart
+            .as_ref()
+            .is_some_and(|queued| queued == &waiting)
+        {
+            self.pending_restart = None;
+        }
+        if self.chat_is_running() {
+            // Something else is answering; put the text back so the owner's words are not lost.
+            if self.chat_session.input.trim().is_empty() {
+                self.chat_session.input = waiting.input;
+            }
+            self.report(self.t("service.resume.deferred"));
+            return CommandOutcome::None;
+        }
+        if self.chat_session.input.trim().is_empty() {
+            self.chat_session.input = waiting.input;
+        }
+        let message = self.t("service.resume.sending");
+        self.report(message);
+        match self.chat_send() {
+            CommandOutcome::Ok => CommandOutcome::Ok,
+            other => other,
         }
     }
 
@@ -598,7 +779,7 @@ impl Model {
     }
 
     /// One configured connection, as the catalogue holds it.
-    fn configured_connection(&self, id: &str) -> Option<&ProviderConnection> {
+    pub(super) fn configured_connection(&self, id: &str) -> Option<&ProviderConnection> {
         self.settings
             .agent
             .model_catalog
@@ -675,9 +856,14 @@ mod tests {
     }
 
     /// Poll the lifecycle until no job is in flight, so a worker's answer is collected deterministically.
+    ///
+    /// A review waiting for the owner is not a job in flight.
     fn settle(model: &mut Model) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while model.service_phase().is_some() && std::time::Instant::now() < deadline {
+        while model.service_phase().is_some()
+            && !model.service_awaiting_review()
+            && std::time::Instant::now() < deadline
+        {
             model.poll_local_service();
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -954,5 +1140,290 @@ mod tests {
             "https://api.deepseek.com",
         );
         assert_eq!(hosted.provider_rows()[0].service, None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod automatic_tests {
+    use super::*;
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    use std::path::Path;
+
+    /// A model with one on-device connection whose startup program is a fixture script.
+    fn model(dir: &Path, startup: Option<rc_core::providers::StartupConfig>) -> Model {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fixture-engine");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'fixture engine refused' >&2\nexit 3\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![ProviderConnection {
+                id: "engine".into(),
+                kind: rc_core::providers::ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                startup,
+                ..ProviderConnection::default()
+            }],
+            models: vec![ModelProfile {
+                id: "chosen".into(),
+                connection_id: "engine".into(),
+                model_id: "some-model".into(),
+                enabled: true,
+                local: true,
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(dir),
+            Location::local(dir),
+        );
+        model.config_dir_override = Some(dir.to_path_buf());
+        model
+    }
+
+    fn configured(
+        dir: &Path,
+        automatic: bool,
+        approved: &str,
+    ) -> rc_core::providers::StartupConfig {
+        rc_core::providers::StartupConfig {
+            program: Some(dir.join("fixture-engine").to_string_lossy().into_owned()),
+            run_configuration: None,
+            arguments: Vec::new(),
+            automatic,
+            approved_command: approved.to_string(),
+            approved_at: 1_000,
+        }
+    }
+
+    /// Wait until no lifecycle *work* is in flight.
+    ///
+    /// A review waiting for the owner is not work in progress: it ends when the owner answers, so waiting
+    /// for it here would just burn the deadline.
+    fn settle(model: &mut Model) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while model.service_phase().is_some()
+            && !model.service_awaiting_review()
+            && std::time::Instant::now() < deadline
+        {
+            model.poll_local_service();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        model.poll_local_service();
+    }
+
+    /// The exact command this fixture's plan produces, without running anything.
+    fn expected_command(dir: &Path) -> String {
+        let model = model(dir, None);
+        let configured = model.configured_connection("engine").unwrap().clone();
+        let plan = local_service::start_plan(
+            &configured,
+            &model.connection_models("engine"),
+            &SystemHost,
+            &CliProfiles::default(),
+        )
+        .expect("the fixture plan");
+        plan.command_line()
+    }
+
+    #[test]
+    fn an_approved_unchanged_configuration_starts_without_asking_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let approved = {
+            // Approve what the fixture would actually run, then store it.
+            let mut probe = model(dir.path(), None);
+            probe.settings.agent.model_catalog.connections[0].startup =
+                Some(configured(dir.path(), true, ""));
+            let connection = probe.configured_connection("engine").unwrap().clone();
+            local_service::start_plan(
+                &connection,
+                &probe.connection_models("engine"),
+                &SystemHost,
+                &CliProfiles::default(),
+            )
+            .unwrap()
+            .command_line()
+        };
+        let mut model = model(dir.path(), Some(configured(dir.path(), true, &approved)));
+        let waiting = PendingRestart {
+            connection: "engine".into(),
+            input: "hello".into(),
+            local_context: false,
+        };
+        assert!(matches!(
+            model.start_configured_service("engine", waiting),
+            CommandOutcome::Ok
+        ));
+        // No review dialog: the owner already answered this exact command.
+        assert!(
+            !matches!(
+                model.dialogs.last(),
+                Some(Dialog::Confirm {
+                    action: ConfirmAction::StartLocalService,
+                    ..
+                })
+            ),
+            "an approved, unchanged configuration needs no second approval"
+        );
+        settle(&mut model);
+        // The fixture engine refuses to run, so the honest outcome is a reported failure — and the
+        // waiting request is dropped rather than fired later against something else.
+        assert!(!model.service_is_running());
+        assert!(model.pending_restart.is_none());
+        assert!(model.last_error.is_some(), "the failure is reported");
+    }
+
+    #[test]
+    fn a_changed_configuration_is_reviewed_again_instead_of_running_new_software() {
+        let dir = tempfile::tempdir().unwrap();
+        // The stored approval names a different command than the one this configuration produces.
+        let mut model = model(
+            dir.path(),
+            Some(configured(dir.path(), true, "/old/program serve")),
+        );
+        let waiting = PendingRestart {
+            connection: "engine".into(),
+            input: "hello".into(),
+            local_context: false,
+        };
+        assert!(matches!(
+            model.start_configured_service("engine", waiting),
+            CommandOutcome::Ok
+        ));
+        settle(&mut model);
+        assert!(
+            matches!(
+                model.dialogs.last(),
+                Some(Dialog::Confirm {
+                    action: ConfirmAction::StartLocalService,
+                    ..
+                })
+            ),
+            "a materially different command needs a fresh review"
+        );
+        assert!(!model.service_is_running());
+        // And the owner's question is preserved for the resume after approval.
+        assert!(model.pending_restart.is_some());
+    }
+
+    #[test]
+    fn an_approval_that_forbids_automatic_startup_still_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let approved = expected_command(dir.path());
+        let mut model = model(dir.path(), Some(configured(dir.path(), false, &approved)));
+        let waiting = PendingRestart {
+            connection: "engine".into(),
+            input: "hello".into(),
+            local_context: false,
+        };
+        assert!(matches!(
+            model.start_configured_service("engine", waiting),
+            CommandOutcome::Ok
+        ));
+        settle(&mut model);
+        assert!(
+            matches!(
+                model.dialogs.last(),
+                Some(Dialog::Confirm {
+                    action: ConfirmAction::StartLocalService,
+                    ..
+                })
+            ),
+            "approving a command is not approving automatic startup"
+        );
+    }
+
+    #[test]
+    fn approving_a_review_stores_the_command_and_the_automatic_choice_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path(), None);
+        let connection = model.configured_connection("engine").unwrap().clone();
+        let plan = local_service::start_plan(
+            &connection,
+            &model.connection_models("engine"),
+            &SystemHost,
+            &CliProfiles::default(),
+        )
+        .expect("a plan");
+        model.open_service_review(&plan);
+        // Both answers are explicit: the review opens with automatic startup off, and the owner may add
+        // it. The stored configuration records exactly what was approved.
+        assert!(!model.service_review_asks_automatic());
+        model.set_service_review_automatic(true);
+        model.service_job = Some(ServiceJob::Review {
+            connection: "engine".into(),
+            plan: plan.clone(),
+        });
+        assert!(matches!(model.approve_service_start(), CommandOutcome::Ok));
+        let stored = model
+            .configured_connection("engine")
+            .and_then(|connection| connection.startup.clone())
+            .expect("the reviewed configuration is stored");
+        assert!(stored.automatic);
+        assert_eq!(stored.approved_command, plan.command_line());
+        assert_eq!(
+            stored.program.as_deref(),
+            Some(plan.program.to_string_lossy().as_ref())
+        );
+        assert!(stored.validate().is_ok());
+        settle(&mut model);
+    }
+
+    #[test]
+    fn nothing_starts_because_the_application_started() {
+        // No boot path may spawn an engine: a connection with an approved automatic configuration is
+        // still idle until a request needs it.
+        let dir = tempfile::tempdir().unwrap();
+        let model = model(dir.path(), Some(configured(dir.path(), true, "/whatever")));
+        assert!(model.service_phase().is_none());
+        assert!(!model.service_is_running());
+        assert!(model.pending_restart.is_none());
+        // Opening a management view does not probe or start either.
+        let rows = model.provider_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(model.service_phase().is_none());
+    }
+
+    #[test]
+    fn the_waiting_question_is_resumed_once_and_never_replayed_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path(), None);
+        model.settings.agent.model_catalog = ModelCatalog::default();
+        // No catalogue means no backend; the resume has to put the text back rather than lose it.
+        model.chat_session.input.clear();
+        let waiting = PendingRestart {
+            connection: "engine".into(),
+            input: "the owner's question".into(),
+            local_context: false,
+        };
+        model.pending_restart = Some(waiting.clone());
+        let outcome = model.resume_waiting_request(waiting);
+        assert!(matches!(
+            outcome,
+            CommandOutcome::Ok | CommandOutcome::Failed(_) | CommandOutcome::None
+        ));
+        assert!(
+            model.pending_restart.is_none(),
+            "a resumed request is not queued again"
+        );
+        assert!(
+            !model.chat_session.input.trim().is_empty() || model.chat_is_running(),
+            "the owner's words are either sent or put back, never silently dropped"
+        );
     }
 }

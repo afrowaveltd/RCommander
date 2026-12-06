@@ -6064,6 +6064,19 @@ fn confirm(
 ) -> DialogAction {
     ui.label(message);
     let mut result = DialogAction::None;
+    // Approving a command is one decision; letting RCommander start it again without asking is another,
+    // so it is a separate explicit choice rather than a hidden consequence of the first.
+    if action == ConfirmAction::StartLocalService {
+        let mut automatic = model.service_review_asks_automatic();
+        let hint = model.t("service.confirm.automatic.hint");
+        if ui
+            .checkbox(&mut automatic, model.t("service.confirm.automatic"))
+            .on_hover_text(hint)
+            .changed()
+        {
+            model.set_service_review_automatic(automatic);
+        }
+    }
     ui.horizontal(|ui| {
         if ui.button(model.t("dialog.yes")).clicked() {
             result = match action {

@@ -1744,6 +1744,18 @@ authors = ["RCommander contributors"]
 "providers.action.check_service" = "فحص الخدمة"
 "providers.action.start_service" = "تشغيل الخدمة"
 "service.action.stop" = "إيقاف الخدمة التي شُغّلت"
+
+"service.confirm.automatic" = "تشغيل هذا المحرك تلقائيًا عندما يحتاجه طلب"
+"service.confirm.automatic.hint" = "يحضّر RCommander الأمر نفسه ويشغّله دون سؤالك مرة أخرى. ويسأل مرة أخرى إذا تغيّر البرنامج أو إعداد التشغيل أو الوسائط أو نقطة النهاية."
+"service.resume.sending" = "الخدمة جاهزة؛ يجري إرسال سؤالك."
+"service.resume.deferred" = "الخدمة جاهزة. عاد سؤالك إلى حقل الإدخال وهو جاهز للإرسال."
+
+"providers.startup.approved" = "تمت مراجعة التشغيل"
+"providers.startup.automatic" = "تلقائي"
+"providers.startup.manual" = "اسأل في كل مرة"
+"providers.startup.automatic.hint" = "يمكن لـ RCommander تشغيل هذا المحرك دون سؤالك مرة أخرى، وبالأمر نفسه أدناه. ويسأل مرة أخرى إذا تغيّر البرنامج أو إعداد التشغيل أو الوسائط أو نقطة النهاية."
+"providers.startup.command.hint" = "الأمر الدقيق الذي راجعته. يُعرض هنا ليكون التشغيل المعتمد قابلًا للفحص، لا إذنًا دائمًا خفيًا."
+"providers.startup.none" = "لم تتم مراجعة التشغيل بعد. عند التشغيل يسأل أولًا ويعرض الأمر الدقيق."
 "providers.service.not_checked" = "لم تُفحص بعد"
 "providers.hint.service" = "تشغيل محرك محلي يشغّل برنامجًا على هذا الجهاز. يوقف RCommander أي خدمة بدأها عند إغلاقه، ولا يمس خدمة بدأتها أنت بنفسك."
 "service.state.stopped" = "لا تعمل"

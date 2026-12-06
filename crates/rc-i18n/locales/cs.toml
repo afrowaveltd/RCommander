@@ -1797,6 +1797,18 @@ authors = ["RCommander contributors"]
 "providers.action.check_service" = "Zkontrolovat službu"
 "providers.action.start_service" = "Spustit službu"
 "service.action.stop" = "Zastavit spuštěnou službu"
+
+"service.confirm.automatic" = "Spouštět tento engine automaticky, když ho požadavek potřebuje"
+"service.confirm.automatic.hint" = "RCommander připraví stejný příkaz a spustí jej bez dalšího dotazu. Zeptá se znovu, pokud se změní program, konfigurace spuštění, argumenty nebo koncový bod."
+"service.resume.sending" = "Služba je připravena; odesílám váš dotaz."
+"service.resume.deferred" = "Služba je připravena. Váš dotaz je zpět ve vstupním poli a připraven k odeslání."
+
+"providers.startup.approved" = "Spuštění zkontrolováno"
+"providers.startup.automatic" = "automaticky"
+"providers.startup.manual" = "vždy se zeptat"
+"providers.startup.automatic.hint" = "RCommander může tento engine spustit bez dalšího dotazu, přesně příkazem níže. Zeptá se znovu, pokud se změní program, konfigurace spuštění, argumenty nebo koncový bod."
+"providers.startup.command.hint" = "Přesný příkaz, který jste zkontrolovali. Je zde vidět, aby schválené spuštění bylo dohledatelné a nešlo o skryté trvalé oprávnění."
+"providers.startup.none" = "Spuštění zatím není zkontrolováno. Při spuštění se nejprve zeptá a ukáže přesný příkaz."
 "providers.service.not_checked" = "zatím nezkontrolováno"
 "providers.hint.service" = "Spuštění místního enginu spustí na tomto počítači program. RCommander zastaví službu, kterou sám spustil, při ukončení; služby, které jste spustili sami, se nikdy nedotkne."
 "service.state.stopped" = "neběží"

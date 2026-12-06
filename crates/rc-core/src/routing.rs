@@ -552,6 +552,7 @@ mod tests {
             id: id.into(),
             kind: ProviderKind::Ollama,
             base_url: url.into(),
+            startup: None,
             account: None,
             quota_group: None,
             account_group: None,

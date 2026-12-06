@@ -24,7 +24,7 @@ use rc_llm::http::Target;
 use rc_llm::{ChatRequest, Message, Provider, StrataProvider, StreamControl};
 use rc_runtime::local_service::{
     CliProfiles, HttpProbe, LaunchRequest, LocalEngine, Profiles, ServiceState, StartError,
-    StartOptions, find_program, identify, launch, start_plan,
+    find_program, identify, launch, start_plan,
 };
 use std::time::Duration;
 
@@ -91,13 +91,7 @@ fn the_installed_engine_can_be_identified_started_and_used() {
     // chose, so a start is never made up out of an arbitrary profile.
     let models = configured_models(engine, &program, &url, &profiles);
     eprintln!("the live test serves as the catalogue and names: {models:?}");
-    let plan = match start_plan(
-        &connection,
-        &models,
-        &StartOptions::default(),
-        &host,
-        &profiles,
-    ) {
+    let plan = match start_plan(&connection, &models, &host, &profiles) {
         Ok(plan) => plan,
         // An engine that is not installed here is a stated refusal, and that is the honest end of a
         // live test on a machine without it.

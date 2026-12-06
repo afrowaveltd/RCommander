@@ -1650,3 +1650,54 @@ All five commits are local commits on `main` in the owner's checkout. Nothing wa
 pushed, no pull request was opened and no release was published. Preserve them as
 reviewable commits; the previous PR #20/#21 workflow is the model to follow if the
 owner wants review branches.
+
+## 2026-12-06 — Locality, persistent startup and unattended authorized start
+
+**Branch** `development/saturday-workspace-followup`, reconciled onto the coordinator's `2f274ce`
+(two documentation commits) by rebasing the five local LIS.1–LIS.5 commits, which were not pushed and so
+were safe to replay. Both histories are intact: Phases 41–44 and the LIS section coexist, and no commit
+was discarded, amended or force-pushed. A checkpoint tag `checkpoint/pre-reconcile-448e2a4` records the
+pre-rebase head.
+
+**Goal.** Complete the local provider work: persistent startup configuration, authorized on-demand
+startup, a repaired locality/disclosure indicator, and automatic locality detection replacing mandatory
+manual classification — without weakening the existing security boundaries.
+
+**Root cause of the reported defect.** One overloaded field. Discovery stored `local = false` for every
+model, and everything downstream read `!local` as "remote", so a verified local Strata model was counted
+as an enabled remote model in the diagnostics — beside the global permission setting — and behaved as a
+remote model in admission, routing and the on-device fallback path.
+
+**What changed.**
+
+- `rc-core::locality` (new): four derived states with source, freshness and a bounded reason, ordered
+  hosted kind → cloud marker → provider-verified weights → endpoint position → unknown. Consumed by
+  `resolve`, `admission`, `routing`, `provider_fit`, `model_verification`, `ai_setup`, the diagnostics and
+  the views. Legacy `local` is honoured only as a positive statement; `locality_override` restricts
+  freely and widens only on loopback.
+- `StartupConfig` on the connection (program, run configuration, extra arguments, automatic flag, exact
+  approved command, approval time). The reviewed dialog writes it; `start_configured_service` starts
+  unattended only when the derived command equals the approved one; the waiting question resumes once.
+- No mandatory local/remote checkbox; the Models page, Providers view and chat status state the derived
+  answer with its reason (hover), and the chat line follows the *answering* model.
+- EN/CS/AR strings and EN/CS help updated; `ImplementationPlan.md` gained LIS.6–LIS.10 and 39.9 with the
+  owner's standing decision recorded verbatim.
+
+**Verification.** `cargo fmt --all --check` clean; `cargo test --locked --workspace` **3,042 passed, 0
+failed, 15 ignored**; `--all-targets` **3,019 passed, 0 failed, 15 ignored**; `clippy --all-targets -- -D
+warnings` clean; Windows cross-check exit 0. Two incidental defects found and fixed while migrating:
+the profiles reader never joined its stderr thread (a failing listing could report an empty reason), and
+the reviewed-remote round trip compared resolution provenance instead of identity.
+
+**Decisions requiring owner review.**
+
+1. An *unknown* destination now requires the existing remote authorization. It is never *described* as
+   remote, but it is no longer silently treated as local — the safe direction, and a behaviour change.
+2. Automatic startup is off unless explicitly ticked in the review, and it stops applying as soon as the
+   derived command differs from the approved one.
+3. OS service management is deliberately not implemented (LIS.9/LIS.10): `ollama.service` exists on this
+   machine, but starting or stopping it needs elevation and a state-restore promise a portable
+   application cannot keep.
+
+**Limitations.** The automatic-start path has fixtures but no live engine acceptance yet; Windows is
+cross-checked only, and the process-spawning fixtures are Unix-only. Phase 42–44 are untouched.

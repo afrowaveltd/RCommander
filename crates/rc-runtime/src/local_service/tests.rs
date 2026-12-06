@@ -147,10 +147,6 @@ fn installed_strata() -> FakeHost {
     FakeHost::with(&["/fixture/bin/strata"])
 }
 
-fn options() -> StartOptions {
-    StartOptions::default()
-}
-
 // ---------------------------------------------------------------------------------------------
 // LIS.1 — identification
 // ---------------------------------------------------------------------------------------------
@@ -354,7 +350,6 @@ fn a_strata_plan_uses_the_engines_own_documented_serve_command() {
     let plan = start_plan(
         &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
         &["qwen3.8-flash-next-iq3_s".to_string()],
-        &options(),
         &installed_strata(),
         &profiles,
     )
@@ -413,7 +408,6 @@ fn the_configured_model_chooses_between_several_run_configurations() {
         let plan = start_plan(
             &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
             &[wanted.to_string()],
-            &options(),
             &installed_strata(),
             &profiles,
         )
@@ -439,7 +433,6 @@ fn an_ambiguous_installation_is_a_refusal_not_a_lottery() {
     let error = start_plan(
         &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
         &["something-else".to_string()],
-        &options(),
         &installed_strata(),
         &profiles,
     )
@@ -458,7 +451,6 @@ fn an_ambiguous_installation_is_a_refusal_not_a_lottery() {
     let plan = start_plan(
         &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
         &["unrelated-model".to_string()],
-        &options(),
         &installed_strata(),
         &only,
     )
@@ -476,7 +468,6 @@ fn a_missing_program_or_run_configuration_is_named() {
     let error = start_plan(
         &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
         &["model".to_string()],
-        &options(),
         &FakeHost::empty(),
         &profiles,
     )
@@ -492,7 +483,6 @@ fn a_missing_program_or_run_configuration_is_named() {
     let error = start_plan(
         &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
         &["model".to_string()],
-        &options(),
         &installed_strata(),
         &profiles,
     )
@@ -507,32 +497,24 @@ fn a_missing_program_or_run_configuration_is_named() {
 #[test]
 fn an_owner_named_run_configuration_must_be_one_the_engine_reports() {
     let profiles = FakeProfiles::new(&[("iq3_s", "qwen3.8-flash-next-iq3_s", "/i/iq3_s.json")]);
-    let named = StartOptions {
-        run_configuration: Some(PathBuf::from("/i/iq3_s.json")),
-        ..StartOptions::default()
-    };
-    let plan = start_plan(
-        &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
-        &[],
-        &named,
-        &installed_strata(),
-        &profiles,
-    )
-    .expect("the named configuration is installed");
+    // The owner's own choice is carried by the connection, which is where it is stored, so a caller
+    // cannot start the engine with defaults the owner already replaced.
+    let mut named = connection(ProviderKind::Strata, "http://127.0.0.1:8080");
+    named.startup = Some(rc_core::providers::StartupConfig {
+        run_configuration: Some("/i/iq3_s.json".to_string()),
+        ..rc_core::providers::StartupConfig::default()
+    });
+    let plan = start_plan(&named, &[], &installed_strata(), &profiles)
+        .expect("the named configuration is installed");
     assert_eq!(plan.note.as_deref(), Some("named by the owner"));
     // A path nothing installed would fail at start time, which is later and less useful.
-    let wrong = StartOptions {
-        run_configuration: Some(PathBuf::from("/i/not-installed.json")),
-        ..StartOptions::default()
-    };
-    let error = start_plan(
-        &connection(ProviderKind::Strata, "http://127.0.0.1:8080"),
-        &[],
-        &wrong,
-        &installed_strata(),
-        &profiles,
-    )
-    .expect_err("nothing installed at that path");
+    let mut wrong = connection(ProviderKind::Strata, "http://127.0.0.1:8080");
+    wrong.startup = Some(rc_core::providers::StartupConfig {
+        run_configuration: Some("/i/not-installed.json".to_string()),
+        ..rc_core::providers::StartupConfig::default()
+    });
+    let error = start_plan(&wrong, &[], &installed_strata(), &profiles)
+        .expect_err("nothing installed at that path");
     assert!(
         matches!(error, PlanError::NoRunConfiguration { .. }),
         "{error:?}"
@@ -545,7 +527,6 @@ fn an_ollama_plan_binds_the_endpoint_the_owner_configured() {
     let plan = start_plan(
         &connection(ProviderKind::Ollama, "http://127.0.0.1:11435"),
         &["tiny:1b".to_string()],
-        &options(),
         &host,
         &FakeProfiles::empty(),
     )
@@ -562,6 +543,65 @@ fn an_ollama_plan_binds_the_endpoint_the_owner_configured() {
 }
 
 #[test]
+fn a_persisted_configuration_is_used_without_being_passed_again() {
+    // The owner configured a program, a run configuration and one extra argument once. Every later
+    // start — automatic or reviewed — uses them, because the configuration lives with the connection.
+    let profiles = FakeProfiles::new(&[("iq3_s", "qwen3.8-flash-next-iq3_s", "/i/iq3_s.json")]);
+    let mut named = connection(ProviderKind::Strata, "http://127.0.0.1:8080");
+    named.startup = Some(rc_core::providers::StartupConfig {
+        program: Some("/opt/strata/bin/strata".to_string()),
+        run_configuration: Some("/i/iq3_s.json".to_string()),
+        arguments: vec![
+            "--quiet".to_string(),
+            "--parallel".to_string(),
+            "2".to_string(),
+        ],
+        automatic: true,
+        approved_command: "/opt/strata/bin/strata serve ...".to_string(),
+        approved_at: 1_000,
+    });
+    let host = FakeHost::with(&["/opt/strata/bin/strata"]);
+    let plan =
+        start_plan(&named, &[], &host, &profiles).expect("a plan from the stored configuration");
+    assert_eq!(plan.program, PathBuf::from("/opt/strata/bin/strata"));
+    assert_eq!(
+        plan.args,
+        vec![
+            "serve",
+            "--profile",
+            "/i/iq3_s.json",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8080",
+            // The owner's arguments come last, so they refine the engine's own command.
+            "--quiet",
+            "--parallel",
+            "2",
+        ]
+    );
+    // A program the owner names but the machine does not have is a refusal, not a silent fallback to
+    // the default: it would run software the owner did not choose.
+    let error = start_plan(&named, &[], &installed_strata(), &profiles)
+        .expect_err("the named program is not installed here");
+    assert!(matches!(error, PlanError::NotInstalled { .. }), "{error:?}");
+    // An invalid stored configuration is refused with a reason.
+    let mut broken = connection(ProviderKind::Strata, "http://127.0.0.1:8080");
+    broken.startup = Some(rc_core::providers::StartupConfig {
+        program: Some("  ".to_string()),
+        ..rc_core::providers::StartupConfig::default()
+    });
+    assert!(
+        broken
+            .startup
+            .as_ref()
+            .expect("a configuration")
+            .validate()
+            .is_err()
+    );
+}
+
+#[test]
 fn a_hosted_or_remote_or_encrypted_endpoint_has_no_start_plan() {
     // A hosted kind is not a local engine however its address reads.
     for kind in [ProviderKind::DeepSeek, ProviderKind::OllamaCloud] {
@@ -569,7 +609,6 @@ fn a_hosted_or_remote_or_encrypted_endpoint_has_no_start_plan() {
             start_plan(
                 &connection(kind, "http://127.0.0.1:11434"),
                 &[],
-                &options(),
                 &installed_strata(),
                 &FakeProfiles::empty(),
             ),
@@ -581,7 +620,6 @@ fn a_hosted_or_remote_or_encrypted_endpoint_has_no_start_plan() {
         start_plan(
             &connection(ProviderKind::Strata, "http://192.0.2.5:8080"),
             &[],
-            &options(),
             &installed_strata(),
             &FakeProfiles::empty(),
         ),
@@ -592,7 +630,6 @@ fn a_hosted_or_remote_or_encrypted_endpoint_has_no_start_plan() {
         start_plan(
             &connection(ProviderKind::Strata, "https://127.0.0.1:8443"),
             &[],
-            &options(),
             &installed_strata(),
             &FakeProfiles::empty(),
         ),
@@ -605,7 +642,6 @@ fn an_ipv6_loopback_endpoint_is_written_with_brackets_and_accepted() {
     let plan = start_plan(
         &connection(ProviderKind::Ollama, "http://[::1]:11434"),
         &[],
-        &options(),
         &FakeHost::with(&["/fixture/bin/ollama"]),
         &FakeProfiles::empty(),
     )

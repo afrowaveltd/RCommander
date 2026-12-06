@@ -9632,3 +9632,139 @@ admission for the engine that was started; PCX.3's full autodetection across non
 persisting a per-connection program or run-configuration override. The last is the obvious next slice:
 `StartOptions` already accepts both, so that work changes storage and the settings page rather than
 the lifecycle contract.
+
+## 2026-12-06 — Automatic locality, persistent startup and authorized unattended start (39.9, LIS.6–LIS.10)
+
+Continuation of the verified lifecycle, on the reconciled branch (`2f274ce` + the five LIS.1–LIS.5
+commits). The owner approved the existing ownership rule and asked for four things: complete persistent
+provider configuration, authorized on-demand startup, a repaired locality/disclosure indicator, and
+automatic locality detection instead of mandatory manual classification.
+
+### The reported defect: root cause
+
+The owner was told a request used a **remote model** with **data sharing permitted** while the configured
+provider was local Strata. It was one overloaded field, not a presentation slip:
+
+- `observe()` stored every discovered model with `local = false`, and `resolve()` computed
+  `local = model.local && !carries_cloud_marker(...)`. So a genuinely local engine was a remote model
+  until the owner found the checkbox in **Options → Models and routing**.
+- `ai_diagnostics` then counted `model.enabled && !model.local` as *"Enabled remote models"* and reported
+  that count beside the global permission setting — which reads exactly as "this request is shared
+  remotely".
+- `admission`, `routing`, `provider_fit`, `model_verification` and the quick setup all read the same flag,
+  so the wrong claim also *behaved* wrong: the local model needed remote permission to be used, was
+  excluded from the on-device fallback, and its private-data path was evaluated against the wrong binding.
+
+Affected paths: `rc-core/src/{providers,admission,routing,provider_fit,model_catalog,ai_configuration}.rs`,
+`rc-runtime/src/{ai_diagnostics,ai_setup,model_verification,provider_view}.rs`,
+`rcommander/src/{model/chat,model/chat/remote,model/chat/generation,model/routing,ui/dialogs,ui/provider_view,ui/chat_window}.rs`.
+
+### The correction (39.9)
+
+`rc-core::locality` derives one of **four** states from evidence, strongest first: hosted provider kind →
+the provider's cloud model marker → what the provider said about its own weights → the endpoint's network
+position → otherwise an explicit **Unknown**. The states are `on_device`, `local_network`, `remote` and
+`unknown`, because a provider down the corridor is neither on this computer nor a cloud service.
+
+Rules enforced, each with a fixture:
+
+- A hosted kind is remote whatever address reaches it (including a loopback tunnel).
+- Both documented cloud model conventions (`…-cloud`, `…:cloud`) are remote even through a local server.
+- A loopback socket alone is not proof: a loopback endpoint whose provider reports that its weights are
+  elsewhere is **Unknown**, not remote and not local.
+- A private address is `local_network` and is never `on_device`, so a policy that requires processing
+  here cannot be satisfied by a machine on the same network.
+- A bare host name is not an address: it stays `unknown` rather than being called remote.
+- A stopped provider stays a configured local provider; nothing turns it into a remote one.
+- The stored `local` flag is legacy information: `true` is honoured as an owner statement, `false` means
+  *no statement*. `ModelProfile.locality_override` may restrict freely but can only assert on-device
+  inference where the endpoint is on this computer.
+
+One behaviour change is deliberate and security-relevant: **an unverified destination now requires the
+existing authorization** (`requires_remote_authorization` = not established on-device), because the absence
+of evidence that data stays here is exactly when it must not travel silently. Unknown is still never
+*described* as remote.
+
+The strong protection is untouched: private content still requires **verified local weights** at request
+time (`loopback && local_weights`), and a reviewed remote send now marks the *binding*
+(`ResolvedModel::as_reviewed_remote`) instead of rewriting the catalogue. Making that round trip honest
+exposed a real defect: it compared resolution *provenance* rather than identity and decision, so
+re-resolving the same model read as a changed provider. It now compares `same_binding`.
+
+Presentation: the Models page no longer offers a local/remote checkbox — it states the derived answer and
+explains it on hover. The Providers view shows the same with its reason, and the chat status line names
+where the **answering** model runs (after routing, handover or fallback), with the explanation and the
+source behind it. EN/CS/AR carry all four states plus "Inference runs on this computer" and "Request data
+is not sent to a remote inference provider".
+
+### Persistent configuration and authorized unattended start (LIS.6–LIS.8)
+
+- `rc_core::providers::StartupConfig` is stored on the connection: program, run configuration, extra
+  arguments (appended after the engine's own, so they refine rather than replace required flags), the
+  automatic choice, the exact approved command and when it was approved. `StartOptions` is derived from
+  the connection, so a caller cannot start an engine with defaults the owner already replaced.
+- Approving the reviewed dialog is the only place the configuration is written. The dialog gained a
+  second, explicit choice — *start automatically* — because approving a command and being allowed to
+  repeat it are two decisions. Every review resets it.
+- `start_configured_service` derives the plan and starts **only when the derived command equals the
+  approved one**; otherwise the ordinary reviewed dialog returns. A start is never triggered by
+  application startup, opening a view, or an unused catalogue entry.
+- The waiting request is kept as `PendingRestart` (text and whether the turn carried local evidence) and
+  runs **once** after readiness, through the ordinary send path — so it is re-admitted, re-reserved and
+  re-reviewed rather than replayed. A failed start drops it. Resuming is idempotent.
+- Session-long availability and the manual stop are unchanged; the runtime exit still stops only the
+  provider it started.
+
+### LIS.9 — operating-system services: investigated, not implemented
+
+Read-only investigation on this machine: **Ollama is registered as a system service**
+(`ollama.service`, loaded, active, running); Strata is not, and the owner prefers it as an ordinary
+application. Managing a system unit needs `systemctl start/stop` under root or a polkit prompt, and a
+correct restore-state implementation would have to detect ownership, ask for elevation, record the prior
+activation state and restore it — which a portable application cannot promise and which the assignment
+forbids performing implicitly. **Decision: this build reports and reuses a service-hosted provider and
+never creates, installs, enables, disables, starts, stops or reconfigures one.** The standalone mechanism
+is unchanged, which is what the assignment asks for when service management would need a substantial new
+implementation. LIS.10 (restoring a stopped service's activation state) is recorded as planned, not
+implemented.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | **3,042 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,019 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+
+New deterministic tests (all offline, no socket, no process except where noted):
+
+- `rc-core`: 8 resolver fixtures (`locality::tests`) — local engine on loopback without any manual
+  classification, hosted kind at loopback, both cloud conventions, verified vs "weights elsewhere",
+  private networks and IPv6, public vs unresolved name, owner statement restrict-not-widen, IPv4-mapped
+  addresses.
+- `rc-runtime`: `ai_diagnostics::tests` — a discovered local Strata model is never counted as an enabled
+  remote model **under both global-permission states** (the reported message), plus hosted, cloud and
+  unverified models counted by what they are; 31 lifecycle fixtures incl. a persisted configuration used
+  without being passed again, and an installed-program refusal instead of a silent fallback.
+- `rcommander`: 15 lifecycle fixtures incl. the dismissed-review regression, and 6 automatic-start
+  fixtures (Unix-only, because they spawn a fixture program): approved-and-unchanged starts without a
+  dialog; a changed configuration is reviewed again; an approval that forbids automatic startup still
+  asks; approving stores command and choice together; nothing starts because the application started;
+  the waiting question resumes once and is never replayed.
+- `rc-core/tests/ai_migration.rs` still proves a legacy profile migrates without a handwritten flag and
+  that remote, ambiguous and disabled legacy bindings are left alone.
+
+Deliberate fixture changes, recorded so they are not mistaken for weakened tests: fixtures that
+simulated "a remote model" by clearing a flag beside a loopback endpoint now either use a hosted kind or
+state `locality_override: Some(Remote)`, because the old construction no longer means what it meant.
+
+### Known limitations
+
+- No live acceptance yet for the automatic-start path (the bounded Strata cold start from LIS.1–LIS.5
+  remains the live evidence for the mechanism itself); the automatic path is covered by fixtures that
+  assert the exact decision, not by a real engine.
+- Windows is cross-checked only; the automatic-start fixtures and the lifecycle process fixtures are
+  Unix-only by design.
+- Phase 42–44 stay untouched.

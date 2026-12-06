@@ -3885,7 +3885,26 @@ impl Model {
                 // so it is offered — once per connection per session, and only through the reviewed
                 // command. An offer the owner dismisses is not repeated on every failed message.
                 if let Some(connection) = unavailable {
-                    let _ = self.offer_local_service_once(&connection);
+                    // A local engine that is not running is the one failure this application can repair.
+                    // The owner's earlier approval decides how: with automatic startup authorized and the
+                    // configuration unchanged, it starts and the question is asked again afterwards; in
+                    // every other case the reviewed command comes first. The prompt is kept either way, so
+                    // the owner does not have to type it twice.
+                    let waiting = super::local_service::PendingRestart {
+                        connection: connection.clone(),
+                        input: self.chat_session.input.trim().to_string(),
+                        local_context: job.local_context,
+                    };
+                    let automatic = self
+                        .configured_connection(&connection)
+                        .and_then(|configured| configured.startup.as_ref())
+                        .is_some_and(|startup| startup.automatic && startup.approved());
+                    if automatic {
+                        let _ = self.start_configured_service(&connection, waiting);
+                    } else if self.service_offer_done.insert(connection.clone()) {
+                        self.pending_restart = Some(waiting);
+                        let _ = self.offer_service_start(&connection);
+                    }
                 }
             } else if done
                 && self
@@ -5440,6 +5459,7 @@ mod tests {
                 id: "default".into(),
                 kind: rc_core::providers::ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
+                startup: None,
                 account: None,
                 quota_group: None,
                 account_group: None,

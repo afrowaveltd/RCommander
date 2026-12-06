@@ -128,6 +128,75 @@ impl std::fmt::Display for ProviderKind {
     }
 }
 
+/// How one connection's local engine may be started, once the owner reviewed it.
+///
+/// The owner's decision has two halves, kept together because they are made in one dialog: *what* runs
+/// (an override of the discovered program or run configuration, plus extra arguments) and *whether
+/// RCommander may start it without asking again* (`automatic`).
+///
+/// `approved_command` is the exact line the owner saw. Automatic startup re-derives the plan and
+/// compares it with this: when they differ — an edited program, a new run configuration, a changed
+/// endpoint — the review is required again rather than silently running different software than the one
+/// that was approved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartupConfig {
+    /// A program the owner names instead of the one found on the search path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The engine's run configuration, when discovery is not what the owner wants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_configuration: Option<String>,
+    /// Extra arguments, in order, appended after the engine's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<String>,
+    /// True when the owner authorized starting this engine when a request needs it.
+    pub automatic: bool,
+    /// The exact command line the owner reviewed and approved.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub approved_command: String,
+    /// When it was approved, so an old approval can be reported as old rather than current.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub approved_at: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+impl StartupConfig {
+    /// True when the owner approved this connection's startup, and with which command.
+    pub fn approved(&self) -> bool {
+        !self.approved_command.trim().is_empty()
+    }
+
+    /// Why this configuration cannot be used, when it cannot.
+    ///
+    /// A program or run configuration is a path and an argument is a word: this refuses a value that
+    /// could only be a mistake, rather than passing it to a process spawn where the failure would be
+    /// later and less clear.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(program) = &self.program
+            && (program.trim().is_empty() || program.contains('\0'))
+        {
+            return Err("the startup program is empty or invalid".to_string());
+        }
+        if let Some(configuration) = &self.run_configuration
+            && configuration.trim().is_empty()
+        {
+            return Err("the run configuration path is empty".to_string());
+        }
+        if self
+            .arguments
+            .iter()
+            .any(|argument| argument.contains('\0'))
+        {
+            return Err("a startup argument is invalid".to_string());
+        }
+        Ok(())
+    }
+}
+
 /// Where a model server runs, as configured by the owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -137,6 +206,12 @@ pub struct ProviderConnection {
     pub kind: ProviderKind,
     /// Base URL of the server, without credentials and without a trailing slash.
     pub base_url: String,
+    /// How this connection's local engine may be started (LIS.2), once the owner reviewed it.
+    ///
+    /// Absent means "never reviewed", which is the safe default: a connection nobody has approved is
+    /// started only through the reviewed dialog, and never automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<StartupConfig>,
     /// Owner label for the account this connection bills to; a label, not a proof of identity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -164,6 +239,7 @@ impl Default for ProviderConnection {
             id: String::new(),
             kind: ProviderKind::default(),
             base_url: String::new(),
+            startup: None,
             account: None,
             quota_group: None,
             account_group: None,
@@ -808,6 +884,7 @@ mod tests {
                     id: "remote".into(),
                     kind: ProviderKind::Ollama,
                     base_url: "http://models.example.com:11434".into(),
+                    startup: None,
                     account: Some("work".into()),
                     quota_group: None,
                     account_group: None,

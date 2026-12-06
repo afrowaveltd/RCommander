@@ -1802,6 +1802,18 @@ authors = ["RCommander contributors"]
 "providers.action.check_service" = "Check service"
 "providers.action.start_service" = "Start service"
 "service.action.stop" = "Stop the started service"
+
+"service.confirm.automatic" = "Start this engine automatically when a request needs it"
+"service.confirm.automatic.hint" = "RCommander prepares the same command and starts it without asking again. It asks again if the program, run configuration, arguments or endpoint change."
+"service.resume.sending" = "The service is ready; sending your question."
+"service.resume.deferred" = "The service is ready. Your question is back in the input, ready to send."
+
+"providers.startup.approved" = "Startup reviewed"
+"providers.startup.automatic" = "automatic"
+"providers.startup.manual" = "ask every time"
+"providers.startup.automatic.hint" = "RCommander may start this engine without asking again, using exactly the command below. It asks again if the program, run configuration, arguments or endpoint change."
+"providers.startup.command.hint" = "The exact command you reviewed. It is shown here so the approved startup is inspectable, not a hidden standing permission."
+"providers.startup.none" = "No startup reviewed yet. Starting it asks first, with the exact command."
 "providers.service.not_checked" = "not checked yet"
 "providers.hint.service" = "Starting a local engine runs a program on this machine. RCommander stops a service it started when it exits; a service you started yourself is never touched."
 "service.state.stopped" = "not running"

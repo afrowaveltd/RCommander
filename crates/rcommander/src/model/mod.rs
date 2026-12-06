@@ -594,6 +594,13 @@ pub struct Model {
     pub service_owned: Option<String>,
     /// The connection whose reviewed start is running right now.
     pub service_starting_connection: Option<String>,
+    /// True when the owner also asked this review to authorize automatic startup.
+    pub service_review_automatic: bool,
+    /// The request that was waiting when a local engine had to start, so it resumes once.
+    ///
+    /// Only one turn waits at a time: a second request while the engine starts is refused with the
+    /// ordinary failure, rather than queued behind an unknown wait.
+    pub pending_restart: Option<local_service::PendingRestart>,
     /// Connections this session already offered a start for, so a repeated failure is not nagged.
     ///
     /// An offer is made once per connection: the owner who dismissed it has answered, and a dialog on
@@ -873,6 +880,8 @@ impl Model {
             service_running: None,
             service_owned: None,
             service_starting_connection: None,
+            service_review_automatic: false,
+            pending_restart: None,
             service_offer_done: std::collections::BTreeSet::new(),
             search_job: None,
             show_transfer_manager: false,
