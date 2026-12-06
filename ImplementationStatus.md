@@ -131,8 +131,9 @@ command, and skipped with a printed line otherwise so a green suite never reads 
   a connection still happen on the options page; the view reaches that page rather than duplicating it.
 - **The Capacity & Billing view shows no estimated cost for usage booked before this increment**, because
   those charges carry no split. The reason is displayed instead of a number.
-- **The Windows artifact job's first result is recorded when it exists.** A cross-check is not a
-  Windows build, and the artifact is a test build rather than a release.
+- **The Windows jobs are automated tests and a packaged binary, not an interactive desktop session.**
+  The native job runs the application's model-level, drawing and acceptance tests on a real Windows
+  runner; nobody clicked the new dialogs on a Windows desktop, and that is not claimed anywhere.
 
 ### Verification at the end of this continuation
 
@@ -144,8 +145,34 @@ Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `
 | Workspace tests | `cargo test --locked --workspace -j 16` | **2980 passed, 0 failed, 14 ignored** |
 | All targets | `cargo test --locked --workspace --all-targets -j 16` | **2957 passed, 0 failed, 14 ignored** |
 | Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
-| Release build | `cargo build --locked --workspace --release -j 16` | see the handoff table |
-| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | see the handoff table |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+**Hosted CI passed** at the code revision `0a2e9dd`:
+[run 47585873612](https://github.com/afrowaveltd/RCommander/actions/runs/47585873612), branch
+`development/saturday-workspace-followup`, `workflow_dispatch`. Three jobs:
+**Linux workspace** success, **Windows authentication guard** success — that job now also runs the
+approval channel, the run loop, workload creation and the assignment review, the Providers and
+Capacity & Billing view models, the application-side workload model, the drawing tests, the practical
+acceptance workflow and both hosted adapters, **natively on Windows** — and **Windows test build**
+success. The two opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch
+without those inputs.
+
+The **downloadable Windows test build** is attached to that run:
+`rcommander-windows-test-build` (13 MB,
+[artifact](https://api.github.com/repos/afrowaveltd/RCommander/actions/artifacts/15960613447/zip),
+retained 14 days). It contains `rcommander.exe`, `LICENSE` and a `BUILD.txt` naming the revision and
+stating that it is a test build rather than a release. It was produced by the
+`windows-test-build` job in [.github/workflows/quality-gates.yml](.github/workflows/quality-gates.yml);
+re-running the workflow on any revision produces the same artifact for that revision.
+
+The Windows verification found a real defect, which is why it was worth adding. [Run
+47582876605](https://github.com/afrowaveltd/RCommander/actions/runs/47582876605) at `4a861e4` failed the
+Windows job on four approval tests: the fixtures assembled artifact plans with `format!`, which put a
+path straight into a JSON string, and a Windows path's backslashes produced `\U` inside the plan. The
+planner correctly refused the malformed JSON and the run stopped before the approval question. The
+fixtures now use a JSON encoder (`0a2e9dd`), the same assertions pass on both platforms, and the plan a
+model actually sends is modelled more faithfully.
 
 The 14 ignored tests are the 13 previous opt-in live tests plus the new bounded live acceptance; none
 was run. Focused suites added here: `billing_view` 10 · `ollama_cloud` 6 · `deepseek` +1 (redirect) ·

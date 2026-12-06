@@ -31,6 +31,7 @@ practical usability and trustworthy verification.
 | `be0b099` | Priorities 4 and 5: the Providers view as a management entry point, the practical-acceptance workflow, two integration-defect tests |
 | `70641bf` | Priority 7: native Windows verification of the new surface and a dispatch-only test build artifact |
 | `8b40ad4` | Priorities 2 and 6: integration levels for declarative definitions, and the bounded live-acceptance procedure |
+| `0a2e9dd` | The Windows fixture defect the new job found: plans are encoded as JSON, not assembled by hand |
 
 All are pushed to the development branch; the verified code revision is recorded in
 ImplementationStatus together with the CI result.
@@ -97,8 +98,28 @@ suppressed and no assertion was weakened.
 | Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
 
 The 14 ignored tests are the 13 previous opt-in live tests plus the new bounded live acceptance. None
-was run. Cross-compilation is not native Windows verification; the hosted Windows jobs are recorded
-separately with their own result and their own scope.
+was run.
+
+**Hosted CI passed** at the code revision `0a2e9dd`:
+[run 47585873612](https://github.com/afrowaveltd/RCommander/actions/runs/47585873612) — Linux workspace
+**success**, Windows authentication guard **success** (now including the new application tests natively),
+Windows test build **success**, the two opt-in jobs skipped.
+
+The **Windows test build** is downloadable from that run as the artifact
+`rcommander-windows-test-build` (13 MB, [zip](https://api.github.com/repos/afrowaveltd/RCommander/actions/artifacts/15960613447/zip),
+retained 14 days): `rcommander.exe`, `LICENSE` and a `BUILD.txt` naming the revision and stating that it
+is a test build rather than a release. Re-running the workflow produces the same artifact for any
+revision.
+
+Adding the native Windows job paid for itself immediately: [run
+47582876605](https://github.com/afrowaveltd/RCommander/actions/runs/47582876605) at `4a861e4` failed four
+approval tests on Windows because the fixtures assembled artifact plans with `format!`, so a Windows
+path's backslashes became `\U` inside the JSON and the planner refused the plan before the approval
+question was ever asked. The fixtures now use a JSON encoder (`0a2e9dd`) and the same assertions pass on
+both platforms.
+
+These are automated tests on a real Windows runner plus a packaged binary. Nobody exercised the new
+dialogs interactively on a Windows desktop, and that is not claimed.
 
 ### Next executable step
 
