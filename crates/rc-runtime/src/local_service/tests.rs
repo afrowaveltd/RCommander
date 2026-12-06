@@ -892,6 +892,50 @@ fn a_program_that_cannot_be_spawned_reports_that_and_nothing_else() {
 // The listing that feeds a plan (LIS.2, the real reader)
 // ---------------------------------------------------------------------------------------------
 
+/// Run a fixture's own listing until the kernel stops saying it is busy.
+///
+/// A script this test binary has *just written* can be refused with `ETXTBSY`: another thread may be
+/// forking at that moment, the child inherits the still-open descriptor, and `execve` declines a file
+/// that is open for writing somewhere. The kernel's remedy is to try again, and retrying changes nothing
+/// about what the test asserts — it is the same call against the same file, once the transient refusal is
+/// gone. Bounded, so a real "cannot be run" failure still fails.
+#[cfg(unix)]
+fn installed_retrying_busy(
+    profiles: &CliProfiles,
+    engine: LocalEngine,
+    script: &std::path::Path,
+) -> Result<Vec<RunProfile>, String> {
+    const ATTEMPTS: u32 = 50;
+    let mut last = String::new();
+    for _ in 0..ATTEMPTS {
+        match profiles.installed(engine, script) {
+            Ok(found) => return Ok(found),
+            Err(reason) => {
+                let transient = reason.contains("Text file busy");
+                last = reason;
+                if !transient {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+    Err(last)
+}
+
+/// The same helper for a call whose failure *is* the assertion.
+#[cfg(unix)]
+fn installed_expecting_failure(
+    profiles: &CliProfiles,
+    engine: LocalEngine,
+    script: &std::path::Path,
+) -> String {
+    match installed_retrying_busy(profiles, engine, script) {
+        Ok(found) => panic!("a failing listing must not succeed: {found:?}"),
+        Err(reason) => reason,
+    }
+}
+
 #[test]
 fn the_real_reader_keeps_only_entries_it_can_actually_start() {
     // A listing whose configuration file is gone is dropped rather than turned into a plan that fails
@@ -920,8 +964,7 @@ fn the_real_reader_keeps_only_entries_it_can_actually_start() {
         let profiles = CliProfiles {
             timeout: std::time::Duration::from_secs(10),
         };
-        let found = profiles
-            .installed(LocalEngine::Strata, &script)
+        let found = installed_retrying_busy(&profiles, LocalEngine::Strata, &script)
             .expect("the fixture listing");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].id, "present");
@@ -929,8 +972,7 @@ fn the_real_reader_keeps_only_entries_it_can_actually_start() {
         assert_eq!(found[0].config, config);
         // Ollama needs no run configuration at all, so nothing is run to ask.
         assert!(
-            profiles
-                .installed(LocalEngine::Ollama, &script)
+            installed_retrying_busy(&profiles, LocalEngine::Ollama, &script)
                 .unwrap()
                 .is_empty()
         );
@@ -953,9 +995,7 @@ fn a_failing_listing_is_a_reason_and_never_an_empty_success() {
         let profiles = CliProfiles {
             timeout: std::time::Duration::from_secs(10),
         };
-        let error = profiles
-            .installed(LocalEngine::Strata, &script)
-            .expect_err("a failing listing");
+        let error = installed_expecting_failure(&profiles, LocalEngine::Strata, &script);
         assert!(error.contains("no engine component"), "{error}");
     }
 }
