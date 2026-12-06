@@ -202,6 +202,19 @@ pub fn model_scope(model_id: &str) -> String {
     format!("model:{model_id}")
 }
 
+/// Whether using this model needs the owner's authorization to leave this computer.
+///
+/// Locality is derived from evidence ([`crate::locality`]), not read from the owner's old checkbox, so
+/// admission, the router and the views all answer this question the same way. Two answers need
+/// authorization: a provider elsewhere, and an endpoint whose locality could not be established. The
+/// second is not an accusation of remote inference — it is the absence of a reason to believe the data
+/// stays here, which is exactly when protected content must not travel silently.
+pub fn requires_remote_authorization(catalog: &ModelCatalog, model: &ModelProfile) -> bool {
+    !crate::providers::model_locality(catalog, model)
+        .locality
+        .is_on_device()
+}
+
 /// Decide whether `requirement` may be sent to its model at `now`.
 ///
 /// Deterministic and side-effect free: the same catalogue, ledger, requirement and instant always
@@ -233,7 +246,7 @@ pub fn admit(
     {
         return Admission::Refused(Refusal::MissingCapability(*missing));
     }
-    if !model.local && !requirement.allow_remote {
+    if requires_remote_authorization(catalog, model) && !requirement.allow_remote {
         return Admission::Refused(Refusal::RemoteNotAuthorized);
     }
     if let Some(context) = model.effective_context_tokens() {
@@ -302,7 +315,7 @@ pub fn admit(
         reservation_tokens: wanted,
         quota_ids: model.quota_ids.clone(),
         reset_at,
-        remote: !model.local,
+        remote: requires_remote_authorization(catalog, model),
     })
 }
 
@@ -329,7 +342,12 @@ pub fn explain_skips(
 }
 
 /// The model's own note about where the data goes, when the caller needs it for a status line.
+///
+/// Kept for callers that hold a model and no catalogue; a caller that has the catalogue should use
+/// [`is_remote_model`], which is the same question answered from the full evidence.
 pub fn is_remote(model: &ModelProfile) -> bool {
+    // Without the catalogue the strongest local evidence is the legacy positive statement; anything
+    // else is treated as potentially remote, which is the safe side for a status line.
     !model.local
 }
 
@@ -344,7 +362,18 @@ mod tests {
 
     fn catalog() -> ModelCatalog {
         ModelCatalog {
-            connections: Vec::new(),
+            // A model always names a connection, and locality is derived from it: one local engine on
+            // loopback and one account reached over the Internet, so "local" and "remote" mean what
+            // they say instead of being declared by a flag.
+            connections: vec![
+                crate::providers::ProviderConnection::new("ollama", "http://127.0.0.1:11434"),
+                crate::providers::ProviderConnection {
+                    id: "account".into(),
+                    kind: crate::providers::ProviderKind::DeepSeek,
+                    base_url: "https://api.deepseek.com".into(),
+                    ..crate::providers::ProviderConnection::default()
+                },
+            ],
             quotas: vec![TokenQuota {
                 id: "shared".into(),
                 tokens: 1_000,

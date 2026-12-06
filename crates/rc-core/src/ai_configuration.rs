@@ -35,9 +35,21 @@ pub fn migrate_legacy_catalogue(agent: &Agent) -> Option<ModelCatalog> {
         connection
             .kind
             .matches_model_id(&model.model_id, agent.model.trim())
-            && model.local
             && model.enabled
             && model.effective_capabilities().contains(&Capability::Text)
+            // A legacy profile migrates when its selected model is established on-device. The old
+            // handwritten flag is no longer required, so an upgraded profile does not have to be
+            // repaired by hand before it works. The connection does not exist in the catalogue yet —
+            // building it is what this function does — so the evidence comes from the legacy endpoint.
+            && crate::locality::classify(&crate::locality::Facts {
+                kind: connection.kind,
+                base_url: &connection.base_url,
+                provider_model: &model.model_id,
+                owner: crate::locality::owner_statement(model.local, model.locality_override),
+                runtime: None,
+            })
+            .locality
+            .is_on_device()
     })?;
     if saved
         .models

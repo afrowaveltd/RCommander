@@ -48,14 +48,21 @@ pub struct CapabilityLine {
     pub detail: Option<String>,
 }
 
-/// How a connection relates to this machine, as the owner classified it.
+/// Where inference on this connection runs, derived from evidence rather than declared by the owner.
+///
+/// The four states are the shared resolver's ([`rc_core::locality::Locality`]), carried here so the view
+/// draws the same fact the runtime acts on. `LocalNetwork` exists because a provider down the corridor
+/// is neither on this computer nor a cloud service, and the old three-state classification had to call
+/// it one of those two and be wrong either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Locality {
-    /// Every enabled model on this connection is marked local, and the kind is a local one.
+    /// Inference runs on this computer.
     Local,
-    /// A model here reaches a provider this device does not host.
+    /// A provider on the owner's own network: not this computer.
+    LocalNetwork,
+    /// A hosted service, or an endpoint off the local network.
     Remote,
-    /// The owner has not classified anything on this connection yet.
+    /// Not established from the available evidence.
     Unknown,
 }
 
@@ -63,9 +70,19 @@ impl Locality {
     /// Localisation key for the classification.
     pub fn label_key(self) -> &'static str {
         match self {
-            Locality::Local => "providers.locality.local",
-            Locality::Remote => "providers.locality.remote",
-            Locality::Unknown => "providers.locality.unknown",
+            Locality::Local => "locality.on_device",
+            Locality::LocalNetwork => "locality.local_network",
+            Locality::Remote => "locality.remote",
+            Locality::Unknown => "locality.unknown",
+        }
+    }
+
+    pub fn from_evidence(evidence: &rc_core::locality::LocalityEvidence) -> Self {
+        match evidence.locality {
+            rc_core::locality::Locality::OnDevice => Locality::Local,
+            rc_core::locality::Locality::LocalNetwork => Locality::LocalNetwork,
+            rc_core::locality::Locality::Remote => Locality::Remote,
+            rc_core::locality::Locality::Unknown => Locality::Unknown,
         }
     }
 }
@@ -115,6 +132,8 @@ pub struct ProviderRow {
     pub enabled_models: usize,
     /// The capabilities this view may show, in reporting order. Unsupported ones are absent.
     pub capabilities: Vec<CapabilityLine>,
+    /// Why this connection's locality is what it is: the source, the freshness and a bounded note.
+    pub locality_evidence: Option<rc_core::locality::LocalityEvidence>,
     /// What the last explicit check found about this connection's local engine, when it has one.
     ///
     /// `None` means "not asked", which is different from "not running": a view that has not probed must
@@ -161,6 +180,19 @@ pub fn documents_balance(kind: ProviderKind) -> bool {
 /// True when this kind meters nothing and reports no quota.
 pub fn meters_nothing(kind: ProviderKind) -> bool {
     matches!(kind, ProviderKind::Ollama)
+}
+
+/// How far one answer reaches, for ranking the models on one connection.
+///
+/// Unknown outranks everything: a connection with one unclassified model cannot be presented as
+/// established either way.
+fn reach_rank(locality: rc_core::locality::Locality) -> u8 {
+    match locality {
+        rc_core::locality::Locality::OnDevice => 0,
+        rc_core::locality::Locality::LocalNetwork => 1,
+        rc_core::locality::Locality::Remote => 2,
+        rc_core::locality::Locality::Unknown => 3,
+    }
 }
 
 /// Build every provider row from the catalogue and the credential store's *presence*.
@@ -214,19 +246,36 @@ fn row(
         (true, true) => Credential::Configured,
         (true, false) => Credential::Missing,
     };
-    // The owner's classification is the locality fact; a hosted kind is never local whatever the
-    // address says, and an address hint is not evidence on its own.
-    let locality = if connection.is_hosted_kind() {
-        Locality::Remote
-    } else if models.is_empty() {
-        Locality::Unknown
-    } else if models.iter().all(|model| model.local) {
-        Locality::Local
-    } else if models.iter().any(|model| !model.local) {
-        Locality::Remote
-    } else {
-        Locality::Unknown
-    };
+    // Locality is derived for every configured model on the connection, strongest first, and the
+    // connection takes the weakest answer among them: one model that leaves the machine makes the
+    // connection's *reach* remote even when the others stay here. Nothing is probed.
+    let mut evidence: Vec<rc_core::locality::LocalityEvidence> = models
+        .iter()
+        .map(|model| rc_core::providers::model_locality(catalogue, model))
+        .collect();
+    if evidence.is_empty() {
+        // No model yet: classify the endpoint itself, which is what a connection without a model can
+        // honestly be said to reach.
+        evidence.push(rc_core::locality::classify(&rc_core::locality::Facts {
+            kind: connection.kind,
+            base_url: &connection.base_url,
+            provider_model: "",
+            owner: None,
+            runtime: None,
+        }));
+    }
+    let reach = evidence
+        .iter()
+        .map(|one| one.locality)
+        .max_by_key(|locality| reach_rank(*locality))
+        .unwrap_or(rc_core::locality::Locality::Unknown);
+    let explanation = evidence.iter().find(|one| one.locality == reach).cloned();
+    let locality = Locality::from_evidence(&rc_core::locality::LocalityEvidence {
+        locality: reach,
+        ..explanation
+            .clone()
+            .unwrap_or_else(|| rc_core::locality::LocalityEvidence::undetermined("no models yet"))
+    });
     let mut capabilities = Vec::new();
     capabilities.push(CapabilityLine {
         key: CAPABILITY_INFERENCE,
@@ -310,6 +359,7 @@ fn row(
         models: models.len(),
         enabled_models,
         capabilities,
+        locality_evidence: explanation,
         // Filled by `rows_with_services`: this function derives everything it can from configuration,
         // and a lifecycle state is an observation, not a configuration fact.
         service: None,
@@ -415,14 +465,15 @@ mod tests {
             hosted.capability(CAPABILITY_BALANCE).map(|line| line.state),
             Some(State::Unconfigured)
         );
-        // A connection with no models is unconfigured rather than broken, and its locality is
-        // unknown because the owner has classified nothing on it.
+        // A connection with no models is unconfigured rather than broken. Its locality is derived from
+        // the endpoint rather than from a missing owner classification: a loopback endpoint of a local
+        // engine kind reaches this computer, which is the fact the old "not classified yet" hid.
         let empty = ModelCatalog {
             connections: vec![ProviderConnection::new("spare", "http://127.0.0.1:11435")],
             ..ModelCatalog::default()
         };
         let rows = super::rows(&empty, |_| false);
-        assert_eq!(rows[0].locality, Locality::Unknown);
+        assert_eq!(rows[0].locality, Locality::Local);
         assert!(!rows[0].usable());
         assert_eq!(
             rows[0]

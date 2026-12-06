@@ -150,8 +150,11 @@ impl Model {
                 settings,
                 &settings.model_catalog,
             );
-            let mut resolved = resolve(&catalogue, id).map_err(|_| "ai.remote.need_catalog")?;
-            resolved.local = false;
+            // The binding is marked as a reviewed disclosure; the catalogue keeps the locality it
+            // derived, so a later ordinary request is not silently reclassified by this decision.
+            let resolved = resolve(&catalogue, id)
+                .map_err(|_| "ai.remote.need_catalog")?
+                .as_reviewed_remote();
             let connection = catalogue
                 .connections
                 .iter()
@@ -701,7 +704,18 @@ impl Model {
 
     pub(super) fn remote_target_current(&self, target: &Target) -> bool {
         let id = target.resolved.as_ref().map(|item| item.model_id.as_str());
-        self.remote_target(id).as_ref() == Some(target)
+        // Compare identity and the locality decision, not the evidence's provenance: a fresh look at the
+        // same model must not read as a different provider (see `ResolvedModel::same_binding`).
+        self.remote_target(id).is_some_and(|current| {
+            current.model == target.model
+                && current.connection == target.connection
+                && current.destination == target.destination
+                && match (&current.resolved, &target.resolved) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => a.same_binding(b),
+                    _ => false,
+                }
+        })
     }
 
     pub(super) fn remote_scope_error(&mut self) -> CommandOutcome {

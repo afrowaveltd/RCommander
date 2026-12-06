@@ -2720,18 +2720,11 @@ impl Model {
         let (original_round, progressive) = original;
         let reviewed = history.reviewed.clone();
         let agent = &self.settings.agent;
-        let mut catalogue =
+        let catalogue =
             rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
-        if let Some(selected) = reviewed
-            .as_ref()
-            .and_then(|run| run.target.resolved.as_ref())
-            && let Some(model) = catalogue
-                .models
-                .iter_mut()
-                .find(|model| model.id == selected.model_id)
-        {
-            model.local = false;
-        }
+        // A reviewed remote send is carried by its binding (`as_reviewed_remote`), not by rewriting the
+        // catalogue: locality is derived from evidence, and a per-request authorization is not a
+        // reclassification of the owner's model.
         let ledger = match self.quota_ledger()? {
             Some(ledger) => ledger,
             // `routing_enabled()` was true a moment ago, so this is a contradiction worth naming
@@ -2788,10 +2781,12 @@ impl Model {
         };
         let resolved =
             rc_core::providers::resolve(&catalogue, &chosen).map_err(|error| error.to_string())?;
-        if reviewed
-            .as_ref()
-            .is_some_and(|run| run.target.resolved.as_ref() != Some(&resolved))
-        {
+        if reviewed.as_ref().is_some_and(|run| {
+            run.target
+                .resolved
+                .as_ref()
+                .is_none_or(|reviewed| !reviewed.same_binding(&resolved))
+        }) {
             return Err(self.t("ai.remote.scope_changed"));
         }
         let local_binding =
@@ -5415,6 +5410,12 @@ mod tests {
     }
 
     /// A model with routing switched on: one local or remote model drawing on one hourly pool.
+    /// A routed chat fixture whose single model is on this computer when `local` is true, and at a
+    /// hosted service when it is false.
+    ///
+    /// Locality is derived from evidence, so a "remote" fixture model has to be genuinely remote: a
+    /// loopback endpoint of a local engine kind is correctly classified as on-device now, and a fixture
+    /// that relied on the old flag would be asserting against a lie.
     fn routed_model(local: bool, pool: u64) -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         // The real English pack, so the assertions read the sentences a person would see rather
@@ -5431,6 +5432,10 @@ mod tests {
         model.config_dir_override = Some(dir.path().to_path_buf());
         model.settings.agent.model = "tiny:1b".to_string();
         model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            // The endpoint is always the loopback fixture server, because the wire fixtures are what these
+            // tests drive. Whether the model counts as remote is therefore *stated* rather than implied by
+            // an address: the non-local variant carries an explicit owner statement, which is the honest
+            // way to express "treat this as leaving the machine" now that locality is derived.
             connections: vec![rc_core::providers::ProviderConnection {
                 id: "default".into(),
                 kind: rc_core::providers::ProviderKind::Ollama,
@@ -5452,6 +5457,7 @@ mod tests {
                 model_id: "tiny:1b".into(),
                 enabled: true,
                 local,
+                locality_override: (!local).then_some(rc_core::locality::OwnerLocality::Remote),
                 context_tokens: Some(8_192),
                 // A modest output reserve, so the reservation fits the pool in the tests.
                 max_output_tokens: Some(256),
@@ -5824,11 +5830,39 @@ mod tests {
         assert_eq!(calls.lock().unwrap().len(), 1);
     }
 
+    /// Give `model_id` its own hosted connection, so it is *actually* remote.
+    ///
+    /// Locality is derived from evidence, so a test that needs a remote model cannot get one by clearing
+    /// a flag beside a loopback endpoint: it needs a provider elsewhere. The endpoint is never dialed —
+    /// these fixtures answer through a fake backend.
+    fn move_model_remote(model: &mut Model, model_id: &str) {
+        let catalogue = &mut model.settings.agent.model_catalog;
+        catalogue
+            .connections
+            .push(rc_core::providers::ProviderConnection {
+                id: "hosted-account".into(),
+                kind: rc_core::providers::ProviderKind::DeepSeek,
+                base_url: "https://api.deepseek.com".into(),
+                enabled: true,
+                ..rc_core::providers::ProviderConnection::default()
+            });
+        if let Some(entry) = catalogue
+            .models
+            .iter_mut()
+            .find(|entry| entry.id == model_id)
+        {
+            entry.connection_id = "hosted-account".into();
+        }
+    }
+
     #[test]
     fn a_catalogue_with_no_route_refuses_instead_of_guessing() {
         use super::*;
-        let (mut model, calls, _dir) = routed_model(false, 1_000);
+        let (mut model, calls, _dir) = routed_model(true, 1_000);
         model.settings.agent.model_catalog.routes.clear();
+        // Nothing is usable: no listed route and no enabled on-device model to fall back to. The
+        // application must say so instead of guessing at a model, and must send nothing.
+        model.settings.agent.model_catalog.models[0].enabled = false;
         model.chat_session.input = "hello".into();
         let outcome = model.chat_send();
         assert!(matches!(outcome, CommandOutcome::Failed(_)));
@@ -5926,8 +5960,8 @@ mod tests {
         let (mut model, calls, _dir) = routed_model(true, 1_000);
         let mut remote = model.settings.agent.model_catalog.models[0].clone();
         remote.id = "remote".into();
-        remote.local = false;
         model.settings.agent.model_catalog.models.push(remote);
+        move_model_remote(&mut model, "remote");
         model.settings.agent.model_catalog.routes[0].model_ids = vec!["remote".into()];
         model.chat_session.input = "hello".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);

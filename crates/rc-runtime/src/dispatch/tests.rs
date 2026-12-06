@@ -122,12 +122,26 @@ impl Backend for FakeBackend {
     }
 }
 
+/// A catalogue with one model, on this computer when `local` is true and genuinely elsewhere when it
+/// is false.
+///
+/// Locality is derived from evidence now, so "a remote model" has to *be* one: the non-local fixture
+/// uses a hosted kind over the Internet rather than a loopback endpoint the code would correctly call
+/// on-device.
 fn catalog(local: bool, pool_tokens: u64) -> ModelCatalog {
     ModelCatalog {
         connections: vec![ProviderConnection {
             id: "default".into(),
-            kind: ProviderKind::Ollama,
-            base_url: "http://127.0.0.1:11434".into(),
+            kind: if local {
+                ProviderKind::Ollama
+            } else {
+                ProviderKind::DeepSeek
+            },
+            base_url: if local {
+                "http://127.0.0.1:11434".into()
+            } else {
+                "https://api.deepseek.com".into()
+            },
             account: None,
             quota_group: None,
             account_group: None,

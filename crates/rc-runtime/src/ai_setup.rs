@@ -257,14 +257,23 @@ pub fn verify_with_progress(
     let existing = catalogue.models.iter().find(|model| {
         model.connection_id == connection_id && kind.matches_model_id(&model.model_id, &selected.id)
     });
-    let model_reclassified = existing.is_some_and(|model| !model.enabled || !model.local);
+    // A model is only "reclassified" when the reviewed setup changes something: being switched off, or
+    // not established as on-device. A model this build already derives as local needs no checkbox and no
+    // repair, which is the whole point of automatic locality.
+    let model_reclassified = existing.is_some_and(|model| {
+        !model.enabled
+            || crate::model_verification::requires_remote_authorization(&catalogue, model)
+    });
     if confirmation == SetupConfirmation::None
         && let Some(model) = existing
     {
         if !model.enabled {
             return Err(SetupError::Disabled);
         }
-        if !model.local {
+        // Without a reviewed confirmation, the setup only proceeds for a model established on this
+        // computer. An unverified destination needs the owner's explicit confirmation, which is what the
+        // reviewed page exists for.
+        if crate::model_verification::requires_remote_authorization(&catalogue, model) {
             return Err(SetupError::RemoteBinding);
         }
     }

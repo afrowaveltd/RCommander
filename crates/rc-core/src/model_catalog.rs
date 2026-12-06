@@ -128,7 +128,21 @@ pub struct ModelProfile {
     /// Owner-verified equivalence group; never infer from names alone.
     pub equivalence_group: Option<String>,
     pub enabled: bool,
-    /// Explicit owner classification; never infer locality from price.
+    /// An explicit owner statement about this model's locality, when one exists.
+    ///
+    /// Automatic detection needs no statement. This is for the two cases a person knows better than the
+    /// evidence: a provider this build cannot classify, and a model that must be kept out of local use.
+    /// It can always restrict; see [`crate::locality::OwnerLocality`] for why asserting on-device
+    /// inference is only honoured where the endpoint is on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locality_override: Option<crate::locality::OwnerLocality>,
+    /// Legacy manual classification, kept so an old profile still loads.
+    ///
+    /// Locality is **derived** from evidence now ([`crate::locality`]), so this field is no longer a
+    /// requirement and no longer read as a claim of remoteness: `false` was the default for every model
+    /// the application discovered, so it never meant "remote". A stored `true` is honoured as an
+    /// owner's earlier statement where nothing stronger contradicts it, and is written by the reviewed
+    /// setup paths once a model has been verified.
     pub local: bool,
     /// Owner-defined relative price, 0..=5; None means not classified.
     pub price_class: Option<u8>,
@@ -464,10 +478,12 @@ impl ModelCatalog {
             if registry && !connections.contains(model.connection_id.as_str()) {
                 return Err(CatalogError::UnknownConnection);
             }
-            if model
-                .price_class
-                .is_some_and(|price| price > 5 || (price == 0 && !model.local))
-            {
+            // A price class outside 0..=5 is not a statement anyone can act on. Class 0 used to mean
+            // "local and free" and was rejected for a model the owner had not marked local; locality is
+            // derived from evidence now, so a zero class on a private-network provider is a legitimate
+            // free model rather than a contradiction. Relaxing this only accepts configurations the old
+            // rule refused; it never accepts a value that used to be valid and is now wrong.
+            if model.price_class.is_some_and(|price| price > 5) {
                 return Err(CatalogError::InvalidPrice);
             }
             if model.peak_prices.as_ref().is_some_and(|peak| {
@@ -647,8 +663,10 @@ mod tests {
     #[test]
     fn invalid_catalogue_references_and_limits_are_refused() {
         let mut catalog = fixture();
+        // Class 0 is no longer tied to a manual locality flag: locality is derived, so a free model on a
+        // private-network provider is a legitimate configuration rather than a contradiction.
         catalog.models[1].price_class = Some(0);
-        assert_eq!(catalog.validate(), Err(CatalogError::InvalidPrice));
+        assert_eq!(catalog.validate(), Ok(()));
         catalog.models[1].price_class = Some(6);
         assert_eq!(catalog.validate(), Err(CatalogError::InvalidPrice));
         catalog.models[1].price_class = None;

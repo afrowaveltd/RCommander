@@ -609,7 +609,9 @@ mod tests {
         workload(fixture.path(), "survey");
         let mut model = model(fixture.path(), fixture.path());
         let mut catalogue = model.settings.agent.model_catalog.clone();
-        catalogue.models[0].local = false;
+        // Locality is derived now, so "remote" is an explicit statement rather than a cleared flag
+        // beside a loopback endpoint.
+        catalogue.models[0].locality_override = Some(rc_core::locality::OwnerLocality::Remote);
         model.settings.agent.model_catalog = catalogue;
         model.settings.agent.allow_remote_models = false;
         let refusal = model

@@ -180,9 +180,14 @@ pub(crate) fn chat_catalogue_with_fallback(
     effective
 }
 
-/// Whether a catalogue model has an enabled local text binding.
+/// Whether a catalogue model has an enabled on-device text binding.
+///
+/// "Local" here means established on-device inference, which is derived from evidence rather than read
+/// from the owner's old checkbox: see [`crate::locality`].
 pub fn is_local_chat_candidate(catalog: &ModelCatalog, model: &ModelProfile) -> bool {
-    model.local
+    crate::providers::model_locality(catalog, model)
+        .locality
+        .is_on_device()
         && model.enabled
         && model
             .effective_capabilities()
@@ -219,7 +224,11 @@ pub fn choose(
             (
                 std::cmp::Reverse(candidate.model.priority),
                 candidate.equivalent.is_none(),
-                !candidate.model.local,
+                // Ordering never changes the owner's preference, but a genuinely on-device model is
+                // preferred when everything else ties.
+                !crate::providers::model_locality(catalog, candidate.model)
+                    .locality
+                    .is_on_device(),
                 cost.is_none(),
                 cost,
             )
@@ -239,7 +248,7 @@ pub fn choose(
                         Remaining::Unknown(_) => None,
                     })
                     .min();
-                let facts = CandidateFacts::from_profile(entry).with_quota(quota);
+                let facts = CandidateFacts::from_profile(catalog, entry).with_quota(quota);
                 let fit = provider_fit::evaluate(
                     &facts,
                     &provider_fit::Requirement {
@@ -253,7 +262,11 @@ pub fn choose(
                     reason: Box::new(ChoiceReason {
                         preference: candidate.preference,
                         price_class: entry.price_class,
-                        local: entry.local,
+                        // The derived answer, so the chosen-model line describes the same fact the
+                        // runtime acts on.
+                        local: crate::providers::model_locality(catalog, entry)
+                            .locality
+                            .is_on_device(),
                         fit,
                         estimated_cost_microusd: estimate(entry),
                         remaining_credit_microusd: entry.remaining_credit(now),

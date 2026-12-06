@@ -145,10 +145,22 @@ pub fn picker_binding<'a>(
     if !binding.enabled {
         return Err(VerificationError::DisabledModel);
     }
-    if !binding.local && !agent.allow_remote_models {
+    if crate::model_verification::requires_remote_authorization(&agent.model_catalog, binding)
+        && !agent.allow_remote_models
+    {
         return Err(VerificationError::RemoteDenied);
     }
     Ok(Some(&binding.id))
+}
+
+/// Whether using this catalogue model needs the owner's authorization to leave this computer.
+///
+/// The same predicate admission and the router use, so a test and a chat agree about what "local" means.
+pub fn requires_remote_authorization(
+    catalog: &rc_core::model_catalog::ModelCatalog,
+    model: &rc_core::model_catalog::ModelProfile,
+) -> bool {
+    rc_core::admission::requires_remote_authorization(catalog, model)
 }
 
 /// An existing binding is metered. An unregistered legacy choice can run a
@@ -174,7 +186,12 @@ pub fn test_highlighted(
                 .iter()
                 .find(|entry| entry.id == id)
         })
-        .is_some_and(|entry| entry.local);
+        // The derived answer: a genuinely on-device model earns the strong weight check even when the
+        // owner never touched the old checkbox.
+        .is_some_and(|entry| {
+            crate::model_verification::requires_remote_authorization(&agent.model_catalog, entry)
+                == false
+        });
     let require_local = !agent.allow_remote_models || (local_binding && loopback);
     (run.progress)(Progress::Inspecting);
     ensure_active(run.control)?;

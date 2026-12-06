@@ -14,7 +14,7 @@
 //! quota ledger — rather than from a parallel model registry.
 
 use crate::knowledge::Privacy;
-use crate::model_catalog::{Capability, ModelProfile};
+use crate::model_catalog::{Capability, ModelCatalog, ModelProfile};
 
 /// The requirements a step places on the model that will run it.
 #[derive(Clone, Debug, Default)]
@@ -81,11 +81,16 @@ pub struct CandidateFacts {
 
 impl CandidateFacts {
     /// Read the facts the catalogue actually holds for one model.
-    pub fn from_profile(profile: &ModelProfile) -> Self {
+    ///
+    /// `local` is *derived* from the catalogue's evidence, not read from the legacy flag: a caller
+    /// comparing candidates must rank them by where inference really runs.
+    pub fn from_profile(catalog: &ModelCatalog, profile: &ModelProfile) -> Self {
         Self {
             model_id: profile.id.clone(),
             connection_id: profile.connection_id.clone(),
-            local: profile.local,
+            local: crate::providers::model_locality(catalog, profile)
+                .locality
+                .is_on_device(),
             enabled: profile.enabled,
             capabilities: profile.effective_capabilities().into_iter().collect(),
             context_tokens: profile.effective_context_tokens(),
@@ -510,6 +515,18 @@ mod tests {
         }
     }
 
+    /// One profile in the smallest catalogue that makes its locality derivable.
+    fn catalog_for(profile: &ModelProfile) -> crate::model_catalog::ModelCatalog {
+        crate::model_catalog::ModelCatalog {
+            connections: vec![crate::providers::ProviderConnection::new(
+                profile.connection_id.clone(),
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![profile.clone()],
+            ..crate::model_catalog::ModelCatalog::default()
+        }
+    }
+
     #[test]
     fn facts_from_a_profile_carry_only_what_the_catalogue_holds() {
         let profile = ModelProfile {
@@ -528,7 +545,7 @@ mod tests {
             observed: None,
             ..ModelProfile::default()
         };
-        let facts = CandidateFacts::from_profile(&profile);
+        let facts = CandidateFacts::from_profile(&catalog_for(&profile), &profile);
         assert_eq!(facts.model_id, "tiny");
         assert_eq!(facts.context_tokens, None, "the catalogue knew nothing");
         assert_eq!(facts.quota_remaining, None, "the ledger is a separate fact");

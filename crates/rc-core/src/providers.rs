@@ -72,6 +72,17 @@ impl ProviderKind {
         }
     }
 
+    /// True when this kind's own protocol serves an installation on this machine.
+    ///
+    /// This is a *protocol* fact, not a claim about a particular address: the native Ollama API and
+    /// Strata's Chat Completions endpoint both report and serve weights the machine already holds, so a
+    /// loopback endpoint of one of these kinds is evidence of on-device inference. A provider that
+    /// merely shares a protocol — an OpenAI-compatible endpoint that forwards elsewhere — is not
+    /// covered by this and stays [`crate::locality::Locality::Unknown`] until it proves otherwise.
+    pub fn serves_local_inference(self) -> bool {
+        matches!(self, ProviderKind::Ollama | ProviderKind::Strata)
+    }
+
     /// Compare model identities using the selected provider's default-tag semantics.
     pub fn matches_model_id(self, configured: &str, observed: &str) -> bool {
         match self {
@@ -185,6 +196,14 @@ impl ProviderConnection {
     /// "which credential is this" answerable instead of implied.
     pub fn credential_slot(&self) -> Option<String> {
         self.provider_secret_id().ok()
+    }
+
+    /// True when `kind` is a hosted service kind.
+    ///
+    /// The hosted-kind question is asked about a *kind* as often as about a connection, and there is one
+    /// answer to it, so this is where it lives.
+    pub fn kind_is_hosted(&self, kind: ProviderKind) -> bool {
+        matches!(kind, ProviderKind::DeepSeek | ProviderKind::OllamaCloud)
     }
 
     /// True when this connection reaches a provider the device does not host.
@@ -346,8 +365,52 @@ pub struct ResolvedModel {
     pub base_url: String,
     /// Name to put in the request; may repeat across connections, unlike the catalogue id.
     pub provider_model: String,
+    /// True only when inference is established as running on this computer.
+    ///
+    /// This is derived from [`Self::locality`], kept as a named field because admission and routing ask
+    /// exactly this question and must not each re-derive it.
     pub local: bool,
+    /// Where inference for this model actually runs, and on what evidence.
+    pub locality: crate::locality::LocalityEvidence,
     pub quota_ids: Vec<String>,
+}
+
+impl ResolvedModel {
+    /// Treat this binding as a disclosure to a remote provider, for one reviewed request.
+    ///
+    /// A reviewed remote send is an owner decision about *this request*, not a reclassification of the
+    /// model: `local` is cleared so admission, privacy and presentation all agree, while the catalogue
+    /// keeps the locality it derived from evidence.
+    ///
+    /// The evidence is only replaced when the derived answer was on-device. For a model that already
+    /// leaves the machine, the derived evidence describes the same reality and is kept, so
+    /// re-resolving the same model produces the same binding — which is what the reviewed-send
+    /// round trip compares, and a fresh resolution must not look like a change of provider.
+    pub fn as_reviewed_remote(mut self) -> Self {
+        self.local = false;
+        if self.locality.locality.is_on_device() {
+            self.locality = crate::locality::LocalityEvidence {
+                locality: crate::locality::Locality::Remote,
+                source: crate::locality::LocalitySource::ReviewedDisclosure,
+                freshness: crate::locality::Freshness::Current,
+                detail: Some("you authorized this exact request as a remote send".to_string()),
+            };
+        }
+        self
+    }
+
+    /// True when `other` is the same binding with the same locality decision.
+    ///
+    /// Provenance is deliberately excluded: a re-resolution may legitimately report fresher evidence for
+    /// the same model and the same answer, and a reviewed send must not be refused because a note changed
+    /// while the fact it describes did not.
+    pub fn same_binding(&self, other: &Self) -> bool {
+        self.model_id == other.model_id
+            && self.connection_id == other.connection_id
+            && self.provider_model == other.provider_model
+            && self.base_url == other.base_url
+            && self.local == other.local
+    }
 }
 
 /// Why a model cannot be dialed.
@@ -425,24 +488,64 @@ pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, 
     if !connection.enabled {
         return Err(ResolveError::ConnectionDisabled(connection.id.clone()));
     }
+    // Locality is derived, never asked. The strongest available evidence decides it, in the order
+    // `crate::locality` documents: the provider kind, the provider's cloud model marker, what the
+    // provider said about its own weights, and finally the endpoint's network position. The stored
+    // `local` flag is *legacy information*: only a positive statement is carried over, because `false`
+    // was the default for every model this application discovered and never meant "remote".
+    let locality = crate::locality::classify(&crate::locality::Facts {
+        kind: connection.kind,
+        base_url: &base_url,
+        provider_model: &model.model_id,
+        owner: crate::locality::owner_statement(model.local, model.locality_override),
+        runtime: None,
+    });
     Ok(ResolvedModel {
         model_id: model.id.clone(),
         connection_id: connection.id.clone(),
         kind: connection.kind,
         base_url,
         provider_model: model.model_id.clone(),
-        // A cloud model reached through a loopback server is remote inference: the marker is
-        // documented by the provider, and locality is never inferred from an address.
-        local: model.local && !carries_cloud_marker(&model.model_id),
+        local: locality.locality.is_on_device(),
+        locality,
         quota_ids: model.quota_ids.clone(),
+    })
+}
+
+/// Where one catalogue model's inference runs, from configuration alone.
+///
+/// This is the same derivation [`resolve`] performs, exposed for callers that hold a catalogue model
+/// rather than a resolved binding: a settings page, a diagnostics check or a fallback candidate has to
+/// answer "is this local?" without dialing anything. A model naming a connection the catalogue does not
+/// hold has no evidence at all, and says so instead of guessing.
+pub fn model_locality(
+    catalog: &ModelCatalog,
+    model: &crate::model_catalog::ModelProfile,
+) -> crate::locality::LocalityEvidence {
+    let Some(connection) = catalog
+        .connections
+        .iter()
+        .find(|connection| connection.id == model.connection_id)
+    else {
+        return crate::locality::LocalityEvidence::undetermined(
+            "the model names a connection the catalogue does not hold",
+        );
+    };
+    crate::locality::classify(&crate::locality::Facts {
+        kind: connection.kind,
+        base_url: &connection.base_url,
+        provider_model: &model.model_id,
+        owner: crate::locality::owner_statement(model.local, model.locality_override),
+        runtime: None,
     })
 }
 
 /// Record what `connection_id` advertised at `now`, without ever overwriting an owner decision.
 ///
-/// New models are added **disabled** and with `local = false`: activation, locality, price,
-/// quotas and equivalence are the owner's calls, and a provider naming a capability is not an
-/// argument for sending data somewhere. A model the provider no longer lists is reported, not
+/// New models are added **disabled**: activation, price, quotas and equivalence are the owner's
+/// calls, and a provider naming a capability is not an argument for sending data somewhere. Locality
+/// is *derived* from evidence (`crate::locality`) and is no longer the owner's to declare, so the
+/// stored `local` flag is written as legacy "no statement" rather than as a claim of remoteness. A model the provider no longer lists is reported, not
 /// removed, because a partial answer from a server must not erase the owner's configuration.
 pub fn observe(
     catalog: &mut ModelCatalog,

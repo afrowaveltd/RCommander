@@ -149,6 +149,8 @@ fn run_bounded(
         )
     })?;
     let stdout = drain(child.stdout.take(), limit);
+    // Joined in both paths: a listing that failed has to say why, and a listing that succeeded must not
+    // leave its reader behind.
     let stderr = drain(child.stderr.take(), limit / 8);
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -174,6 +176,7 @@ fn run_bounded(
     };
     let standard_output = stdout.join().unwrap_or_default();
     if !status.success() {
+        // The reader thread has to finish before the reason is read, or a fast child reports nothing.
         let reason = stderr.join().unwrap_or_default();
         return Err(format!(
             "the installed models listing failed: {}",

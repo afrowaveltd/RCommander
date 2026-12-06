@@ -41,6 +41,7 @@ pub mod keymap;
 pub mod knowledge;
 pub mod knownhosts;
 pub mod listing;
+pub mod locality;
 pub mod location;
 pub mod mask;
 pub mod mcptools;
