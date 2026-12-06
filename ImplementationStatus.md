@@ -10447,6 +10447,13 @@ a panel already there preferred, a missing target, a cleared mask, a retired sta
 request, retirement after attempts, repeated reveals, a directory as an entry, and the whole path with no
 provider and the other panel undisturbed).
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47697720462` | `7fa6eea` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47697723458` | `7fa6eea` | **success** |
+
 ### What is deliberately not claimed
 
 - **Intelligent reveal is a local heuristic, not AI**: panel state only, no provider, no cost.

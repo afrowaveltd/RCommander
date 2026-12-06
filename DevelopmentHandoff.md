@@ -133,6 +133,13 @@ Verifying real coverage needs a character-map parser in production code, which t
 | Quality gates `47691753245` | `04b0ea2` | **success** (authentication guard, Windows test build, Linux workspace; opt-in jobs skipped by design) |
 | Windows portable test build `47691755653` | `04b0ea2` | **success** |
 
+### Hosted verification
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47697720462` | `7fa6eea` | **success** (authentication guard, Windows test build, Linux workspace; opt-in jobs skipped by design) |
+| Windows portable test build `47697723458` | `7fa6eea` | **success** |
+
 ### What is not done, and is not claimed
 
 - **No live provider request was made.** The live acceptance is prepared (`Docs/LiveProviderAcceptance.md`
