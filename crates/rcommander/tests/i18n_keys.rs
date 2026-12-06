@@ -31,6 +31,7 @@ const SOURCES: &[&str] = &[
     include_str!("../src/ui/workload_view.rs"),
     include_str!("../src/ui/provider_view.rs"),
     include_str!("../src/ui/assignment_review.rs"),
+    include_str!("../src/ui/model_library_view.rs"),
     include_str!("../src/model/routing.rs"),
     include_str!("../src/ui/billing_view.rs"),
     include_str!("../src/model/workloadrun.rs"),

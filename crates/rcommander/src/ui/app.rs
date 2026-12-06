@@ -1094,6 +1094,13 @@ impl RCommanderApp {
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
+                    if self.model.panel_shows_library(*side) {
+                        // The Model Library is a surface over the panel: the listing stays loaded behind
+                        // it, so returning to the files lands where the owner was.
+                        crate::ui::model_library_view::embedded(ui, &mut self.model, &palette);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
                     if self.model.panel_shows_providers(*side) {
                         // The provider view is a surface over the panel: the listing, selection and
                         // history stay loaded while it is shown.
@@ -1721,6 +1728,12 @@ impl eframe::App for RCommanderApp {
             let palette = self.palette.clone();
             if crate::ui::billing_view::show(ctx, &mut self.model, &palette) {
                 self.model.show_billing_window = false;
+            }
+        }
+        if self.model.show_library_window {
+            // The detached host of the same view, drawn from the same headless rows.
+            if crate::ui::model_library_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_library_window = false;
             }
         }
         if self.model.assignment_review_open() {

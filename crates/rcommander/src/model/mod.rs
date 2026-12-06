@@ -176,6 +176,11 @@ pub struct Panel {
     pub providers: bool,
     /// Show the Capacity & Billing view in this panel instead of the file list (priority 1).
     pub billing: bool,
+    /// Show the Model Library in this panel instead of the file list (Phase 39.3–39.5).
+    ///
+    /// The listing stays loaded behind it, exactly as for the other management views, and the five
+    /// surfaces are mutually exclusive because one pane cannot be five things.
+    pub library: bool,
 }
 
 impl Panel {
@@ -218,6 +223,7 @@ impl Panel {
             workload: false,
             providers: false,
             billing: false,
+            library: false,
         }
     }
 
@@ -554,6 +560,17 @@ pub struct Model {
     pub show_providers_window: bool,
     /// The Capacity & Billing window is open (priority 1).
     pub show_billing_window: bool,
+    /// The Model Library window is open (Phase 39.3–39.5).
+    pub show_library_window: bool,
+    /// Which rows the library shows. View state: it belongs to looking, not to the configuration.
+    pub library_filter: rc_runtime::model_library::Filter,
+    /// How the library orders its rows.
+    pub library_sort: rc_runtime::model_library::Sort,
+    /// Whether the library shows the technical evidence beside each row.
+    ///
+    /// Off by default and remembered: progressive disclosure means the ordinary row stays readable and
+    /// the evidence is one deliberate action away, not that it is hidden.
+    pub library_show_advanced: bool,
     /// The reviewed automatic assignment, while the owner is looking at one (39.10).
     ///
     /// `None` means no review is open. The proposal itself lives here rather than in a settings field,
@@ -874,6 +891,10 @@ impl Model {
             show_workload_window: false,
             show_providers_window: false,
             show_billing_window: false,
+            show_library_window: false,
+            library_filter: rc_runtime::model_library::Filter::default(),
+            library_sort: rc_runtime::model_library::Sort::default(),
+            library_show_advanced: false,
             assignment_review: None,
             workload_handovers: std::collections::BTreeMap::new(),
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),

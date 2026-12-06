@@ -155,6 +155,22 @@ pub enum LocalitySource {
 }
 
 impl LocalitySource {
+    /// Ordinary words for what the classification rests on, for a view.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            LocalitySource::HostedProvider => "locality.source.hosted",
+            LocalitySource::CloudModel => "locality.source.cloud",
+            LocalitySource::VerifiedLocalWeights => "locality.source.verified",
+            LocalitySource::WeightsElsewhere => "locality.source.elsewhere",
+            LocalitySource::LoopbackEndpoint => "locality.source.endpoint",
+            LocalitySource::PrivateNetworkEndpoint => "locality.source.endpoint",
+            LocalitySource::RemoteEndpoint => "locality.source.endpoint",
+            LocalitySource::OwnerStatement => "locality.source.statement",
+            LocalitySource::ReviewedDisclosure => "locality.source.reviewed",
+            LocalitySource::Undetermined => "locality.source.unknown",
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             LocalitySource::HostedProvider => "hosted_provider",

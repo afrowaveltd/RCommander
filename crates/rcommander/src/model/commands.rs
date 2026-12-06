@@ -642,6 +642,20 @@ impl Model {
                 outcome
             }
             "cm_workloadwindow" => self.open_workload_window(),
+            // The Model Library (Phase 39.3-39.5): the same three hosts as every other management view.
+            "cm_librarypane" | "cm_librarybesidefiles" => self.open_library_beside_files(),
+            "cm_librarywindow" => self.open_library_window(),
+            "cm_libraryfiles" | "cm_closelibrarypane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_library(side)
+                        && matches!(self.set_panel_library(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
             // The provider management view (priority 7).
             "cm_providerspane" | "cm_providersbesidefiles" => self.open_providers_beside_files(),
             "cm_providerswindow" => self.open_providers_window(),

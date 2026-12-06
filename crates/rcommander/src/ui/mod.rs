@@ -11,6 +11,7 @@ pub mod dialogs;
 pub mod editor_window;
 pub mod help_window;
 pub mod markdown_view;
+pub mod model_library_view;
 pub mod panel_view;
 pub mod provider_view;
 pub mod thumbs;

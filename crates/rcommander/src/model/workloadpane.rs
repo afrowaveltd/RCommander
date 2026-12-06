@@ -46,6 +46,7 @@ impl Model {
                 panel.chat = false;
                 panel.providers = false;
                 panel.billing = false;
+                panel.library = false;
             }
         }
         if show {
@@ -354,6 +355,7 @@ impl Model {
                 panel.chat = false;
                 panel.workload = false;
                 panel.billing = false;
+                panel.library = false;
             }
         }
         if show {
@@ -430,6 +432,7 @@ impl Model {
                 panel.chat = false;
                 panel.workload = false;
                 panel.providers = false;
+                panel.library = false;
             }
         }
         if show {
@@ -462,6 +465,215 @@ impl Model {
         let text = self.t("billing.window.opened");
         self.report(text);
         CommandOutcome::Ok
+    }
+}
+
+impl Model {
+    /// True when this panel is showing the Model Library.
+    pub fn panel_shows_library(&self, side: Side) -> bool {
+        self.panel(side).library
+    }
+
+    /// True when either panel is showing the Model Library.
+    pub fn any_panel_shows_library(&self) -> bool {
+        self.left.library || self.right.library
+    }
+
+    /// Show or hide the Model Library in a panel; the listing stays loaded either way.
+    pub fn set_panel_library(&mut self, side: Side, show: bool) -> CommandOutcome {
+        if self.panel_shows_library(side) == show {
+            return CommandOutcome::None;
+        }
+        {
+            let panel = match side {
+                Side::Left => &mut self.left,
+                Side::Right => &mut self.right,
+            };
+            panel.library = show;
+            if show {
+                panel.chat = false;
+                panel.workload = false;
+                panel.providers = false;
+                panel.billing = false;
+            }
+        }
+        if show {
+            self.focus = side;
+        }
+        let key = if show {
+            "library.pane.opened"
+        } else {
+            "library.pane.closed"
+        };
+        let text = self.t(key);
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Put the Model Library in the panel that is not focused, so the files stay visible.
+    pub fn open_library_beside_files(&mut self) -> CommandOutcome {
+        if self.panel_shows_library(self.focus) {
+            return CommandOutcome::None;
+        }
+        self.set_panel_library(self.focus.other(), true)
+    }
+
+    /// Open the Model Library in its own window.
+    pub fn open_library_window(&mut self) -> CommandOutcome {
+        if self.show_library_window {
+            return CommandOutcome::None;
+        }
+        self.show_library_window = true;
+        let text = self.t("library.window.opened");
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Build the library the view draws.
+    ///
+    /// Every fact is already held: the catalogue, the service states an earlier explicit check recorded,
+    /// and the memory figure this one call reads. Nothing here contacts a provider, starts an engine,
+    /// downloads a model or spends anything — which is the rule the whole surface rests on.
+    pub fn model_library(&self) -> rc_runtime::model_library::Library {
+        rc_runtime::model_library::library(rc_runtime::model_library::Inputs {
+            catalogue: &self.settings.agent.model_catalog,
+            memory: rc_core::hardware::MemoryFacts::now(),
+            services: &self.service_states,
+            has_secret: &|slot| self.secrets.get(slot).is_ok_and(|found| found.is_some()),
+            now: chrono::Local::now().timestamp(),
+        })
+    }
+
+    /// Which rows the library shows, and in what order. View state, not configuration.
+    pub fn library_rows(
+        &self,
+        library: &rc_runtime::model_library::Library,
+    ) -> Vec<rc_runtime::model_library::Row> {
+        rc_runtime::model_library::arrange(&library.rows, self.library_filter, self.library_sort)
+    }
+
+    /// Choose the library's filter; the view redraws from data it already has.
+    pub fn set_library_filter(&mut self, filter: rc_runtime::model_library::Filter) {
+        self.library_filter = filter;
+    }
+
+    /// Choose the library's order.
+    pub fn set_library_sort(&mut self, sort: rc_runtime::model_library::Sort) {
+        self.library_sort = sort;
+    }
+
+    /// Show or hide the advanced evidence in the library.
+    pub fn set_library_show_advanced(&mut self, show: bool) {
+        self.library_show_advanced = show;
+    }
+
+    /// Switch one catalogue model on or off, through the validating setter the page already uses.
+    pub fn library_set_enabled(&mut self, model_id: &str, enabled: bool) -> CommandOutcome {
+        if !self
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .any(|model| model.id == model_id)
+        {
+            // The catalogue setter writes what it finds; finding nothing is a refusal to report, not a
+            // success to ignore.
+            let message = self.tf("ai.model.unknown", &[("model", model_id)]);
+            self.report_error(message.clone());
+            return CommandOutcome::Failed(message);
+        }
+        let mut catalogue = std::mem::take(&mut self.settings.agent.model_catalog);
+        let outcome = self.set_model_enabled(&mut catalogue, model_id, enabled);
+        self.settings.agent.model_catalog = catalogue;
+        match outcome {
+            Ok(()) => {
+                self.mark_settings_dirty();
+                let text = self.tf(
+                    if enabled {
+                        "library.status.enabled"
+                    } else {
+                        "library.status.disabled"
+                    },
+                    &[("model", model_id)],
+                );
+                self.report(text);
+                CommandOutcome::Ok
+            }
+            Err(message) => {
+                self.report_error(message.clone());
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    /// Make one catalogue model the model ordinary chat uses.
+    ///
+    /// This writes the `chat` route — the same store a hand-edited route lives in — so the choice is
+    /// persisted, validated and visible on the routing page rather than being a second kind of selection.
+    pub fn library_use_for_chat(&mut self, model_id: &str) -> CommandOutcome {
+        let mut catalogue = std::mem::take(&mut self.settings.agent.model_catalog);
+        if !catalogue.routes.iter().any(|route| route.task == "chat") {
+            // An absent route is created rather than assumed: `add_route` refuses a duplicate and
+            // validates the catalogue after the change.
+            match self.add_route(&mut catalogue, "chat") {
+                Ok(()) => {}
+                Err(message) => {
+                    self.settings.agent.model_catalog = catalogue;
+                    self.report_error(message.clone());
+                    return CommandOutcome::Failed(message);
+                }
+            }
+        }
+        let outcome = match catalogue.routes.iter().find(|route| route.task == "chat") {
+            Some(route) => {
+                let mut ids: Vec<String> = vec![model_id.to_string()];
+                ids.extend(
+                    route
+                        .model_ids
+                        .iter()
+                        .filter(|existing| existing.as_str() != model_id)
+                        .cloned(),
+                );
+                self.set_route_models(&mut catalogue, "chat", &ids.join(", "))
+            }
+            None => Err(self.t("ai.route.task_needed")),
+        };
+        self.settings.agent.model_catalog = catalogue;
+        match outcome {
+            Ok(()) => {
+                self.mark_settings_dirty();
+                let text = self.tf("library.status.chat", &[("model", model_id)]);
+                self.report(text);
+                CommandOutcome::Ok
+            }
+            Err(message) => {
+                self.report_error(message.clone());
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    /// Run the repair a row offers.
+    ///
+    /// Every repair is an existing operation: discovery, the reviewed start, the options page where a
+    /// credential is stored, a catalogue switch, or the Providers view. Nothing new is invented here, and
+    /// nothing that could start a provider or spend money happens without the owner's answer.
+    pub fn library_repair(
+        &mut self,
+        repair: rc_runtime::model_library::Repair,
+        connection: &str,
+    ) -> CommandOutcome {
+        use rc_runtime::model_library::Repair;
+        match repair {
+            Repair::Discover => self.discover_models(connection),
+            Repair::StartProvider => self.offer_service_start(connection),
+            Repair::AddCredential | Repair::OpenProviders | Repair::EnableProvider => {
+                let _ = self.open_options_on(crate::model::dialogs::OptionsTab::Models);
+                CommandOutcome::Ok
+            }
+            Repair::EnableModel => CommandOutcome::None,
+        }
     }
 }
 

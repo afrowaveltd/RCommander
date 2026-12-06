@@ -685,7 +685,9 @@ fn connection_fact(
         enabled: connection.enabled,
         locality,
         credential_missing: operations(connection.kind).credential
-            && !(inputs.has_secret)(&connection.id),
+            && !connection
+                .credential_slot()
+                .is_some_and(|slot| (inputs.has_secret)(&slot)),
         service: inputs.services.get(&connection.id).cloned(),
         start_authorized: connection
             .startup
@@ -888,7 +890,11 @@ fn availability_of(
         return Availability::ProviderDisabled;
     }
     let ops = operations(kind);
-    if ops.credential && !(inputs.has_secret)(&connection.id) {
+    if ops.credential
+        && !connection
+            .credential_slot()
+            .is_some_and(|slot| (inputs.has_secret)(&slot))
+    {
         return Availability::NeedsCredential;
     }
     match inputs.services.get(&connection.id) {

@@ -5092,3 +5092,321 @@ fn closing_the_review_without_confirming_changes_nothing() {
     );
     assert!(!harness.state_mut().model.assignment_review_open());
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The Model Library (Phase 39.3-39.5): the same headless rows, drawn in all three hosts.
+// ---------------------------------------------------------------------------------------------------
+
+/// An app whose catalogue holds one local model, a switched-off one and a hosted provider with no key.
+fn library_app(left: &std::path::Path, right: &std::path::Path) -> RCommanderApp {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    let mut app = app(left, right);
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection::new("engine", "http://127.0.0.1:11434"),
+            ProviderConnection {
+                id: "cloud".into(),
+                kind: rc_core::providers::ProviderKind::DeepSeek,
+                base_url: "https://api.deepseek.test".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![
+            ModelProfile {
+                id: "qwen3:8b".into(),
+                connection_id: "engine".into(),
+                model_id: "qwen3:8b".into(),
+                enabled: true,
+                context_tokens: Some(32_768),
+                capabilities: [Capability::Text, Capability::Coding].into_iter().collect(),
+                observed: Some(rc_core::model_catalog::ObservedMetadata {
+                    observed_at: 1_795_780_800,
+                    capabilities: [Capability::Text, Capability::Coding].into_iter().collect(),
+                    unmapped: Default::default(),
+                    parameters: Some("8.2B".into()),
+                    size_bytes: Some(4_900_000_000),
+                }),
+                ..ModelProfile::default()
+            },
+            ModelProfile {
+                id: "off:4b".into(),
+                connection_id: "engine".into(),
+                model_id: "off:4b".into(),
+                enabled: false,
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            },
+            ModelProfile {
+                id: "hosted:flash".into(),
+                connection_id: "cloud".into(),
+                model_id: "deepseek-flash".into(),
+                enabled: true,
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            },
+        ],
+        ..ModelCatalog::default()
+    };
+    app
+}
+
+/// True when at least one node carries this label.
+///
+/// A label can legitimately appear more than once — a window title and the heading under it, or one
+/// action per row — so presence is asked about rather than identity.
+fn shows(harness: &egui_kittest::Harness<'static, RCommanderApp>, label: &str) -> bool {
+    harness.root().query_all_by_label(label).count() > 0
+}
+
+/// The first node carrying this label, for an interaction.
+fn first(harness: &mut egui_kittest::Harness<'static, RCommanderApp>, label: &str) {
+    let mut nodes = harness.root().query_all_by_label(label);
+    let node = nodes.next().unwrap_or_else(|| panic!("no {label}"));
+    node.click_accesskit();
+}
+
+#[test]
+fn the_model_library_draws_in_each_panel_and_in_its_own_window() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    // Embedded left.
+    assert_eq!(
+        harness
+            .state_mut()
+            .model
+            .set_panel_library(rcommander::Side::Left, true),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    assert!(shows(&harness, "library.title"), "the heading is drawn");
+    assert!(shows(&harness, "library.summary"), "the summary is drawn");
+    assert!(shows(&harness, "qwen3:8b"), "the row is drawn");
+    // Embedded right, which is the same headless rows drawn in the other pane.
+    harness
+        .state_mut()
+        .model
+        .set_panel_library(rcommander::Side::Left, false);
+    assert_eq!(
+        harness
+            .state_mut()
+            .model
+            .set_panel_library(rcommander::Side::Right, true),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // Detached.
+    harness
+        .state_mut()
+        .model
+        .set_panel_library(rcommander::Side::Right, false);
+    assert_eq!(
+        harness.state_mut().model.open_library_window(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // Closing the window leaves nothing behind and startles nothing.
+    harness.state_mut().model.show_library_window = false;
+    harness.run();
+    assert!(!shows(&harness, "library.title"));
+    assert!(!harness.state_mut().model.service_is_running());
+    assert!(harness.state_mut().model.service_phase().is_none());
+}
+
+#[test]
+fn the_library_filters_switches_a_model_and_uses_it_for_chat_from_the_widgets() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    // Filtering by "ready" hides the switched-off model.
+    first(&mut harness, "library.filter.ready");
+    harness.run();
+    assert!(
+        !shows(&harness, "off:4b"),
+        "a switched-off row is filtered out"
+    );
+    first(&mut harness, "library.filter.switched_off");
+    harness.run();
+    assert!(shows(&harness, "off:4b"));
+    assert!(
+        !shows(&harness, "qwen3:8b"),
+        "the filter selects the other group"
+    );
+    first(&mut harness, "library.filter.all");
+    harness.run();
+    assert!(shows(&harness, "off:4b") && shows(&harness, "qwen3:8b"));
+    // The disclosure switch reveals the technical evidence.
+    harness.state_mut().model.set_library_show_advanced(true);
+    harness.run();
+    assert!(shows(&harness, "library.detail.origin"));
+    // Switching the model on writes the catalogue.
+    first(&mut harness, "library.action.enable");
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .find(|model| model.id == "off:4b")
+            .expect("the model")
+            .enabled
+    );
+    // And "use for chat" writes the chat route.
+    first(&mut harness, "library.action.use_for_chat");
+    harness.run();
+    let routes = &harness
+        .state_mut()
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .routes;
+    assert!(
+        routes
+            .iter()
+            .any(|route| route.task == "chat" && !route.model_ids.is_empty()),
+        "the chat route is what the button writes: {routes:?}"
+    );
+    // Nothing was started and no request was made by any of it.
+    assert!(!harness.state_mut().model.service_is_running());
+    assert!(harness.state_mut().model.service_phase().is_none());
+}
+
+#[test]
+fn the_library_is_usable_from_the_keyboard_in_a_narrow_panel() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    // A narrow panel is the case that breaks a crowded management view.
+    harness.set_size(egui::vec2(560.0, 620.0));
+    harness.state_mut().model.open_library_beside_files();
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // The keyboard path closes the pane through the same commands the menu uses.
+    harness.state_mut().execute("cm_LibraryFiles");
+    harness.run();
+    assert!(!harness.state_mut().model.any_panel_shows_library());
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    // Tab moves focus without losing the view.
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    // And a narrow window still draws the row and its actions.
+    harness.set_size(egui::vec2(420.0, 560.0));
+    harness.run();
+    assert!(shows(&harness, "qwen3:8b"));
+    assert!(!harness.state_mut().model.service_is_running());
+    assert!(harness.state_mut().model.service_phase().is_none());
+}
+
+#[test]
+fn the_library_draws_in_czech_and_arabic_and_follows_the_pack_direction() {
+    let (left, right) = fixture();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    for (code, expected) in [("cs", "Knihovna modelů"), ("ar", "مكتبة النماذج")] {
+        let strings = rcommander::i18n::TranslatorStrings::discover(&locale_dir, code);
+        let settings = Settings {
+            language: code.to_string(),
+            ..Settings::default()
+        };
+        let mut app = RCommanderApp::with_strings(
+            settings,
+            Box::new(strings),
+            Location::local(left.path()),
+            Location::local(right.path()),
+        );
+        let config = tempfile::tempdir().unwrap();
+        app.model.config_dir_override = Some(config.path().to_path_buf());
+        // A model so the rows are drawn, not only the empty state.
+        app.model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection::new(
+                "engine",
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "qwen3:8b".into(),
+                connection_id: "engine".into(),
+                model_id: "qwen3:8b".into(),
+                enabled: true,
+                context_tokens: Some(32_768),
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                ..rc_core::model_catalog::ModelProfile::default()
+            }],
+            ..rc_core::model_catalog::ModelCatalog::default()
+        };
+        app.model.open_library_window();
+        let harness = harness(app);
+        // The translated heading reaches the widget, and the model's own name is not translated away.
+        assert!(
+            shows(&harness, expected),
+            "{code}: the heading is translated"
+        );
+        assert!(shows(&harness, "qwen3:8b"), "{code}: the row is drawn");
+        // Arabic is right-to-left, and the application draws in the direction the pack declares.
+        let expected_direction = if code == "ar" {
+            rcommander::i18n::Direction::Rtl
+        } else {
+            rcommander::i18n::Direction::Ltr
+        };
+        assert_eq!(
+            harness.state().model.strings.direction(),
+            expected_direction,
+            "{code} direction"
+        );
+        assert_eq!(harness.state().model.strings.language(), code);
+    }
+}
+
+#[test]
+fn the_library_draws_in_a_high_contrast_theme() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    // High-contrast themes exist for accessibility; the management view must draw in them too, and its
+    // headings, chips and warnings all take their colours from the palette in force. The shipped theme
+    // directory is used as-is rather than a fixture, so this is the real high-contrast palette.
+    app.model.themes_dir_override = Some(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../themes")
+            .to_path_buf(),
+    );
+    app.model.load_themes();
+    assert!(
+        app.model.set_theme("High Contrast Gold"),
+        "the shipped high-contrast theme loads: {:?}",
+        app.model.theme_problems()
+    );
+    app.model.open_library_window();
+    let harness = harness(app);
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "library.summary"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // The theme in force is the high-contrast one, so the drawing above used its palette.
+    assert_eq!(
+        harness.state().model.settings.colors.theme.as_str(),
+        "high contrast gold",
+        "the palette in force is the high-contrast one the drawing used"
+    );
+}
