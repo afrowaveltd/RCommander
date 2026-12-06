@@ -9960,6 +9960,18 @@ proposal changes nothing; a row can be moved to an alternative), and 2 headless 
 it writes no route, confirming writes exactly the reviewed routes, and closing it without confirming
 leaves the catalogue byte-identical.
 
+### An intermittent the hosted gate found, fixed at its cause
+
+The first hosted run on this slice failed `rc-runtime`'s
+`local_service::tests::a_failing_listing_is_a_reason_and_never_an_empty_success` with *"Text file busy
+(os error 26)"*. That is not a product failure: the fixture writes an executable script and immediately
+runs it, and when another thread forks in that instant the child inherits the still-open descriptor, so
+`execve` refuses a file that is open for writing. The two fixtures that run a script they just wrote now
+retry only that refusal, boundedly, against the same file; a genuine "cannot be run" reason still fails,
+and no assertion changed. Five consecutive runs at 16 threads pass. It is the same class of defect as the
+ambient-search-path fixtures fixed at the top of this section: a test that depends on a machine's
+transient state is not evidence.
+
 ### Not done, and not claimed
 
 - **The Model Library management view (39.3–39.5) is not implemented.** The distinctions the owner asked

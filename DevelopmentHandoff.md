@@ -73,6 +73,14 @@ a difference. The fixture now pins both modification times, a new test states th
 (equal size with a different time is a difference), and five consecutive runs pass. Nothing was
 suppressed and no assertion was weakened.
 
+### The intermittent the gate found
+
+The first hosted run failed one `rc-runtime` fixture with *"Text file busy (os error 26)"*: it writes an
+executable script and runs it immediately, and a fork in that instant lets the child inherit the
+still-open descriptor, which `execve` refuses. Both fixtures that run a script they just wrote now retry
+only that refusal, boundedly and against the same file; a real failure still fails and no assertion
+changed. Five consecutive 16-thread runs pass.
+
 ### What is not done, and is not claimed
 
 - **No live provider request was made.** The live acceptance is prepared (`Docs/LiveProviderAcceptance.md`
@@ -1272,6 +1280,14 @@ Windows run, no live provider, no hosted CI. Details in
    wrong and is withdrawn in writing. Sticky restricts rename and unlink, not content
    modification by another authorized writer.
 
+### The intermittent the gate found
+
+The first hosted run failed one `rc-runtime` fixture with *"Text file busy (os error 26)"*: it writes an
+executable script and runs it immediately, and a fork in that instant lets the child inherit the
+still-open descriptor, which `execve` refuses. Both fixtures that run a script they just wrote now retry
+only that refusal, boundedly and against the same file; a real failure still fails and no assertion
+changed. Five consecutive 16-thread runs pass.
+
 ### What is not done
 
 - **Priority D (#62) is not started.** Per-message and fenced-code copy already exist; the
@@ -1813,6 +1829,14 @@ profiles), cross-referenced to Phases 38, 39 and 43.
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
 | Lifecycle tests under `env -i PATH=<empty>` | reproduced the 3 CI failures before the fix; 18 passed after |
+
+### The intermittent the gate found
+
+The first hosted run failed one `rc-runtime` fixture with *"Text file busy (os error 26)"*: it writes an
+executable script and runs it immediately, and a fork in that instant lets the child inherit the
+still-open descriptor, which `execve` refuses. Both fixtures that run a script they just wrote now retry
+only that refusal, boundedly and against the same file; a real failure still fails and no assertion
+changed. Five consecutive 16-thread runs pass.
 
 ### What is not done
 
