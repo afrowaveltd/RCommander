@@ -224,6 +224,72 @@ pub fn fit(need: &NeedEstimate, memory: &MemoryFacts) -> Fit {
     }
 }
 
+/// What one filesystem holds, for the directory a caller asks about.
+///
+/// A download needs headroom on the volume the model store lives on: reporting a model's size without
+/// reporting whether it fits is the kind of number that looks helpful and is not. Both figures are
+/// optional, and a path this build cannot ask about stays unknown rather than becoming zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskFacts {
+    /// Bytes a new file could claim on the volume containing the path.
+    pub available_bytes: Option<u64>,
+    /// The volume's size.
+    pub total_bytes: Option<u64>,
+    /// Where the figures came from.
+    pub source: MemorySource,
+}
+
+impl DiskFacts {
+    /// Facts for a path this build could not ask about.
+    pub fn unavailable(reason: &'static str) -> Self {
+        Self {
+            available_bytes: None,
+            total_bytes: None,
+            source: MemorySource::Unavailable(reason),
+        }
+    }
+
+    /// Facts a caller already holds (a fixture, a test, a future adapter).
+    pub fn known(available_bytes: Option<u64>, total_bytes: Option<u64>) -> Self {
+        Self {
+            available_bytes,
+            total_bytes,
+            source: MemorySource::OperatingSystem,
+        }
+    }
+
+    /// True when the free-space figure is known.
+    pub fn is_known(&self) -> bool {
+        self.available_bytes.is_some()
+    }
+
+    /// Read the volume that holds `path` once.
+    pub fn for_path(path: &std::path::Path) -> Self {
+        platform::disk_for(path)
+    }
+}
+
+/// True when `needed` bytes fit in what `disk` reports, with `headroom` bytes kept free.
+///
+/// An unknown availability is [`Fit::Unknown`], never `Fits`: a download that cannot be predicted must
+/// ask rather than assume.
+pub fn fits_on_disk(needed: u64, disk: &DiskFacts, headroom: u64) -> Fit {
+    match disk.available_bytes {
+        Some(available) => {
+            let required = needed.saturating_add(headroom);
+            if required <= available {
+                Fit::Fits
+            } else {
+                Fit::Exceeds {
+                    needed_bytes: required,
+                    available_bytes: available,
+                }
+            }
+        }
+        None => Fit::Unknown,
+    }
+}
+
 /// The platform-specific read, kept in one place so every other file stays testable.
 mod platform {
     use super::{MemoryFacts, MemorySource};
@@ -265,6 +331,68 @@ mod platform {
     #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     pub fn memory() -> MemoryFacts {
         MemoryFacts::unavailable("this build does not read memory on this platform")
+    }
+
+    /// Free space on the volume holding `path`.
+    #[cfg(unix)]
+    pub fn disk_for(path: &std::path::Path) -> super::DiskFacts {
+        use std::os::unix::ffi::OsStrExt;
+        // The figures belong to a filesystem, so ask about the directory the file lives in.
+        let directory = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let Ok(c_path) = std::ffi::CString::new(directory.as_os_str().as_bytes()) else {
+            return super::DiskFacts::unavailable(
+                "the path cannot be expressed for the system call",
+            );
+        };
+        // SAFETY: `stat` is a plain old-data struct and the syscall fills it completely on success.
+        unsafe {
+            let mut stat: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(c_path.as_ptr(), &mut stat) != 0 {
+                return super::DiskFacts::unavailable(
+                    "the system did not report the volume's space",
+                );
+            }
+            let unit = stat.f_frsize as u64;
+            super::DiskFacts {
+                available_bytes: Some((stat.f_bavail as u64).saturating_mul(unit)),
+                total_bytes: Some((stat.f_blocks as u64).saturating_mul(unit)),
+                source: super::MemorySource::OperatingSystem,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn disk_for(path: &std::path::Path) -> super::DiskFacts {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut available: u64 = 0;
+        let mut total: u64 = 0;
+        let mut free: u64 = 0;
+        // SAFETY: the path is nul-terminated and the three out-pointers are valid for the call.
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
+        if ok == 0 {
+            return super::DiskFacts::unavailable("the system did not report the volume's space");
+        }
+        super::DiskFacts {
+            available_bytes: Some(available),
+            total_bytes: Some(total),
+            source: super::MemorySource::OperatingSystem,
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn disk_for(_path: &std::path::Path) -> super::DiskFacts {
+        super::DiskFacts::unavailable("this build does not read disk space on this platform")
     }
 }
 
@@ -411,5 +539,37 @@ mod tests {
             }
             MemorySource::Unavailable(reason) => assert!(!reason.is_empty()),
         }
+    }
+
+    #[test]
+    fn disk_headroom_is_reported_separately_from_the_volume_and_never_assumed() {
+        // A download needs room for the file *plus* the space the engine keeps free while it works.
+        let disk = DiskFacts::known(Some(10_000_000_000), Some(500_000_000_000));
+        assert!(fits_on_disk(4_000_000_000, &disk, 1_000_000_000).is_fits());
+        assert!(matches!(
+            fits_on_disk(9_500_000_000, &disk, 1_000_000_000),
+            Fit::Exceeds { .. }
+        ));
+        // An unknown volume is unknown, not "fits" and not "full".
+        let unknown = DiskFacts::unavailable("fixture");
+        assert_eq!(fits_on_disk(1, &unknown, 0), Fit::Unknown);
+        assert!(!unknown.is_known());
+    }
+
+    #[test]
+    fn a_real_disk_reading_is_bounded_and_honest() {
+        // The volume holding the temporary directory on this machine: either the system answered, or the
+        // reason is stated. No machine-specific value is asserted.
+        let facts = DiskFacts::for_path(&std::env::temp_dir());
+        match facts.source {
+            MemorySource::OperatingSystem => {
+                if let (Some(available), Some(total)) = (facts.available_bytes, facts.total_bytes) {
+                    assert!(available <= total);
+                }
+            }
+            MemorySource::Unavailable(reason) => assert!(!reason.is_empty()),
+        }
+        // A path that does not exist still belongs to a volume; asking must not panic.
+        let _ = DiskFacts::for_path(std::path::Path::new("/nonexistent/rc-probe/model"));
     }
 }

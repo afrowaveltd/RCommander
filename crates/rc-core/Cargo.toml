@@ -31,5 +31,8 @@ rustix = { version = "1", features = ["fs", "process"] }
 # Reading the machine's memory on Windows. Already in the dependency graph through the window backend,
 # so this pins an existing version for one API rather than introducing a new tree.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_SystemInformation"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+] }
 

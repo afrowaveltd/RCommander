@@ -476,6 +476,107 @@ impl GenerationMetrics {
     }
 }
 
+/// What a provider can be asked to do about its own models.
+///
+/// The adapter-level twin of `rc_core::providers::ProviderKind::model_management`: a kind declares it and
+/// an adapter answers with the same value, so a management surface can decide from a *kind* (no network)
+/// while the execution path still goes through the adapter that implements it. `none` is the default,
+/// which is why a provider that predates this contract simply offers nothing.
+pub use rc_core::providers::ModelManagement;
+
+/// One instruction to install a model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    /// The provider's own model identifier, exactly as it must be requested.
+    pub model: String,
+}
+
+/// A frame of a model download, as far as this build understands it.
+///
+/// Ollama's documented pull stream is newline-delimited JSON: a `status` string on every event, and on a
+/// layer-progress event additionally `digest`, `total` and `completed`. Fields are optional here because
+/// a frame without them is legal — and a percentage derived from an unknown total would be the kind of
+/// invented figure this project refuses to show. Failures arrive as `{"error": "..."}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PullEvent {
+    /// A named step with no byte counts, such as the manifest or the final verification.
+    Status { operation: String },
+    /// Byte progress for one layer, when the server reports it.
+    Progress {
+        operation: String,
+        digest: Option<String>,
+        total: Option<u64>,
+        completed: Option<u64>,
+    },
+    /// The server reported a failure in the stream.
+    Failed { message: String },
+}
+
+/// Parse one line of a provider's pull stream.
+///
+/// `Ok(None)` means a line that carries nothing this build understands — a blank keep-alive line, or a
+/// status name from a newer engine. Unknown is tolerated rather than treated as failure: refusing a
+/// download because a server renamed a step would be a self-inflicted outage. `Err` means the line was
+/// not JSON at all, which is a real error worth reporting.
+pub fn parse_pull_line(line: &str) -> Result<Option<PullEvent>, LlmError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|error| {
+        LlmError::new(format!(
+            "the pull stream sent a line that is not JSON: {error}"
+        ))
+    })?;
+    let Some(object) = value.as_object() else {
+        return Err(LlmError::new(
+            "the pull stream sent a value that is not an object",
+        ));
+    };
+    if let Some(error) = object.get("error").and_then(|value| value.as_str()) {
+        return Ok(Some(PullEvent::Failed {
+            message: bounded(error),
+        }));
+    }
+    let operation = object
+        .get("status")
+        .and_then(|value| value.as_str())
+        .map(bounded)
+        .unwrap_or_default();
+    let number = |key: &str| object.get(key).and_then(|value| value.as_u64());
+    let total = number("total");
+    let completed = number("completed");
+    if total.is_some() || completed.is_some() {
+        return Ok(Some(PullEvent::Progress {
+            operation: if operation.is_empty() {
+                "downloading".to_string()
+            } else {
+                operation
+            },
+            digest: object
+                .get("digest")
+                .and_then(|value| value.as_str())
+                .map(|digest| bounded(&digest.chars().take(19).collect::<String>())),
+            total,
+            completed,
+        }));
+    }
+    if operation.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PullEvent::Status { operation }))
+}
+
+/// Keep provider text to a readable length before it reaches a person.
+fn bounded(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= 200 {
+        return trimmed.to_string();
+    }
+    let kept: String = trimmed.chars().take(200).collect();
+    format!("{kept}…")
+}
+
 /// A connection to one model server.
 pub trait Provider: std::fmt::Debug + Send + Sync {
     /// Provider name used in the settings (`ollama`).
@@ -502,6 +603,31 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     }
     /// Ask one question.
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError>;
+
+    /// Which model-management operations this adapter implements.
+    ///
+    /// The default is none: an adapter written before this contract existed offers nothing rather than
+    /// claiming something it cannot do.
+    fn model_management(&self) -> ModelManagement {
+        ModelManagement::none()
+    }
+
+    /// Install one model, reporting every frame the provider sends.
+    ///
+    /// `control` carries cancellation through the shared transport, and cancelling closes the connection:
+    /// nothing is deleted, so whatever the provider already stored stays exactly as it is. The caller is
+    /// responsible for verifying the result — a 200 and a `success` frame are not proof that the model is
+    /// installed, which is why `rc_runtime::model_install` asks the listing afterwards.
+    fn pull_model(
+        &self,
+        _request: &PullRequest,
+        _control: &StreamControl,
+        _on_event: &mut dyn FnMut(PullEvent),
+    ) -> Result<(), LlmError> {
+        Err(LlmError::new(
+            "this provider does not implement model installation",
+        ))
+    }
 
     /// Ask the explicitly reviewed provider using only the brokered inference exchange.
     fn chat_reviewed(
@@ -1043,6 +1169,63 @@ impl Provider for OllamaProvider {
 
     fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    fn model_management(&self) -> ModelManagement {
+        // One source for the declaration: an adapter cannot claim more than its kind does, because the
+        // management surfaces decide from the kind before any adapter exists.
+        rc_core::providers::ProviderKind::Ollama.model_management()
+    }
+
+    fn pull_model(
+        &self,
+        request: &PullRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(PullEvent),
+    ) -> Result<(), LlmError> {
+        let model = request.model.trim();
+        if model.is_empty() {
+            return Err(LlmError::new("a model identifier is required"));
+        }
+        if self.api_key.is_some() {
+            // The streaming transport applies no per-request headers, so a configured key would silently
+            // not be sent. Refusing is better than a download that fails on authorization and reports it
+            // as a network error the owner cannot act on.
+            return Err(LlmError::new(
+                "installing a model over an authenticated Ollama connection is not implemented",
+            ));
+        }
+        let body = serde_json::json!({ "model": model, "stream": true }).to_string();
+        // A download's *total* duration is the provider's business, not an inference budget: the connect
+        // timeout still applies, and the caller cancels through `control` rather than through a deadline.
+        let mut budget = http::Budget::new(Duration::from_secs(7200));
+        budget.connect_timeout = self.timeout.min(Duration::from_secs(10));
+        let mut failure: Option<String> = None;
+        self.client()?
+            .post_json_stream("/api/pull", &body, budget, control, &mut |line| {
+                match parse_pull_line(line) {
+                    Ok(Some(PullEvent::Failed { message })) => {
+                        // Reported through the callback and kept, because the transport will otherwise
+                        // finish normally: a failed pull is not a successful response.
+                        failure = Some(message.clone());
+                        on_event(PullEvent::Failed { message });
+                    }
+                    Ok(Some(event)) => on_event(event),
+                    // A frame this build does not understand is not a reason to stop a download.
+                    Ok(None) => {}
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        on_event(PullEvent::Failed {
+                            message: error.to_string(),
+                        });
+                    }
+                }
+            })
+            .map_err(LlmError::from_http)?;
+        match failure {
+            Some(message) => Err(LlmError::new(message)),
+            None => Ok(()),
+        }
     }
 
     fn list_models(&self) -> Result<Vec<Model>, LlmError> {

@@ -50,6 +50,38 @@ pub enum ProviderKind {
     OllamaCloud,
 }
 
+/// What a provider kind can be asked to do about its models.
+///
+/// Separate from inference capability on purpose: a provider that can serve a model perfectly well may
+/// have no way to install one, and a management surface must show the difference. `storage` means the
+/// engine documents a configurable model store — which on a remote engine the client cannot inspect, and
+/// which the surface therefore reports as unknown rather than guessing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelManagement {
+    /// The provider lists its models through a documented interface.
+    pub discover: bool,
+    /// A model can be downloaded and installed through a documented interface.
+    pub install: bool,
+    /// An installed model can be removed through a documented interface.
+    pub remove: bool,
+    /// An installed model can be updated through a documented interface.
+    pub update: bool,
+    /// The engine documents a configurable model store, with which disk facts can be associated.
+    pub storage: bool,
+}
+
+impl ModelManagement {
+    /// A kind that implements no model management at all.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// True when nothing at all is offered, so a surface draws no management section.
+    pub fn is_empty(&self) -> bool {
+        !self.discover && !self.install && !self.remove && !self.update && !self.storage
+    }
+}
+
 impl ProviderKind {
     /// The label used in settings, the docs and the status line.
     pub fn label(self) -> &'static str {
@@ -81,6 +113,41 @@ impl ProviderKind {
     /// covered by this and stays [`crate::locality::Locality::Unknown`] until it proves otherwise.
     pub fn serves_local_inference(self) -> bool {
         matches!(self, ProviderKind::Ollama | ProviderKind::Strata)
+    }
+
+    /// Which model-management operations this provider kind actually implements.
+    ///
+    /// The capability contract for Phase 39.4, and the *only* place that decides it: a management view
+    /// asks here, so an operation this build has not implemented cannot grow a control. Each answer is
+    /// backed by an adapter — a `true` with no implementation would be a lie a user discovers by pressing
+    /// a button.
+    pub fn model_management(self) -> ModelManagement {
+        match self {
+            // The reference implementation: the engine documents a listing, a model pull, a removal and a
+            // model store whose location is configurable on the machine that runs the engine.
+            ProviderKind::Ollama => ModelManagement {
+                discover: true,
+                install: true,
+                remove: true,
+                update: true,
+                storage: true,
+            },
+            // Strata serves inference and lists its own models; it documents no installation interface,
+            // and this build implements none for it.
+            ProviderKind::Strata => ModelManagement {
+                discover: true,
+                install: false,
+                remove: false,
+                update: false,
+                storage: false,
+            },
+            // A hosted service manages its own catalogue. Nothing here can install, remove or inspect the
+            // provider's storage, and pretending otherwise would invite a user to try.
+            ProviderKind::DeepSeek | ProviderKind::OllamaCloud => ModelManagement {
+                discover: true,
+                ..ModelManagement::none()
+            },
+        }
     }
 
     /// Compare model identities using the selected provider's default-tag semantics.

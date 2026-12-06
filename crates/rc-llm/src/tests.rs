@@ -751,3 +751,129 @@ fn ollama_generation_distinguishes_boolean_values_unsupported_and_unknown() {
         assert!(body.get("options").is_none());
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The documented model-download stream (Phase 39.4)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_progress_frame_reports_what_the_server_sent_and_nothing_it_did_not() {
+    // The documented shape of a layer-progress event: a status naming the layer, its digest, and byte
+    // counts. Verified live against Ollama 0.40.21 only for the frames that need no download — the
+    // manifest and error frames below — so the parser is written to what the API documents and tolerates
+    // everything else rather than assuming a shape.
+    let line = r#"{"status":"pulling 6a0746a1ec1a","digest":"sha256:6a0746a1ec1af9b0c5a3d8e0b0c2f0d5e5a1b2c3d4e5f60718293a4b5c6d7e8f","total":4661224676,"completed":1234567}"#;
+    let event = crate::parse_pull_line(line)
+        .expect("a frame")
+        .expect("an event");
+    match event {
+        crate::PullEvent::Progress {
+            operation,
+            digest,
+            total,
+            completed,
+        } => {
+            assert_eq!(operation, "pulling 6a0746a1ec1a");
+            assert_eq!(
+                digest.as_deref().map(str::len),
+                Some(19),
+                "the digest is shown short"
+            );
+            assert_eq!(total, Some(4_661_224_676));
+            assert_eq!(completed, Some(1_234_567));
+        }
+        other => panic!("a byte count means progress: {other:?}"),
+    }
+    // A frame with a completion count but no total is still progress, and the caller must not compute a
+    // percentage from it — which is why `total` stays absent rather than defaulting to the completed value.
+    let partial = crate::parse_pull_line(r#"{"status":"pulling layer","completed":4096}"#)
+        .expect("a frame")
+        .expect("an event");
+    match partial {
+        crate::PullEvent::Progress {
+            total, completed, ..
+        } => {
+            assert_eq!(total, None);
+            assert_eq!(completed, Some(4096));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_status_frame_without_byte_counts_is_still_a_step_the_owner_can_read() {
+    // The two frames this build has actually observed from the installed engine.
+    for line in [
+        r#"{"status":"pulling manifest"}"#,
+        r#"{"status":"verifying sha256 digest"}"#,
+        r#"{"status":"writing manifest"}"#,
+        r#"{"status":"success"}"#,
+    ] {
+        match crate::parse_pull_line(line).expect("a frame") {
+            Some(crate::PullEvent::Status { operation }) => assert!(!operation.is_empty()),
+            other => panic!("{line} → {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_error_frame_and_a_malformed_line_are_reported_rather_than_ignored() {
+    // Observed live: an invalid identifier answers as a single object, and a real pull failure arrives as
+    // a frame inside the stream.
+    for line in [
+        r#"{"error":"invalid model name"}"#,
+        r#"{"error":"pull model manifest: file does not exist"}"#,
+    ] {
+        match crate::parse_pull_line(line).expect("a frame") {
+            Some(crate::PullEvent::Failed { message }) => assert!(!message.is_empty()),
+            other => panic!("an error frame must be a failure: {other:?}"),
+        }
+    }
+    // A line that is not JSON at all is an error, because the stream is documented as JSON lines.
+    assert!(crate::parse_pull_line("not json at all").is_err());
+    assert!(crate::parse_pull_line("[1,2,3]").is_err());
+    // A blank keep-alive line carries nothing and is not an error.
+    assert_eq!(crate::parse_pull_line("   ").expect("tolerated"), None);
+    // A frame from a newer engine whose fields this build does not know is tolerated, not fatal.
+    assert_eq!(
+        crate::parse_pull_line(r#"{"status":"","progress_detail":{"layers":3}}"#)
+            .expect("tolerated"),
+        None
+    );
+}
+
+#[test]
+fn provider_text_in_a_frame_is_bounded_before_it_reaches_a_person() {
+    let long = "x".repeat(500);
+    let line = format!(r#"{{"error":"{long}"}}"#);
+    match crate::parse_pull_line(&line).expect("a frame") {
+        Some(crate::PullEvent::Failed { message }) => {
+            assert!(
+                message.chars().count() <= 201,
+                "{}",
+                message.chars().count()
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_the_kinds_that_implement_model_management_claim_it() {
+    use rc_core::providers::ProviderKind;
+    let ollama = ProviderKind::Ollama.model_management();
+    assert!(ollama.discover && ollama.install && ollama.remove && ollama.update && ollama.storage);
+    // A provider this build cannot install on says so, so no surface offers a control that fails.
+    for kind in [
+        ProviderKind::Strata,
+        ProviderKind::DeepSeek,
+        ProviderKind::OllamaCloud,
+    ] {
+        let management = kind.model_management();
+        assert!(management.discover, "{kind:?} can be listed");
+        assert!(!management.install, "{kind:?} has no installation adapter");
+        assert!(!management.remove, "{kind:?} has no removal adapter");
+    }
+    assert!(!ProviderKind::OllamaCloud.model_management().storage);
+    assert!(ProviderKind::OllamaCloud.model_management().discover);
+}
