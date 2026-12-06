@@ -507,6 +507,13 @@ impl RCommanderApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        if command == "cm_StartLocalService" {
+            // The owner reviewed the exact command: this is where the start begins.
+            if let CommandOutcome::Failed(message) = self.model.approve_service_start() {
+                self.model.report_error(message);
+            }
+            return;
+        }
         if command == "cm_ChatPublicContext" {
             // The owner confirmed the reviewed transition: the private conversation is left
             // behind and a clean public one starts.
@@ -1608,6 +1615,10 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_balance_read() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // A local service start can take minutes, so it reports on a worker thread too.
+        if self.model.poll_local_service() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         if self.model.poll_workload_proposal() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         } else if self.model.proposing_workload() {
@@ -1618,6 +1629,10 @@ impl eframe::App for RCommanderApp {
             // An orderly shutdown asks every run to stop at its next safe point and record why, so
             // a restart finds work that says what happened instead of work that looks abandoned.
             self.model.shutdown_workload_runs();
+            // A local engine this application started is stopped here, because it is ours to stop:
+            // leaving it running would hold its port and its model with no visible owner. An engine
+            // the owner started is not reachable from this call at all (LIS.3).
+            self.model.release_local_service();
         }
         if self.model.poll_search() {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));

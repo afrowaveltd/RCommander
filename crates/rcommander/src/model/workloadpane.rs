@@ -394,9 +394,13 @@ impl Model {
     /// is not a place a secret appears.
     pub fn provider_rows(&self) -> Vec<rc_runtime::provider_view::ProviderRow> {
         let catalogue = &self.settings.agent.model_catalog;
-        rc_runtime::provider_view::rows(catalogue, |slot| {
-            self.secrets.get(slot).is_ok_and(|found| found.is_some())
-        })
+        // The lifecycle states are what an earlier explicit check found; nothing is probed here, which
+        // is why opening this view sends no request anywhere (LIS.1/LIS.4).
+        rc_runtime::provider_view::rows_with_services(
+            catalogue,
+            |slot| self.secrets.get(slot).is_ok_and(|found| found.is_some()),
+            &self.service_states,
+        )
     }
 }
 

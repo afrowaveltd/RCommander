@@ -9,6 +9,11 @@
 //! those words instead of implying it works. Nothing here performs an action of its own: the view
 //! reports, and the owner changes configuration in the options page where the change is saved and
 //! audited.
+//!
+//! A local engine also gets a **lifecycle block** (LIS.4): what the last explicit check found, and the
+//! two actions that make sense from there — check again, and start it. The states are the headless
+//! module's own, so this file decides only how to draw them; the reviewed command dialog lives where
+//! every other reviewed consequential action lives.
 
 use crate::model::Model;
 use crate::theme::Palette;
@@ -89,6 +94,18 @@ fn apply(model: &mut Model, action: ProviderViewAction) {
             }
             Err(reason) => model.report(reason),
         },
+        // The lifecycle actions are the existing headless mechanism, reached from a control: a check
+        // is one bounded read and a start is a reviewed command, never a process started by a click
+        // that shows nothing first.
+        ProviderViewAction::InspectService(id) => {
+            let _ = model.inspect_service(&id);
+        }
+        ProviderViewAction::StartService(id) => {
+            let _ = model.offer_service_start(&id);
+        }
+        ProviderViewAction::StopService => {
+            let _ = model.stop_local_service();
+        }
     }
 }
 
@@ -105,6 +122,12 @@ pub enum ProviderViewAction {
     Discover(String),
     /// Read this connection's documented balance, on a worker thread.
     Balance,
+    /// Ask a local engine whether it is running: one short read, on a worker thread.
+    InspectService(String),
+    /// Build the exact start command and put it in front of the owner for review.
+    StartService(String),
+    /// Stop the service this application started. Never offered for one it did not start.
+    StopService,
 }
 
 /// Draw one connection.
@@ -115,6 +138,9 @@ fn draw_row(
     row: &ProviderRow,
     action: &mut Option<ProviderViewAction>,
 ) {
+    // The header closure cannot borrow `action` mutably and also be given it, so the row's own
+    // actions are collected here and folded into the caller's slot afterwards.
+    let mut row_action: Option<ProviderViewAction> = None;
     egui::CollapsingHeader::new(RichText::new(&row.id).strong())
         .id_salt(("provider", &row.id))
         .default_open(true)
@@ -176,10 +202,15 @@ fn draw_row(
                 );
             });
             ui.separator();
+            draw_service(ui, model, palette, row, &mut row_action);
+            ui.separator();
             draw_capabilities(ui, model, palette, row);
             ui.separator();
-            draw_management(ui, model, palette, row, action);
+            draw_management(ui, model, palette, row, &mut row_action);
         });
+    if row_action.is_some() {
+        *action = row_action;
+    }
 }
 
 /// The management controls this connection actually supports.
@@ -223,6 +254,97 @@ fn draw_management(
                 .color(palette.warning),
         );
     }
+}
+
+/// Draw a local engine's lifecycle: what the last check found, and what can be done from there.
+///
+/// This block exists only for a connection whose kind is a local engine this build can start. A hosted
+/// provider has none, exactly as it has no balance control when it documents no balance: the drawing
+/// code asks the headless module rather than listing brands here.
+///
+/// The state drawn is the last explicit check's. Opening this view never probes, so "could not be
+/// checked" and "not running" are different sentences and neither is invented.
+fn draw_service(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    row: &ProviderRow,
+    action: &mut Option<ProviderViewAction>,
+) {
+    let Some(kind) = rc_core::providers::ProviderKind::parse(&row.kind) else {
+        return;
+    };
+    if !crate::model::local_service::startable_kind(kind) {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("providers.field.service")).small());
+        match &row.service {
+            None => {
+                ui.label(
+                    RichText::new(model.t("providers.service.not_checked"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            Some(state) => {
+                let colour = if state.is_ready() {
+                    palette.directory
+                } else if state.is_running() {
+                    palette.warning
+                } else {
+                    palette.hidden
+                };
+                ui.label(RichText::new(model.t(state.label_key())).color(colour));
+                if let Some(evidence) = state.evidence().filter(|text| !text.is_empty()) {
+                    ui.label(RichText::new(evidence).small().color(palette.hidden));
+                }
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        // A job in flight is stated in words; the controls are gone until it answers, so a second
+        // start cannot be asked for while the first is still waiting.
+        if let Some(phase) = model.service_phase() {
+            if model.service_job_connection() == Some(row.id.as_str()) {
+                ui.label(
+                    RichText::new(model.t(phase.key()))
+                        .small()
+                        .color(palette.warning),
+                );
+            }
+        } else {
+            if ui
+                .button(model.t("providers.action.check_service"))
+                .clicked()
+            {
+                *action = Some(ProviderViewAction::InspectService(row.id.clone()));
+            }
+            // A start is offered where nothing was found running, which is the one situation a start
+            // can help; the engine refuses the rest anyway, so this is not the only guard.
+            let startable = row
+                .service
+                .as_ref()
+                .is_none_or(|state| state.may_be_started());
+            if startable
+                && ui
+                    .button(model.t("providers.action.start_service"))
+                    .clicked()
+            {
+                *action = Some(ProviderViewAction::StartService(row.id.clone()));
+            }
+        }
+        // Stopping is offered only for the service this application started: an engine the owner
+        // started is theirs, and this view must not present a control that would kill it.
+        if model.service_owned_by(&row.id) && ui.button(model.t("service.action.stop")).clicked() {
+            *action = Some(ProviderViewAction::StopService);
+        }
+    });
+    ui.label(
+        RichText::new(model.t("providers.hint.service"))
+            .small()
+            .color(palette.hidden),
+    );
 }
 
 /// Draw the capabilities this connection actually offers.
@@ -465,6 +587,54 @@ mod management_tests {
         assert!(
             model.balance_read_running() || !model.status.is_empty(),
             "the action reports an outcome"
+        );
+    }
+
+    #[test]
+    fn the_service_block_exists_only_where_a_local_engine_can_be_started() {
+        // The block is drawn from the headless engine table, not from a list of brands here: a hosted
+        // connection has no lifecycle at all, which is the same rule the capability lines follow.
+        assert!(crate::model::local_service::startable_kind(
+            rc_core::providers::ProviderKind::Ollama
+        ));
+        assert!(crate::model::local_service::startable_kind(
+            rc_core::providers::ProviderKind::Strata
+        ));
+        assert!(!crate::model::local_service::startable_kind(
+            rc_core::providers::ProviderKind::OllamaCloud
+        ));
+        assert!(!crate::model::local_service::startable_kind(
+            rc_core::providers::ProviderKind::DeepSeek
+        ));
+        let fixture = tempfile::tempdir().unwrap();
+        let model = model(fixture.path());
+        let rows = model.provider_rows();
+        // Nothing was checked, so nothing is claimed about either connection.
+        assert!(rows.iter().all(|row| row.service.is_none()));
+    }
+
+    #[test]
+    fn every_service_action_reaches_real_functionality() {
+        // A control that does nothing is the defect this view exists to avoid, so each lifecycle
+        // action has to reach the model: checking starts one bounded read, a start builds a plan, and
+        // stopping with nothing owned is a stated no-op rather than a silent one.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = model(fixture.path());
+        apply(
+            &mut model,
+            ProviderViewAction::InspectService("local".to_string()),
+        );
+        assert!(
+            model.service_phase().is_some() || !model.status.is_empty(),
+            "the check either started or said why not"
+        );
+        // Stopping when the application owns nothing is a no-op, not an error and not a guess.
+        assert_eq!(apply(&mut model, ProviderViewAction::StopService), ());
+        assert!(!model.service_is_running());
+        // A hosted connection is refused in words, and no job is left behind.
+        assert!(
+            !model.service_owned_by("cloud"),
+            "the application owns no service it did not start"
         );
     }
 

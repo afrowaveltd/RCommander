@@ -6072,6 +6072,11 @@ fn confirm(
                 ConfirmAction::MakeChatPublic => {
                     DialogAction::Command("cm_ChatPublicContext".to_string())
                 }
+                // The reviewed command starts on the same worker-task path every other long
+                // operation uses; the view never spawns anything itself (LIS.4).
+                ConfirmAction::StartLocalService => {
+                    DialogAction::Command("cm_StartLocalService".to_string())
+                }
             };
         }
         if ui.button(model.t("dialog.no")).clicked() {

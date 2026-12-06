@@ -1,0 +1,839 @@
+//! The reviewed local-service start (LIS.4): the application's side of the lifecycle.
+//!
+//! [`rc_runtime::local_service`] decides *what* is running, *how* to start it and *whether* it became
+//! ready. This module is where an owner is asked. Three rules it keeps:
+//!
+//! * **No process without a reviewed command.** The plan is built and shown first — program, arguments,
+//!   run configuration, endpoint — and only the owner's answer starts it. There is no path from a
+//!   failed request to a launched process that skips the dialog.
+//! * **One lifecycle job at a time.** Two starts on one endpoint would fight each other, so a job in
+//!   flight refuses a second one with a sentence rather than queueing silently.
+//! * **The application stops what it started.** The supervised handle lives here and is stopped when
+//!   the application exits or the owner asks; a service the owner started is never touched.
+//!
+//! Everything runs on a worker thread: a cold start can take minutes and a listing can block, and a
+//! window that freezes while it waits is the defect this feature is meant to remove, not repeat.
+
+use super::ai_wizard::{TaskFault, WizardTask};
+use super::dialogs::ConfirmAction;
+use super::{CommandOutcome, Dialog, Model};
+use rc_core::providers::{ProviderConnection, ProviderKind};
+use rc_core::system_info::SystemHost;
+use rc_runtime::local_service::{
+    self, CliProfiles, HttpProbe, LaunchRequest, PlanError, ServiceState, StartError, StartOptions,
+    StartPlan, Supervised,
+};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// The longest a start plan may take to build: it may run the engine's own read-only listing.
+const PLAN_BUDGET: Duration = Duration::from_secs(30);
+
+/// The longest an identification job may take before the surface says it could not tell.
+///
+/// One identification is a two-second request; this bound covers the worker starting, not the engine.
+const INSPECT_BUDGET: Duration = Duration::from_secs(20);
+
+/// What one lifecycle job is doing, so the surface can say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServicePhase {
+    /// Reading whether the endpoint answers.
+    Inspecting,
+    /// Building the exact command, which may ask the engine for its own listing.
+    Planning,
+    /// The command is running and the endpoint is being watched for readiness.
+    Starting,
+}
+
+impl ServicePhase {
+    pub fn key(self) -> &'static str {
+        match self {
+            ServicePhase::Inspecting => "service.phase.inspecting",
+            ServicePhase::Planning => "service.phase.planning",
+            ServicePhase::Starting => "service.phase.starting",
+        }
+    }
+}
+
+/// Why the surface could not do what was asked.
+///
+/// The plan and start vocabularies stay separate on purpose: "this engine has no run configuration" and
+/// "the engine stopped during startup" need different sentences and different next steps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceFailure {
+    /// No start plan exists, and this is the stated reason.
+    Plan(PlanError),
+    /// The plan existed and the start produced no ready service.
+    Start(StartError),
+    /// The job itself ran out of time before the worker answered.
+    TimedOut,
+    /// The worker ended without answering.
+    Interrupted,
+}
+
+impl From<TaskFault> for ServiceFailure {
+    fn from(fault: TaskFault) -> Self {
+        match fault {
+            TaskFault::TimedOut => ServiceFailure::TimedOut,
+            TaskFault::Interrupted => ServiceFailure::Interrupted,
+        }
+    }
+}
+
+impl ServiceFailure {
+    /// Localisation key naming the failure.
+    pub fn key(&self) -> &'static str {
+        match self {
+            ServiceFailure::Plan(error) => plan_error_key(error),
+            ServiceFailure::Start(error) => start_error_key(error),
+            ServiceFailure::TimedOut => "service.failure.timeout",
+            ServiceFailure::Interrupted => "service.failure.interrupted",
+        }
+    }
+
+    /// The technical detail, as application-owned text, for the message body.
+    pub fn detail(&self) -> String {
+        match self {
+            ServiceFailure::Plan(error) => error.to_string(),
+            ServiceFailure::Start(error) => error.to_string(),
+            ServiceFailure::TimedOut => String::new(),
+            ServiceFailure::Interrupted => String::new(),
+        }
+    }
+}
+
+/// Localisation key for a plan refusal.
+pub fn plan_error_key(error: &PlanError) -> &'static str {
+    match error {
+        PlanError::NotLocal => "service.plan.not_local",
+        PlanError::Remote => "service.plan.remote",
+        PlanError::TlsEndpoint => "service.plan.tls",
+        PlanError::NotInstalled { .. } => "service.plan.not_installed",
+        PlanError::NoRunConfiguration { .. } => "service.plan.no_configuration",
+        PlanError::AmbiguousRunConfiguration { .. } => "service.plan.ambiguous",
+        PlanError::Refused { .. } => "service.plan.refused",
+    }
+}
+
+/// Localisation key for a failed start.
+pub fn start_error_key(error: &StartError) -> &'static str {
+    match error {
+        StartError::NotStarted { .. } => "service.start.not_started",
+        StartError::Exited { .. } => "service.start.exited",
+        StartError::TimedOut { .. } => "service.start.timeout",
+        StartError::Foreign { .. } => "service.start.foreign",
+        StartError::AlreadyRunning { .. } => "service.start.already_running",
+        StartError::Cancelled => "service.start.cancelled",
+    }
+}
+
+/// One lifecycle job.
+///
+/// [`ServiceJob::Review`] deliberately holds a plan and no task: the reviewed command is waiting for the
+/// owner's answer, and a second job must not begin while it does.
+pub enum ServiceJob {
+    Inspect {
+        task: WizardTask<ServiceState, ServiceFailure>,
+        connection: String,
+    },
+    Plan {
+        task: WizardTask<StartPlan, ServiceFailure>,
+        connection: String,
+    },
+    Review {
+        connection: String,
+        plan: StartPlan,
+    },
+    Start {
+        task: WizardTask<Supervised, ServiceFailure>,
+        connection: String,
+    },
+}
+
+impl ServiceJob {
+    fn phase(&self) -> ServicePhase {
+        match self {
+            ServiceJob::Inspect { .. } => ServicePhase::Inspecting,
+            ServiceJob::Review { .. } | ServiceJob::Plan { .. } => ServicePhase::Planning,
+            ServiceJob::Start { .. } => ServicePhase::Starting,
+        }
+    }
+
+    fn connection(&self) -> &str {
+        match self {
+            ServiceJob::Inspect { connection, .. }
+            | ServiceJob::Plan { connection, .. }
+            | ServiceJob::Review { connection, .. }
+            | ServiceJob::Start { connection, .. } => connection,
+        }
+    }
+}
+
+impl Model {
+    /// The model identifiers the owner configured on one connection, in their own order.
+    fn connection_models(&self, connection: &str) -> Vec<String> {
+        self.settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .filter(|model| model.connection_id == connection)
+            .map(|model| model.model_id.clone())
+            .collect()
+    }
+
+    /// The lifecycle states this session observed, by connection id.
+    pub fn service_states(&self) -> &BTreeMap<String, ServiceState> {
+        &self.service_states
+    }
+
+    /// What is known about one connection's local engine, when anything is.
+    pub fn service_state(&self, connection: &str) -> Option<&ServiceState> {
+        self.service_states.get(connection)
+    }
+
+    /// The lifecycle job in flight, if any.
+    pub fn service_phase(&self) -> Option<ServicePhase> {
+        self.service_job.as_ref().map(ServiceJob::phase)
+    }
+
+    /// The connection the job in flight belongs to.
+    pub fn service_job_connection(&self) -> Option<&str> {
+        self.service_job.as_ref().map(ServiceJob::connection)
+    }
+
+    /// True when a service this application started is still held.
+    pub fn service_is_running(&self) -> bool {
+        self.service_running.is_some()
+    }
+
+    /// The endpoint of the service this application started, when it holds one.
+    pub fn service_running_endpoint(&self) -> Option<&str> {
+        self.service_running.as_ref().map(Supervised::endpoint)
+    }
+
+    /// The connection whose service this application started, when it holds one.
+    ///
+    /// This is what makes "started here" answerable in the view: a service the owner started is not in
+    /// this set at all, so no control is offered for it.
+    pub fn service_owned_by(&self, connection: &str) -> bool {
+        self.service_owned.as_deref() == Some(connection)
+    }
+
+    /// Ask what one connection's endpoint is doing.
+    ///
+    /// This is a read: one short request, on a worker thread, and the answer is remembered so the view
+    /// can show it without probing again on every frame.
+    pub fn inspect_service(&mut self, connection: &str) -> CommandOutcome {
+        if let Some(phase) = self.service_phase() {
+            let text = self.t(phase.key());
+            self.report(text.clone());
+            return CommandOutcome::Failed(text);
+        }
+        let Some(engine) = self
+            .configured_connection(connection)
+            .and_then(|configured| local_service::LocalEngine::for_kind(configured.kind))
+        else {
+            let text = self.t("service.plan.not_local");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        };
+        let base_url = self
+            .configured_connection(connection)
+            .map(|configured| configured.base_url.clone())
+            .unwrap_or_default();
+        let Ok(target) = rc_llm::http::Target::parse(&base_url) else {
+            let text = self.t("service.failure.unreachable");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        };
+        let probe = HttpProbe::new(target, engine.probe_budget());
+        let task = WizardTask::start(INSPECT_BUDGET, move |_control| {
+            Ok::<ServiceState, ServiceFailure>(local_service::identify(engine, &probe))
+        });
+        self.service_job = Some(ServiceJob::Inspect {
+            task,
+            connection: connection.to_string(),
+        });
+        let text = self.t(ServicePhase::Inspecting.key());
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Offer the reviewed start for a connection, at most once per session.
+    ///
+    /// This is the path a failed request takes: the owner asked for an answer, the engine was not
+    /// running, and the one thing this application can do about that is offer to start it — with the
+    /// exact command, and only once. A repeated offer on every failed message would be a window that
+    /// keeps asking a question the owner already answered.
+    ///
+    /// Returns true when an offer was made (the plan job started).
+    pub fn offer_local_service_once(&mut self, connection: &str) -> bool {
+        if !self.service_offer_done.insert(connection.to_string()) {
+            return false;
+        }
+        matches!(self.offer_service_start(connection), CommandOutcome::Ok)
+    }
+
+    /// Build the exact start command and ask the owner to review it.
+    ///
+    /// Nothing is started here. The plan may run the engine's own read-only listing on the worker
+    /// thread, and the resulting command is what the dialog shows.
+    pub fn offer_service_start(&mut self, connection: &str) -> CommandOutcome {
+        if let Some(phase) = self.service_phase() {
+            let text = self.t(phase.key());
+            self.report(text.clone());
+            return CommandOutcome::Failed(text);
+        }
+        let Some(configured) = self.configured_connection(connection).cloned() else {
+            let text = self.t("service.plan.not_local");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        };
+        if local_service::LocalEngine::for_kind(configured.kind).is_none() {
+            let text = self.t("service.plan.not_local");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        }
+        let kind = configured.kind;
+        let base_url = configured.base_url.clone();
+        // An endpoint that answers must not be given a second server: the offer is refused here, in
+        // the sentence the owner needs, instead of at the port.
+        if let Some(state) = self.service_states.get(connection)
+            && !state.may_be_started()
+        {
+            let text = format!(
+                "{} {}",
+                self.t(state.label_key()),
+                state.evidence().unwrap_or_default()
+            )
+            .trim()
+            .to_string();
+            self.report(text.clone());
+            return CommandOutcome::Failed(text);
+        }
+        let models = self.connection_models(connection);
+        let connection = connection.to_string();
+        let options = StartOptions::default();
+        let worker_connection = connection.clone();
+        let task = WizardTask::start(PLAN_BUDGET, move |_control| {
+            let host = SystemHost;
+            let profiles = CliProfiles::default();
+            local_service::plan_for(
+                kind,
+                &worker_connection,
+                &base_url,
+                &models,
+                &options,
+                &host,
+                &profiles,
+            )
+            .map_err(ServiceFailure::Plan)
+        });
+        self.service_job = Some(ServiceJob::Plan { task, connection });
+        let text = self.t(ServicePhase::Planning.key());
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Start the plan the owner reviewed. Called by the dialog's answer, never directly.
+    pub fn approve_service_start(&mut self) -> CommandOutcome {
+        let Some(ServiceJob::Review { plan, .. }) = &self.service_job else {
+            // The review the owner answered no longer exists, so nothing is started: an answer to a
+            // question that has gone stale must not launch a process.
+            let text = self.t("service.start.stale");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        };
+        let plan = plan.clone();
+        self.service_job = None;
+        self.launch_service(plan)
+    }
+
+    /// Run one reviewed plan on a worker thread and watch the endpoint become ready.
+    fn launch_service(&mut self, plan: StartPlan) -> CommandOutcome {
+        let Ok(target) = rc_llm::http::Target::parse(&plan.endpoint) else {
+            let text = self.t("service.failure.unreachable");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        };
+        let connection = plan.connection.clone();
+        let engine = plan.engine;
+        let probe = HttpProbe::new(target, engine.probe_budget());
+        let wait = engine.start_budget();
+        // The audit trail is the one the application already keeps: a process that was started is a
+        // fact worth the same chain as a file operation.
+        let audit = self.audit.clone();
+        let audited = plan.clone();
+        let worker_plan = plan.clone();
+        let task = WizardTask::start(wait + Duration::from_secs(30), move |control| {
+            if let Ok(mut log) = audit.lock() {
+                log.record(
+                    "ui",
+                    "service.start",
+                    &audited.endpoint,
+                    "",
+                    rc_core::audit::Verdict::Approved,
+                    &audited.command_line(),
+                );
+            }
+            local_service::launch(LaunchRequest {
+                plan: &worker_plan,
+                control,
+                wait,
+                probe: &probe,
+            })
+            .map_err(ServiceFailure::Start)
+        });
+        self.service_job = Some(ServiceJob::Start {
+            task,
+            connection: connection.clone(),
+        });
+        self.service_starting_connection = Some(connection);
+        let text = self.t(ServicePhase::Starting.key());
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Collect one finished lifecycle job. Returns true while a job is still in flight.
+    pub fn poll_local_service(&mut self) -> bool {
+        let Some(job) = &self.service_job else {
+            return false;
+        };
+        match job {
+            ServiceJob::Inspect { task, connection } => {
+                let Some(result) = task.poll() else {
+                    return true;
+                };
+                let connection = connection.clone();
+                self.service_job = None;
+                match result {
+                    Ok(state) => {
+                        let text = service_state_text(self, &state);
+                        self.service_states.insert(connection, state);
+                        self.report(text);
+                    }
+                    Err(failure) => self.report_service_failure(failure),
+                }
+                false
+            }
+            ServiceJob::Plan { task, connection } => {
+                let Some(result) = task.poll() else {
+                    return true;
+                };
+                let connection = connection.clone();
+                match result {
+                    Ok(plan) => {
+                        // The job becomes a review and stays one until the owner answers: nothing is
+                        // started by the worker, and a stale answer is refused rather than acted on.
+                        self.open_service_review(&plan);
+                        self.service_job = Some(ServiceJob::Review { connection, plan });
+                    }
+                    Err(failure) => {
+                        self.service_job = None;
+                        self.report_service_failure(failure);
+                    }
+                }
+                false
+            }
+            ServiceJob::Review { .. } => false,
+            ServiceJob::Start { task, connection } => {
+                let Some(result) = task.poll() else {
+                    return true;
+                };
+                let connection = connection.clone();
+                self.service_job = None;
+                match result {
+                    Ok(service) => {
+                        let text = self.tf(
+                            "service.started",
+                            &[
+                                ("engine", service.engine().label()),
+                                ("endpoint", service.endpoint()),
+                            ],
+                        );
+                        self.service_owned = Some(connection.clone());
+                        self.service_states.insert(
+                            connection,
+                            ServiceState::Ready {
+                                evidence: service.evidence().to_string(),
+                            },
+                        );
+                        self.service_running = Some(service);
+                        self.service_starting_connection = None;
+                        self.report(text);
+                    }
+                    Err(failure) => {
+                        // A failed start leaves the endpoint as it was found, so the last known state
+                        // is not overwritten with a guess; the failure itself is the report.
+                        self.service_starting_connection = None;
+                        self.report_service_failure(failure);
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// Show the reviewed command and wait for the owner's answer.
+    fn open_service_review(&mut self, plan: &StartPlan) {
+        let command = plan.command_line();
+        let note = plan.note.clone().unwrap_or_default();
+        let message = self.tf(
+            "service.confirm.body",
+            &[
+                ("engine", plan.engine.label()),
+                ("endpoint", &plan.endpoint),
+                ("command", &command),
+                ("note", &note),
+            ],
+        );
+        self.open_dialog(Dialog::Confirm {
+            title_key: "service.confirm.title".to_string(),
+            message,
+            action: ConfirmAction::StartLocalService,
+        });
+    }
+
+    /// Stop the service this application started, if it holds one.
+    ///
+    /// A service the owner started is not reachable from here at all: this method only ever touches the
+    /// handle [`Self::launch_service`] created.
+    pub fn stop_local_service(&mut self) -> CommandOutcome {
+        let Some(mut service) = self.service_running.take() else {
+            return CommandOutcome::None;
+        };
+        let endpoint = service.endpoint().to_string();
+        service.stop();
+        self.service_owned = None;
+        let text = self.tf("service.stopped", &[("endpoint", &endpoint)]);
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// Drop the service handle without a report. Used by the shutdown path, which reports its own way.
+    pub fn release_local_service(&mut self) {
+        self.service_running = None;
+        self.service_job = None;
+        self.service_owned = None;
+        self.service_starting_connection = None;
+    }
+
+    /// One configured connection, as the catalogue holds it.
+    fn configured_connection(&self, id: &str) -> Option<&ProviderConnection> {
+        self.settings
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .find(|candidate| candidate.id == id)
+    }
+
+    /// Report a lifecycle failure in the owner's words, with the technical detail appended.
+    fn report_service_failure(&mut self, failure: ServiceFailure) {
+        let detail = failure.detail();
+        let text = self.tf(failure.key(), &[("detail", &detail)]);
+        self.report_error(text);
+    }
+}
+
+/// One state, as words, with its evidence.
+fn service_state_text(model: &Model, state: &ServiceState) -> String {
+    let label = model.t(state.label_key());
+    match state.evidence() {
+        Some(evidence) if !evidence.is_empty() => format!("{label} ({evidence})"),
+        _ => label,
+    }
+}
+
+/// Whether one connection kind can be started by this build at all.
+///
+/// The view uses this to decide whether a start control exists, so it never offers one for a hosted
+/// provider — the same rule [`rc_runtime::provider_view`] applies to every other capability.
+pub fn startable_kind(kind: ProviderKind) -> bool {
+    local_service::LocalEngine::for_kind(kind).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+
+    /// A model whose catalogue holds one connection of `kind` at `base_url`.
+    fn fixture_model(fixture: &std::path::Path, kind: ProviderKind, base_url: &str) -> Model {
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![ProviderConnection {
+                id: "engine".into(),
+                kind,
+                base_url: base_url.into(),
+                ..ProviderConnection::default()
+            }],
+            models: vec![ModelProfile {
+                id: "chosen".into(),
+                connection_id: "engine".into(),
+                model_id: "some-model".into(),
+                enabled: true,
+                local: true,
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            settings,
+            Box::new(strings),
+            Location::local(fixture),
+            Location::local(fixture),
+        );
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model
+    }
+
+    /// Poll the lifecycle until no job is in flight, so a worker's answer is collected deterministically.
+    fn settle(model: &mut Model) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while model.service_phase().is_some() && std::time::Instant::now() < deadline {
+            model.poll_local_service();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        model.poll_local_service();
+    }
+
+    #[test]
+    fn a_hosted_connection_is_never_offered_a_local_start() {
+        // The whole point of the provider-neutral mechanism: a hosting provider is not a local engine,
+        // and the surface says so instead of offering to run something.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::OllamaCloud,
+            "https://ollama.com",
+        );
+        assert!(matches!(
+            model.offer_service_start("engine"),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(model.service_phase().is_none(), "no job was started");
+        assert!(!model.service_is_running());
+        assert!(model.last_error.is_some(), "the refusal is reported");
+        assert!(matches!(
+            model.inspect_service("engine"),
+            CommandOutcome::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn a_remote_endpoint_produces_a_stated_refusal_rather_than_a_command() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::Ollama,
+            "http://192.0.2.5:11434",
+        );
+        assert!(matches!(
+            model.offer_service_start("engine"),
+            CommandOutcome::Ok
+        ));
+        settle(&mut model);
+        // The worker refused because the endpoint is not on this machine, and no dialog was opened for a
+        // command that cannot be built.
+        assert!(model.service_phase().is_none(), "the job ended");
+        assert!(
+            !matches!(model.dialogs.last(), Some(Dialog::Confirm { .. })),
+            "nothing is put in front of the owner when there is no plan"
+        );
+        assert!(model.last_error.is_some(), "the refusal is reported");
+        assert!(!model.service_is_running());
+    }
+
+    #[test]
+    fn an_answer_to_a_review_that_is_gone_starts_nothing() {
+        // A stale approval must never launch a process: this is the path a second dialog answer would
+        // take, and it is a refusal.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::Strata,
+            "http://127.0.0.1:8080",
+        );
+        assert!(matches!(
+            model.approve_service_start(),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(!model.service_is_running());
+        assert!(model.service_phase().is_none());
+    }
+
+    #[test]
+    fn the_application_stops_only_what_it_started() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::Ollama,
+            "http://127.0.0.1:11434",
+        );
+        // Nothing was started here, so there is nothing to stop and no control is offered.
+        assert!(!model.service_owned_by("engine"));
+        assert_eq!(model.stop_local_service(), CommandOutcome::None);
+        assert!(model.service_running_endpoint().is_none());
+        // A state observed for a connection is remembered for the view, and clearing the session drops
+        // it without touching any service.
+        model
+            .service_states
+            .insert("engine".into(), ServiceState::Stopped);
+        model.release_local_service();
+        assert!(!model.service_is_running());
+        assert_eq!(model.service_owned_by("engine"), false);
+    }
+
+    #[test]
+    fn one_lifecycle_job_at_a_time() {
+        // Two starts on one endpoint would fight each other, so a second request while a job is in
+        // flight is refused in words.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::Ollama,
+            "http://192.0.2.5:11434",
+        );
+        assert!(matches!(
+            model.offer_service_start("engine"),
+            CommandOutcome::Ok
+        ));
+        assert!(matches!(
+            model.offer_service_start("engine"),
+            CommandOutcome::Failed(_)
+        ));
+        assert!(matches!(
+            model.inspect_service("engine"),
+            CommandOutcome::Failed(_)
+        ));
+        settle(&mut model);
+    }
+
+    #[test]
+    fn a_failed_request_offers_the_start_once_and_only_through_the_review() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::Ollama,
+            "http://192.0.2.5:11434",
+        );
+        // The first offer builds a plan; the second is answered with silence, not another dialog.
+        assert!(model.offer_local_service_once("engine"));
+        assert!(!model.offer_local_service_once("engine"));
+        settle(&mut model);
+        // A hosted connection is never offered, whatever asked.
+        let mut hosted = fixture_model(
+            fixture.path(),
+            ProviderKind::DeepSeek,
+            "https://api.deepseek.com",
+        );
+        assert!(!hosted.offer_local_service_once("engine"));
+        assert!(hosted.service_phase().is_none());
+    }
+
+    #[test]
+    fn every_failure_names_itself_for_the_owner() {
+        // A failure key is not a fallback: each one is a sentence, and the plan and start vocabularies
+        // stay separate because their next steps differ.
+        let plans = [
+            PlanError::NotLocal,
+            PlanError::Remote,
+            PlanError::TlsEndpoint,
+            PlanError::NotInstalled {
+                engine: local_service::LocalEngine::Strata,
+                programs: vec!["strata".into()],
+            },
+            PlanError::NoRunConfiguration {
+                engine: local_service::LocalEngine::Strata,
+                detail: "none".into(),
+            },
+            PlanError::AmbiguousRunConfiguration {
+                engine: local_service::LocalEngine::Strata,
+                candidates: vec!["a".into()],
+            },
+            PlanError::Refused {
+                reason: "why".into(),
+            },
+        ];
+        for plan in plans {
+            let failure = ServiceFailure::Plan(plan);
+            assert!(
+                failure.key().starts_with("service.plan."),
+                "{}",
+                failure.key()
+            );
+            assert!(!failure.detail().is_empty());
+        }
+        let starts = [
+            StartError::NotStarted {
+                reason: "why".into(),
+            },
+            StartError::Exited {
+                status: "exit status: 1".into(),
+                evidence: "boom".into(),
+            },
+            StartError::TimedOut {
+                last: ServiceState::Stopped,
+            },
+            StartError::Foreign {
+                evidence: "other".into(),
+            },
+            StartError::AlreadyRunning {
+                evidence: "ready".into(),
+            },
+            StartError::Cancelled,
+        ];
+        for start in starts {
+            let failure = ServiceFailure::Start(start);
+            assert!(
+                failure.key().starts_with("service.start."),
+                "{}",
+                failure.key()
+            );
+            assert!(!failure.detail().is_empty());
+        }
+        assert_eq!(
+            ServiceFailure::from(TaskFault::TimedOut).key(),
+            "service.failure.timeout"
+        );
+        assert_eq!(
+            ServiceFailure::from(TaskFault::Interrupted).key(),
+            "service.failure.interrupted"
+        );
+    }
+
+    #[test]
+    fn the_state_a_view_draws_is_the_observation_and_not_a_guess() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::Ollama,
+            "http://127.0.0.1:11434",
+        );
+        // Nothing has been asked, so nothing is claimed: absent, not "stopped".
+        assert!(model.service_state("engine").is_none());
+        let rows = model.provider_rows();
+        assert_eq!(rows[0].service, None);
+        model
+            .service_states
+            .insert("engine".into(), ServiceState::Stopped);
+        let rows = model.provider_rows();
+        assert_eq!(rows[0].service, Some(ServiceState::Stopped));
+        // A hosted connection never carries a lifecycle state, even if one were recorded against it.
+        let hosted = fixture_model(
+            fixture.path(),
+            ProviderKind::DeepSeek,
+            "https://api.deepseek.com",
+        );
+        assert_eq!(hosted.provider_rows()[0].service, None);
+    }
+}

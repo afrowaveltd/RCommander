@@ -475,6 +475,25 @@ fn provider_failure_context(
     format!("{message}\n[{provider} / {model} | {endpoint} | {code}{route}]")
 }
 
+/// True when this failure is a local engine that is simply not running.
+///
+/// Three facts have to agree, and each rules out a different mistake: the transport class has to be a
+/// *connection* refusal (not a policy denial, a proxy problem or a timeout), the address has to be on
+/// this machine, and the connection's kind has to be a local engine this build can start. A remote
+/// provider whose host is down is not something this application can start.
+fn local_engine_refused(
+    transport: Option<&rc_llm::http::HttpErrorKind>,
+    connection: &rc_core::providers::ProviderConnection,
+) -> bool {
+    if transport != Some(&rc_llm::http::HttpErrorKind::Connection) {
+        return false;
+    }
+    if rc_runtime::local_service::LocalEngine::for_kind(connection.kind).is_none() {
+        return false;
+    }
+    rc_llm::http::Target::parse(&connection.base_url).is_ok_and(|target| target.is_loopback())
+}
+
 /// Report a routed round that produced no answer, as events the window already knows.
 ///
 /// The sentences come from the UI thread (that is where the translator is), so the worker reports
@@ -535,22 +554,33 @@ fn report_dispatch_outcome(
             receipt,
             ..
         } => {
-            let message = catalogue
+            let connection = catalogue
                 .connections
                 .iter()
-                .find(|connection| connection.id == receipt.connection_id)
-                .map_or_else(
-                    || error.clone(),
-                    |connection| {
-                        provider_failure_context(
-                            error,
-                            transport.as_ref(),
-                            &connection.kind.to_string(),
-                            &receipt.provider_model,
-                            &connection.base_url,
-                        )
-                    },
-                );
+                .find(|connection| connection.id == receipt.connection_id);
+            // A local engine that refuses the connection is a state the owner can repair, so the
+            // window is told about it before the failure is reported. Only a *connection* refusal on a
+            // loopback endpoint of a startable kind qualifies: a remote provider, a policy denial or a
+            // timeout are different facts and get no offer.
+            if let Some(connection) = connection
+                && local_engine_refused(transport.as_ref(), connection)
+            {
+                let _ = sender.send(ChatEvent::LocalServiceUnavailable {
+                    connection: connection.id.clone(),
+                });
+            }
+            let message = connection.map_or_else(
+                || error.clone(),
+                |connection| {
+                    provider_failure_context(
+                        error,
+                        transport.as_ref(),
+                        &connection.kind.to_string(),
+                        &receipt.provider_model,
+                        &connection.base_url,
+                    )
+                },
+            );
             let _ = sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
             let _ = sender.send(ChatEvent::RoutingFailed(Box::new(
                 ChatRoutingFailure::Failed(message),
@@ -877,6 +907,14 @@ pub(crate) enum ChatEvent {
     Receipt(Box<Receipt>),
     /// A routed request that was stopped before it could answer.
     RoutingFailed(Box<ChatRoutingFailure>),
+    /// A local engine refused the connection, so the answer never started (LIS.4).
+    ///
+    /// This is sent *before* [`ChatEvent::RoutingFailed`] for the same round, and it carries the
+    /// connection so the window can offer the reviewed start instead of only reporting a transport
+    /// error. It is a fact about the endpoint, not a permission: nothing is started by this event.
+    LocalServiceUnavailable {
+        connection: String,
+    },
     Done(Box<ChatReply>),
     Failed(String),
 }
@@ -3292,6 +3330,8 @@ impl Model {
         let mut finished = false;
         let mut done = false;
         let mut failure: Option<String> = None;
+        // The local engine this round could not reach, when that is why it failed.
+        let mut unavailable: Option<String> = None;
         loop {
             match job.receiver.try_recv() {
                 Ok(event @ (ChatEvent::LocalContext | ChatEvent::OriginalContext)) => {
@@ -3713,6 +3753,11 @@ impl Model {
                 Ok(ChatEvent::Receipt(receipt)) => {
                     self.chat_session.last_receipt = Some(*receipt);
                 }
+                Ok(ChatEvent::LocalServiceUnavailable { connection }) => {
+                    // Remembered until the round ends: the offer belongs with the failure, not before
+                    // it, so the owner reads why the answer did not arrive and then decides.
+                    unavailable = Some(connection);
+                }
                 Ok(ChatEvent::RoutingFailed(routing_failure)) => {
                     let message = self.routing_failure_message(&routing_failure);
                     failure = Some(message);
@@ -3841,6 +3886,12 @@ impl Model {
                 changed = true;
                 // A failed answer is an error the user was waiting for, so it is an alert.
                 self.report_error(message);
+                // A local engine that is not running is the one failure this application can repair,
+                // so it is offered — once per connection per session, and only through the reviewed
+                // command. An offer the owner dismisses is not repeated on every failed message.
+                if let Some(connection) = unavailable {
+                    let _ = self.offer_local_service_once(&connection);
+                }
             } else if done
                 && self
                     .chat_session
@@ -4158,6 +4209,63 @@ impl Model {
 mod tests {
     mod remote_workspace;
     mod workspace_editing;
+
+    /// The offer after a failed request is made only for the one failure this application can repair.
+    ///
+    /// Each of the four facts rules out a different mistake, and the test names them: a stopped
+    /// remote service is not something this machine can start, a policy denial is not a stopped
+    /// engine, a timeout is not conclusive, and a hosted kind is never local however its address reads.
+    #[test]
+    fn only_a_refused_loopback_connection_to_a_startable_engine_earns_a_start_offer() {
+        use rc_core::providers::{ProviderConnection, ProviderKind};
+        use rc_llm::http::HttpErrorKind;
+        let local = |kind, base_url: &str| ProviderConnection {
+            id: "c".into(),
+            kind,
+            base_url: base_url.into(),
+            ..ProviderConnection::default()
+        };
+        // The case the feature exists for.
+        assert!(super::local_engine_refused(
+            Some(&HttpErrorKind::Connection),
+            &local(ProviderKind::Strata, "http://127.0.0.1:8080")
+        ));
+        assert!(super::local_engine_refused(
+            Some(&HttpErrorKind::Connection),
+            &local(ProviderKind::Ollama, "http://[::1]:11434")
+        ));
+        // A remote endpoint, even of a startable kind, is not this machine's to start.
+        assert!(!super::local_engine_refused(
+            Some(&HttpErrorKind::Connection),
+            &local(ProviderKind::Ollama, "http://192.0.2.5:11434")
+        ));
+        // A hosted kind is never local inference.
+        for kind in [ProviderKind::DeepSeek, ProviderKind::OllamaCloud] {
+            assert!(!super::local_engine_refused(
+                Some(&HttpErrorKind::Connection),
+                &local(kind, "http://127.0.0.1:11434")
+            ));
+        }
+        // Other transport facts are not a stopped engine.
+        for kind in [
+            HttpErrorKind::TimedOut,
+            HttpErrorKind::Denied,
+            HttpErrorKind::Tls,
+            HttpErrorKind::Dns,
+        ] {
+            assert!(
+                !super::local_engine_refused(
+                    Some(&kind),
+                    &local(ProviderKind::Strata, "http://127.0.0.1:8080")
+                ),
+                "{kind:?} must not offer a start"
+            );
+        }
+        assert!(!super::local_engine_refused(
+            None,
+            &local(ProviderKind::Strata, "http://127.0.0.1:8080")
+        ));
+    }
 
     /// The checkpoint store is the one part of the analysis that writes through the platform's
     /// guarded placement. A test that only sees "could not be saved" hides which step failed, so

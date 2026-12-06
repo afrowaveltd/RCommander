@@ -49,3 +49,29 @@ příkazy, přihlašovací údaje a chybová hlášení serverů.
 ### Oprava existující konfigurace
 
 Je-li vybraný místní model nebo jeho spojení vypnuté, Rychlé nastavení AI nabídne výslovné povolení s testem a přímý přechod do části Modely a směrování. Po návratu z nastavení zůstane výběr modelu zachován. Test ověřuje stažené místní váhy; změny se uloží až po kontrole a potvrzení. Povolením sdíleného spojení se mohou zpřístupnit další dříve povolené modely, na což průvodce upozorní. Ostatní nastavení modelů a oprávnění vzdáleného přístupu se nemění. Nejednoznačná spojení vyžadují ruční kontrolu.
+
+## Spuštění místní inferenční služby
+
+Místní engine — Strata nebo Ollama — nemusí být vždy spuštěný a požadavek na něj
+pak selže na spojení. **Zobrazit → Poskytovatelé** nyní u každého místního
+připojení uvádí, co zjistila poslední kontrola, a nabízí **Zkontrolovat službu**
+a **Spustit službu**.
+
+**Zkontrolovat službu** odešle jeden krátký požadavek pouze pro čtení na
+nastavenou adresu a uvede jeden z stavů: neběží, spouští se, běží, na tomto
+portu odpovídá jiná služba, není na tomto počítači, nebo se ji nepodařilo
+zkontrolovat. Otevření pohledu nic neodesílá; jen tato akce ano.
+
+**Spustit službu** připraví přesný příkaz a ukáže jej dřív, než se cokoli
+spustí: program, jeho argumenty a konfiguraci spuštění, kterou použije. Spustí
+se až po volbě **Ano**. Program se hledá na vaší cestě hledání a konfigurace
+spuštění pochází z vlastního seznamu enginu, takže chybějící program nebo
+konfigurace neodpovídající žádnému nainstalovanému modelu se odmítne s důvodem,
+místo aby se spustila s odhadnutými argumenty. Nic se nestahuje, neinstaluje,
+nenačítá ani neodkládá.
+
+RCommander spuštěnou službu dohlíží: čeká s omezeným a zrušitelným limitem, dokud
+adresa neodpoví jako tento engine, a službu zastaví při svém ukončení nebo po
+volbě **Zastavit spuštěnou službu**. Služby, které jste spustili sami, se nikdy
+nepřevezmou, nezastaví ani nerestartují — pohled jen uvede, že běží, a nechá vás
+ji použít.

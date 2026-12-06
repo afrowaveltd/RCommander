@@ -10114,6 +10114,39 @@ or a provider. Quota, memory and budget monitoring are recorded as requirements
 and implemented only where the information genuinely exists; nothing is
 invented.
 
+## Local inference provider lifecycle (owner report, 2026-12-06)
+
+Owner report: a local engine is configured as a provider, the engine is not
+running, and the application can only say so. A request fails with a transport
+error and the owner has to leave RCommander, find the server's own command in a
+terminal and come back. The requested outcome is that RCommander *offers* the
+startup, and performs it when the owner approves, with Strata as the first
+practical acceptance target and Ollama as a second adapter.
+
+Stable work items **LIS.1–LIS.5**. This is an additive follow-up to Phase 39
+(39.2 capability contract, 39.3 management views, 39.6 first-run setup) and to
+PCX.3 (safe local service autodetection), not a new phase and not a second
+provider stack. Nothing here is claimed as implemented by this entry; the
+evidence for each slice is in ImplementationStatus.md.
+
+The mechanism is provider-neutral: one lifecycle contract in a headless library
+crate, with per-engine adapters as data. A Strata-shaped exception in the window
+is explicitly out of scope.
+
+| Step | Contract | Acceptance |
+| --- | --- | --- |
+| LIS.1 | A bounded, read-only **identification** of one configured endpoint, in states the owner can act on: nothing listening, something else answering, the engine answering but still booting, the engine ready, and not a local endpoint at all. Loopback only, one short request per documented identity path, no inference, no credentials. Identity requires the engine's own branded answer: an open port or a generic model list is not evidence of a product. | Controlled fixtures for refusal, timeout, foreign, booting and ready; a non-loopback endpoint is never dialled; no inference and no credential is sent |
+| LIS.2 | A **start plan** derived from the existing catalogue: the exact program, arguments, environment and run configuration, or a refusal naming what is missing. The program is resolved on the owner's search path with the existing host abstraction; nothing is guessed, invented or hardcoded to one installation. | A plan for each supported engine; a missing program, a missing run configuration, an ambiguous one and a non-local endpoint are distinct refusals |
+| LIS.3 | A **supervised start**: the plan is started as a child of this process, waited for with a bounded, cancellable readiness loop that ends when the endpoint identifies itself, and stopped by the supervisor. A service the owner started is never adopted, stopped or restarted, and nothing is started automatically. | Cancellation and timeout stop the child; an early exit reports the exit status and its bounded output; a foreign listener is refused rather than replaced; the supervisor's own service is the only one it stops |
+| LIS.4 | The **offer** in the application surface: the owner sees the exact command before it runs, in the Providers view and where a request failed for want of a running server, with the outcome reported as a state and a start recorded in the existing audit trail. | No process is started without an explicit action; a refused or failed start produces no side effect; the offer is absent for a remote, foreign or already running endpoint; keyboard, RTL and EN/CS/AR preserved |
+| LIS.5 | **Strata and Ollama adapters** as data over one engine table: Strata's documented `serve` command with its run configuration, Ollama's documented `serve` command with its documented host variable. A third local engine is a new table row, not a new code path. | Wire fixtures per adapter, plus an opt-in live acceptance against an engine the owner has installed; a provider whose start cannot be expressed honestly is reported as unavailable rather than started with guessed arguments |
+
+Out of scope for this workload, recorded so it is not quietly assumed: stopping
+or restarting a service the owner started, automatic start from routing,
+capacity or an unattended workload, installing or updating an engine or model,
+model download, GPU or memory admission for the started engine, and PCX.3's full
+autodetection across nonstandard ports.
+
 ## Working rules
 
 1. **Tests first.** A step's tests exist before its implementation; a step is done

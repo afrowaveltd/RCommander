@@ -13,6 +13,7 @@
 
 use rc_core::model_catalog::ModelCatalog;
 use rc_core::providers::{ProviderConnection, ProviderKind};
+use std::collections::BTreeMap;
 
 /// Whether one capability can be shown at all, and in what state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +115,11 @@ pub struct ProviderRow {
     pub enabled_models: usize,
     /// The capabilities this view may show, in reporting order. Unsupported ones are absent.
     pub capabilities: Vec<CapabilityLine>,
+    /// What the last explicit check found about this connection's local engine, when it has one.
+    ///
+    /// `None` means "not asked", which is different from "not running": a view that has not probed must
+    /// not claim a service is down.
+    pub service: Option<crate::local_service::ServiceState>,
 }
 
 impl ProviderRow {
@@ -162,10 +168,27 @@ pub fn meters_nothing(kind: ProviderKind) -> bool {
 /// `has_secret` answers whether a credential is stored for one slot; it is the only thing read from
 /// the secret store, and nothing here writes to it.
 pub fn rows(catalogue: &ModelCatalog, has_secret: impl Fn(&str) -> bool) -> Vec<ProviderRow> {
+    rows_with_services(catalogue, has_secret, &BTreeMap::new())
+}
+
+/// The same rows, with the lifecycle state an earlier explicit check observed folded in.
+///
+/// `services` is keyed by connection id and is *given*, never probed: opening a management view must
+/// not send a request anywhere, so a connection nobody has asked about simply has no lifecycle line.
+/// A state a caller does not have stays absent instead of being guessed as "stopped".
+pub fn rows_with_services(
+    catalogue: &ModelCatalog,
+    has_secret: impl Fn(&str) -> bool,
+    services: &BTreeMap<String, crate::local_service::ServiceState>,
+) -> Vec<ProviderRow> {
     catalogue
         .connections
         .iter()
-        .map(|connection| row(catalogue, connection, &has_secret))
+        .map(|connection| {
+            let mut built = row(catalogue, connection, &has_secret);
+            built.service = services.get(&connection.id).cloned();
+            built
+        })
         .collect()
 }
 
@@ -287,6 +310,9 @@ fn row(
         models: models.len(),
         enabled_models,
         capabilities,
+        // Filled by `rows_with_services`: this function derives everything it can from configuration,
+        // and a lifecycle state is an observation, not a configuration fact.
+        service: None,
     }
 }
 

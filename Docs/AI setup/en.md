@@ -49,3 +49,28 @@ credentials and server error messages are omitted.
 ### Recovering an existing configuration
 
 If a selected local model or its connection is disabled, Quick AI Setup offers an explicit enable-and-test action and a shortcut to Models and routing. Returning from settings preserves the model selection. The test verifies downloaded local weights; review and Apply are required to save changes. Enabling a shared connection can make other previously enabled models available, as shown in the review. Other model settings and remote permissions are unchanged. Ambiguous connections require manual review.
+
+## Starting a local inference service
+
+A local engine — Strata or Ollama — is not always running, and a request to it
+then fails at the connection. **Show → Providers** now reports what the last
+check found for each local connection and offers **Check service** and
+**Start service**.
+
+**Check service** sends one short read-only request to the configured address
+and reports one of: not running, starting up, running, another service answers
+on this port, not on this machine, or could not be checked. Opening the view
+sends nothing; only this action does.
+
+**Start service** prepares the exact command and shows it before anything runs:
+the program, its arguments and the run configuration it will use. Only **Yes**
+starts it. The program is found on your search path and the run configuration
+comes from the engine's own listing, so a missing program or a configuration
+that matches no installed model is refused with the reason instead of started
+with guessed arguments. Nothing is downloaded, installed, loaded or unloaded.
+
+RCommander supervises a service it started: it waits, bounded and cancellable,
+until the address answers as that engine, and it stops the service when it
+exits or when you select **Stop the started service**. A service you started
+yourself is never adopted, stopped or restarted — this view simply reports that
+it is running and lets you use it.

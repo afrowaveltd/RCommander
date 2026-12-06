@@ -1996,6 +1996,8 @@ pub enum ConfirmAction {
     DiscardEditorChanges,
     /// Leave a private conversation behind and start a clean public one.
     MakeChatPublic,
+    /// Start the local inference service whose exact command the owner just reviewed (LIS.4).
+    StartLocalService,
 }
 
 /// Progress of a long running operation shown in a modal dialog.

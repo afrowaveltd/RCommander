@@ -24,6 +24,7 @@ pub mod dialogs;
 pub mod egress;
 pub mod fonts;
 pub mod git;
+pub mod local_service;
 pub mod mcpservers;
 pub mod mcptools;
 pub mod plugins;
@@ -577,6 +578,27 @@ pub struct Model {
     pub balance_readings: Vec<workloadrun::BalanceReadingRow>,
     /// A balance read running on a worker thread.
     pub balance_job: Option<workloadrun::BalanceJob>,
+    /// What this session observed about each local engine's lifecycle, by connection id.
+    ///
+    /// Only an explicit check or a start writes here, which is why opening the Providers view sends no
+    /// request anywhere and a state the owner has not asked about stays absent rather than guessed.
+    pub service_states: std::collections::BTreeMap<String, rc_runtime::local_service::ServiceState>,
+    /// The lifecycle job in flight: an identification, a reviewed plan, or a supervised start.
+    pub service_job: Option<local_service::ServiceJob>,
+    /// The local service this application started and supervises (LIS.3).
+    ///
+    /// Dropping it stops the service, so an engine RCommander started is an engine RCommander stops;
+    /// an engine the owner started is not reachable from here at all.
+    pub service_running: Option<rc_runtime::local_service::Supervised>,
+    /// The connection owning [`Self::service_running`], so "started here" is answerable.
+    pub service_owned: Option<String>,
+    /// The connection whose reviewed start is running right now.
+    pub service_starting_connection: Option<String>,
+    /// Connections this session already offered a start for, so a repeated failure is not nagged.
+    ///
+    /// An offer is made once per connection: the owner who dismissed it has answered, and a dialog on
+    /// every failed message would be a window that keeps asking the same question.
+    pub service_offer_done: std::collections::BTreeSet<String>,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -846,6 +868,12 @@ impl Model {
             proposal_job: None,
             balance_readings: Vec::new(),
             balance_job: None,
+            service_states: std::collections::BTreeMap::new(),
+            service_job: None,
+            service_running: None,
+            service_owned: None,
+            service_starting_connection: None,
+            service_offer_done: std::collections::BTreeSet::new(),
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,
