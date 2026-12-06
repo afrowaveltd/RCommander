@@ -10454,6 +10454,22 @@ provider and the other panel undisturbed).
 | Quality gates `47697720462` | `7fa6eea` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
 | Windows portable test build `47697723458` | `7fa6eea` | **success** |
 
+### What the slice's own review found in the slice
+
+Writing the dialog fixtures found two defects that the model-level fixtures could not see, and both are now
+fixed rather than papered over:
+
+1. **The dialog accepted every result with the classical policy.** The mode selector existed and the search
+   engine honoured it, but acceptance was still a hardcoded `RevealPolicy::Classical`, so an intelligent
+   search put its answer in the panel the owner was working in — the one thing that policy exists to avoid.
+   Acceptance now goes through one seam, `Model::accept_search_result(mode, path)`, which revalidates the file
+   and then reveals with `SearchMode::reveal_policy()`. The fixture drives the rendered dialog, so it fails if
+   the wiring regresses; the previous version of this section claimed the behaviour was already there, which
+   was wrong.
+2. **The dialog's three text fields had no accessible names.** `egui_kittest`'s accessibility check reported
+   them; their captions were adjacent text rather than labels. They are now `labelled_by` their captions, so a
+   screen reader announces what each field is for.
+
 ### What is deliberately not claimed
 
 - **Intelligent reveal is a local heuristic, not AI**: panel state only, no provider, no cost.
@@ -10523,21 +10539,25 @@ than rely on a poll count. No timer, no sleep, no unbounded retry and no polling
 | Gate | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | clean |
-| Workspace tests | `cargo test --locked --workspace -j 16` | **3,219 passed, 0 failed, 15 ignored** (3,198 preserved, 21 added) |
-| All targets | `cargo test --locked --workspace --all-targets` | **3,196 passed, 0 failed, 15 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,223 passed, 0 failed, 15 ignored** (3,198 preserved, 25 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,200 passed, 0 failed, 15 ignored** |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
 
 New tests: 10 engine fixtures in `rc_core::discovery` (exact name across spellings, partial name ranked
 prefix-first, extension filter, root and exclusion containment, hidden entries, batching, truncation,
-cancellation, identity by path, an unreadable directory counted rather than fatal); 11 application fixtures in
-`tests/intelligent_search.rs` (discovery and honest no-results, an extension mask, no panel movement or focus
-theft, acceptance revealing in the panel the owner is not working in, a result that disappeared before
-acceptance, repeated acceptance with no stale request, an already-visible result, classical and intelligent
+cancellation, identity by path, an unreadable directory counted rather than fatal); 12 application fixtures in
+`tests/intelligent_search.rs` (the mode deciding which panel accepts the result, discovery and honest
+no-results, an extension mask, no panel movement or focus theft, acceptance revealing in the panel the owner is
+not working in, a result that disappeared before acceptance being reported without navigating, repeated
+acceptance with no stale request, an already-visible result recording no history, classical and intelligent
 reading the same tree differently, a content search staying classical, the whole path with no provider
-configured, and cancellation delivering nothing further); and 4 review regressions in
-`tests/reveal_in_panel.rs` (which now has 17).
+configured, and cancellation delivering nothing further); 3 dialog fixtures in
+`src/ui/dialogs/search_mode_tests.rs` (accepting in the intelligent mode moving the entry to the panel the owner
+is not in, accepting classically keeping the panel the search was asked from, and a result that has gone
+leaving the dialog open with the message); and 4 review regressions in `tests/reveal_in_panel.rs` (which now has
+17).
 
 ### What is deliberately not claimed
 

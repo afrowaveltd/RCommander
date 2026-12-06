@@ -3,6 +3,7 @@
 //! The search runs on a worker thread so a big directory tree never blocks the
 //! window. The model polls it every frame, exactly like a transfer.
 
+use crate::model::Model;
 use crate::model::dialogs::{SearchHit, SearchMode, SearchState};
 use rc_core::mask::MaskSet;
 use rc_core::ops::CancelToken;
@@ -255,6 +256,29 @@ impl SearchJob {
             let _ = join.join();
         }
         (self.hits, self.scanned)
+    }
+}
+
+impl Model {
+    /// Accept a result from the search dialog: revalidate it, then reveal it.
+    ///
+    /// The result list is a snapshot taken while the walk ran, and a walk can outlive the file it found.
+    /// So the file system is asked first: a result whose file has gone is reported and nothing navigates,
+    /// because revealing a row that no longer describes anything is worse than saying it went.
+    ///
+    /// The mode decides the policy — one decision, not two — so an intelligent search's answer lands where
+    /// the owner is not working, and a classical search's answer lands where it was asked for.
+    pub fn accept_search_result(
+        &mut self,
+        mode: SearchMode,
+        path: &Path,
+    ) -> crate::model::CommandOutcome {
+        if !path.exists() {
+            let text = self.t("search.result.gone");
+            self.report_error(text.clone());
+            return crate::model::CommandOutcome::Failed(text);
+        }
+        self.reveal_in_panel(mode.reveal_policy(), path)
     }
 }
 

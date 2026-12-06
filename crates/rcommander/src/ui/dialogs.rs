@@ -6,6 +6,8 @@ use egui::{Context, RichText};
 use rc_core::config::SavedConnection;
 
 #[cfg(test)]
+mod search_mode_tests;
+#[cfg(test)]
 mod workspace_tests;
 
 /// What the dialog layer wants the application to do next.
@@ -1068,17 +1070,22 @@ fn delete(ui: &mut egui::Ui, model: &mut Model, state: &mut DeleteState) -> Dial
 }
 
 fn search(ui: &mut egui::Ui, model: &mut Model, state: &mut SearchState) -> DialogAction {
+    // Each field is labelled *by* its caption rather than merely next to it, so a screen reader announces
+    // what the box is for and the captions are not decorative text (Phase 42.3).
     egui::Grid::new("search_grid")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label(model.t("panel.path"));
-            ui.add(egui::TextEdit::singleline(&mut state.root).desired_width(280.0));
+            let caption = ui.label(model.t("panel.path"));
+            ui.add(egui::TextEdit::singleline(&mut state.root).desired_width(280.0))
+                .labelled_by(caption.id);
             ui.end_row();
-            ui.label(model.t("dialog.search.name"));
-            ui.add(egui::TextEdit::singleline(&mut state.name_mask).desired_width(280.0));
+            let caption = ui.label(model.t("dialog.search.name"));
+            ui.add(egui::TextEdit::singleline(&mut state.name_mask).desired_width(280.0))
+                .labelled_by(caption.id);
             ui.end_row();
-            ui.label(model.t("dialog.search.text"));
-            ui.add(egui::TextEdit::singleline(&mut state.content).desired_width(280.0));
+            let caption = ui.label(model.t("dialog.search.text"));
+            ui.add(egui::TextEdit::singleline(&mut state.content).desired_width(280.0))
+                .labelled_by(caption.id);
             ui.end_row();
         });
     ui.horizontal_wrapped(|ui| {
@@ -1147,14 +1154,19 @@ fn search(ui: &mut egui::Ui, model: &mut Model, state: &mut SearchState) -> Dial
                         Some(line) => format!("{} — {}", hit.path, line),
                         None => hit.path.clone(),
                     };
-                    // Accepting a result reveals it through the one navigation mechanism: the panel the
-                    // search began in follows the classical rule, and the entry itself — not only its
-                    // directory — is what ends up in front of the owner.
+                    // Accepting a result goes through one seam: revalidate the file, then reveal it with
+                    // the policy the mode implies, so an intelligent answer lands in the panel the owner is
+                    // not working in and a classical one lands where it was asked for. The entry itself —
+                    // not only its directory — is what ends up in front of them.
                     if ui.selectable_label(false, label).clicked() {
                         let path = std::path::PathBuf::from(&hit.path);
-                        let _ =
-                            model.reveal_in_panel(rc_core::reveal::RevealPolicy::Classical, &path);
-                        action = DialogAction::Close;
+                        if model.accept_search_result(state.mode, &path)
+                            == crate::model::CommandOutcome::Ok
+                        {
+                            action = DialogAction::Close;
+                        }
+                        // Otherwise the result has gone: the message is reported and the dialog stays open,
+                        // because the list in front of the owner is the thing that is out of date.
                     }
                 }
             });

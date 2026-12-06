@@ -245,10 +245,20 @@ classical path for a content query rather than silently degrading it.
 
 ### Acceptance reuses the reveal mechanism
 
-Accepting a result does three things and nothing else: it revalidates that the result still exists, it calls
-`reveal_in_panel(Intelligent, path)` — the Phase 42.2 mechanism, not a second navigation path — and it closes
-the dialog. A result that disappeared between discovery and acceptance is reported; nothing is revealed on a
-guess.
+Accepting a result goes through one seam, `Model::accept_search_result(mode, path)`, which does two things:
+it revalidates the result against the file system, then reveals it through the Phase 42.2 mechanism with the
+policy the dialog's mode implies (`SearchMode::reveal_policy`). A result that disappeared between discovery
+and acceptance is reported and the dialog stays open, because the list in front of the owner is the thing
+that is out of date; nothing is revealed on a guess.
+
+The mode and the policy are deliberately one decision. They were nearly two: the first draft of this slice
+left the dialog accepting every result with the classical policy, which put an intelligent search's answer in
+the panel the owner was working in — the one thing that policy exists to avoid. A UI fixture now holds it, by
+selecting the mode in the rendered dialog and checking which panel ends up with the entry.
+
+While wiring that fixture, egui_kittest's own accessibility check reported that the dialog's three text
+fields had no accessible names: their captions were adjacent text, not labels. They are now `labelled_by`
+their captions, so a screen reader announces what each box is for.
 
 ### What keeps streaming from disturbing the owner
 
@@ -263,7 +273,8 @@ guess.
 | Gate | Result |
 | --- | --- |
 | `rc_core::discovery` fixtures | 10 — exact name across spellings, partial name ranked prefix-first, extension filter, root and exclusion containment, hidden entries, batching, truncation, cancellation, identity by path, an unreadable directory counted rather than fatal |
-| `tests/intelligent_search.rs` | 11 — discovery and honest no-results, an extension mask, no panel movement or focus theft, acceptance revealing in the panel the owner is not working in, a result that disappeared before acceptance, repeated acceptance with no stale request, an already-visible result, classical and intelligent reading the same tree differently, a content search staying classical, the whole path with no provider configured, and cancellation delivering nothing further |
+| `src/ui/dialogs/search_mode_tests.rs` | 3 — accepting in the intelligent mode moves the entry to the panel the owner is not in, accepting classically keeps the panel the search was asked from, and a result that has gone leaves the dialog open with the message |
+| `tests/intelligent_search.rs` | 12 — the mode deciding which panel accepts the result, discovery and honest no-results, an extension mask, no panel movement or focus theft, acceptance revealing in the panel the owner is not working in, a result that disappeared before acceptance, repeated acceptance with no stale request, an already-visible result, classical and intelligent reading the same tree differently, a content search staying classical, the whole path with no provider configured, and cancellation delivering nothing further |
 | `tests/reveal_in_panel.rs` | 17 — the 13 from Phase 42.2 plus four regressions added by the two reviews of this slice |
 
 ### What is deliberately *not* claimed
@@ -274,5 +285,7 @@ guess.
 - **No remote or archive search**; the walk is over local paths, and a remote location is not silently
   treated as a local one.
 - **No persistent history of searches** and no cross-session caching.
+- **The mode selector is a control in the existing dialog, not a new command**: it adds no menu entry and no
+  binding, so the command-inventory invariants of §1–§4 are untouched.
 - **Arabic shaping and bidi rendering, the keyboard route to the row menu and real-desktop acceptance**
   remain the recorded open items from §6; this slice changes none of them.

@@ -951,6 +951,19 @@ pub enum SearchMode {
     Intelligent,
 }
 
+impl SearchMode {
+    /// Which reveal policy accepts a result from this workflow.
+    ///
+    /// The mode and the policy are one decision, not two: a search that ranks results by how well they
+    /// answer the query is useless if acceptance then puts the answer where the owner was working.
+    pub fn reveal_policy(self) -> rc_core::reveal::RevealPolicy {
+        match self {
+            SearchMode::Classical => rc_core::reveal::RevealPolicy::Classical,
+            SearchMode::Intelligent => rc_core::reveal::RevealPolicy::Intelligent,
+        }
+    }
+}
+
 /// One search result row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {

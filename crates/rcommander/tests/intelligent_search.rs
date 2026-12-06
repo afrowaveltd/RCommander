@@ -10,7 +10,6 @@
 
 use rc_core::config::Settings;
 use rc_core::location::Location;
-use rc_core::reveal::RevealPolicy;
 use rcommander::model::dialogs::{SearchMode, SearchState};
 use rcommander::model::{CommandOutcome, Model, Side};
 
@@ -100,14 +99,47 @@ fn intelligent_search_does_not_move_a_panel_or_take_the_focus() {
 }
 
 #[test]
+fn the_mode_decides_which_panel_accepts_the_result() {
+    // The regression this holds: the dialog used to accept every result with the classical policy, so an
+    // intelligent search put its answer in the panel the owner was working in — which is the one thing the
+    // intelligent policy exists to avoid.
+    let nested = |tree: &tempfile::TempDir| tree.path().join("archive").join("report-2025.md");
+
+    let (tree, _other, mut classical) = searchable();
+    classical.focus = Side::Left;
+    assert_eq!(
+        classical.accept_search_result(SearchMode::Classical, &nested(&tree)),
+        CommandOutcome::Ok
+    );
+    assert_eq!(
+        classical.focus,
+        Side::Left,
+        "classical keeps the panel the search was asked from"
+    );
+
+    let (tree, _other, mut intelligent) = searchable();
+    intelligent.focus = Side::Left;
+    assert_eq!(
+        intelligent.accept_search_result(SearchMode::Intelligent, &nested(&tree)),
+        CommandOutcome::Ok
+    );
+    assert_eq!(
+        intelligent.focus,
+        Side::Right,
+        "intelligent keeps the owner's place"
+    );
+}
+
+#[test]
 fn accepting_an_intelligent_result_reveals_it_in_the_panel_the_owner_is_not_working_in() {
     let (tree, _other, mut model) = searchable();
     model.focus = Side::Left;
     model.panel_mut(Side::Left).selection.set(["report.md"]);
     let target = tree.path().join("archive").join("report-2025.md");
-    // Accepting a result is the same mechanism the classical mode uses, with the other policy.
+    // Accepting a result goes through the seam the dialog itself calls, so the policy under test is the
+    // policy a person gets.
     assert_eq!(
-        model.reveal_in_panel(RevealPolicy::Intelligent, &target),
+        model.accept_search_result(SearchMode::Intelligent, &target),
         CommandOutcome::Ok
     );
     assert_eq!(model.focus, Side::Right, "the panel the owner was not in");
@@ -131,21 +163,28 @@ fn a_result_that_disappeared_before_acceptance_is_reported_rather_than_revealed(
     let (tree, _other, mut model) = searchable();
     let target = tree.path().join("report-notes.txt");
     assert_eq!(
-        model.reveal_in_panel(RevealPolicy::Intelligent, &target),
+        model.accept_search_result(SearchMode::Intelligent, &target),
         CommandOutcome::Ok
     );
     // The file goes between discovery and a second acceptance.
+    let before = model.panel(Side::Left).location().display();
     std::fs::remove_file(&target).unwrap();
-    let outcome = model.reveal_in_panel(RevealPolicy::Intelligent, &target);
+    let outcome = model.accept_search_result(SearchMode::Intelligent, &target);
     assert!(matches!(outcome, CommandOutcome::Failed(_)), "{outcome:?}");
     assert!(
         model
             .last_error
             .as_deref()
-            .is_some_and(|text| text.starts_with("reveal.missing")),
+            .is_some_and(|text| text.starts_with("search.result.gone")),
         "{:?}",
         model.last_error
     );
+    // And nothing moved: a result that is gone is not a reason to navigate anywhere.
+    assert!(
+        model.pending_reveal().is_none(),
+        "no request was left behind"
+    );
+    assert_eq!(model.panel(Side::Left).location().display(), before);
 }
 
 #[test]
@@ -154,7 +193,7 @@ fn accepting_several_results_in_a_row_leaves_the_last_one_in_front_with_no_stale
     model.focus = Side::Left;
     for name in ["report.md", "report-notes.txt", "appendix-report.md"] {
         assert_eq!(
-            model.reveal_in_panel(RevealPolicy::Intelligent, &tree.path().join(name)),
+            model.accept_search_result(SearchMode::Intelligent, &tree.path().join(name)),
             CommandOutcome::Ok
         );
         assert!(model.pending_reveal().is_none(), "each acceptance settled");
@@ -180,20 +219,33 @@ fn accepting_a_result_already_visible_does_not_reload_the_panel() {
     let (tree, _other, mut model) = searchable();
     model.focus = Side::Left;
     let target = tree.path().join("report.md");
+    // The panel is already showing the entry, so acceptance is a cursor move and nothing else: no load, and
+    // therefore no history entry to go back through.
     assert_eq!(
-        model.reveal_in_panel(RevealPolicy::Intelligent, &target),
+        model.accept_search_result(SearchMode::Classical, &target),
         CommandOutcome::Ok
     );
-    // The second acceptance is of an entry the panel already lists: no navigation, no history entry.
-    let location = model.panel(Side::Left).location().display();
-    assert_eq!(
-        model.reveal_in_panel(RevealPolicy::Intelligent, &target),
-        CommandOutcome::Ok
-    );
-    assert_eq!(model.panel(Side::Left).location().display(), location);
     assert_eq!(
         model.panel(Side::Left).selection.names(),
         vec!["report.md".to_string()]
+    );
+    assert!(
+        !model.panel(Side::Left).can_go_back(),
+        "accepting a visible entry recorded history"
+    );
+    // A result in a directory the panel is not showing does load it, and does record it.
+    let nested = tree.path().join("archive").join("report-2025.md");
+    assert_eq!(
+        model.accept_search_result(SearchMode::Classical, &nested),
+        CommandOutcome::Ok
+    );
+    assert_eq!(
+        model.panel(Side::Left).selection.names(),
+        vec!["report-2025.md".to_string()]
+    );
+    assert!(
+        model.panel(Side::Left).can_go_back(),
+        "navigating to the parent was not recorded"
     );
 }
 
@@ -237,7 +289,7 @@ fn the_whole_intelligent_path_works_with_no_provider_configured() {
     let target = std::path::PathBuf::from(&hits[0]);
     if target.exists() {
         assert_eq!(
-            model.reveal_in_panel(RevealPolicy::Intelligent, &target),
+            model.accept_search_result(SearchMode::Intelligent, &target),
             CommandOutcome::Ok
         );
     }

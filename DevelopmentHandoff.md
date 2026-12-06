@@ -153,6 +153,20 @@ Verifying real coverage needs a character-map parser in production code, which t
 - **The Windows jobs are automated tests and a packaged binary**, not an interactive desktop session.
   The artifact job's first result is reported when it exists.
 
+### A correction found while writing the dialog fixtures
+
+The first pass of this slice integrated the mode selector and the discovery engine but left the dialog's
+acceptance hardcoded to `RevealPolicy::Classical`, and its documentation — this section included — described
+the behaviour as though the mode already decided the policy. It did not: an intelligent search's accepted
+result would have landed in the panel the owner was working in.
+
+Writing a fixture that drives the rendered dialog exposed it, and both halves are corrected: acceptance is one
+seam, `Model::accept_search_result(mode, path)`, which revalidates the file and reveals with
+`SearchMode::reveal_policy()`; and `ui/dialogs/search_mode_tests.rs` fails if the dialog ever passes a policy
+of its own choosing. The same fixture run reported that the dialog's three text fields had no accessible names,
+which is also fixed. The claim in the earlier documentation pass is kept in the log rather than rewritten,
+because a handoff that quietly becomes correct is worth less than one that says where it was wrong.
+
 ### Verification at the end of this continuation
 
 | Check | Command | Result |
@@ -2372,8 +2386,10 @@ reviews of the Phase 42.2 reveal mechanism (filesystem case semantics, delayed r
 | Revision | Scope |
 | --- | --- |
 | `226d87f` | Both Phase 42.2 reviews: the case-semantics correction and the retirement simplification, with 4 regressions |
-| (this slice, code) | `rc_core::discovery` (10 fixtures), `SearchMode`, `spawn_discovery`, dialog integration, acceptance revalidation, `tests/intelligent_search.rs` (11 fixtures) |
-| (this slice, docs) | `Docs/CommandInventory.md` §9, status and handoff |
+| `c4e0be1` | `rc_core::discovery` (10 fixtures), `SearchMode`, `spawn_discovery`, the mode selector, `tests/intelligent_search.rs` |
+| `f5f7db2` | A discovery walk stops when its results have no reader |
+| `46f22bc` | First documentation pass — superseded in part by the correction below |
+| (this slice, correction) | `accept_search_result` seam, mode-derived policy, dialog fixtures, accessible names |
 
 ### Architectural decisions, and why
 
@@ -2422,8 +2438,8 @@ unbounded retry was introduced.
 | Gate | Result |
 | --- | --- |
 | `cargo fmt --all --check` | clean |
-| `cargo test --locked --workspace -j 16` | **3,219 passed, 0 failed, 15 ignored** (3,198 preserved, 21 added) |
-| `cargo test --locked --workspace --all-targets` | **3,196 passed, 0 failed, 15 ignored** |
+| `cargo test --locked --workspace -j 16` | **3,223 passed, 0 failed, 15 ignored** (3,198 preserved, 25 added) |
+| `cargo test --locked --workspace --all-targets` | **3,200 passed, 0 failed, 15 ignored** |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
