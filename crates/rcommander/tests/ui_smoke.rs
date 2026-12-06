@@ -56,6 +56,33 @@ fn harness(app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> 
     harness_with_max_steps(app, 16)
 }
 
+/// A harness that tolerates glyphs no installed font can draw.
+///
+/// The strict default is right for almost every test here — a missing icon glyph is a defect that a
+/// snapshot makes easy to miss — but Arabic text needs a font the machine happens to have, and a test
+/// that only draws it to prove the layout works must not fail on a CI runner whose fonts lack coverage.
+fn harness_allowing_tofu(mut app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> {
+    let profile = tempfile::tempdir().unwrap();
+    if app.model.config_dir_override.is_none() {
+        app.model.config_dir_override = Some(profile.path().to_path_buf());
+    }
+    let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
+        .allow_missing_glyphs()
+        .with_max_steps(16)
+        .build_ui_state(
+            move |ui, app: &mut RCommanderApp| {
+                let _profile = &profile;
+                let mut frame = eframe::Frame::_new_kittest();
+                <RCommanderApp as eframe::App>::ui(app, ui, &mut frame);
+            },
+            app,
+        );
+    harness.set_size(egui::vec2(1100.0, 700.0));
+    harness.run();
+    harness
+}
+
 fn harness_with_max_steps(
     mut app: RCommanderApp,
     max_steps: u64,
@@ -5356,7 +5383,13 @@ fn the_library_draws_in_czech_and_arabic_and_follows_the_pack_direction() {
             ..rc_core::model_catalog::ModelCatalog::default()
         };
         app.model.open_library_window();
-        let harness = harness(app);
+        // Arabic needs a font the machine may not have; the layout claim is what is being tested, so
+        // missing glyphs are drawn as boxes rather than failing a font check.
+        let harness = if code == "ar" {
+            harness_allowing_tofu(app)
+        } else {
+            harness(app)
+        };
         // The translated heading reaches the widget, and the model's own name is not translated away.
         assert!(
             shows(&harness, expected),

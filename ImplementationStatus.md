@@ -10089,6 +10089,26 @@ state not being configuration, and the credential repair); 5 `kittest` UI fixtur
 `rcommander/tests/ui_smoke.rs` (all three hosts drawn, filter/switch/use-for-chat through the widgets,
 keyboard and narrow panel, Czech and Arabic with the pack's direction, and a shipped high-contrast theme).
 
+### What the first hosted run of this slice found
+
+The Linux workspace job failed one fixture: drawing the Arabic heading panicked with *"No glyph for ف
+(U+0641) in Proportional"*. Two facts came out of it, one about the test and one about the application.
+
+- **The test was asserting the runner's font coverage, not the layout.** `egui_kittest` deliberately
+  panics on a character no installed font can draw, which is the right default here — a missing *icon*
+  glyph is a defect a snapshot makes easy to miss. Arabic coverage is environmental, so the Arabic
+  fixture now opts into tofu (`allow_missing_glyphs`) and asserts what it actually cares about: the pack
+  that loaded, the direction it declares, the translated heading reaching the widget and the row still
+  drawn. Czech keeps the strict policy.
+- **The application does not crash for a real user.** `epaint`'s default policy is tofu, not panic; the
+  panic came from the test harness. But the finding is worth recording: the Arabic fallback chooses an
+  installed face by family name from a bounded list, and the runner had one that *looked* Arabic-capable
+  (DejaVu Sans) without covering the script, so Arabic text there draws as boxes. Verifying a face's
+  actual coverage needs a character-map parser in production code, which this slice does not add; the
+  limitation is recorded here rather than papered over.
+
+The Windows portable build of the same revision succeeded.
+
 ### Not done in this slice
 
 **The native model-management slice of 39.4 is inspected and recorded, not implemented.** What exists: the

@@ -88,6 +88,20 @@ still-open descriptor, which `execve` refuses. Both fixtures that run a script t
 only that refusal, boundedly and against the same file; a real failure still fails and no assertion
 changed. Five consecutive 16-thread runs pass.
 
+### The first hosted run, and what it taught
+
+The Linux workspace job failed one fixture with *"No glyph for ف (U+0641) in Proportional"* while drawing
+the Arabic heading. `egui_kittest` panics on a character no installed font can draw — the right default,
+because a missing icon glyph is a defect a snapshot hides — but that made the fixture assert the runner's
+font coverage rather than the layout. The Arabic case now opts into tofu and asserts the pack that
+loaded, the direction it declares, the translated heading reaching the widget and the row still drawn;
+Czech keeps the strict policy.
+
+The application itself does not crash: `epaint`'s default is tofu, and the panic came from the harness.
+The finding worth keeping is that the Arabic fallback picks an installed face by family name, and the
+runner had one that looked Arabic-capable without covering the script, so Arabic draws as boxes there.
+Verifying real coverage needs a character-map parser in production code, which this slice does not add.
+
 ### What is not done, and is not claimed
 
 - **No live provider request was made.** The live acceptance is prepared (`Docs/LiveProviderAcceptance.md`
