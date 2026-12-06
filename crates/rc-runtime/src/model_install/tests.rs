@@ -89,9 +89,10 @@ impl Provider for Scripted {
                 }
                 return Err(LlmError::new("the request was cancelled"));
             }
-            match rc_llm::parse_pull_line(frame).expect("the fixture frames are valid") {
-                Some(event) => on_event(event),
-                None => {}
+            if let Some(event) =
+                rc_llm::parse_pull_line(frame).expect("the fixture frames are valid")
+            {
+                on_event(event);
             }
         }
         match self.transport_error {

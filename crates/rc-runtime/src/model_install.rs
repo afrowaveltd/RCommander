@@ -540,7 +540,7 @@ pub fn management_of(connection: &ProviderConnection) -> ModelManagement {
 
 /// True when a connection is one this build could install on at all.
 pub fn can_install(connection: &ProviderConnection) -> bool {
-    provider_view::needs_credential(connection.kind) == false
+    !provider_view::needs_credential(connection.kind)
         && connection.kind.model_management().install
         && connection.looks_local()
 }
