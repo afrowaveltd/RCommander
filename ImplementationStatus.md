@@ -9940,8 +9940,8 @@ providers' own native calibration, community tuning profiles), cross-referenced 
 | Gate | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | clean |
-| Workspace tests | `cargo test --locked --workspace -j 16` | **3,068 passed, 0 failed, 15 ignored** |
-| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,045 passed, 0 failed, 15 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,070 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,047 passed, 0 failed, 15 ignored** |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |

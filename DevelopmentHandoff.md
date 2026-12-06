@@ -1807,8 +1807,8 @@ profiles), cross-referenced to Phases 38, 39 and 43.
 | Gate | Result |
 | --- | --- |
 | `cargo fmt --all --check` | clean |
-| `cargo test --locked --workspace` | **3,068 passed, 0 failed, 15 ignored** |
-| `cargo test --locked --workspace --all-targets` | **3,045 passed, 0 failed, 15 ignored** |
+| `cargo test --locked --workspace` | **3,070 passed, 0 failed, 15 ignored** |
+| `cargo test --locked --workspace --all-targets` | **3,047 passed, 0 failed, 15 ignored** |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
