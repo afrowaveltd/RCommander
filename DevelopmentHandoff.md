@@ -1868,3 +1868,104 @@ The Model Library view, as one coherent slice: the headless view model first (wi
 owner's regression list — installed, downloadable, configured-but-unavailable, verified versus declared
 versus unknown capability, measured versus estimated, capability-driven action omission), then the view
 over the shared three-host surface lifecycle, then the accessibility and RTL evidence.
+
+## 2026-12-06 — The Model Library, and progressive disclosure as a project rule
+
+### Original goal
+
+Complete the Phase 39.3–39.5 management surface the previous assignment recorded as unfinished, following
+the recommended continuation: a headless view model, the view, the three hosts, and accessibility and
+localization verification. Record progressive disclosure as a project-wide UX principle rather than one
+view's feature, document the RCHarness workspace direction, and — if the library landed complete and
+verified — implement the smallest coherent native model-management slice.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `fcd0238`, equal to `origin` |
+| Verified production revision | `69ef023` (documentation-only commits after it) |
+| Baseline suite | **3,070** workspace tests |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| `f085142` | The headless Model Library contract and the bounded hardware reader |
+| (this slice) | The view, the three hosts, the actions, the translations, the UX principle and the workspace direction |
+
+### The decision worth reading
+
+The library reports and never acts, and that is what keeps the surface honest. It reads the settings the
+owner already had, one memory figure, and a map of service states an *earlier explicit check* recorded —
+so opening it cannot start an engine, download a model or spend anything, which is now a fixture rather
+than a promise. Everything else follows from that: "good for" asks
+`model_assignment::eligibility` instead of inventing a second rule set, so the library and the automatic
+assignment cannot disagree about a model; an unavailable row must name a repair the application actually
+implements; and `operations(kind)` is the single table that decides which controls exist, which is why no
+row offers a download while 39.4 is unimplemented.
+
+Progressive disclosure shaped the drawing rather than the feature list. A row leads with its name, where
+inference runs, whether it is ready and what it is good for; provider ids, context breakdown, capability
+confidence, the resource estimate with its basis, the listing time and the parameter count sit behind one
+remembered checkbox. Nothing is hidden that an expert needs — it is one action away — and nothing is put
+in front of a beginner that answers a question they did not ask.
+
+### Hardware facts, and the mistake a fixture caught
+
+`rc_core::hardware` reads `/proc/meminfo` on Linux and `GlobalMemoryStatusEx` on Windows (through the
+`windows-sys` version already in the graph, so no new dependency tree), reports available and installed
+separately, and says *why* on a platform it cannot ask. The first version returned the pair positionally
+and a caller swapped them, which would have shown installed memory as free — the fixture that asserts
+"available cannot exceed installed" failed on the first run, and the parser now returns a named struct.
+The resource estimate adds a stated allowance to the provider's own size report and labels itself an
+estimate everywhere it appears; no speed is estimated at all.
+
+### Native model management: inspected, recorded, not implemented
+
+Model Library is complete and verified, so §4 of the assignment asked for the smallest coherent
+native-management slice. I inspected 39.4 and did **not** implement it, deliberately, and this is the one
+incomplete item of the assignment.
+
+- **What exists:** the documented listing (`GET /api/tags` via `Provider::list_models`) and the catalogue
+  write (`providers::observe`), surfaced through discovery.
+- **What is missing:** installation (`POST /api/pull` with progress, cancellation, disk headroom and
+  post-install verification), removal, and the model-storage location.
+- **What is ready for it:** `rc_network::http::post_json_stream` and `StreamControl` already provide the
+  streaming transport and cancellation through the shared proxy, egress and TLS path, so the adapter is
+  bounded work — parse the documented NDJSON progress frames, report downloaded/total bytes, honour
+  cancellation, verify with the existing listing.
+- **Why it is not in this slice:** the larger half is the *reviewed download dialog* with progress and
+  cancel, and a networked, machine-modifying flow shipped half-wired is worse than one recorded
+  precisely. `Operations::install` and `remove` therefore stay `false`, which is exactly what makes the
+  view offer no download or removal control.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace` | **3,099 passed, 0 failed, 15 ignored** (baseline 3,070 preserved, 29 added) |
+| `cargo test --locked --workspace --all-targets` | **3,076 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+### What is not done, and is not claimed
+
+- The native model-management slice described above (installation, removal, storage location).
+- No live provider request was made and no model was downloaded: the library's own fixtures use a
+  configured catalogue, and the two hosts were exercised headlessly.
+- The window's drawing is covered by `kittest` interaction tests, not by a recorded GUI session and not by
+  the opt-in snapshot job.
+- Phase 45 (benchmark, identity, community catalogue, tuning) remains recorded only, and 43.11 is
+  documentation.
+
+### Recommended next step
+
+The download flow, as one vertical: the pull adapter with fixtures over a scripted NDJSON stream
+(progress, cancellation, failure, post-install verification), `Operations::install` switched on for the
+Ollama kind, then the reviewed dialog that names the model and shows progress with a cancel — with the
+same "opening a view starts nothing" fixture applied to it.

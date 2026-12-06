@@ -10003,3 +10003,100 @@ transient state is not evidence.
   provider's published documentation, read on 2026-12-06, not a measured result.
 - Phase 45 is recorded, not implemented: no benchmark, catalogue, calibration orchestration or tuning
   profile exists.
+
+## 2026-12-06 — The Model Library, and progressive disclosure as a project rule (39.3–39.5)
+
+Continuation on `development/saturday-workspace-followup` from `fcd0238` / verified production revision
+`69ef023`. The owner accepted the locality, startup and automatic-assignment work and asked for the one
+surface that assignment recorded as unfinished: the Model Library management view, with progressive
+disclosure recorded as a project-wide UX principle and the RCHarness workspace direction documented.
+
+### The headless contract (39.3)
+
+`rc_runtime::model_library` decides everything before anything is drawn, so all three hosts render the
+same rows. One row per catalogue model, carrying the answers an ordinary owner needs:
+
+| Distinction the owner asked for | How it is derived |
+| --- | --- |
+| Installed / configured / downloadable | `Origin`: the provider listed it (`observed` metadata exists), or the owner configured it and nobody confirmed it, or it would be downloadable — which is **unreachable while no installation adapter exists**, and a fixture pins that omission |
+| Available hosted models | the same rows, with `Availability::NeedsCredential` when no credential is stored for the connection's *slot* |
+| Enabled / disabled | `enabled` on the model and on its connection, kept as two distinct states (`ModelDisabled` / `ProviderDisabled`) |
+| Configured but currently unavailable | `NeedsCredential`, `ProviderForeign`, `OverMemory`, `NotInstallable`, `Unknown` — each with its own repair |
+| Authorized startable local providers | `StartableAuthorized` (ready) versus `StartableWithReview` (needs a start) from the stored `StartupConfig` and the last lifecycle observation |
+| Verified / declared / unknown capabilities | `CapabilityState`, from the provider's advertisement versus the owner's declaration, plus an explicit list of capabilities nobody established |
+| Configured versus runtime-confirmed locality | the shared `LocalityEvidence` plus `confirmed` from `Freshness::was_observed()`, and the source as a translated fact |
+| Measured performance versus estimates | `PerformanceFact::Measured`/`Unknown` (nothing measures speed yet, and **no speed is estimated**), and a memory `NeedEstimate` labelled with its basis |
+| Context and generation capabilities | configured, provider-reported, effective and output limits, plus reasoning evidence |
+| Hardware suitability | `rc_core::hardware` memory facts and a `Fit` verdict against the estimate |
+
+Four rules hold the data together: eligibility and "good for" come from `model_assignment::eligibility`
+(the contract the automatic assignment already uses, so the two cannot disagree); only implemented
+operations are announced, from a single `operations(kind)` table; a missing fact is reported instead of
+computed; and the whole build reads settings, one memory figure and a map of already-observed service
+states — no request, no process, no download, no cost.
+
+`rc_core::hardware` is new and deliberately small: available and installed memory read once
+(`/proc/meminfo`, `GlobalMemoryStatusEx` through the `windows-sys` version already in the dependency
+graph), an unsupported platform reporting *why* instead of a constant, and a resource estimate that adds
+a stated allowance to the provider's own size report. A `Meminfo` struct with named fields replaced a
+tuple after that tuple's two numbers were swapped once — caught by the fixture rather than by a user
+seeing installed memory presented as available.
+
+### The view (39.3)
+
+`ui/model_library_view.rs` draws one body for the three hosts: the embedded left panel, the embedded right
+panel and its own window, registered through the same surface lifecycle, focus handling and menu
+commands (`cm_LibraryPane`, `cm_LibraryWindow`, `cm_LibraryFiles`) as the Providers and Capacity views.
+Progressive disclosure is the drawing rule: the summary line and each row's name, locality, readiness and
+"good for" purposes are the ordinary view; the technical evidence — provider and catalogue ids, context
+breakdown, capability confidence, resource estimate with its basis, listing time, parameter count and
+which provider operations exist — appears behind one checkbox and is remembered. Every unavailable row
+names its reason *and* its repair. Rows carry only the actions this build implements: switch on/off, use
+for chat (which writes the existing `chat` route through the validating setter), discover, the reviewed
+start, open Providers, and the existing automatic-assignment review.
+
+### Progressive disclosure as a project rule
+
+Recorded as Working rule 3 in `ImplementationPlan.md`, applying to the whole project rather than to this
+view: simple tasks stay simple, advanced functionality stays discoverable, no mandatory technical
+configuration where automatic detection can answer the question, advanced features available from the
+beginning, and the three communication profiles changing explanation rather than capability. The
+RCHarness workspace direction is recorded as 43.11 — chat, trajectory, tasks, resources and
+workspaces/sessions as coordinated views over one running project, with the honesty rules for each
+(exposed reasoning summaries only, estimates distinguished from measurements, one journal, no second
+execution system) and contextual suggestions that are optional, dismissible and non-repetitive.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,099 passed, 0 failed, 15 ignored** (3,070 before this slice, so the previous suite is preserved and 29 tests were added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,076 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, including the `windows-sys` memory reader |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New deterministic tests: 6 in `rc_core::hardware` (two figures never confused, an old kernel reporting a
+total and no guess, a malformed report not becoming zero, an estimate whose inputs shrink its claim, an
+unsupported platform's stated reason, and a bounded real read); 10 in `rc_runtime::model_library` (empty
+catalogue, installed local model, declared/unknown capabilities, the four unusable states with a repair
+each, authorized versus unapproved start, a model larger than the machine, the installation omission,
+pure filtering and sorting, and the summary counting every row once); 8 in
+`rcommander/tests/model_library_view.rs` (every stable code translated in EN/CS/AR, both panels and the
+window, surface exclusivity, opening starts nothing, the enable/disable setter, chat-route writing, view
+state not being configuration, and the credential repair); 5 `kittest` UI fixtures in
+`rcommander/tests/ui_smoke.rs` (all three hosts drawn, filter/switch/use-for-chat through the widgets,
+keyboard and narrow panel, Czech and Arabic with the pack's direction, and a shipped high-contrast theme).
+
+### Not done in this slice
+
+**The native model-management slice of 39.4 is inspected and recorded, not implemented.** What exists: the
+documented listing (`GET /api/tags` through `Provider::list_models`) and the catalogue write
+(`providers::observe`), surfaced by discovery. What is missing: installation (`POST /api/pull` with
+progress, cancellation, disk-space headroom and post-install verification), removal, and model-storage
+location. The transport is ready for the first of these — `rc_network::http::post_json_stream` plus
+`StreamControl` already carry cancellation and the egress policy — so the adapter is bounded work; the
+larger half is the reviewed download dialog with progress and cancel, which must not ship half-wired.
+This is the next slice, and `Operations::install`/`remove` stay `false` until it exists, which is why the
+view offers no download or removal control.

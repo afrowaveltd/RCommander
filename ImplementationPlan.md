@@ -9950,6 +9950,41 @@ interactive iteration (43.3–43.5); then complete quality/release gates
 subsystem. Reuse existing implemented features and the Phase 42 toolkit;
 only demand capabilities actually required by the reference project.
 
+### 43.11 — The RCHarness workspace: coordinated views over one running project (owner direction, 2026-12-06, recorded)
+
+Recorded direction, not implemented. The owner studied DeepSeek Harness and values its low entry
+barrier combined with extensive discoverable functionality; this step applies the project-wide
+progressive-disclosure principle (see "Progressive disclosure" in the Working rules) to the
+RCHarness workspace rather than inventing a second identity for it.
+
+**The entry point is a sentence, not a configuration.** A beginner must be able to start meaningful
+work by describing a requirement in a few sentences, and discover richer functionality naturally as
+they become familiar with the environment. Nothing in this step may require a beginner to learn a
+workflow graph, a tool registry, a provider taxonomy or a model configuration before the first
+useful result — and nothing may withhold a capability from an expert because of an assumed
+experience level.
+
+**One running project, several views.** The views below are *views over the same durable state*, not
+separate execution systems: switching between them never interrupts running work, never starts a
+second run of the same project and never competes for the same journal. They reuse the existing
+project lifecycle (43.1–43.10), the workload board, the durable journal, the accounting ledger and
+the surfaces lifecycle (39.3), exactly as the Model Library does.
+
+| View | What it shows | The rule that keeps it honest |
+| --- | --- | --- |
+| Chat | Ordinary communication with the manager and the workers. A clean default that does not dump every technical operation into the conversation. | A technical detail is available on request, never forced into the transcript; approval requests appear where they can be answered. |
+| Trajectory | An inspectable execution timeline: model events, reasoning *summaries where the provider exposes them*, tool calls and their results, errors, test results, approvals, durations and resource consumption. Filterable by worker, event type and task. | Never imply access to hidden reasoning a provider does not expose; a provider's summary is labelled a summary. Sensitive payloads stay protected — the timeline is a view over records that already obey the disclosure rules, not a second copy of prompts. |
+| Tasks | A live representation of the approved ImplementationPlan: dependencies, the responsible worker, progress, blockers and acceptance evidence. Authorized users discuss and revise tasks through the existing project-lifecycle contract. | Editing a task is the 43.2 revision path, not a side channel; the approved revision and its history are never rewritten. |
+| Resources | Actual token usage, cost, quota, provider availability, local resource consumption and measured performance, with estimates clearly distinguished from measurements. | Reuses the usage ledger and the capacity readings (39.8, 25.11); no figure appears that was not measured, reported or explicitly configured. |
+| Workspaces and sessions | Discoverable project history, durable project context, worker assignments and resumable sessions. | One authenticated runtime owner and one journal per project; reopening reattaches rather than re-executing. |
+
+**Contextual suggestions** — pointing out a capability the owner has not used, when it is relevant —
+are optional, relevant, dismissible and non-repetitive. A suggestion that repeats after being
+dismissed, blocks the ordinary workflow or requires a network call to compute is a defect.
+
+**Not part of this step:** a second scheduler, a second board, a second accounting system, a
+mandatory account or service, and any visual imitation of another product's identity.
+
 ## Phase 44 — On-demand operation, native schedules, notifications and later frontends (owner direction, 2026-12-06, recorded)
 
 Clarifies and extends 25.5–25.10 (especially 25.7–25.9), 32.4, and the
@@ -10463,13 +10498,23 @@ decision.
    only when they pass.
 2. **Headless first.** Behaviour belongs in a library crate so it can be tested
    without a window system; the UI stays a thin view.
-3. **No unspecified data in the repository.** Proprietary binaries, extracted
+3. **Progressive disclosure (owner direction, 2026-12-06).** *Simple tasks must remain simple;
+   advanced functionality must remain discoverable and accessible without overwhelming the user.*
+   This is a project-wide acceptance rule, not a feature of one view. It means sensible defaults
+   and a clear primary action; optional technical detail rather than absent technical detail; no
+   mandatory technical configuration where reliable automatic detection can answer the question
+   (39.9 locality is the standing example); advanced features available from the beginning, never
+   gated behind an assumed experience level; and the three communication profiles affecting
+   explanation, never quality or capability. A configuration surface that grows into an oversized
+   form of every option has failed this rule even when every option works — the Model Library and
+   the automatic assignment (39.10) are the reference for the intended shape.
+4. **No unspecified data in the repository.** Proprietary binaries, extracted
    resources and decompiled output stay outside the git history; only behavioural
    facts and original code/docs are committed.
-4. **Honest status.** `ImplementationStatus.md` records what is verified, with the
+5. **Honest status.** `ImplementationStatus.md` records what is verified, with the
    evidence (test counts, commands). Pending work is listed, never implied to be
    finished.
-5. **Shared main branch (owner decision, 2026-11-28).** Keep `main` as the
+6. **Shared main branch (owner decision, 2026-11-28).** Keep `main` as the
    canonical collaboration and handoff branch because a collaborating agent
    works from the owner's local checkout rather than directly from GitHub.
    Prefer small coherent commits to main, or promptly merge conflict-free
