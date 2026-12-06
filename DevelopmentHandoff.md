@@ -2091,3 +2091,93 @@ Removal, as one reviewed vertical over the same contract: the evidence gathering
 routes reference the model, what is shared), the removal call through the adapter, verification through
 the listing, and a surface action gated by `ModelManagement::remove` — with the same fixture discipline
 this slice used, and the same rule that cancelling or failing changes no configuration.
+
+## 2026-12-06 — Removal, update and a bundled Arabic face
+
+### Original goal
+
+Complete Phase 39.4's remaining native management operations in the owner's priority order — a full
+reviewed removal, then update, then storage selection — and remove the dependency on installed system fonts
+for Arabic, while preserving the delivered installation workflow and the 3,136-test baseline.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `0a925a4`, equal to `origin` |
+| Verified production revision | `8d36a78` |
+| Baseline suite | **3,136** workspace tests |
+| Installed engine | `ollama 0.40.21`, loopback, one model installed and untouched |
+
+### Investigation, before any code
+
+`DELETE /api/delete` with `{"model": …}` is the documented removal and answers 200 "Model successfully
+deleted". There is **no separate update call**: an update is a pull of the same identifier, verified through
+the artifact revision the listing reports (`digest`, observed live on `/api/tags`). **No API reports the
+engine's store**: `OLLAMA_MODELS` is the documented configuration and `~/.ollama/models` the documented
+default, and a client can read neither from a server it did not start. Noto Sans Arabic is in Google Fonts'
+`ofl` directory with `license: "OFL"`, the Noto Project Authors' copyright and the full SIL OFL 1.1 text,
+844,676 bytes — read from the upstream repository, not from a package summary.
+
+### The decisions worth reading
+
+**Removal asks three questions and admits the rest.** Installed comes from the listing, loaded from the
+process listing, and they are reported apart because a loaded model may be idle. Routes, locks and the manual
+chat selection come from the catalogue; workloads from the board's live entries. What no client can know —
+another program's use, the space that actually returns when layers are shared, the engine's store — is
+listed as unknown rather than implied.
+
+**A review is revalidated, not trusted.** Submission re-reads the connection, the artifact digest and the
+live workloads. A model replaced under the review, or a run that started while the window was open, refuses
+the removal. The race is closed from both ends: the start path refuses a workload on a model whose removal
+is in flight, and a removal refuses while a run uses the model. After the request leaves, the outcome is one
+of *removed*, *still present* or **unknown** — never a claim that nothing changed.
+
+**The catalogue keeps its history.** A verified removal switches the entry off and stamps `removed_at`; the
+owner's price, quota, capability and route decisions survive, routes are reported with their locks and
+never rewritten, and the repair path is the existing automatic assignment, offered not taken.
+
+**Update is the same download, told apart by revision.** `ObservedMetadata.digest` records the artifact the
+provider reported, the review names the revision it replaces, and a changed digest retires the runtime
+locality observation — evidence about the old artifact is not evidence about the new one. Rollback is not
+offered because the engine cannot restore an artifact.
+
+**Arabic no longer depends on the machine.** Noto Sans Arabic (OFL-1.1) ships with its licence text and is
+compiled into the binary the way the icon font already is, used when no installed face covers the script
+(an installed covering face is still preferred). A test asserts the compiled-in bytes cover the Arabic
+sample, so a replacement font that cannot draw the script fails the suite.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace` | **3,158 passed, 0 failed, 15 ignored** (baseline 3,136 preserved, 22 added) |
+| `cargo test --locked --workspace --all-targets` | **3,135 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+### What is not done, and is not claimed
+
+- **Storage selection and migration.** Reporting exists in the installation review (default store, free
+  space, headroom, and an explicit refusal for a remote engine). Choosing a store needs the engine
+  restarted with its own environment — possible only for an engine this build starts — and migration needs
+  validation, verified copying, a decision about the previous copy and a recovery path.
+- **Update rollback**, because the engine cannot restore a previous artifact.
+- **Arabic shaping and bidirectional layout**, which the bundled face does not address: it fixes glyph
+  availability, which was the reported defect.
+- **No live removal, update or download.** Every fixture runs against a scripted provider; the owner's
+  installed model was not touched.
+- Model-management settings are not a separate application: everything lives in the Model Library, the
+  installation/removal windows and the existing catalogue.
+
+### Phase 39 remainder, and the transition to Phase 42
+
+39.4 is now as complete as the provider's own interfaces allow: discovery, installation, removal, update and
+storage reporting. What remains in Phase 39 is 39.1 (reuse investigation evidence, already recorded in
+`Docs/ProviderReuseInvestigation-2026-12-05.md`), 39.5's hardware-aware recommendation catalogue (the
+estimates exist; a maintained recommendation list does not), 39.6's first-run setup beyond the wizard already
+delivered, and 39.8's extended statistics. None of them block Phase 42, whose UI consolidation and shared
+toolkit work can proceed on the surfaces this slice completed.

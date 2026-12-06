@@ -196,6 +196,16 @@ fn facts(
             ),
         );
     }
+    if let Some(digest) = &review.replaces {
+        ui.label(
+            RichText::new(model.tf(
+                "install.fact.replaces",
+                &[("digest", &digest.chars().take(19).collect::<String>())],
+            ))
+            .small()
+            .color(palette.warning),
+        );
+    }
     if review.already_present {
         ui.label(
             RichText::new(model.t("install.fact.present"))

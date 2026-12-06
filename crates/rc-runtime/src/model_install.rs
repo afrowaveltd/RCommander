@@ -32,10 +32,16 @@ use std::time::{Duration, Instant};
 /// The catalogue holds what the provider last reported, so a review can be built without asking the
 /// engine anything — which is what keeps opening a review free of network traffic. `present` says the
 /// provider is already listing it; `size_bytes` is the size the provider reported, when it reported one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KnownModel {
     pub present: bool,
     pub size_bytes: Option<u64>,
+    /// The artifact revision currently recorded for this identifier, when one is recorded.
+    ///
+    /// This is what turns a download of a known identifier into a *replacement* the owner is told about:
+    /// the review can say which revision it would replace, and the verification can say whether the
+    /// revision actually changed.
+    pub installed_digest: Option<String>,
 }
 
 /// What this build can tell an owner before a download starts.
@@ -48,6 +54,11 @@ pub struct InstallReview {
     pub model: String,
     /// True when the provider already lists this model, so the download may be a no-op re-verification.
     pub already_present: bool,
+    /// The revision this download would replace, when the identifier is installed with a known one.
+    ///
+    /// `None` means an installation rather than a replacement, which is a different thing to tell an owner:
+    /// an update can change the behaviour, capabilities and performance of work they already rely on.
+    pub replaces: Option<String>,
     /// Where the engine keeps models, when this build can name it honestly.
     pub destination: Option<String>,
     /// The size the provider reported for this model, when it reported one.
@@ -178,6 +189,7 @@ pub fn review(
     }
     let already_present = known.present;
     let expected_bytes = known.size_bytes;
+    let replaces = known.installed_digest.clone().filter(|_| known.present);
 
     let mut uncertainty = Vec::new();
     let mut destination = None;
@@ -235,6 +247,7 @@ pub fn review(
         kind: connection.kind.label().to_string(),
         model: model.to_string(),
         already_present,
+        replaces,
         destination,
         expected_bytes,
         disk,
@@ -413,6 +426,8 @@ pub enum InstallOutcome {
         /// The identifier the provider lists, which may carry its default tag.
         listed: String,
         size_bytes: Option<u64>,
+        /// The artifact revision the provider reports now, when it reports one.
+        digest: Option<String>,
     },
     /// The transfer finished but the listing does not show the model: not a success.
     Unverified { reason: String },
@@ -504,6 +519,7 @@ pub fn verify(
             Some(entry) => InstallOutcome::Installed {
                 listed: entry.id,
                 size_bytes: entry.size,
+                digest: entry.digest,
             },
             None => InstallOutcome::Unverified {
                 reason: "the provider does not list the model it just transferred".to_string(),

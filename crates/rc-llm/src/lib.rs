@@ -155,6 +155,12 @@ pub struct Model {
     pub id: String,
     /// Size on disk in bytes, when the provider reports it.
     pub size: Option<u64>,
+    /// The artifact's own revision digest, when the provider reports one.
+    ///
+    /// This is what makes "is this the same model I measured?" answerable: an update that changes the
+    /// artifact changes this, and evidence recorded against the old digest must not be presented as
+    /// evidence about the new one.
+    pub digest: Option<String>,
     /// Parameter count as text (`7B`), when known.
     pub parameters: Option<String>,
     /// What the model can do (`completion`, `tools`, `vision`, `thinking`).
@@ -612,6 +618,17 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
         ModelManagement::none()
     }
 
+    /// Remove one model through the provider's own interface.
+    ///
+    /// Deliberately not "delete these files": the store belongs to the provider, layers may be shared with
+    /// models that stay, and a build that removed a directory would corrupt both. The default refuses,
+    /// so a provider that has no supported removal simply does not offer one.
+    fn remove_model(&self, _model: &str) -> Result<(), LlmError> {
+        Err(LlmError::new(
+            "this provider does not implement model removal",
+        ))
+    }
+
     /// Install one model, reporting every frame the provider sends.
     ///
     /// `control` carries cancellation through the shared transport, and cancelling closes the connection:
@@ -892,6 +909,25 @@ impl OllamaProvider {
             .map_err(LlmError::from_http)
     }
 
+    /// One request with a body, for the verbs the engine documents beyond GET and POST.
+    fn delete(&self, path: &str, body: &str) -> Result<http::Response, LlmError> {
+        let options = self.options()?;
+        let budget = http::Budget::new(self.timeout);
+        let limit = budget.response_bytes;
+        self.client()?
+            .send(
+                "DELETE",
+                path,
+                Some(body),
+                &options,
+                budget,
+                &StreamControl::default(),
+            )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
+            .map_err(LlmError::from_http)
+    }
+
     fn post(&self, path: &str, body: &str) -> Result<http::Response, LlmError> {
         let options = self.options()?;
         let budget = http::Budget::new(self.timeout);
@@ -924,6 +960,9 @@ struct TagEntry {
     name: String,
     #[serde(default)]
     size: u64,
+    /// The manifest digest, documented and observed on `/api/tags` for the installed engine.
+    #[serde(default)]
+    digest: String,
     #[serde(default)]
     details: TagDetails,
     #[serde(default)]
@@ -990,6 +1029,7 @@ pub fn parse_models(body: &str) -> Result<Vec<Model>, LlmError> {
         .map(|entry| Model {
             id: entry.name,
             size: Some(entry.size).filter(|size| *size > 0),
+            digest: Some(entry.digest.trim().to_string()).filter(|digest| !digest.is_empty()),
             parameters: Some(entry.details.parameter_size).filter(|text| !text.is_empty()),
             capabilities: entry.capabilities,
         })
@@ -1175,6 +1215,26 @@ impl Provider for OllamaProvider {
         // One source for the declaration: an adapter cannot claim more than its kind does, because the
         // management surfaces decide from the kind before any adapter exists.
         rc_core::providers::ProviderKind::Ollama.model_management()
+    }
+
+    fn remove_model(&self, model: &str) -> Result<(), LlmError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(LlmError::new("a model identifier is required"));
+        }
+        if self.api_key.is_some() {
+            // The same honesty as the download path: the shared request builder applies no per-request
+            // credentials, so a removal over an authenticated connection would fail confusingly.
+            return Err(LlmError::new(
+                "removing a model over an authenticated Ollama connection is not implemented",
+            ));
+        }
+        let body = serde_json::json!({ "model": model }).to_string();
+        let response = self.delete("/api/delete", &body)?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, "/api/delete"));
+        }
+        Ok(())
     }
 
     fn pull_model(

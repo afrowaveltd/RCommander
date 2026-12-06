@@ -389,6 +389,7 @@ impl Provider for StrataProvider {
             .observation(&self.client()?, &StreamControl::default())?
             .into_iter()
             .map(|one| Model {
+                digest: None,
                 capabilities: one.capabilities(),
                 id: one.name,
                 size: None,

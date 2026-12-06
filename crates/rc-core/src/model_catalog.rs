@@ -55,6 +55,12 @@ pub struct ObservedMetadata {
     /// Advertised size on disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// The artifact revision the provider reported, when it reported one.
+    ///
+    /// Kept so a later observation can say whether the artifact changed: an update that alters this digest
+    /// is a different model for every purpose evidence is used for, even though the identifier is the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 /// Rates in millionths of a US dollar per million tokens.
@@ -178,6 +184,13 @@ pub struct ModelProfile {
     /// the classification always uses the freshest evidence there is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_locality: Option<crate::locality::RuntimeLocality>,
+    /// When a verified removal took this model off the provider (Unix seconds).
+    ///
+    /// The entry itself is kept: it holds the owner's price, quotas, capabilities and route decisions, and a
+    /// reinstall must not have to rediscover them. It is set together with `enabled: false`, so a removed
+    /// model cannot be selected for immediate inference while its history survives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<i64>,
 }
 
 impl ModelProfile {
@@ -795,6 +808,7 @@ mod tests {
                     unmapped: ["sparkle-mode".to_string()].into_iter().collect(),
                     parameters: Some("1B".into()),
                     size_bytes: Some(900 * 1024 * 1024),
+                    digest: None,
                 }),
                 ..ModelProfile::default()
             }],

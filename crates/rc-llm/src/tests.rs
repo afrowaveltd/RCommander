@@ -225,6 +225,7 @@ fn a_sizes_and_roles_are_rendered_for_the_picker() {
     let model = Model {
         id: "m".into(),
         size: None,
+        digest: None,
         parameters: None,
         capabilities: Vec::new(),
     };
@@ -863,9 +864,10 @@ fn only_the_kinds_that_implement_model_management_claim_it() {
     use rc_core::providers::ProviderKind;
     let ollama = ProviderKind::Ollama.model_management();
     assert!(ollama.discover && ollama.install && ollama.storage);
-    // Removal and update are documented by the engine but not implemented here, so this build does not
-    // claim them: a capability a surface cannot perform must not be announced.
-    assert!(!ollama.remove && !ollama.update);
+    // Removal and update are implemented through the provider's own documented operations, so they are
+    // declared; a capability a surface cannot perform would not be.
+    assert!(ollama.remove);
+    assert!(ollama.update);
     // A provider this build cannot install on says so, so no surface offers a control that fails.
     for kind in [
         ProviderKind::Strata,

@@ -53,6 +53,8 @@ impl Provider for Scripted {
             .map(|id| LlmModel {
                 id: id.clone(),
                 size: Some(42_000_000),
+                // The provider reports a revision, which is what makes an update verifiable.
+                digest: Some("sha256:fixture".into()),
                 parameters: Some("8B".into()),
                 capabilities: vec!["completion".into(), "tools".into()],
             })
@@ -117,6 +119,7 @@ fn model_with_engine(dir: &std::path::Path) -> Model {
                 unmapped: Default::default(),
                 parameters: Some("7B".into()),
                 size_bytes: Some(4_000_000_000),
+                digest: None,
             }),
             ..ModelProfile::default()
         }],
@@ -462,11 +465,98 @@ fn the_install_outcome_type_stays_distinguishable() {
     assert!(
         InstallOutcome::Installed {
             listed: "m".into(),
-            size_bytes: None
+            size_bytes: None,
+            digest: None,
         }
         .is_success()
     );
     assert!(!InstallOutcome::Unverified { reason: "x".into() }.is_success());
     assert!(!InstallOutcome::Cancelled.is_success());
     assert!(!InstallOutcome::Failed { reason: "x".into() }.is_success());
+}
+
+#[test]
+fn a_download_of_an_installed_identifier_is_reported_as_a_replacement_and_retires_stale_evidence() {
+    // Updating is a pull of the same identifier through the same machinery. What makes it an update rather
+    // than an installation is the revision: the catalogue records the installed digest, the review says
+    // which revision it would replace, and a changed digest retires the runtime observation that described
+    // the previous artifact.
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = model_with_engine(dir.path());
+    // The catalogue already has the model, with a recorded revision and a runtime observation.
+    model
+        .settings
+        .agent
+        .model_catalog
+        .models
+        .push(ModelProfile {
+            id: "qwen3:8b".into(),
+            connection_id: "engine".into(),
+            model_id: "qwen3:8b".into(),
+            enabled: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            observed: Some(rc_core::model_catalog::ObservedMetadata {
+                observed_at: 1_795_700_000,
+                capabilities: [Capability::Text].into_iter().collect(),
+                unmapped: Default::default(),
+                parameters: Some("8B".into()),
+                size_bytes: Some(4_900_000_000),
+                digest: Some("sha256:old".into()),
+            }),
+            runtime_locality: Some(rc_core::locality::RuntimeLocality {
+                endpoint: "http://127.0.0.1:11434".into(),
+                local_weights: true,
+                at: 1_795_700_000,
+            }),
+            ..ModelProfile::default()
+        });
+    model.set_ai_provider(Some(std::sync::Arc::new(Scripted {
+        listed: vec!["existing:7b".into(), "qwen3:8b".into()],
+        frames: SUCCESS_FRAMES.to_vec(),
+        ..Scripted::default()
+    })));
+    model.open_install_review();
+    model.install_set_model("qwen3:8b");
+    let review = model
+        .install_draft()
+        .and_then(|draft| draft.review.clone())
+        .expect("a review");
+    assert!(review.already_present, "the identifier is installed");
+    assert_eq!(review.replaces.as_deref(), Some("sha256:old"));
+    // The provider now reports a different artifact, so the recorded observation no longer describes it.
+    model.install_set_test_after(false);
+    model.install_approve();
+    settle(&mut model);
+    let profile = model
+        .settings
+        .agent
+        .model_catalog
+        .models
+        .iter()
+        .find(|profile| profile.model_id == "qwen3:8b")
+        .expect("the entry");
+    assert_eq!(
+        profile
+            .observed
+            .as_ref()
+            .and_then(|observed| observed.digest.as_deref()),
+        Some("sha256:fixture"),
+        "the observed revision is refreshed to what the provider reports"
+    );
+    assert!(
+        profile.runtime_locality.is_none(),
+        "evidence gathered about the previous revision is retired"
+    );
+    // And no duplicate entry appeared.
+    assert_eq!(
+        model
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .filter(|profile| profile.model_id == "qwen3:8b")
+            .count(),
+        1
+    );
 }

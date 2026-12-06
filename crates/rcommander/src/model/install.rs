@@ -241,6 +241,11 @@ impl Model {
             size_bytes: known_profile
                 .and_then(|profile| profile.observed.as_ref())
                 .and_then(|observed| observed.size_bytes),
+            // The revision currently recorded, so a download of a known identifier is reported as the
+            // replacement it is rather than as a fresh installation.
+            installed_digest: known_profile
+                .and_then(|profile| profile.observed.as_ref())
+                .and_then(|observed| observed.digest.clone()),
         };
         match model_install::review(connection, model, known, MemoryFacts::now()) {
             Ok(review) => (Some(review), None),
@@ -413,8 +418,24 @@ impl Model {
         let test_after = job.test_after;
         self.install_job = None;
         match outcome {
-            InstallOutcome::Installed { listed, size_bytes } => {
-                self.install_succeeded(&connection, &listed, size_bytes, test_after);
+            InstallOutcome::Installed {
+                listed,
+                size_bytes,
+                digest,
+            } => {
+                let replaces = self
+                    .install_draft
+                    .as_ref()
+                    .and_then(|draft| draft.review.as_ref())
+                    .and_then(|review| review.replaces.clone());
+                self.install_succeeded(
+                    &connection,
+                    &listed,
+                    size_bytes,
+                    digest,
+                    replaces,
+                    test_after,
+                );
             }
             InstallOutcome::Unverified { reason } => {
                 let text = self.tf("install.unverified", &[("reason", &reason)]);
@@ -460,8 +481,30 @@ impl Model {
         connection: &str,
         listed: &str,
         size_bytes: Option<u64>,
+        digest: Option<String>,
+        replaces: Option<String>,
         test_after: bool,
     ) {
+        // An artifact change is not a metadata refresh: what was measured about the previous revision does
+        // not describe this one, so the recorded runtime observation is retired. Discovery does the same
+        // when it sees a new digest, and this makes the case true even if the caller never rediscovers.
+        let artifact_changed = replaces
+            .as_deref()
+            .zip(digest.as_deref())
+            .is_some_and(|(before, after)| before != after);
+        if artifact_changed
+            && let Some(profile) = self
+                .settings
+                .agent
+                .model_catalog
+                .models
+                .iter_mut()
+                .find(|profile| profile.model_id == listed)
+        {
+            // The provider confirmed its weights, but at a *different* revision: an observation about the
+            // previous artifact is not evidence about this one, so it is retired rather than carried over.
+            profile.runtime_locality = None;
+        }
         // The catalogue is updated by the same discovery the provider page runs: a newly installed model
         // arrives switched off, and an existing entry is refreshed rather than duplicated, because
         // discovery keys on the binding rather than on the identifier the owner typed.

@@ -2194,12 +2194,14 @@ impl rc_llm::Provider for StubProvider {
             rc_llm::Model {
                 id: "coder:7b".into(),
                 size: Some(4_700_000_000),
+                digest: None,
                 parameters: Some("7.6B".into()),
                 capabilities: vec!["completion".into(), "tools".into()],
             },
             rc_llm::Model {
                 id: "chat:3b".into(),
                 size: None,
+                digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
             },
@@ -2287,6 +2289,7 @@ impl rc_llm::Provider for ChatStub {
         Ok(vec![rc_llm::Model {
             id: "chat:3b".into(),
             size: None,
+            digest: None,
             parameters: None,
             capabilities: vec!["completion".into()],
         }])
@@ -3826,6 +3829,7 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
             Ok(vec![Model {
                 id: "local-chat:1b".into(),
                 size: None,
+                digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
             }])
@@ -5153,6 +5157,7 @@ fn library_app(left: &std::path::Path, right: &std::path::Path) -> RCommanderApp
                     unmapped: Default::default(),
                     parameters: Some("8.2B".into()),
                     size_bytes: Some(4_900_000_000),
+                    digest: None,
                 }),
                 ..ModelProfile::default()
             },
@@ -5477,6 +5482,7 @@ fn the_installation_review_draws_its_facts_and_downloads_nothing_until_the_butto
                 unmapped: Default::default(),
                 parameters: Some("7B".into()),
                 size_bytes: Some(4_000_000_000),
+                digest: None,
             }),
             ..rc_core::model_catalog::ModelProfile::default()
         }],
@@ -5555,4 +5561,121 @@ fn the_installation_window_is_not_offered_when_no_provider_can_install() {
         harness.state_mut().model.open_install_review(),
         rcommander::model::CommandOutcome::Failed(_)
     ));
+}
+
+#[test]
+fn the_removal_review_draws_its_evidence_and_removes_nothing_until_confirmed() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    use rc_llm::{ChatReply, ChatRequest, LlmError, Model as LlmModel, ModelDetails, Provider};
+
+    /// A provider that lists one model and accepts a removal, so the window has something to draw.
+    #[derive(Debug)]
+    struct Scripted {
+        listed: Vec<String>,
+    }
+
+    impl Provider for Scripted {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(self
+                .listed
+                .iter()
+                .map(|id| LlmModel {
+                    id: id.clone(),
+                    size: Some(5_000_000_000),
+                    digest: Some(format!("sha256:{id}")),
+                    parameters: Some("8B".into()),
+                    capabilities: vec!["completion".into()],
+                })
+                .collect())
+        }
+        fn model_details(&self, _model: &str) -> Result<Option<ModelDetails>, LlmError> {
+            Ok(None)
+        }
+        fn model_loaded(&self, _model: &str) -> Result<Option<bool>, LlmError> {
+            Ok(Some(true))
+        }
+        fn chat(&self, _request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            Err(LlmError::new("this fixture does not answer"))
+        }
+        fn model_management(&self) -> rc_llm::ModelManagement {
+            rc_core::providers::ProviderKind::Ollama.model_management()
+        }
+        fn remove_model(&self, _model: &str) -> Result<(), LlmError> {
+            Ok(())
+        }
+    }
+
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection::new("engine", "http://127.0.0.1:11434")],
+        models: vec![ModelProfile {
+            id: "qwen3:8b".into(),
+            connection_id: "engine".into(),
+            model_id: "qwen3:8b".into(),
+            enabled: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            observed: Some(rc_core::model_catalog::ObservedMetadata {
+                observed_at: 1_795_780_800,
+                capabilities: [Capability::Text].into_iter().collect(),
+                unmapped: Default::default(),
+                parameters: Some("8B".into()),
+                size_bytes: Some(5_000_000_000),
+                digest: Some("sha256:qwen3:8b".into()),
+            }),
+            ..ModelProfile::default()
+        }],
+        routes: vec![rc_core::model_catalog::RoutingPreference {
+            task: "chat".into(),
+            model_ids: vec!["qwen3:8b".into()],
+            locked: true,
+            ..rc_core::model_catalog::RoutingPreference::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    app.model
+        .set_ai_provider(Some(std::sync::Arc::new(Scripted {
+            listed: vec!["qwen3:8b".into()],
+        })));
+    // The library offers the removal action because the provider implements it and the model is installed.
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    assert!(shows(&harness, "library.action.remove"));
+    assert_eq!(
+        harness.state_mut().model.open_remove_review("qwen3:8b"),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    // The review names the model, the revision, the loaded state and the locked route that references it.
+    assert!(shows(&harness, "remove.title"));
+    assert!(shows(&harness, "remove.fact.loaded"));
+    // The composed lines carry placeholders, so what they say is checked where it is decided: the review's
+    // own evidence names the revision and the locked route.
+    let draft = harness
+        .state_mut()
+        .model
+        .removal_draft()
+        .cloned()
+        .expect("a review");
+    assert_eq!(draft.evidence.digest.as_deref(), Some("sha256:qwen3:8b"));
+    assert_eq!(draft.evidence.loaded, Some(true));
+    assert_eq!(draft.evidence.routes.len(), 1);
+    assert!(draft.evidence.routes[0].locked);
+    // Nothing has been removed merely by reviewing it.
+    assert!(shows(&harness, "remove.confirm"));
+    assert_eq!(
+        harness.state_mut().model.settings.agent.model_catalog,
+        before
+    );
 }

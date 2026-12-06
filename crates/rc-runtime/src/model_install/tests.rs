@@ -35,6 +35,7 @@ impl Scripted {
                 .map(|id| Model {
                     id: (*id).to_string(),
                     size: Some(1_000_000_000),
+                    digest: Some("sha256:fixture".into()),
                     parameters: Some("8B".into()),
                     capabilities: vec!["completion".into()],
                 })
@@ -139,7 +140,8 @@ fn a_streamed_installation_is_verified_by_the_providers_own_listing() {
         outcome,
         InstallOutcome::Installed {
             listed: "qwen3:8b".into(),
-            size_bytes: Some(1_000_000_000)
+            size_bytes: Some(1_000_000_000),
+            digest: Some("sha256:fixture".into()),
         }
     );
     assert!(outcome.is_success());
@@ -305,6 +307,7 @@ fn a_download_that_cannot_fit_is_refused_before_anything_is_requested() {
     let huge = [Model {
         id: "huge:4000b".into(),
         size: Some(4_000_000_000_000),
+        digest: None,
         parameters: Some("4000B".into()),
         capabilities: vec!["completion".into()],
     }];
@@ -314,6 +317,7 @@ fn a_download_that_cannot_fit_is_refused_before_anything_is_requested() {
     let known = KnownModel {
         present: false,
         size_bytes: huge.first().and_then(|entry| entry.size),
+        installed_digest: None,
     };
     match review(&connection, "huge:4000b", known, memory) {
         Err(InstallRefusal::NoRoom {
@@ -358,6 +362,7 @@ fn a_review_of_a_model_already_present_says_so() {
     let listed = [Model {
         id: "qwen3:8b".into(),
         size: Some(4_900_000_000),
+        digest: None,
         parameters: Some("8B".into()),
         capabilities: vec!["completion".into()],
     }];
@@ -365,6 +370,7 @@ fn a_review_of_a_model_already_present_says_so() {
     let known = KnownModel {
         present: true,
         size_bytes: listed.first().and_then(|entry| entry.size),
+        installed_digest: Some("sha256:qwen3:8b".into()),
     };
     let review = review(&connection, "qwen3:8b", known, memory).expect("a review");
     assert!(review.already_present);

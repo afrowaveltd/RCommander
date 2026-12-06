@@ -104,6 +104,7 @@ impl Provider for ToolProvider {
         Ok(vec![LlmModel {
             id: "stub:1b".into(),
             size: None,
+            digest: None,
             parameters: None,
             capabilities: vec!["completion".into(), "tools".into()],
         }])

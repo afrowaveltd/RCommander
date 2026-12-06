@@ -10227,3 +10227,101 @@ asset to the tree is the owner's decision, not this slice's.
   the live evidence is the engine version and the two frame shapes above, obtained without transferring a
   model.
 - **The layer-progress field names are documented, not observed** (see the table).
+
+## 2026-12-06 — Removal, update and a bundled Arabic face (39.4, second slice)
+
+Continuation on `development/saturday-workspace-followup` from `0a925a4` / verified production revision
+`8d36a78`. The installation vertical and the glyph-coverage correction were accepted; this slice adds the
+next native management operations, and delivers the font portability the previous slice recorded as a
+follow-up.
+
+### What was investigated
+
+| Question | Evidence |
+| --- | --- |
+| Is removal documented? | Yes: `DELETE /api/delete` with `{"model": "…"}` answering 200 "Model successfully deleted" — [official reference](https://docs.ollama.com/api/delete) |
+| How is a model updated? | By pulling the same identifier again: the engine documents no separate update call, so update reuses the installation machinery and is verified through the artifact revision the listing reports (`digest`, observed live on `/api/tags`). |
+| Can a client see the engine's store? | **No API reports it.** `OLLAMA_MODELS` is the documented configuration and `~/.ollama/models` the documented default; the client can read neither from a server it did not start, so the review names the default and says it defaulted. |
+| Which Arabic faces are redistributable? | Google Fonts ships **Noto Sans Arabic** under `license: "OFL"`, copyright "The Noto Project Authors (<https://github.com/notofonts/arabic>)", with the full SIL OFL 1.1 text as `OFL.txt`; the variable font is 844,676 bytes. Verified by reading both files from the upstream repository, not from a package summary. |
+
+### Removal (39.4 §1–§4)
+
+`rc_runtime::model_remove` gathers evidence and refuses early: **installed** is answered by the provider's
+listing, **loaded** by its process listing, and the two are reported as separate facts, because a loaded
+model may simply be idle. Routes, locked assignments and the manual chat selection come from the
+catalogue; workloads come from the board's own live entries. What no client can know is stated rather than
+guessed: whether another program is using the model, how much space actually returns (layers may be
+shared), and where the engine keeps its files.
+
+The review is **revalidated at submission** — connection identity and the artifact digest — so a model that
+changed under the owner is refused as stale rather than deleted. A workload using the model blocks the
+removal; it is never terminated. The race is closed from both ends: the start path refuses a workload on a
+model whose removal is in flight, and a removal refuses while a run uses the model.
+
+Afterwards a verified removal keeps the catalogue entry — the owner's price, quotas, capabilities and route
+decisions survive — and switches it off with a `removed_at` stamp, so nothing routes to a model that is
+gone. Routes are reported with their locks and **never rewritten**; the repair path is the existing
+automatic assignment, offered not taken. The outcome is verified through the listing, and the three
+possible answers are kept distinct: removed, still present, and **unknown** (the request was sent and the
+provider could not be asked — never reported as "nothing changed").
+
+### Update (39.4 §2)
+
+Update is a pull of the same identifier through the existing machinery, so there is no second download
+system. What makes it an update is the revision: `ObservedMetadata.digest` records the artifact the
+provider reported, the review says which revision it would replace, and a changed digest **retires the
+runtime locality observation** — evidence about the previous artifact is not evidence about this one.
+`ObservationReport.replaced` names the models whose artifact changed, distinct from a metadata refresh.
+Rollback is not offered, because the engine cannot restore a previous artifact and this build will not
+promise what it cannot do.
+
+### Storage (39.4 §5)
+
+Reporting only, and it is in the installation review: the documented default store (labelled as defaulted),
+the free space on that volume, the download headroom, and — for a remote engine — an explicit refusal,
+because its store is not this build's to inspect. **Choosing** a store and **migrating** one are recorded
+as bounded follow-ups: a store change needs the engine restarted with its own environment, which this build
+can only do for an engine it started itself, and migration additionally needs source/destination
+validation, verified copying, a decision about the previous copy and a recovery path.
+
+### Arabic font portability (§4)
+
+The coverage check from the previous slice is kept, and the machine dependency it exposed is now removed:
+**Noto Sans Arabic (SIL OFL 1.1)** ships in `crates/rcommander/assets/fonts/` with its full licence text
+beside it, compiled into the binary exactly as the bundled icon font is, and used when no installed face
+covers the script. An installed covering face is still preferred, so an owner whose system draws their
+language well keeps it. A test asserts the compiled-in bytes cover the Arabic sample — a replacement font
+that cannot draw the script fails the suite instead of shipping boxes — and the About dialog names both
+bundled families with their licences.
+
+This fixes **glyph availability**. Correct Arabic shaping and bidirectional layout are separate acceptance
+requirements and are untouched by it.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,158 passed, 0 failed, 15 ignored** (3,136 preserved, 22 added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,135 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New tests: 9 in `rc_runtime::model_remove` (evidence with the three unknowables, not-installed, a workload
+blocking, a stale artifact, verified removal, still-present, a refused call, an unknowable outcome after
+loss, unsupported and remote refusals, route uses with locks); 9 in `rcommander/tests/model_remove.rs`
+(review-only changes nothing, verified removal keeps and disables the entry, stale review, refusal and
+still-present, unlisted model, no removal for Strata, the in-flight guard, library readiness after removal,
+the audit trail); 1 update fixture (a replacement retires stale evidence and does not duplicate); 2 bundled
+font fixtures (coverage of the compiled bytes, installed face preferred); 1 kittest fixture drawing the
+removal review.
+
+### Not done, and not claimed
+
+- **Storage selection and migration** (see above) are recorded follow-ups, not features.
+- **Update rollback** is not offered: the engine cannot restore a previous artifact.
+- **Arabic shaping and bidi layout** remain separate requirements; the bundled face fixes coverage only.
+- No live model was removed or updated. The owner's installed model was never touched: every removal and
+  update fixture runs against a scripted provider, and the live evidence is the documented API plus the
+  read-only probes recorded above.

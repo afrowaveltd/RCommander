@@ -213,6 +213,8 @@ pub enum Action {
     OpenProviders,
     /// Open the reviewed automatic assignment.
     AssignAutomatically,
+    /// Open the reviewed removal for this model.
+    RemoveModel,
 }
 
 impl Action {
@@ -224,6 +226,7 @@ impl Action {
             Action::StartProvider => "library.action.start",
             Action::OpenProviders => "library.action.providers",
             Action::AssignAutomatically => "library.action.assign",
+            Action::RemoveModel => "library.action.remove",
         }
     }
 }
@@ -769,6 +772,11 @@ fn row(catalogue: &ModelCatalog, profile: &ModelProfile, inputs: &Inputs<'_>) ->
     }
     actions.push(Action::OpenProviders);
     actions.push(Action::AssignAutomatically);
+    // Removal only where the provider implements it *and* the model is actually there: offering to remove
+    // a model the engine does not have would be a control that fails when pressed.
+    if ops.remove && origin == Origin::Installed {
+        actions.push(Action::RemoveModel);
+    }
 
     Row {
         model_id: profile.id.clone(),
@@ -1013,6 +1021,7 @@ mod tests {
             unmapped: BTreeSet::new(),
             parameters: Some("8.2B".into()),
             size_bytes: Some(4_900_000_000),
+            digest: None,
         });
         let catalogue = ModelCatalog {
             connections: vec![connection(
@@ -1182,6 +1191,7 @@ mod tests {
             unmapped: BTreeSet::new(),
             parameters: Some("120B".into()),
             size_bytes: Some(70_000_000_000),
+            digest: None,
         });
         let catalogue = ModelCatalog {
             connections: vec![connection(
@@ -1235,7 +1245,7 @@ mod tests {
                 kind == ProviderKind::Ollama,
                 "{kind:?} installation"
             );
-            assert!(!ops.remove, "{kind:?} has no removal adapter yet");
+            assert_eq!(ops.remove, kind == ProviderKind::Ollama, "{kind:?} removal");
             let declared = kind.model_management();
             assert_eq!(ops.install, declared.install, "{kind:?} install agrees");
             assert_eq!(ops.remove, declared.remove, "{kind:?} remove agrees");

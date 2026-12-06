@@ -95,6 +95,7 @@ enum Pending {
     Discover(String),
     Providers,
     Install,
+    Remove(String),
 }
 
 fn header(
@@ -361,6 +362,15 @@ fn draw_row(
                                 *pending = Some(Pending::Providers);
                             }
                         }
+                        Action::RemoveModel => {
+                            if ui
+                                .small_button(model.t("library.action.remove"))
+                                .on_hover_text(model.t("library.action.remove.hint"))
+                                .clicked()
+                            {
+                                *pending = Some(Pending::Remove(row.model_id.clone()));
+                            }
+                        }
                         Action::AssignAutomatically => {
                             if ui.small_button(model.t("library.action.assign")).clicked() {
                                 *pending = Some(Pending::AssignAutomatically);
@@ -586,6 +596,9 @@ fn apply(model: &mut Model, pending: Pending) {
         }
         Pending::Install => {
             let _ = model.open_install_review();
+        }
+        Pending::Remove(model_id) => {
+            let _ = model.open_remove_review(&model_id);
         }
     }
 }

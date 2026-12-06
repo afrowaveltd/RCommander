@@ -379,6 +379,8 @@ type Control = RunControl;
 /// of those stops it at a recorded safe point.
 pub struct RunHandle {
     workload: String,
+    /// The catalogue model this run started on, so a removal can ask what is in use.
+    model_id: String,
     control: Arc<Control>,
     /// Questions this run is waiting for an answer to.
     ///
@@ -620,6 +622,21 @@ impl RunRegistry {
     ///
     /// A finished run is not live: its status is kept so the outcome can be shown, but the workload
     /// may be started again.
+    /// The catalogue models that live runs are using right now.
+    ///
+    /// A finished run is not using anything: the model it used may be replaced or removed freely, which
+    /// is why this refreshes each handle before answering.
+    pub fn models_in_use(&mut self) -> std::collections::BTreeSet<String> {
+        let mut models = std::collections::BTreeSet::new();
+        for handle in self.runs.values_mut() {
+            handle.refresh();
+            if !handle.finished() {
+                models.insert(handle.model_id.clone());
+            }
+        }
+        models
+    }
+
     pub fn is_running(&mut self, workload: &str) -> bool {
         match self.runs.get_mut(workload) {
             Some(handle) => {
@@ -704,6 +721,7 @@ impl RunRegistry {
 /// Start a run on its own worker thread. Only [`RunRegistry`] calls this.
 fn spawn<B: Backend + 'static>(spec: RunSpec, backend: B) -> Result<RunHandle, RunRefused> {
     let workload = spec.workload.clone();
+    let model_id = spec.model_id.clone();
     let control = Arc::new(Control::default());
     let open_approvals: Arc<Mutex<BTreeMap<u64, std::sync::mpsc::Sender<ApprovalDecision>>>> =
         Arc::new(Mutex::new(BTreeMap::new()));
@@ -719,6 +737,7 @@ fn spawn<B: Backend + 'static>(spec: RunSpec, backend: B) -> Result<RunHandle, R
         .map_err(|error| RunRefused::NotStarted(error.to_string()))?;
     Ok(RunHandle {
         workload,
+        model_id: model_id.clone(),
         control,
         open_approvals,
         events,

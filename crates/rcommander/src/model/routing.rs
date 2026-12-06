@@ -359,6 +359,7 @@ pub fn observed_from_provider(models: &[rc_llm::Model]) -> Vec<ObservedModel> {
             capabilities: model.capabilities.iter().cloned().collect(),
             parameters: model.parameters.clone(),
             size_bytes: model.size,
+            digest: model.digest.clone(),
         })
         .collect()
 }
@@ -1027,6 +1028,7 @@ mod tests {
         LlmModel {
             id: id.into(),
             size: Some(1_024),
+            digest: None,
             parameters: Some("1B".into()),
             capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
         }

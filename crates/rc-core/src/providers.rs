@@ -123,15 +123,15 @@ impl ProviderKind {
     /// a button.
     pub fn model_management(self) -> ModelManagement {
         match self {
-            // The reference implementation. Installation is implemented; removal and update are
-            // *documented by the engine* but not implemented by this build, so they are declared false —
-            // a capability this build cannot perform must not grow a control, however supported the
-            // underlying engine is.
+            // The reference implementation: listing, installation, removal, update as a verified
+            // replacement of the same identifier, and a documented model store.
             ProviderKind::Ollama => ModelManagement {
                 discover: true,
                 install: true,
-                remove: false,
-                update: false,
+                remove: true,
+                // Update is a pull of the same identifier, verified by the revision the provider reports:
+                // the same machinery the installation uses, which is why it is declared here.
+                update: true,
                 storage: true,
             },
             // Strata serves inference and lists its own models; it documents no installation interface,
@@ -463,6 +463,12 @@ pub struct ObservedModel {
     pub parameters: Option<String>,
     /// Size on disk, when the provider says.
     pub size_bytes: Option<u64>,
+    /// The artifact revision the provider reports, when it reports one.
+    ///
+    /// Recorded because it is the only thing that answers "is this the same model I measured?". A change in
+    /// this digest is an artifact change, and evidence gathered against the previous one must not be
+    /// presented as evidence about the new one.
+    pub digest: Option<String>,
 }
 
 impl ObservedModel {
@@ -473,6 +479,7 @@ impl ObservedModel {
             capabilities: BTreeSet::new(),
             parameters: None,
             size_bytes: None,
+            digest: None,
         }
     }
 }
@@ -484,6 +491,11 @@ pub struct DiscoveryReport {
     pub added: Vec<String>,
     /// Catalogue ids whose provider-reported metadata was refreshed.
     pub refreshed: Vec<String>,
+    /// Catalogue ids whose artifact revision changed, so stale runtime evidence was retired.
+    ///
+    /// Different from `refreshed`: a size or capability tweak is metadata, while a new digest means the
+    /// model itself was replaced and anything measured about the previous one no longer describes it.
+    pub replaced: Vec<String>,
     /// Catalogue ids this connection no longer advertises. Nothing is deleted: the provider may
     /// be answering from a partially loaded server, and removing a model would silently drop the
     /// owner's price, quotas and grants.
@@ -495,7 +507,10 @@ pub struct DiscoveryReport {
 impl DiscoveryReport {
     /// True when the run changed nothing.
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.refreshed.is_empty() && self.missing.is_empty()
+        self.added.is_empty()
+            && self.refreshed.is_empty()
+            && self.replaced.is_empty()
+            && self.missing.is_empty()
     }
 }
 
@@ -758,6 +773,7 @@ pub fn observe(
             unmapped,
             parameters: model.parameters.clone(),
             size_bytes: model.size_bytes,
+            digest: model.digest.clone(),
         };
         // The binding is (connection, provider model), not the local id: renaming a catalogue id
         // must not make discovery add the same server model a second time.
@@ -766,7 +782,19 @@ pub fn observe(
         });
         match existing {
             Some(existing) => {
-                if existing.observed.as_ref() != Some(&observed_metadata) {
+                let previous = existing.observed.clone();
+                if previous.as_ref() != Some(&observed_metadata) {
+                    // The artifact changed under the same identifier: what a probe said about the previous
+                    // one is not evidence about this one, so it is retired rather than carried over.
+                    if previous
+                        .as_ref()
+                        .and_then(|observed| observed.digest.as_deref())
+                        .zip(observed_metadata.digest.as_deref())
+                        .is_some_and(|(before, after)| before != after)
+                    {
+                        existing.runtime_locality = None;
+                        report.replaced.push(existing.id.clone());
+                    }
                     existing.observed = Some(observed_metadata);
                     report.refreshed.push(existing.id.clone());
                 }

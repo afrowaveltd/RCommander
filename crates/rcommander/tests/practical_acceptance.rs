@@ -211,6 +211,7 @@ fn a_configured_provider_is_discovered_and_selected() {
         listed: Mutex::new(vec![ListedModel {
             id: "tiny:1b".into(),
             size: Some(4_700_000_000),
+            digest: None,
             parameters: Some("1B".into()),
             capabilities: vec!["completion".into()],
         }]),

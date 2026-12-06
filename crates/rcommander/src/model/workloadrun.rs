@@ -52,6 +52,15 @@ impl Model {
         if self.workload_runs.is_running(id) {
             return Err(self.t("workload.run.already_running"));
         }
+        // The other half of the removal race: while a removal is being submitted for a model, no run may
+        // start on it. Refusing here is better than starting work against an artifact that is disappearing.
+        if self
+            .workload_entry(id)
+            .and_then(|entry| entry.status.provider.clone())
+            .is_some_and(|model| self.removal_in_flight(&model))
+        {
+            return Err(self.t("workload.run.removal_in_flight"));
+        }
         let entry = self
             .workload_entry(id)
             .ok_or_else(|| self.t("workload.run.no_record"))?;

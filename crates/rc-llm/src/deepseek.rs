@@ -364,6 +364,7 @@ pub fn parse_models(value: &Value) -> Vec<Model> {
                 capabilities.push("thinking".to_string());
             }
             Some(Model {
+                digest: None,
                 id,
                 // A hosted model occupies no local disk, and the provider does not state a size.
                 size: None,

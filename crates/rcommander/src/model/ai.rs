@@ -498,12 +498,14 @@ mod tests {
             LlmModel {
                 id: "coder:7b".into(),
                 size: Some(4_700_000_000),
+                digest: None,
                 parameters: Some("7.6B".into()),
                 capabilities: vec!["completion".into(), "tools".into()],
             },
             LlmModel {
                 id: "chat:3b".into(),
                 size: None,
+                digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
             },

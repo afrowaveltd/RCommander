@@ -33,6 +33,7 @@ pub mod policy;
 pub mod privacy;
 pub mod prompts;
 pub mod remote;
+pub mod remove;
 pub mod reset;
 pub mod routing;
 pub mod search;
@@ -567,6 +568,15 @@ pub struct Model {
     pub show_install_window: bool,
     /// The installation under review, while its window is open.
     pub install_draft: Option<crate::model::install::InstallDraft>,
+    /// The removal window is open (Phase 39.4).
+    pub show_remove_window: bool,
+    /// The removal under review, while its window is open.
+    pub removal_draft: Option<crate::model::remove::RemovalDraft>,
+    /// Catalogue models whose removal is in flight.
+    ///
+    /// The other half of the race with admission: a workload cannot start on a model while its removal is
+    /// being submitted, exactly as a removal cannot run while a workload uses it.
+    pub removal_in_flight: std::collections::BTreeSet<String>,
     /// The installation in flight, if one is running.
     pub install_job: Option<crate::model::install::InstallJob>,
     /// Which rows the library shows. View state: it belongs to looking, not to the configuration.
@@ -902,6 +912,9 @@ impl Model {
             show_install_window: false,
             install_draft: None,
             install_job: None,
+            show_remove_window: false,
+            removal_draft: None,
+            removal_in_flight: std::collections::BTreeSet::new(),
             library_filter: rc_runtime::model_library::Filter::default(),
             library_sort: rc_runtime::model_library::Sort::default(),
             library_show_advanced: false,

@@ -6071,6 +6071,7 @@ fn about(ui: &mut egui::Ui, model: &mut Model) -> DialogAction {
     ui.label(model.t("about.independent"));
     ui.separator();
     ui.label(model.t("about.license"));
+    ui.label(egui::RichText::new(model.t("about.fonts")).small());
     if ui.button(model.t("dialog.config.ok")).clicked() {
         return DialogAction::Close;
     }

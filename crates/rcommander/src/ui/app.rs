@@ -1746,6 +1746,14 @@ impl eframe::App for RCommanderApp {
                 self.model.show_billing_window = false;
             }
         }
+        if self.model.show_remove_window {
+            // The reviewed removal (39.4): the only path to the provider's delete, and nothing is removed
+            // while the window is merely open.
+            if crate::ui::remove_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_remove_window = false;
+                self.model.removal_draft = None;
+            }
+        }
         if self.model.show_install_window {
             // The reviewed installation (39.4): a window of its own because a download is a decision the
             // owner comes back to, not a dialog that blocks the library behind it.
