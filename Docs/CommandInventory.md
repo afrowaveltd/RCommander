@@ -128,3 +128,73 @@ one native operation and its panel policy:
 Also still open from Phase 39, recorded and deferred: 39.5's maintained recommendation catalogue, 39.6's
 first-run setup beyond the delivered wizard, 39.8's extended statistics, and the storage selection/migration
 follow-ups from 39.4.
+
+## 8. Reveal in panel (Phase 42.2, implemented)
+
+The continuation point in §7 is now implemented as one mechanism with two halves, and the search dialog's
+accepted result is its first caller.
+
+### The decision (`rc_core::reveal`)
+
+`plan(policy, path, facts)` is pure: it takes where the two panels are and whether either already holds the
+entry, and returns the panel, the directory to load (or none), the entry name, and whether to focus and
+select. The rules, strongest first:
+
+1. **An explicit panel choice outranks both automatic policies.** An instruction is not a hint.
+2. **A panel already showing the directory wins under either policy.** The absence of work is not a
+   heuristic, and it is why the classical rule still lands where the owner expects when their panel is
+   already there.
+3. **Classical keeps the initiating panel.** Predictable on purpose: someone with twenty years of dual-panel
+   habits expects results where they started looking.
+4. **Intelligent uses the panel the owner is not working in.** Every input is local state; no provider is
+   consulted, and none may be.
+
+Revealing, focusing and selecting are separate fields of the plan rather than one implied behaviour. A
+directory is revealed as an entry of its parent: "show me this folder" does not mean "enter it". Panel
+identity is logical (`Left`/`Right`), so a right-to-left window draws the same two panels in the other order
+and the policy is unchanged — a fixture asserts that equality rather than trusting it.
+
+### The action (the application)
+
+The application reads the two panels into `Facts`, applies the plan through the one navigation path it
+already has (`open_in`, which records history), and locates the entry **exactly first, then ignoring case** —
+the second is what a case-insensitive file system needs, because there the entry's real name may differ from
+the one the caller has. Cursor, selection and focus then follow the plan. Nothing is reported as revealed
+until the entry is under the cursor.
+
+Three ordinary cases are handled rather than assumed:
+
+| Situation | Behaviour |
+| --- | --- |
+| A name mask or quick filter hides an existing entry | The filter is cleared, the listing re-read, and the message says a filter had to be cleared — not that the file has gone |
+| The target is not in the directory | Reported with both the entry and the directory; **nothing is selected** on the strength of a guess |
+| The owner navigates while a reveal is pending | The request carries its panel and its directory; if the panel has moved on, the request is retired and the owner is told, because their newer navigation outranks it |
+| A request cannot settle | Retired after two attempts rather than retried forever |
+
+### Integration
+
+The search dialog's accepted result now calls `reveal_in_panel(Classical, path)`. Before this slice it moved
+the *other* panel to the parent directory and stopped there — no entry highlighted, no focus, no word if the
+file had gone. Accepting a result now puts the result itself in front of the owner, in the panel the search
+started in, with a sentence saying why that panel.
+
+### Evidence
+
+| Gate | Result |
+| --- | --- |
+| `rc_core::reveal` fixtures | 9 — already visible, already in the directory, classical from either panel, intelligent from either panel, explicit outranking both, directory-as-entry, refusal with no parent, logical panel identity, case-insensitive matching |
+| `tests/reveal_in_panel.rs` | 13 — no navigation when already visible, navigation with history, intelligent not disturbing the owner's panel, explicit choice when the other is cheaper, a panel already there being preferred, a missing target reported with nothing selected, a mask cleared and said, a pending reveal retired by navigation, a pending reveal settling, retirement after attempts, repeated reveals leaving one target, a directory revealed as an entry, and the whole path working with no provider and without disturbing the other panel |
+
+### What is deliberately *not* claimed
+
+- **Intelligent reveal is a local heuristic, not AI.** It reads panel state only; there is no model call, no
+  provider requirement and no cost.
+- **Single-result navigation is implemented; the multiple-result list policy is not new work.** Search
+  results that stay a list are the existing dialog list, and only an *accepted* result reveals. Streaming
+  results never move a panel because nothing in the stream path calls the reveal.
+- **Scrolling the entry into view is left to the list widget.** The mechanism sets the cursor, which is what
+  the virtualised list already follows; there is no separate scroll command to get wrong.
+- **Local and remote.** Revealing works for local paths (the ordinary case, and the only one the search
+  dialog produces). A remote or archive location is refused with a stated reason rather than half-handled.
+- **Native shaping, bidi rendering, keyboard-opened row menus and real-desktop acceptance** remain the
+  recorded open items from §6; this slice changes none of them.

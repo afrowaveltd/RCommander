@@ -10400,3 +10400,59 @@ the one unimplemented capability reporting itself.
 - **No native-platform or real-desktop acceptance** was run for this slice: the evidence is headless plus
   cross-compilation, stated as such.
 - Phase 42.2's deterministic foundation is the next slice, specified in `Docs/CommandInventory.md` §7.
+
+## 2026-12-06 — Phase 42.2: reveal in panel, one mechanism for both search modes
+
+Continuation on `development/saturday-workspace-followup` from `d1e65c3`, following the continuation point
+recorded in `Docs/CommandInventory.md` §7.
+
+### What was implemented
+
+**The decision** is `rc_core::reveal`: a pure `plan(policy, path, facts)` over the two panels' locations, the
+initiating panel and whether either listing already holds the entry. Rules, strongest first: an explicit
+panel choice outranks both automatic policies; a panel already showing the directory wins under either,
+because the absence of work is not a heuristic; classical then keeps the initiating panel; intelligent uses
+the panel the owner is not working in. Reveal, focus and select are separate fields; a directory is revealed
+as an entry of its parent; panel identity is logical, so a right-to-left window is unchanged.
+
+**The action** is the application's `reveal_in_panel`, which reads the panels into facts, applies the plan
+through the one navigation path that already exists (`open_in`, which records history), locates the entry
+exactly and then case-insensitively, and moves cursor, selection and focus per the plan. It reports success
+only once the entry is under the cursor.
+
+**Three ordinary situations** are handled rather than assumed: a name mask or quick filter hiding an
+existing entry (cleared, re-read, and said out loud); a target that is not there (reported with both names,
+nothing selected on a guess); and a pending reveal whose panel has moved on (retired, because the owner's
+newer navigation outranks it), with retirement after two attempts rather than an endless retry.
+
+**Integration**: the search dialog's accepted result now calls this mechanism. Before it moved the *other*
+panel to the parent directory and stopped — no entry highlighted, no focus, no word if the file had gone.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,194 passed, 0 failed, 15 ignored** (3,172 preserved, 22 added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,171 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New tests: 9 policy fixtures in `rc_core::reveal` (already visible, already in the directory, classical from
+either panel, intelligent from either panel, explicit outranking both, directory-as-entry, refusal, logical
+panel identity, case-insensitive matching) and 13 application fixtures in `tests/reveal_in_panel.rs`
+(no move when visible, navigation with history, intelligent leaving the owner's panel alone, explicit choice,
+a panel already there preferred, a missing target, a cleared mask, a retired stale request, a settled
+request, retirement after attempts, repeated reveals, a directory as an entry, and the whole path with no
+provider and the other panel undisturbed).
+
+### What is deliberately not claimed
+
+- **Intelligent reveal is a local heuristic, not AI**: panel state only, no provider, no cost.
+- **The multiple-result list is the existing dialog list**; only an accepted result reveals, and nothing in
+  the streaming path calls the reveal, so streaming results cannot move a panel.
+- **Scrolling is the list widget's**: the mechanism sets the cursor the virtualised list follows.
+- **Local paths only**; a remote or archive location is refused with a stated reason.
+- **Native Arabic shaping, bidi rendering, a keyboard-opened row menu and real-desktop acceptance** remain
+  the recorded open items; this slice changed none of them.

@@ -2263,3 +2263,81 @@ were one-way doors, and seven clipboard/path copies were unreachable. All fixed,
 The 42.2 foundation described in `Docs/CommandInventory.md` §7: one native reveal operation, the two search
 modes' reveal policy, and the fixtures for single-versus-multiple results, streaming without repeated jumps,
 RTL panel order and revalidation of a result that moved.
+
+## 2026-12-06 — Phase 42.2: reveal in panel
+
+### Original goal
+
+Implement the `reveal_in_panel` capability as a shared navigation mechanism rather than a feature-specific
+one, with the classical and intelligent reveal policies, correct navigation behaviour (cursor, selection,
+focus, history, no accidental operations), cooperation with incremental/pending state, one real integration
+point, and the tests the assignment lists.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `d1e65c3`, equal to `origin` |
+| Workspace baseline | **3,172** passed |
+| All-targets baseline | **3,149** passed |
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| `ce3fee5` | The reveal contract, the application action, the search integration, 22 fixtures |
+| (this slice) | Documentation: `Docs/CommandInventory.md` §8, status and handoff |
+
+### Architectural decisions, and why
+
+**The decision is separated from the action.** `rc_core::reveal::plan` is pure — policy, facts, plan — so the
+rules that are easy to get wrong twice (which panel, whether anything needs to move, what "already visible"
+means) are tested without a window, a file system or a provider. The application half only moves things, and
+it moves them through `open_in`, the navigation path that already exists and already records history.
+
+**Explicit beats automatic, and the absence of work beats both.** An explicit panel choice outranks both
+policies, because an instruction is not a hint. A panel already showing the directory wins under either
+policy, because not navigating is not a heuristic — and it is what keeps the classical rule feeling natural
+when the owner's own panel is already there.
+
+**Intelligent reveal is local state, not AI.** Every input is panel position and listing content. There is no
+provider call, no cost and no configuration dependency, which is the owner's standing rule for ordinary
+file-manager operations.
+
+**Reveal, focus and select are separate fields.** They usually coincide, and the plan says so explicitly, so
+a future caller that wants to pre-position a panel without stealing focus does not need a second mechanism.
+
+**A pending reveal is scoped to one panel and one directory.** The request carries both and is retired when
+either has moved on. That is what makes the owner's newer navigation authoritative instead of racy, and it
+is why a reveal cannot land in the wrong panel.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace` | **3,194 passed, 0 failed, 15 ignored** (baseline 3,172 preserved, 22 added) |
+| `cargo test --locked --workspace --all-targets` | **3,171 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+### What is not done, and is not claimed
+
+- **No new commands, menu entries or default bindings** were added, so the Phase 42.1 inventory invariants
+  are untouched (they still pass).
+- **Multiple-result list behaviour is unchanged**: results stay a list and only an accepted result reveals.
+  The streaming path never calls the reveal, which is why streaming cannot cause repeated jumps — a property
+  of where the call is, not a debounce.
+- **Scrolling into view is the list widget's job**; the mechanism sets the cursor it follows.
+- **Remote and archive locations are refused** with a stated reason rather than half-handled.
+- **The recorded gaps from Phase 42.1 remain**: history does not restore selection, four commands have no
+  entry point, `Shift+F10` has no keyboard route, Arabic shaping and bidi need further work, and real-desktop
+  acceptance is outstanding. None was in scope here.
+
+### Recommended next slice
+
+The intelligent search mode itself (Phase 42.2's remaining half): a deterministic, provider-free result source
+with the streaming list, accepting through `reveal_in_panel(Intelligent, …)`, and the fixtures for multiple
+results, streaming without jumps and repeated acceptance. The mechanism it needs now exists.
