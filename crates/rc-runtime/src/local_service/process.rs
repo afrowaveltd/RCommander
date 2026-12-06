@@ -34,8 +34,8 @@ const MAX_REASON: usize = 200;
 
 /// One plan to start, plus everything the loop needs to decide it is ready.
 ///
-/// A struct rather than seven arguments so the call site reads as what it is: where the plan is, how
-/// long to wait, and how to ask the endpoint whether it is there yet.
+/// A struct rather than four positional arguments so the call site reads as what it is: the plan,
+/// how long to wait, how to cancel, and how to ask the endpoint whether it is there yet.
 pub struct LaunchRequest<'a> {
     pub plan: &'a StartPlan,
     /// Cancels the wait and stops the child.

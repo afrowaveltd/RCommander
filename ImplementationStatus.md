@@ -9561,7 +9561,7 @@ Decisions worth recording, because each replaces a plausible alternative:
 | Check | Count |
 | --- | --- |
 | `cargo test --locked -p rc-runtime --lib local_service` | 30 passed, 0 failed |
-| `cargo test --locked -p rcommander --lib model::local_service` | 8 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::local_service` | 9 passed, 0 failed |
 | `cargo test --locked -p rcommander --lib ui::provider_view` | 7 passed, 0 failed |
 | `cargo test --locked -p rcommander --lib model::chat::tests::only_a_refused` | 1 passed |
 | `cargo test --locked -p rc-i18n --lib` | 68 passed (EN/CS/AR key and placeholder parity) |
@@ -9607,8 +9607,8 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | Gate | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | clean |
-| Workspace tests | `cargo test --locked --workspace` | 3,021 passed, 0 failed, 15 ignored |
-| All targets | `cargo test --locked --workspace --all-targets` | 2,998 passed, 0 failed, 15 ignored |
+| Workspace tests | `cargo test --locked --workspace` | 3,022 passed, 0 failed, 15 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 2,999 passed, 0 failed, 15 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (11 pre-existing warnings, none in the new files) |
 

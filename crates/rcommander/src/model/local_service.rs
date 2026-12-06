@@ -197,6 +197,14 @@ impl Model {
         self.service_job.as_ref().map(ServiceJob::phase)
     }
 
+    /// True while the reviewed command is on screen waiting for the owner.
+    ///
+    /// The view uses this instead of the phase, because "preparing the start command" would be a lie
+    /// once the command exists: the only thing missing at that point is the owner's answer.
+    pub fn service_awaiting_review(&self) -> bool {
+        matches!(self.service_job, Some(ServiceJob::Review { .. }))
+    }
+
     /// The connection the job in flight belongs to.
     pub fn service_job_connection(&self) -> Option<&str> {
         self.service_job.as_ref().map(ServiceJob::connection)
@@ -347,6 +355,9 @@ impl Model {
         };
         let plan = plan.clone();
         self.service_job = None;
+        // The dialog the owner answered is this one, so it closes here rather than waiting for a
+        // second dismiss: an answer that leaves its question on screen is a confusing window.
+        self.close_service_review();
         self.launch_service(plan)
     }
 
@@ -364,8 +375,10 @@ impl Model {
         // The audit trail is the one the application already keeps: a process that was started is a
         // fact worth the same chain as a file operation.
         let audit = self.audit.clone();
+        let audit_outcome = self.audit.clone();
         let audited = plan.clone();
         let worker_plan = plan.clone();
+        let worker_endpoint = plan.endpoint.clone();
         let task = WizardTask::start(wait + Duration::from_secs(30), move |control| {
             if let Ok(mut log) = audit.lock() {
                 log.record(
@@ -377,13 +390,39 @@ impl Model {
                     &audited.command_line(),
                 );
             }
-            local_service::launch(LaunchRequest {
+            let outcome = local_service::launch(LaunchRequest {
                 plan: &worker_plan,
                 control,
                 wait,
                 probe: &probe,
-            })
-            .map_err(ServiceFailure::Start)
+            });
+            // The decision and what came of it belong in one chain: an approved command that then
+            // failed is a different record from one the application never ran.
+            if let Ok(mut log) = audit_outcome.lock() {
+                match &outcome {
+                    Ok(service) => log.record(
+                        "ui",
+                        "service.started",
+                        service.endpoint(),
+                        "",
+                        rc_core::audit::Verdict::Allowed,
+                        &format!(
+                            "{} (pid {})",
+                            service.evidence(),
+                            service.process_id().unwrap_or(0)
+                        ),
+                    ),
+                    Err(error) => log.record(
+                        "ui",
+                        "service.start_failed",
+                        &worker_endpoint,
+                        "",
+                        rc_core::audit::Verdict::Refused,
+                        &error.to_string(),
+                    ),
+                };
+            }
+            outcome.map_err(ServiceFailure::Start)
         });
         self.service_job = Some(ServiceJob::Start {
             task,
@@ -436,7 +475,15 @@ impl Model {
                 }
                 false
             }
-            ServiceJob::Review { .. } => false,
+            ServiceJob::Review { .. } => {
+                // The review lives on the dialog stack. If it is gone, the owner dismissed it, and the
+                // job has to end: leaving it in flight would hide every lifecycle control for the rest
+                // of the session behind a question nobody can answer any more.
+                if !self.has_service_review() {
+                    self.service_job = None;
+                }
+                false
+            }
             ServiceJob::Start { task, connection } => {
                 let Some(result) = task.poll() else {
                     return true;
@@ -495,6 +542,32 @@ impl Model {
         });
     }
 
+    /// True when the reviewed command is still on screen.
+    fn has_service_review(&self) -> bool {
+        self.dialogs.iter().any(|dialog| {
+            matches!(
+                dialog,
+                Dialog::Confirm {
+                    action: ConfirmAction::StartLocalService,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Close the review dialog this plan belonged to, when it is the one on top.
+    fn close_service_review(&mut self) {
+        if matches!(
+            self.dialogs.last(),
+            Some(Dialog::Confirm {
+                action: ConfirmAction::StartLocalService,
+                ..
+            })
+        ) {
+            self.dialogs.pop();
+        }
+    }
+
     /// Stop the service this application started, if it holds one.
     ///
     /// A service the owner started is not reachable from here at all: this method only ever touches the
@@ -504,8 +577,13 @@ impl Model {
             return CommandOutcome::None;
         };
         let endpoint = service.endpoint().to_string();
+        // `stop` kills and waits for the child, so by the time it returns the process is gone: the
+        // endpoint is not answering and saying so is a fact, not a guess.
         service.stop();
-        self.service_owned = None;
+        if let Some(connection) = self.service_owned.take() {
+            self.service_states
+                .insert(connection, ServiceState::Stopped);
+        }
         let text = self.tf("service.stopped", &[("endpoint", &endpoint)]);
         self.report(text);
         CommandOutcome::Ok
@@ -738,6 +816,47 @@ mod tests {
         );
         assert!(!hosted.offer_local_service_once("engine"));
         assert!(hosted.service_phase().is_none());
+    }
+
+    #[test]
+    fn a_dismissed_review_ends_its_job_instead_of_hiding_every_control() {
+        // The regression this test exists for: a review is a job with no worker, so if dismissing the
+        // dialog did not end it, every lifecycle control would stay hidden behind "preparing the start
+        // command" for the rest of the session.
+        let fixture = tempfile::tempdir().unwrap();
+        let mut model = fixture_model(
+            fixture.path(),
+            ProviderKind::Strata,
+            "http://127.0.0.1:8080",
+        );
+        let plan = rc_runtime::local_service::StartPlan {
+            connection: "engine".into(),
+            engine: local_service::LocalEngine::Strata,
+            endpoint: "http://127.0.0.1:8080".into(),
+            program: "/fixture/bin/strata".into(),
+            args: vec!["serve".into()],
+            environment: Vec::new(),
+            run_configuration: None,
+            note: None,
+        };
+        model.open_service_review(&plan);
+        model.service_job = Some(ServiceJob::Review {
+            connection: "engine".into(),
+            plan,
+        });
+        assert!(matches!(
+            model.service_phase(),
+            Some(ServicePhase::Planning)
+        ));
+        assert!(model.has_service_review());
+        // The question is still on screen: the job is still in flight.
+        model.poll_local_service();
+        assert!(model.service_phase().is_some());
+        // The owner dismisses it. The next frame notices and ends the job.
+        model.dialogs.clear();
+        model.poll_local_service();
+        assert!(model.service_phase().is_none(), "the controls come back");
+        assert!(!model.service_is_running(), "and nothing was started");
     }
 
     #[test]

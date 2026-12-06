@@ -305,7 +305,14 @@ fn draw_service(
     ui.horizontal_wrapped(|ui| {
         // A job in flight is stated in words; the controls are gone until it answers, so a second
         // start cannot be asked for while the first is still waiting.
-        if let Some(phase) = model.service_phase() {
+        // A review that is on screen is not progress: the command exists and the dialog is the
+        // surface for the one thing still missing, which is the owner's answer.
+        let phase = if model.service_awaiting_review() {
+            None
+        } else {
+            model.service_phase()
+        };
+        if let Some(phase) = phase {
             if model.service_job_connection() == Some(row.id.as_str()) {
                 ui.label(
                     RichText::new(model.t(phase.key()))
