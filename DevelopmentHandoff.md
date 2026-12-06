@@ -1823,8 +1823,11 @@ profiles), cross-referenced to Phases 38, 39 and 43.
   `ui/model_library_view.rs` reusing the embedded-left/embedded-right/detached pattern, and the
   narrow-layout, keyboard, high-contrast and RTL tests 39.3 demands. Ollama installation, removal,
   storage location and catalogue discovery (39.4) are untouched.
-- The review window's drawing is covered by model-layer tests and the translation guard, not by a UI
-  snapshot run, and no live GUI session was recorded.
+- The review window is covered by headless `kittest` interaction tests (it draws, it writes only on
+  confirm, closing it changes nothing) and by the translation guard — not by a recorded GUI session and
+  not by the opt-in snapshot job.
+- The opt-in *Real SFTP* job is not applicable to this change; it was skipped in the run this
+  assignment started from and remains skipped here.
 - No live provider request was made; the DeepSeek facts are published documentation, not measurements.
 - Phase 45 is recorded only.
 

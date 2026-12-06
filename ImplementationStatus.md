@@ -9953,9 +9953,12 @@ about this one), 1 in `rc-core::providers` (a recorded observation is used, cont
 on a moved endpoint, and refuses an unknown binding), 2 in `rcommander::model::ai` (a successful test
 records what the provider said, with the dialled endpoint; a model outside the catalogue records
 nothing), 3 in `rcommander::model::local_service` (above), 12 in `rc-core/tests/model_assignment.rs`
-covering every case the assignment names, and 4 in `rcommander/tests/assignment_review.rs` (every stable
+covering every case the assignment names, 4 in `rcommander/tests/assignment_review.rs` (every stable
 code has words in EN/CS/AR; only reviewed rows are written; a lock is not overwritten; a discarded
-proposal changes nothing; a row can be moved to an alternative).
+proposal changes nothing; a row can be moved to an alternative), and 2 headless `kittest` UI tests in
+`rcommander/tests/ui_smoke.rs` that drive the real review window: it draws its rows and controls, opening
+it writes no route, confirming writes exactly the reviewed routes, and closing it without confirming
+leaves the catalogue byte-identical.
 
 ### Not done, and not claimed
 
@@ -9968,8 +9971,9 @@ proposal changes nothing; a row can be moved to an alternative).
   those facts are shown. This is the next slice and it needs: a headless `rc_runtime::model_library`
   view model, a `ui/model_library_view.rs` reusing the embedded-left/embedded-right/detached pattern,
   and the narrow-layout, keyboard, high-contrast and RTL tests 39.3 requires.
-- **No Model Library or assignment screenshot/live-GUI evidence was recorded**; the review window's
-  drawing is covered by the model-layer tests and the i18n guard, not by a UI snapshot run.
+- **The review window is covered by headless `kittest` interaction tests, not by a recorded GUI session
+  and not by the opt-in snapshot job** (that job also failed in the run before this one, see above). No
+  Model Library evidence exists at all, because the view does not exist yet.
 - Ollama model installation, removal, storage location and catalog discovery (39.4) are untouched.
 - No live provider request was made. The DeepSeek facts in `Docs/ProviderNeutrality.md` are the
   provider's published documentation, read on 2026-12-06, not a measured result.

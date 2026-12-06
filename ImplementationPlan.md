@@ -9088,7 +9088,7 @@ exactly what was reviewed.
 
 #### 39.11 — Provider neutrality and recommendations (owner direction, 2026-12-06, recorded)
 
-Recorded as policy in [Docs/ProviderNeutrality.md](../Docs/ProviderNeutrality.md), which is
+Recorded as policy in [`Docs/ProviderNeutrality.md`](Docs/ProviderNeutrality.md), which is
 binding on routing, admission, the recommendation surface and 39.10: users may choose any
 supported provider; every provider receives equivalent integration quality; recommendations
 rest on stated evidence, suitability, cost and productivity and are revisable; no provider gets

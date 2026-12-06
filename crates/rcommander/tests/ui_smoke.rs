@@ -4980,3 +4980,115 @@ fn the_chat_reports_the_derived_locality_of_the_model_it_would_use() {
     let harness = harness(app);
     harness.root().get_by_label("locality.remote");
 }
+
+#[test]
+fn the_reviewed_automatic_assignment_draws_its_rows_and_writes_only_on_confirm() {
+    // The reviewed Routing action, drawn for real: the window lists the responsibilities with their
+    // proposed bindings, and the routes only appear after the confirm button is pressed — not when the
+    // proposal is made, and not when the window is merely closed.
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection::new("engine", "http://127.0.0.1:11434")],
+        models: vec![ModelProfile {
+            id: "local:8b".into(),
+            connection_id: "engine".into(),
+            model_id: "local:8b".into(),
+            enabled: true,
+            context_tokens: Some(32_768),
+            price_class: Some(1),
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    assert_eq!(
+        harness.state_mut().model.open_assignment_review(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    // The window is drawn with its title, a responsibility row and the confirm control.
+    harness.root().get_by_label("assignment.title");
+    harness.root().get_by_label("assignment.confirm");
+    harness.root().get_by_label("assignment.role.routine");
+    // Nothing has been written yet: the review is a proposal.
+    assert_eq!(
+        harness
+            .state_mut()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .routes,
+        before.routes,
+        "opening the review writes no route"
+    );
+    harness
+        .root()
+        .get_by_label("assignment.confirm")
+        .click_accesskit();
+    harness.run();
+    let routes = &harness
+        .state_mut()
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .routes;
+    assert!(
+        routes
+            .iter()
+            .any(|route| route.task == "routine" && route.model_ids == vec!["local:8b".to_string()]),
+        "confirming writes the reviewed routes: {routes:?}"
+    );
+    assert!(
+        !harness.state_mut().model.assignment_review_open(),
+        "the review ends once it is confirmed"
+    );
+}
+
+#[test]
+fn closing_the_review_without_confirming_changes_nothing() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection::new("engine", "http://127.0.0.1:11434")],
+        models: vec![ModelProfile {
+            id: "local:8b".into(),
+            connection_id: "engine".into(),
+            model_id: "local:8b".into(),
+            enabled: true,
+            context_tokens: Some(32_768),
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    harness.state_mut().model.open_assignment_review();
+    harness.run();
+    harness
+        .root()
+        .get_by_label("assignment.cancel")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().model.settings.agent.model_catalog,
+        before,
+        "cancelling the review leaves the catalogue exactly as it was"
+    );
+    assert!(!harness.state_mut().model.assignment_review_open());
+}
