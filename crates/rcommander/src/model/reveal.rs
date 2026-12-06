@@ -49,8 +49,6 @@ pub struct PendingReveal {
     /// The directory the panel must still be showing for this request to be meaningful.
     pub parent: PathBuf,
     pub entry: String,
-    /// Attempts made so far, so a request that cannot settle is retired rather than retried forever.
-    pub attempts: u8,
 }
 
 /// The logical side of the core contract.
@@ -139,7 +137,14 @@ impl Model {
         self.locate_entry(side, name).is_some()
     }
 
-    /// The index of `name` in this panel's listing, exactly or ignoring case.
+    /// The index of `name` in this panel's listing, exactly — and ignoring case only where the file system
+    /// itself says the two spellings are one file.
+    ///
+    /// The distinction matters because it is a correctness question, not a style one. On a case-sensitive
+    /// file system `README.md` and `Readme.md` are two different files, so a missing `README.md` must be
+    /// reported as missing rather than silently revealing its neighbour. The filesystem is asked directly
+    /// (`directory/name` exists?), which is the only authority on its own semantics; a filesystem that is
+    /// case-insensitive answers yes and the fallback is used. Two candidates are **never** guessed between.
     fn locate_entry(&self, side: Side, name: &str) -> Option<(usize, String)> {
         if name.is_empty() {
             return None;
@@ -148,10 +153,25 @@ impl Model {
         if let Some(index) = entries.iter().position(|entry| entry.name == name) {
             return Some((index, name.to_string()));
         }
-        entries
+        // Candidate spellings that differ only in case.
+        let candidates: Vec<usize> = entries
             .iter()
-            .position(|entry| reveal::matches_ignoring_case(&entry.name, name))
-            .map(|index| (index, entries[index].name.clone()))
+            .enumerate()
+            .filter(|(_, entry)| reveal::matches_ignoring_case(&entry.name, name))
+            .map(|(index, _)| index)
+            .collect();
+        // None to fall back to, or more than one to choose between: either way this is not a match.
+        if candidates.len() != 1 {
+            return None;
+        }
+        // The requested spelling must name a file. On a case-insensitive file system it does, and it is the
+        // candidate; on a case-sensitive one it does not, and the neighbour is a different file.
+        let directory = self.panel(side).location().as_path()?;
+        if !directory.join(name).exists() {
+            return None;
+        }
+        let index = candidates[0];
+        Some((index, entries[index].name.clone()))
     }
 
     /// Perform a decided reveal.
@@ -289,9 +309,13 @@ impl Model {
                 self.report(text);
                 true
             }
-            None if pending.attempts >= 2 => {
-                // Retired rather than retried forever: a listing that has been re-read twice and still does
-                // not hold the entry is a miss.
+            None => {
+                // The panel is showing the directory and its listing is **settled** — reading one is
+                // synchronous in this application, so once `open_in` has returned the listing is complete.
+                // A settled listing that does not hold the entry is a miss, not a reason to wait: no
+                // counter, no sleep and no polling loop, because there is nothing left to wait for. When a
+                // future loader becomes asynchronous it must publish a settled signal, and this is the one
+                // place that has to learn about it.
                 self.reveal_pending = None;
                 let text = self.tf(
                     "reveal.missing",
@@ -302,12 +326,6 @@ impl Model {
                 );
                 self.report_error(text);
                 true
-            }
-            None => {
-                if let Some(pending) = self.reveal_pending.as_mut() {
-                    pending.attempts = pending.attempts.saturating_add(1);
-                }
-                false
             }
         }
     }

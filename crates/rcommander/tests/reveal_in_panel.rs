@@ -230,7 +230,6 @@ fn a_pending_reveal_is_invalidated_when_the_owner_navigates_away() {
         side: Side::Left,
         parent: left.path().join("nested"),
         entry: "deep.txt".into(),
-        attempts: 0,
     });
     // The panel is not there (it still shows the root), so the request is retired rather than applied.
     assert_eq!(
@@ -257,7 +256,6 @@ fn a_pending_reveal_settles_when_the_panel_is_where_it_expects() {
         side: Side::Left,
         parent: left.path().to_path_buf(),
         entry: "nested".into(),
-        attempts: 0,
     });
     assert!(model.poll_reveal());
     assert!(model.pending_reveal().is_none());
@@ -274,8 +272,9 @@ fn a_pending_reveal_is_retired_after_its_attempts_rather_than_retried_forever() 
         side: Side::Left,
         parent: left.path().to_path_buf(),
         entry: "absent.txt".into(),
-        attempts: 2,
     });
+    // A settled listing that does not hold the entry is a miss on the first poll: there is nothing left to
+    // wait for, so no counter and no retry loop.
     assert!(model.poll_reveal());
     assert!(
         model.pending_reveal().is_none(),
@@ -345,4 +344,116 @@ fn revealing_works_with_no_provider_and_disturbs_nothing_else() {
         "the other panel kept its selection"
     );
     let _ = right;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The two Phase 42.2 reviews (Phase 42.3 §6)
+// ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_missing_exact_name_is_not_revealed_as_a_differently_cased_neighbour() {
+    // Review 6.1. On a case-sensitive file system `README.md` and `Readme.md` are two files, so a reveal of
+    // a name that does not exist must be a miss — not the other file, silently pretending to be it.
+    let (left, _right, mut model) = panes();
+    std::fs::write(left.path().join("Readme.md"), "one").unwrap();
+    assert_eq!(model.execute("cm_RereadSource"), CommandOutcome::Ok);
+    // Only the differently-cased spelling is on disk.
+    let requested = left.path().join("README.md");
+    let outcome = model.reveal_in_panel(RevealPolicy::Classical, &requested);
+    if case_insensitive_file_system(left.path()) {
+        // A file system that resolves either spelling has one file: revealing it is correct there.
+        assert_eq!(outcome, CommandOutcome::Ok);
+        return;
+    }
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(_)),
+        "a missing exact name must not resolve to its neighbour: {outcome:?}"
+    );
+    assert!(
+        selection(&model, Side::Left).is_empty(),
+        "nothing is selected when the target does not exist"
+    );
+}
+
+#[test]
+fn an_ambiguous_case_insensitive_match_is_refused_rather_than_guessed_between() {
+    // Review 6.1, the second half: two candidates differing only in case cannot both be the target, so
+    // neither is chosen.
+    let (left, _right, mut model) = panes();
+    std::fs::write(left.path().join("Note.md"), "a").unwrap();
+    std::fs::write(left.path().join("nOtE.md"), "b").unwrap();
+    if case_insensitive_file_system(left.path()) {
+        // A case-insensitive volume cannot even hold both names; the scenario does not exist there.
+        return;
+    }
+    assert_eq!(model.execute("cm_RereadSource"), CommandOutcome::Ok);
+    let requested = left.path().join("NOTE.md");
+    let outcome = model.reveal_in_panel(RevealPolicy::Classical, &requested);
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(_)),
+        "two candidates and no exact match is an ambiguity, not a reveal: {outcome:?}"
+    );
+    assert!(selection(&model, Side::Left).is_empty());
+}
+
+#[test]
+fn a_case_insensitive_volume_still_finds_the_file_it_calls_by_another_spelling() {
+    // The fallback exists for the case-insensitive case; this asserts it still works there, so the fix
+    // above does not turn a working reveal into a miss on the platform that needs it.
+    let (left, _right, mut model) = panes();
+    std::fs::write(left.path().join("MiXeD.txt"), "x").unwrap();
+    assert_eq!(model.execute("cm_RereadSource"), CommandOutcome::Ok);
+    let requested = left.path().join("MIXED.TXT");
+    let outcome = model.reveal_in_panel(RevealPolicy::Classical, &requested);
+    if case_insensitive_file_system(left.path()) {
+        assert_eq!(outcome, CommandOutcome::Ok);
+        assert_eq!(
+            cursor_name(&model, Side::Left).as_deref(),
+            Some("MiXeD.txt")
+        );
+    } else {
+        assert!(matches!(outcome, CommandOutcome::Failed(_)));
+    }
+}
+
+/// True when this volume treats two spellings of one name as one file.
+fn case_insensitive_file_system(directory: &std::path::Path) -> bool {
+    let probe = directory.join("rc-case-probe.tmp");
+    if std::fs::write(&probe, b"x").is_err() {
+        return false;
+    }
+    let upper = directory.join("RC-CASE-PROBE.TMP");
+    let insensitive = upper.exists();
+    let _ = std::fs::remove_file(&probe);
+    insensitive
+}
+
+#[test]
+fn a_pending_reveal_settles_or_misses_on_the_first_poll_once_the_listing_is_complete() {
+    // Review 6.2. Reading a listing is synchronous in this application, so once the panel is at the
+    // expected directory its listing is settled: a settled listing either holds the entry or it does not.
+    // There is no attempt counter to retire, and nothing is retried after the first answer.
+    let (left, _right, mut model) = panes();
+    model.focus = Side::Left;
+    model.panel_mut(Side::Left).set_cursor(0);
+    model.reveal_pending = Some(PendingReveal {
+        id: 21,
+        side: Side::Left,
+        parent: left.path().to_path_buf(),
+        entry: "beta.log".into(),
+    });
+    // One poll settles it — no second attempt is needed or made.
+    assert!(model.poll_reveal());
+    assert!(model.pending_reveal().is_none());
+    assert_eq!(cursor_name(&model, Side::Left).as_deref(), Some("beta.log"));
+    // And a settled listing without the entry misses on that same first poll.
+    model.reveal_pending = Some(PendingReveal {
+        id: 22,
+        side: Side::Left,
+        parent: left.path().to_path_buf(),
+        entry: "absent.txt".into(),
+    });
+    assert!(model.poll_reveal());
+    assert!(model.pending_reveal().is_none());
+    assert!(model.last_error.is_some());
 }
