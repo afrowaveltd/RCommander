@@ -1126,11 +1126,14 @@ fn search(ui: &mut egui::Ui, model: &mut Model, state: &mut SearchState) -> Dial
                         Some(line) => format!("{} — {}", hit.path, line),
                         None => hit.path.clone(),
                     };
-                    if ui.selectable_label(false, label).clicked()
-                        && let Some(parent) = std::path::Path::new(&hit.path).parent()
-                    {
-                        let location = rc_core::location::Location::local(parent.to_path_buf());
-                        let _ = model.navigate_other(location);
+                    // Accepting a result reveals it through the one navigation mechanism: the panel the
+                    // search began in follows the classical rule, and the entry itself — not only its
+                    // directory — is what ends up in front of the owner.
+                    if ui.selectable_label(false, label).clicked() {
+                        let path = std::path::PathBuf::from(&hit.path);
+                        let _ =
+                            model.reveal_in_panel(rc_core::reveal::RevealPolicy::Classical, &path);
+                        action = DialogAction::Close;
                     }
                 }
             });

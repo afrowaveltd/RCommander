@@ -2153,3 +2153,19 @@ authors = ["RCommander contributors"]
 
 "cmd.copy_panel_path" = "Copy this panel's path"
 "cmd.copy_other_path" = "Copy the other panel's path"
+
+# Reveal in panel (Phase 42.2)
+"reveal.revealed" = "{entry} is shown — {reason}"
+"reveal.revealed_filtered" = "{entry} is shown — a name filter was hiding it, so it was cleared ({reason})"
+"reveal.reason.explicit" = "you chose that panel"
+"reveal.reason.directory" = "that panel was already in the folder"
+"reveal.reason.entry" = "it was already in that panel"
+"reveal.reason.initiating" = "it is the panel the search started in"
+"reveal.reason.other" = "it is the panel you were not working in"
+"reveal.missing" = "{entry} is not in {directory}"
+"reveal.cancelled" = "Showing the result was cancelled because that panel moved somewhere else."
+"reveal.refused.no_parent" = "That item has no folder to show it in."
+"reveal.refused.not_a_path" = "That is not a place this can show in a panel."
+"reveal.refused.unavailable" = "That folder is not available: {directory} ({reason})"
+"reveal.menu" = "Show in this panel"
+"reveal.menu.other" = "Show in the other panel"

@@ -2149,3 +2149,19 @@ authors = ["RCommander contributors"]
 
 "cmd.copy_panel_path" = "Kopírovat cestu tohoto panelu"
 "cmd.copy_other_path" = "Kopírovat cestu druhého panelu"
+
+# Reveal in panel (Phase 42.2)
+"reveal.revealed" = "{entry} je zobrazen — {reason}"
+"reveal.revealed_filtered" = "{entry} je zobrazen — skrýval ho filtr názvů, tak byl zrušen ({reason})"
+"reveal.reason.explicit" = "zvolili jste tento panel"
+"reveal.reason.directory" = "tento panel už byl v této složce"
+"reveal.reason.entry" = "už byl v tomto panelu"
+"reveal.reason.initiating" = "je to panel, kde hledání začalo"
+"reveal.reason.other" = "je to panel, ve kterém jste nepracovali"
+"reveal.missing" = "{entry} není v {directory}"
+"reveal.cancelled" = "Zobrazení výsledku bylo zrušeno, protože se panel přesunul jinam."
+"reveal.refused.no_parent" = "Tato položka nemá složku, kde by se dala zobrazit."
+"reveal.refused.not_a_path" = "Toto není místo, které lze zobrazit v panelu."
+"reveal.refused.unavailable" = "Tato složka není dostupná: {directory} ({reason})"
+"reveal.menu" = "Zobrazit v tomto panelu"
+"reveal.menu.other" = "Zobrazit v druhém panelu"

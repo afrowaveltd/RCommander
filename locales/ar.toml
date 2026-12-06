@@ -2096,3 +2096,19 @@ authors = ["RCommander contributors"]
 
 "cmd.copy_panel_path" = "نسخ مسار هذه اللوحة"
 "cmd.copy_other_path" = "نسخ مسار اللوحة الأخرى"
+
+# Reveal in panel (Phase 42.2)
+"reveal.revealed" = "يُعرض {entry} — {reason}"
+"reveal.revealed_filtered" = "يُعرض {entry} — كان مرشّح الأسماء يخفيه فأُلغي ({reason})"
+"reveal.reason.explicit" = "اخترتَ تلك اللوحة"
+"reveal.reason.directory" = "تلك اللوحة كانت في المجلد أصلًا"
+"reveal.reason.entry" = "كان فيها بالفعل"
+"reveal.reason.initiating" = "إنها اللوحة التي بدأ منها البحث"
+"reveal.reason.other" = "إنها اللوحة التي لم تكن تعمل فيها"
+"reveal.missing" = "{entry} ليس في {directory}"
+"reveal.cancelled" = "أُلغي عرض النتيجة لأن اللوحة انتقلت إلى مكان آخر."
+"reveal.refused.no_parent" = "ليس لهذا العنصر مجلد يُعرض فيه."
+"reveal.refused.not_a_path" = "هذا ليس موضعًا يمكن عرضه في لوحة."
+"reveal.refused.unavailable" = "هذا المجلد غير متاح: {directory} ({reason})"
+"reveal.menu" = "إظهار في هذه اللوحة"
+"reveal.menu.other" = "إظهار في اللوحة الأخرى"

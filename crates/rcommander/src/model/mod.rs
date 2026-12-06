@@ -35,6 +35,7 @@ pub mod prompts;
 pub mod remote;
 pub mod remove;
 pub mod reset;
+pub mod reveal;
 pub mod routing;
 pub mod search;
 pub mod sessions;
@@ -572,6 +573,8 @@ pub struct Model {
     pub show_remove_window: bool,
     /// The removal under review, while its window is open.
     pub removal_draft: Option<crate::model::remove::RemovalDraft>,
+    /// A reveal that has not settled yet (Phase 42.2).
+    pub reveal_pending: Option<crate::model::reveal::PendingReveal>,
     /// Catalogue models whose removal is in flight.
     ///
     /// The other half of the race with admission: a workload cannot start on a model while its removal is
@@ -913,6 +916,7 @@ impl Model {
             install_draft: None,
             install_job: None,
             show_remove_window: false,
+            reveal_pending: None,
             removal_draft: None,
             removal_in_flight: std::collections::BTreeSet::new(),
             library_filter: rc_runtime::model_library::Filter::default(),

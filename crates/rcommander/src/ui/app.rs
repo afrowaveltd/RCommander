@@ -1632,6 +1632,10 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_local_service() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // A reveal waits for its panel to finish showing a directory, and is retired if that panel moves on.
+        if self.model.poll_reveal() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         // A model download is the longest operation the application runs: its worker writes progress and
         // this reads it, so the window stays responsive while megabytes arrive.
         if self.model.poll_install() {
