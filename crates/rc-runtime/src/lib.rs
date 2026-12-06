@@ -32,6 +32,7 @@ pub mod chat_context;
 pub mod dispatch;
 pub mod document_draft;
 pub mod local_service;
+pub mod model_library;
 pub mod model_verification;
 pub mod native;
 pub mod original_analysis;

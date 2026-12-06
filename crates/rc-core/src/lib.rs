@@ -34,6 +34,7 @@ pub mod executor;
 pub mod font;
 pub mod format;
 pub mod generation;
+pub mod hardware;
 pub mod history;
 pub mod hotlist;
 pub mod inventory;
