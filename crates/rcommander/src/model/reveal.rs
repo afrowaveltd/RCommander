@@ -178,6 +178,31 @@ impl Model {
     fn apply_reveal(&mut self, plan: Plan) -> CommandOutcome {
         let side = app_side(plan.side);
         let mut cleared_filter = false;
+        // A listing can be older than the file system. Before navigating anywhere, ask the file system
+        // whether the item is still there: a result accepted after its file was deleted must say so rather
+        // than reveal a row that no longer describes anything.
+        if !plan.path.exists() {
+            // The panel may still be showing the stale row. Re-read it so the surface stops offering it.
+            if self
+                .panel(side)
+                .location()
+                .as_path()
+                .is_some_and(|path| plan.path.parent().is_some_and(|parent| path == parent))
+            {
+                let location = self.panel(side).location().clone();
+                let _ = self.open_in(side, location);
+            }
+            let text = self.tf(
+                "reveal.missing",
+                &[
+                    ("entry", &plan.entry),
+                    ("directory", &self.panel(side).location().display()),
+                ],
+            );
+            self.reveal_pending = None;
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        }
         if let Some(directory) = &plan.navigate_to {
             // The one navigation path the application has: it reads the listing, records history and
             // clears the previous selection, which is what moving to another directory means.

@@ -3,12 +3,61 @@
 //! The search runs on a worker thread so a big directory tree never blocks the
 //! window. The model polls it every frame, exactly like a transfer.
 
-use crate::model::dialogs::{SearchHit, SearchState};
+use crate::model::dialogs::{SearchHit, SearchMode, SearchState};
 use rc_core::mask::MaskSet;
 use rc_core::ops::CancelToken;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
+
+/// Turn the dialog's own fields into a discovery query.
+///
+/// The mask is what the owner typed, so it is translated rather than reinterpreted: its literal text is the
+/// partial name to look for, and a trailing `.ext` becomes the extension filter. A mask with no literal text
+/// (`*`, `*.*`) asks for every name, which is what those masks mean.
+pub fn discovery_query(state: &SearchState) -> Option<rc_core::discovery::Query> {
+    use rc_core::discovery::{CaseMode, NameQuery, Query};
+    let root = state.root.trim();
+    if root.is_empty() {
+        return None;
+    }
+    let mask = state.name_mask.trim();
+    let literal: String = mask.chars().filter(|ch| *ch != '*').collect();
+    let literal = literal.trim().trim_start_matches('.').to_string();
+    let name = if literal.is_empty() {
+        NameQuery::Partial(String::new())
+    } else {
+        NameQuery::Partial(literal.clone())
+    };
+    let mut query = Query {
+        root: std::path::PathBuf::from(root),
+        name,
+        case: if state.case_sensitive {
+            CaseMode::Sensitive
+        } else {
+            CaseMode::Insensitive
+        },
+        extensions: Vec::new(),
+        include_hidden: state.search_hidden,
+        recurse: state.subdirs,
+        max_results: state.max_results.max(1),
+        exclusions: Vec::new(),
+    };
+    // `*.txt` restricts to that extension; a bare word does not.
+    if let Some(extension) = literal.rsplit_once('.').map(|(_, extension)| extension)
+        && !extension.is_empty()
+        && !extension.contains(' ')
+    {
+        query = query.with_extensions([extension]);
+        query.name = NameQuery::Partial(
+            literal
+                .rsplit_once('.')
+                .map(|(stem, _)| stem.to_string())
+                .unwrap_or_default(),
+        );
+    }
+    Some(query)
+}
 
 /// Messages the search thread sends to the model.
 enum SearchEvent {
@@ -33,6 +82,11 @@ impl SearchJob {
     pub fn spawn(state: &SearchState) -> Option<SearchJob> {
         if state.validate().is_err() {
             return None;
+        }
+        // Intelligent search is a discovery walk with ranked batches; a content search has no ranked
+        // counterpart and keeps the classical engine, which is honest rather than pretending.
+        if state.mode == SearchMode::Intelligent && !state.is_content_search() {
+            return Self::spawn_discovery(state);
         }
         let (tx, receiver) = channel();
         let cancel = CancelToken::new();
@@ -108,6 +162,46 @@ impl SearchJob {
                 }
             }
             let _ = tx.send(SearchEvent::Finished { scanned, truncated });
+        });
+        Some(SearchJob {
+            receiver,
+            cancel,
+            join: Some(join),
+            scanned: 0,
+            hits: Vec::new(),
+            finished: false,
+            truncated: false,
+        })
+    }
+
+    /// The intelligent workflow: the deterministic discovery engine, batched and ranked.
+    ///
+    /// It shares the job's event channel and cancellation, so a surface treats both modes the same way:
+    /// results stream in, `poll` drains them, cancelling stops the walk. The differences are the ranking
+    /// (an exact name first, then a prefix, then a match in the middle) and the reveal policy the caller
+    /// uses when a result is accepted.
+    fn spawn_discovery(state: &SearchState) -> Option<SearchJob> {
+        let query = discovery_query(state)?;
+        let (tx, receiver) = channel();
+        let cancel = CancelToken::new();
+        let thread_cancel = cancel.clone();
+        let join = std::thread::spawn(move || {
+            let report = rc_core::discovery::walk(&query, &thread_cancel, &mut |batch| {
+                for found in batch {
+                    let hit = SearchHit {
+                        path: found.path.to_string_lossy().into_owned(),
+                        line: None,
+                        size: found.size,
+                    };
+                    if tx.send(SearchEvent::Hit(hit)).is_err() {
+                        return;
+                    }
+                }
+            });
+            let _ = tx.send(SearchEvent::Finished {
+                scanned: report.scanned,
+                truncated: report.truncated,
+            });
         });
         Some(SearchJob {
             receiver,

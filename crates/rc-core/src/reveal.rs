@@ -114,6 +114,8 @@ impl Facts {
 pub struct Plan {
     /// The logical panel that should show the item.
     pub side: SideId,
+    /// The item itself, so the caller can revalidate it before claiming it is in front of the owner.
+    pub path: PathBuf,
     /// The directory to load, when the panel is not already there. `None` means "do not navigate".
     pub navigate_to: Option<PathBuf>,
     /// The entry name to locate after the load. Never a path: a listing is searched by name.
@@ -217,6 +219,7 @@ fn finish(
     let already_there = facts.location(side) == target;
     Plan {
         side,
+        path: target_path(target, name),
         navigate_to: (!already_there).then(|| match target {
             Location::Local(path) => path.clone(),
             // `plan` only ever builds a local target, so this arm is unreachable by construction.
@@ -226,6 +229,14 @@ fn finish(
         focus: true,
         select: true,
         reason,
+    }
+}
+
+/// The item's own path, from the directory and the name the plan works in.
+fn target_path(directory: &Location, name: &str) -> PathBuf {
+    match directory {
+        Location::Local(path) => path.join(name),
+        other => PathBuf::from(other.display()).join(name),
     }
 }
 

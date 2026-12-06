@@ -2169,3 +2169,11 @@ authors = ["RCommander contributors"]
 "reveal.refused.unavailable" = "That folder is not available: {directory} ({reason})"
 "reveal.menu" = "Show in this panel"
 "reveal.menu.other" = "Show in the other panel"
+
+# Intelligent search (Phase 42.3)
+"dialog.search.mode" = "Search"
+"dialog.search.mode.classical" = "Classical"
+"dialog.search.mode.classical.hint" = "The traditional workflow: results stream in from the folder you chose, and accepting one shows it in this panel."
+"dialog.search.mode.intelligent" = "Intelligent"
+"dialog.search.mode.intelligent.hint" = "Discovers names in ranked order — an exact name first, then a prefix, then a match in the middle — and shows an accepted result in the panel you are not working in. No AI is involved."
+"search.result.gone" = "That file is no longer there. The list may be out of date; search again."

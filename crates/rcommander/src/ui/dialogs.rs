@@ -1081,6 +1081,27 @@ fn search(ui: &mut egui::Ui, model: &mut Model, state: &mut SearchState) -> Dial
             ui.add(egui::TextEdit::singleline(&mut state.content).desired_width(280.0));
             ui.end_row();
         });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(model.t("dialog.search.mode")).small());
+        for (mode, key) in [
+            (
+                crate::model::dialogs::SearchMode::Classical,
+                "dialog.search.mode.classical",
+            ),
+            (
+                crate::model::dialogs::SearchMode::Intelligent,
+                "dialog.search.mode.intelligent",
+            ),
+        ] {
+            if ui
+                .selectable_label(state.mode == mode, model.t(key))
+                .on_hover_text(model.t(&format!("{key}.hint")))
+                .clicked()
+            {
+                state.mode = mode;
+            }
+        }
+    });
     ui.checkbox(
         &mut state.case_sensitive,
         model.t("dialog.search.case_sensitive"),

@@ -2112,3 +2112,11 @@ authors = ["RCommander contributors"]
 "reveal.refused.unavailable" = "هذا المجلد غير متاح: {directory} ({reason})"
 "reveal.menu" = "إظهار في هذه اللوحة"
 "reveal.menu.other" = "إظهار في اللوحة الأخرى"
+
+# Intelligent search (Phase 42.3)
+"dialog.search.mode" = "البحث"
+"dialog.search.mode.classical" = "تقليدي"
+"dialog.search.mode.classical.hint" = "الطريقة المعتادة: تصل النتائج من المجلد الذي اخترته، وقبول نتيجة يعرضها في هذه اللوحة."
+"dialog.search.mode.intelligent" = "ذكي"
+"dialog.search.mode.intelligent.hint" = "يكتشف الأسماء بترتيب المطابقة — الاسم المطابق أولًا ثم بداية الاسم ثم وروده في الوسط — ويعرض النتيجة المقبولة في اللوحة التي لا تعمل فيها. دون ذكاء اصطناعي."
+"search.result.gone" = "هذا الملف لم يعد موجودًا. قد تكون القائمة قديمة؛ ابحث مرة أخرى."

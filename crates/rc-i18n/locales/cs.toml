@@ -2165,3 +2165,11 @@ authors = ["RCommander contributors"]
 "reveal.refused.unavailable" = "Tato složka není dostupná: {directory} ({reason})"
 "reveal.menu" = "Zobrazit v tomto panelu"
 "reveal.menu.other" = "Zobrazit v druhém panelu"
+
+# Intelligent search (Phase 42.3)
+"dialog.search.mode" = "Hledání"
+"dialog.search.mode.classical" = "Klasické"
+"dialog.search.mode.classical.hint" = "Tradiční postup: výsledky přicházejí ze zvolené složky a přijetí výsledku jej zobrazí v tomto panelu."
+"dialog.search.mode.intelligent" = "Inteligentní"
+"dialog.search.mode.intelligent.hint" = "Nalézá názvy v pořadí podle shody — nejdřív přesný název, pak začátek, pak výskyt uprostřed — a přijatý výsledek zobrazí v panelu, ve kterém nepracujete. Bez AI."
+"search.result.gone" = "Tento soubor už tam není. Seznam může být zastaralý; spusťte hledání znovu."

@@ -918,6 +918,13 @@ impl DeleteState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchState {
     pub root: String,
+    /// Which workflow this search belongs to.
+    ///
+    /// Classical keeps the traditional behaviour byte for byte. Intelligent uses the deterministic
+    /// discovery engine: a bounded, cancellable walk whose results are ranked by how well the name answers
+    /// the query, and whose accepted result is revealed in the panel the owner is not working in. Neither
+    /// mode uses a provider.
+    pub mode: SearchMode,
     pub name_mask: String,
     pub content: String,
     pub case_sensitive: bool,
@@ -934,6 +941,16 @@ pub struct SearchState {
     pub truncated: bool,
 }
 
+/// The two search workflows (Phase 42.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchMode {
+    /// Traditional: the initiating panel, unranked streaming results.
+    #[default]
+    Classical,
+    /// Discovery: ranked results, accepted through the intelligent reveal policy.
+    Intelligent,
+}
+
 /// One search result row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
@@ -946,6 +963,7 @@ impl SearchState {
     pub fn new(root: impl Into<String>) -> Self {
         SearchState {
             root: root.into(),
+            mode: SearchMode::Classical,
             name_mask: "*.*".to_string(),
             content: String::new(),
             case_sensitive: false,

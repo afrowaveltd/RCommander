@@ -25,6 +25,7 @@ pub mod content_identity;
 pub mod context;
 pub mod desktop;
 pub mod diff;
+pub mod discovery;
 pub mod drive;
 pub mod dupes;
 pub mod encode;
