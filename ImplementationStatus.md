@@ -10454,6 +10454,15 @@ provider and the other panel undisturbed).
 | Quality gates `47697720462` | `7fa6eea` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
 | Windows portable test build `47697723458` | `7fa6eea` | **success** |
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47709450997` | `d3c7ace` | **success** — Linux workspace, Windows authentication guard, Windows test build (downloadable artifact) all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47709454465` | `d3c7ace` | **success** |
+| Quality gates `47706395247`, portable `47706397909` | `f5f7db2` | success, superseded by the correction below |
+| Quality gates `47705454949`, portable `47705457542` | `46f22bc` | cancelled by the author once the revision was superseded, rather than left to report a result for code that no longer exists |
+
 ### What the slice's own review found in the slice
 
 Writing the dialog fixtures found two defects that the model-level fixtures could not see, and both are now

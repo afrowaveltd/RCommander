@@ -1901,6 +1901,8 @@ profiles), cross-referenced to Phases 38, 39 and 43.
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
+| Hosted quality gates `47709450997` (`d3c7ace`) | success — Linux workspace, Windows authentication guard, Windows test build; opt-in jobs skipped by design |
+| Hosted portable test build `47709454465` (`d3c7ace`) | success |
 | Lifecycle tests under `env -i PATH=<empty>` | reproduced the 3 CI failures before the fix; 18 passed after |
 
 ### The intermittent the gate found
