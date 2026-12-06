@@ -10131,3 +10131,92 @@ location. The transport is ready for the first of these — `rc_network::http::p
 larger half is the reviewed download dialog with progress and cancel, which must not ship half-wired.
 This is the next slice, and `Operations::install`/`remove` stay `false` until it exists, which is why the
 view offers no download or removal control.
+
+## 2026-12-06 — Native model management: installation, and the Arabic fallback (39.4)
+
+Continuation on `development/saturday-workspace-followup` from `542df63` / verified production revision
+`6d061ae`. The delivered Model Library was accepted; this slice implements the native management
+operation the previous handoff recorded as unfinished — installation — plus the Arabic font correction
+the hosted gate exposed.
+
+### What was investigated, and against what
+
+| Question | Evidence |
+| --- | --- |
+| Which engine is installed? | `ollama version 0.40.21` at `/usr/local/bin/ollama`, serving on loopback |
+| Does it document a pull interface? | Yes: `POST /api/pull` with `model` (required), `insecure`, `stream` (default true), answering 200 with pull status updates — [official API reference](https://docs.ollama.com/api/pull) |
+| Is there a programmatic catalogue? | **No documented one.** The catalogue page (`ollama.com/search`) is a web page; the FAQ documents `OLLAMA_MODELS` for the store. No scraper is used, and a hand-kept list is not presented as complete. |
+| What does the installed engine actually send? | Probing read-only and with an identifier that cannot resolve: `{"error":"invalid model name"}` for an invalid name, and `{"status":"pulling manifest"}` followed by `{"error":"pull model manifest: file does not exist"}` for a missing model. `/api/version` answers `{"version":"0.40.21"}`, `/api/tags` lists the installed model with `size`, `digest`, `details.parameter_size` and `details.quantization_level`. |
+| Are the layer-progress field names observed? | **No, and that is stated rather than implied.** Observing `{"status":"pulling <digest>","total":…,"completed":…}` needs a real download, which this assignment forbids without the owner's authorization. The parser follows the documented shape and tolerates anything else. |
+
+### The capability contract (39.4 §1)
+
+`ProviderKind::model_management()` is the single declaration of what each provider kind can do:
+Ollama lists, installs and names a store; Strata and both hosted kinds list only; **removal and update
+are declared false for every kind** even though Ollama documents them, because this build does not
+implement them. `rc_llm::Provider` carries the same declaration plus `pull_model` (defaulting to "not
+implemented"), and the Model Library reads the same contract, so a fixture can — and does — assert the
+view and the installer agree. A hosted or remote engine offers no installation control at all.
+
+### The installation vertical (39.4 §2)
+
+- **Review before anything.** Provider, exact identifier, store location when this build can honestly
+  name it (the documented default, marked defaulted), the provider-reported size, free space on that
+  volume, the memory estimate, and an explicit list of what is unknown. Built from the catalogue and one
+  disk reading, so opening it performs no network operation.
+- **Progress that is measured.** A percentage only when a total was announced; a transfer rate only from
+  measured bytes over measured time; remaining time only when both exist; the provider's own step in its
+  own words. Aggregation is per digest, so a repeated frame replaces a layer instead of double-counting it.
+- **Cancellation that deletes nothing.** The transport closes the connection; the provider keeps what it
+  stored, shared layers included. The window says so.
+- **Verification, not a status code.** The provider's listing is asked afterwards and the exact model
+  looked for with the kind's tag semantics. A finished transfer whose model is missing is
+  `Unverified` — no catalogue entry, an error to the owner.
+- **A catalogue entry, not a duplicate.** A verified installation goes through the same discovery the
+  provider page runs: it arrives switched off, and a second discovery does not add it again.
+- **No automatic activation.** The bounded model test is offered in the review (on by default) and runs
+  only if it was left on; nothing is selected for chat or routing.
+- **An audit trail.** Approval and outcome are recorded as separate verdicts, so an approved action that
+  then failed is distinguishable from one never run.
+
+Storage (§5) is honest rather than complete: configured/default location, free space and the download
+headroom are reported where the engine is on this machine; for a remote engine the review refuses,
+because its store and disk are not this build's to inspect. Migration is **not** implemented and is
+recorded as a bounded continuation.
+
+### Arabic fallback (§7)
+
+The gate's finding was real: the fallback was chosen by family name, the face did not cover the script,
+and Arabic drew as boxes. `rc_core::font` now reads the font's own character map (sfnt `cmap` formats 4
+and 12, full-Unicode subtable preferred, ranges merged, bounded bytes per file) and answers
+`covers_arabic`. The selection asks that question of every candidate — dedicated families first, then
+names that hint Arabic, then anything installed, all bounded — and the application reports in its font
+problems when nothing installed can draw the interface. Fixtures write synthetic sfnt containers, so the
+rule is tested without depending on a machine's fonts; a face named `NotoSansArabic` that covers only the
+letters is rejected, and so is a Latin-only `DejaVu Sans`. Bundling a redistributable face stays a
+recorded option: Noto Sans Arabic is OFL-1.1 and could be shipped with its licence, but adding a binary
+asset to the tree is the owner's decision, not this slice's.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,136 passed, 0 failed, 15 ignored** (3,099 preserved, 37 added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,113 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, including `GetDiskFreeSpaceEx` |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+### Not done, and not claimed
+
+- **Removal and update (39.4 §4).** Investigated, declared unsupported, and not implemented: the
+  capability contract refuses to announce them, so no surface offers a control. The evidence a removal
+  would need first — active workloads, routing assignments, shared layers — is named in the handoff as the
+  starting point for that slice.
+- **Storage migration (§5).** Not implemented; configured location, free space and headroom are reported,
+  and a migration is a separate reviewed operation with its own recovery path.
+- **No live download was performed.** The complete flow is covered by fixtures with a scripted provider;
+  the live evidence is the engine version and the two frame shapes above, obtained without transferring a
+  model.
+- **The layer-progress field names are documented, not observed** (see the table).
