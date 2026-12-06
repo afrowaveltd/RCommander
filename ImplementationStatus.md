@@ -9769,8 +9769,8 @@ implemented.
 | Gate | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | clean |
-| Workspace tests | `cargo test --locked --workspace` | **3,042 passed, 0 failed, 15 ignored** |
-| All targets | `cargo test --locked --workspace --all-targets` | **3,019 passed, 0 failed, 15 ignored** |
+| Workspace tests | `cargo test --locked --workspace` | **3,043 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,020 passed, 0 failed, 15 ignored** |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |

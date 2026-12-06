@@ -4917,3 +4917,66 @@ fn the_providers_view_draws_a_local_engines_lifecycle() {
         "a hosted provider carries no lifecycle state"
     );
 }
+
+/// The chat status names where the model that answers actually runs (39.9).
+///
+/// The claim the owner reported was the opposite of this: a remote model and permitted sharing for a
+/// local engine. The line is derived from evidence and follows the answering model; the global remote
+/// permission is deliberately not part of it, so the case below switches that permission on and the
+/// answer does not change.
+#[test]
+fn the_chat_reports_the_derived_locality_of_the_model_it_would_use() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    let (locality, evidence, provider) = {
+        let catalogue = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection {
+                id: "engine".into(),
+                kind: rc_core::providers::ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                ..rc_core::providers::ProviderConnection::default()
+            }],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "tiny".into(),
+                connection_id: "engine".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                ..rc_core::model_catalog::ModelProfile::default()
+            }],
+            ..rc_core::model_catalog::ModelCatalog::default()
+        };
+        app.model.settings.agent.model = "tiny:1b".into();
+        app.model.settings.agent.model_catalog = catalogue;
+        app.model.chat_locality().expect("the selection resolves")
+    };
+    assert_eq!(locality, rc_core::locality::Locality::OnDevice);
+    assert_eq!(provider, "ollama");
+    assert_eq!(
+        evidence.source,
+        rc_core::locality::LocalitySource::LoopbackEndpoint
+    );
+    // The permission setting is a different fact and changes nothing about the answer.
+    app.model.settings.agent.allow_remote_models = true;
+    assert_eq!(
+        app.model.chat_locality().expect("still resolved").0,
+        rc_core::locality::Locality::OnDevice
+    );
+    // A hosted provider reached through a loopback door is remote inference.
+    app.model.settings.agent.model_catalog.connections[0].kind =
+        rc_core::providers::ProviderKind::DeepSeek;
+    app.model.settings.agent.model_catalog.connections[0].base_url = "http://127.0.0.1:8787".into();
+    assert_eq!(
+        app.model.chat_locality().expect("still resolved").0,
+        rc_core::locality::Locality::Remote
+    );
+    // And the widget carries it: the Providers view draws the same derived state.
+    assert_eq!(
+        app.model.open_providers_window(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    let harness = harness(app);
+    harness.root().get_by_label("locality.remote");
+}
