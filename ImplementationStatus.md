@@ -10089,6 +10089,17 @@ state not being configuration, and the credential repair); 5 `kittest` UI fixtur
 `rcommander/tests/ui_smoke.rs` (all three hosts drawn, filter/switch/use-for-chat through the widgets,
 keyboard and narrow panel, Czech and Arabic with the pack's direction, and a shipped high-contrast theme).
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47657646684` | `6d061ae` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47657648945` | `6d061ae` | **success** |
+
+Superseded runs, recorded rather than hidden: `47655463821` failed the Linux workspace on the
+Arabic-glyph fixture described below (its Windows build succeeded), and the wider font-coverage finding
+it exposed is a limitation rather than a defect, as recorded there.
+
 ### What the first hosted run of this slice found
 
 The Linux workspace job failed one fixture: drawing the Arabic heading panicked with *"No glyph for ف

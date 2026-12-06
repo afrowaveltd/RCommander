@@ -88,6 +88,16 @@ still-open descriptor, which `execve` refuses. Both fixtures that run a script t
 only that refusal, boundedly and against the same file; a real failure still fails and no assertion
 changed. Five consecutive 16-thread runs pass.
 
+### Hosted verification
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47657646684` | `6d061ae` | **success** (authentication guard, Windows test build, Linux workspace; opt-in jobs skipped by design) |
+| Windows portable test build `47657648945` | `6d061ae` | **success** |
+
+The first dispatch of this slice (`47655463821`) failed the Linux workspace on the Arabic-glyph fixture;
+its Windows build succeeded, and the fix is described below.
+
 ### The first hosted run, and what it taught
 
 The Linux workspace job failed one fixture with *"No glyph for ف (U+0641) in Proportional"* while drawing
