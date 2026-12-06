@@ -1907,6 +1907,7 @@ authors = ["RCommander contributors"]
 "assignment.excluded.output" = "its answer limit is too small for this work"
 "assignment.excluded.price" = "its price is above what you allowed"
 "assignment.excluded.memory" = "it does not fit in the memory available"
+"assignment.unknown.reasoning" = "whether the provider offers a reasoning level"
 "assignment.reason.verified_capability" = "the provider confirms the capability this work needs"
 "assignment.reason.declared_capability" = "you declared the capability this work needs"
 "assignment.reason.context" = "it holds the work"

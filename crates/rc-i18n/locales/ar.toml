@@ -1850,6 +1850,7 @@ authors = ["RCommander contributors"]
 "assignment.excluded.output" = "حدّ إجابته أصغر من هذا العمل"
 "assignment.excluded.price" = "سعره أعلى من الحد الذي سمحت به"
 "assignment.excluded.memory" = "لا يتّسع في الذاكرة المتاحة"
+"assignment.unknown.reasoning" = "هل يوفر المزود مستوى استدلال"
 "assignment.reason.verified_capability" = "المزوّد يؤكّد القدرة التي يحتاجها العمل"
 "assignment.reason.declared_capability" = "أنت أعلنت القدرة التي يحتاجها العمل"
 "assignment.reason.context" = "يتّسع للعمل"

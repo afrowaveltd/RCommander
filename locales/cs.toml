@@ -1903,6 +1903,7 @@ authors = ["RCommander contributors"]
 "assignment.excluded.output" = "jeho limit odpovědi je pro tuto práci malý"
 "assignment.excluded.price" = "jeho cena je nad vámi povolenou mezí"
 "assignment.excluded.memory" = "nevejde se do dostupné paměti"
+"assignment.unknown.reasoning" = "zda poskytovatel nabízí úroveň uvažování"
 "assignment.reason.verified_capability" = "poskytovatel potvrzuje schopnost, kterou práce potřebuje"
 "assignment.reason.declared_capability" = "schopnost potřebnou pro tuto práci jste deklarovali vy"
 "assignment.reason.context" = "pojme tuto práci"

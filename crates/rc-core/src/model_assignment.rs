@@ -390,6 +390,12 @@ pub enum Uncertainty {
     Quota,
     /// Consistency over repeated runs is unknown.
     Reliability,
+    /// Whether the provider offers a reasoning control is unknown.
+    ///
+    /// A distinct fact from quality: a provider may document nothing about reasoning while the model is
+    /// perfectly good at the work. Reporting it as a quality gap would be a different, and false,
+    /// statement.
+    Reasoning,
 }
 
 impl Uncertainty {
@@ -403,6 +409,7 @@ impl Uncertainty {
             Uncertainty::Reachability => "assignment.unknown.reachability",
             Uncertainty::Quota => "assignment.unknown.quota",
             Uncertainty::Reliability => "assignment.unknown.reliability",
+            Uncertainty::Reasoning => "assignment.unknown.reasoning",
         }
     }
 }
@@ -862,7 +869,7 @@ pub fn suitability(candidate: &Candidate, requirement: &Requirement, fit: &Fit) 
             }
             Support::Unavailable => {}
             // Unknown is reported, not assumed: a control that may exist is not evidence that it does.
-            _ => uncertainty.push(Uncertainty::Quality),
+            _ => uncertainty.push(Uncertainty::Reasoning),
         }
     }
 

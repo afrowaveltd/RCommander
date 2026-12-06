@@ -29,6 +29,7 @@ fn codes() -> Vec<&'static str> {
         Uncertainty::Reachability,
         Uncertainty::Quota,
         Uncertainty::Reliability,
+        Uncertainty::Reasoning,
     ] {
         codes.push(uncertainty.code());
     }
