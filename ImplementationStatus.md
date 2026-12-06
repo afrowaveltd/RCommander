@@ -10463,3 +10463,89 @@ provider and the other panel undisturbed).
 - **Local paths only**; a remote or archive location is refused with a stated reason.
 - **Native Arabic shaping, bidi rendering, a keyboard-opened row menu and real-desktop acceptance** remain
   the recorded open items; this slice changed none of them.
+
+## 2026-12-06 — Phase 42.3: intelligent search and the shared discovery foundation
+
+Continuation on `development/saturday-workspace-followup` from `226d87f`, following the next slice recorded at
+the end of Phase 42.2 and the foundation described in `Docs/CommandInventory.md` §5.
+
+### What was implemented
+
+**The engine** is `rc_core::discovery`, and it is a plain deterministic walk rather than an index. `Query`
+carries the root, a `NameQuery` (`Exact` or `Partial`), a `CaseMode`, optional extension filters, hidden-entry
+inclusion, recursion, a result ceiling and exclusions; `walk` reports how much it looked at
+(`matched`, `scanned`, `truncated`, `cancelled`, `unreadable`) while handing results over in batches of 64.
+Ranking is explicit and total — tier 0 for the whole name, 1 for a prefix, 2 for a match anywhere, 3 for no
+match, then depth, then lowercased name, then path — so the same tree always produces the same list. Identity
+is the path, so a list that is appended to or re-sorted cannot lose track of which row a person accepted.
+Cancellation reuses the `CancelToken` the copy engine already uses.
+
+**The application half** is `SearchJob::spawn_discovery`, chosen when the dialog's mode is `Intelligent` and
+the search is not a content search. `discovery_query` translates a name mask: no wildcard becomes
+`NameQuery::Partial`, because a person typing three letters means "anywhere"; a trailing `.ext` becomes an
+extension filter; the rest stays literal. The event stream, the streaming list, cancellation and the
+"no results" message are the existing ones — the intelligent path publishes into the surface that already
+existed rather than growing a second one.
+
+**Acceptance reuses the Phase 42.2 mechanism.** An accepted result is revalidated (`path.exists()`), revealed
+through `reveal_in_panel(Intelligent, …)` and the dialog closes. Nothing in the streaming path navigates, so
+results arriving cannot move a panel, steal focus or scroll; the highlighted row is identified by path, so a
+new batch cannot change which row is in front of the owner.
+
+**Content search stays classical**, and the dialog says so: there is no ranked equivalent of "the line that
+matched is on line 42", and inventing one would be an unbounded comparison dressed as a feature.
+
+**Intelligent is a word about behaviour, not about a model.** Every input is a path and a mask. No provider,
+no index, no background workload, no startup cost — the search costs exactly the traversal it performs.
+
+### Both requested reviews of Phase 42.2
+
+**6.1, filesystem case semantics — a real defect, corrected.** The first implementation fell back to a
+case-insensitive directory scan whenever the exact name was absent, so on a case-sensitive volume a request
+for `report.txt` could reveal a different file named `Report.txt` that happened to be the only similar one.
+Case-insensitive *discovery* and exact *target resolution* are now separate concerns: `locate_entry` asks the
+file system directly (`directory.join(name).exists()`) and only then considers case-insensitive candidates,
+and it refuses rather than guesses when the candidate count is not exactly one. Four regressions in
+`tests/reveal_in_panel.rs` hold this: a missing exact name is not revealed as a differently-cased neighbour, an
+ambiguous case-insensitive match is refused, a genuinely case-insensitive volume still finds the file it calls
+by another spelling, and a pending reveal settles or misses on the first poll once the listing is complete.
+
+**6.2, delayed reveal completion — not a live defect, and the arbitrary mechanism removed.** The concern was
+that a fixed two-attempt retirement could retire a legitimate request while a large directory loads. In this
+application a panel listing is read synchronously, so "the panel is at the expected parent" *is* the settled
+signal and there is no window in which a legitimate request is pending across polls; the attempt counter was
+therefore arbitrary instrumentation and is gone. Retirement is now stated in terms of the property that
+actually matters, and the code records that a future asynchronous loader must publish a settled signal rather
+than rely on a poll count. No timer, no sleep, no unbounded retry and no polling loop was added.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,219 passed, 0 failed, 15 ignored** (3,198 preserved, 21 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,196 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New tests: 10 engine fixtures in `rc_core::discovery` (exact name across spellings, partial name ranked
+prefix-first, extension filter, root and exclusion containment, hidden entries, batching, truncation,
+cancellation, identity by path, an unreadable directory counted rather than fatal); 11 application fixtures in
+`tests/intelligent_search.rs` (discovery and honest no-results, an extension mask, no panel movement or focus
+theft, acceptance revealing in the panel the owner is not working in, a result that disappeared before
+acceptance, repeated acceptance with no stale request, an already-visible result, classical and intelligent
+reading the same tree differently, a content search staying classical, the whole path with no provider
+configured, and cancellation delivering nothing further); and 4 review regressions in
+`tests/reveal_in_panel.rs` (which now has 17).
+
+### What is deliberately not claimed
+
+- **Not AI, and not an index.** Name matching over a bounded walk; no provider, no persistence, no background
+  work, no startup cost.
+- **No fuzzy or phonetic matching.** A misspelling finds nothing. Guessing what someone meant is the kind of
+  heuristic that makes search feel unreliable.
+- **Content search is unchanged** and stays on the classical path.
+- **Local paths only**; a remote or archive location is not silently treated as local.
+- **Arabic shaping and bidi rendering, the keyboard route to the row menu, and real-desktop acceptance**
+  remain the recorded open items; this slice changed none of them.

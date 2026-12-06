@@ -2348,3 +2348,104 @@ is why a reveal cannot land in the wrong panel.
 The intelligent search mode itself (Phase 42.2's remaining half): a deterministic, provider-free result source
 with the streaming list, accepting through `reveal_in_panel(Intelligent, …)`, and the fixtures for multiple
 results, streaming without jumps and repeated acceptance. The mechanism it needs now exists.
+
+## 2026-12-06 — Phase 42.3: intelligent search and the shared discovery foundation
+
+### Original goal
+
+Deliver intelligent search as a deterministic, provider-independent discovery mechanism that reuses the
+existing streaming infrastructure and accepts results through `reveal_in_panel(Intelligent, …)`, where
+"intelligent" describes sensible behaviour and navigation — never a model dependency — plus two targeted
+reviews of the Phase 42.2 reveal mechanism (filesystem case semantics, delayed reveal completion).
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `226d87f` |
+| Workspace baseline | **3,198** passed (`3,194` at Phase 42.2 plus the 4 review regressions in `226d87f`) |
+| All-targets baseline | **3,171** passed at Phase 42.2 |
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| `226d87f` | Both Phase 42.2 reviews: the case-semantics correction and the retirement simplification, with 4 regressions |
+| (this slice, code) | `rc_core::discovery` (10 fixtures), `SearchMode`, `spawn_discovery`, dialog integration, acceptance revalidation, `tests/intelligent_search.rs` (11 fixtures) |
+| (this slice, docs) | `Docs/CommandInventory.md` §9, status and handoff |
+
+### Architectural decisions, and why
+
+**A deterministic walk, not an index.** No persistence, no daemon, no startup cost, and a search costs
+exactly the traversal it performs. An index would buy speed for a cost the ordinary user pays even when
+nobody searches.
+
+**Ranking is explicit and total.** Tier (whole name, prefix, anywhere, no match), then depth, then lowercased
+name, then path. Total because the last key is unique, which is what makes "the same tree produces the same
+list" a property rather than a hope — and testable without a clock or a file-system order.
+
+**Identity is the path.** `Found::id()` is the path and nothing downstream compares positions. That is what
+makes streaming safe: appending a batch cannot change which row the owner accepted.
+
+**Bounded in three independent ways.** A result ceiling, a batch ceiling (64) and an exclusion list. Each
+answers a different failure: a hopeless search terminates, a surface is not woken once per file, and a
+directory that must not be walked is not walked.
+
+**The stream path never navigates.** Only an accepted result reveals. Panels cannot move, focus cannot be
+taken and nothing scrolls while results arrive — a property of where the call is, not a debounce that can be
+tuned wrong.
+
+**Content search stays classical.** There is no ranked equivalent of a line number, and pretending otherwise
+would degrade a working path. The dialog keeps the classical engine for a content query and the fixture
+asserts it.
+
+**"Intelligent" is a claim about behaviour only.** Documented in the module header, in the dialog hint and in
+the documentation, because a feature named "intelligent" that quietly needed a provider would break the
+standing rule that ordinary file management works without AI.
+
+### The two requested reviews
+
+**6.1, filesystem case semantics — real defect, corrected.** The unconditional case-insensitive fallback could
+reveal a different file when the exact target was absent on a case-sensitive volume. Case-insensitive
+discovery and exact target resolution are now separate: the file system is asked directly, and ambiguity is
+refused rather than guessed. Four regressions hold it.
+
+**6.2, delayed reveal completion — not a live defect.** Panel listings are read synchronously here, so a
+settled listing is the norm and no legitimate request is pending across polls; the two-attempt counter was
+arbitrary instrumentation and is removed. Retirement is stated in terms of the settled-listing property, with
+a comment that a future asynchronous loader must publish a settled signal. No sleep, timer, poll loop or
+unbounded retry was introduced.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace -j 16` | **3,219 passed, 0 failed, 15 ignored** (3,198 preserved, 21 added) |
+| `cargo test --locked --workspace --all-targets` | **3,196 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+### What is not done, and is not claimed
+
+- **No new commands, menu entries or default bindings**, so the Phase 42.1 inventory invariants are untouched
+  and still pass. The mode selector is a control inside the existing search dialog.
+- **No fuzzy or phonetic matching, no content ranking, no remote or archive search, no persistent search
+  history.**
+- **Localisation**: the mode selector and the new messages exist in EN, CS and AR with the locale packs
+  byte-identical and the i18n guard passing; **native Arabic shaping and bidi rendering remain unproven.**
+- **No real-desktop acceptance.** The evidence is headless (`kittest` fixtures) plus cross-compilation, and
+  cross-compilation is not native runtime verification.
+- **The recorded gaps from Phase 42.1 remain**: history does not restore selection, four commands have no
+  entry point, `Shift+F10` has no keyboard route. None was in scope.
+
+### Recommended next slice
+
+Stop here for this session: no further substantial phase was started, and this slice is a coherent verified
+increment. The natural next slice is the shared toolbox contract of `Docs/CommandInventory.md` §5, which this
+foundation was built to serve — exposing the deterministic operations (listing, metadata, name search,
+checksums, compare, archive listing) through one typed contract organised by operation rather than by command
+name — preceded by the recorded UI gaps (history selection, the four missing entry points, the keyboard row
+menu) if ordinary file management is the priority.

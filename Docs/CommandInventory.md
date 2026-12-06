@@ -198,3 +198,81 @@ started in, with a sentence saying why that panel.
   dialog produces). A remote or archive location is refused with a stated reason rather than half-handled.
 - **Native shaping, bidi rendering, keyboard-opened row menus and real-desktop acceptance** remain the
   recorded open items from §6; this slice changes none of them.
+
+## 9. Intelligent search and the shared discovery foundation (Phase 42.3, implemented)
+
+The second half of the search contract, and the foundation §5 called the strongest candidate for a shared
+toolbox: one deterministic walk in `rc-core`, used by the application and reusable by any future surface.
+
+### What "intelligent" means here, and what it must never mean
+
+It means *sensible behaviour*: a predictable traversal, a predictable order, sensible ranking, and results
+that arrive while the owner keeps working. It does **not** mean a language model. Every input is a path and
+a name mask; there is no provider call, no index, no background workload and no startup cost when nobody
+searches. An ordinary user's search stays local, free and fast — which is the standing rule for ordinary
+file-manager operations, not a temporary simplification.
+
+### The engine (`rc_core::discovery`)
+
+A plain walk with three properties that matter more than cleverness:
+
+| Property | How it is held |
+| --- | --- |
+| **Bounded** | a result ceiling, a batch ceiling (`BATCH = 64`) and an exclusion list; a walk over a huge tree returns promptly, says it was truncated, and cannot be made to allocate without limit |
+| **Cancellable** | the same `CancelToken` the copy engine uses, observed between entries, so a slow volume stops quickly rather than after it finishes |
+| **Streaming** | results are handed to a callback in batches, so a surface shows them as they arrive without one message per file and without blocking its frame |
+
+Ranking is explicit and total: `NameQuery::tier` gives 0 for the whole name, 1 for a prefix, 2 for a match
+anywhere, 3 for no match, and `Found::order_key` sorts by `(tier, depth, lowercased name, path)`. Two rows
+with equal keys therefore have equal paths, which makes the order fully deterministic — the same tree always
+produces the same list.
+
+**Identity is the path.** A result list that is re-sorted or appended to must not lose track of which row a
+person accepted, so `Found::id()` is the path and nothing downstream compares positions.
+
+### The application half
+
+`model::search::SearchJob` gains `spawn_discovery`, chosen when the dialog's mode is `Intelligent` and the
+search is not a content search. `discovery_query` translates a name mask into a `rc_core::discovery::Query`:
+a mask with no wildcard becomes `NameQuery::Partial` (a person typing three letters means "anywhere"), a
+trailing `.ext` becomes an extension filter, and the rest of the mask stays literal. Progress, hit and
+finished events are the ones the classical path already published, so the dialog's streaming list, its
+cancellation and its "no results" message are unchanged.
+
+**Content search stays classical.** There is no ranked equivalent of "the line that matched is on line 42",
+and inventing one would be an unbounded comparison dressed as a feature. The dialog says so by keeping the
+classical path for a content query rather than silently degrading it.
+
+### Acceptance reuses the reveal mechanism
+
+Accepting a result does three things and nothing else: it revalidates that the result still exists, it calls
+`reveal_in_panel(Intelligent, path)` — the Phase 42.2 mechanism, not a second navigation path — and it closes
+the dialog. A result that disappeared between discovery and acceptance is reported; nothing is revealed on a
+guess.
+
+### What keeps streaming from disturbing the owner
+
+- **Nothing in the stream path navigates.** Only an accepted result reveals, so results arriving cannot move
+  a panel, steal focus or scroll anything.
+- **The highlighted row is stable** because it is identified by path, not by index; appending a batch cannot
+  change which row a person is looking at.
+- **Wake-ups are bounded** by the batch ceiling rather than by the file count.
+
+### Evidence
+
+| Gate | Result |
+| --- | --- |
+| `rc_core::discovery` fixtures | 10 — exact name across spellings, partial name ranked prefix-first, extension filter, root and exclusion containment, hidden entries, batching, truncation, cancellation, identity by path, an unreadable directory counted rather than fatal |
+| `tests/intelligent_search.rs` | 11 — discovery and honest no-results, an extension mask, no panel movement or focus theft, acceptance revealing in the panel the owner is not working in, a result that disappeared before acceptance, repeated acceptance with no stale request, an already-visible result, classical and intelligent reading the same tree differently, a content search staying classical, the whole path with no provider configured, and cancellation delivering nothing further |
+| `tests/reveal_in_panel.rs` | 17 — the 13 from Phase 42.2 plus four regressions added by the two reviews of this slice |
+
+### What is deliberately *not* claimed
+
+- **Not an index and not ranked by content.** Name matching only; a content search keeps the classical path.
+- **No fuzzy or phonetic matching.** A misspelling finds nothing, which is the honest behaviour; guessing at
+  what someone meant is exactly the kind of heuristic that makes search feel unreliable.
+- **No remote or archive search**; the walk is over local paths, and a remote location is not silently
+  treated as a local one.
+- **No persistent history of searches** and no cross-session caching.
+- **Arabic shaping and bidi rendering, the keyboard route to the row menu and real-desktop acceptance**
+  remain the recorded open items from §6; this slice changes none of them.
