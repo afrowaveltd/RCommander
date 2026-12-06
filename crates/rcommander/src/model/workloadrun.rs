@@ -1261,12 +1261,18 @@ mod approval_tests {
 
     impl ArtifactBackend {
         fn writing(directory: &std::path::Path, name: &str) -> Self {
-            let plan = format!(
-                "{{\"operations\": [{{\"id\": \"write\", \"intent\": \"write {name}\", \
-                  \"capability\": \"runtime.artifact\", \"external_effect\": true, \
-                  \"input\": \"directory={}\\nname={name}\\nbody=figures\"}}]}}",
-                directory.display()
-            );
+            // Built with a JSON encoder rather than by hand: a Windows path contains backslashes,
+            // and a hand-written string would carry them into the JSON as invalid escapes.
+            let plan = serde_json::json!({
+                "operations": [{
+                    "id": "write",
+                    "intent": format!("write {name}"),
+                    "capability": "runtime.artifact",
+                    "external_effect": true,
+                    "input": format!("directory={}\nname={name}\nbody=figures", directory.display()),
+                }]
+            })
+            .to_string();
             Self {
                 answers: Mutex::new(std::collections::VecDeque::from([plan])),
             }

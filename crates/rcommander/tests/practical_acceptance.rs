@@ -105,12 +105,21 @@ fn step_plan() -> String {
 
 /// The operation plan for that step: one artifact, in the workspace.
 fn artifact_plan(directory: &std::path::Path) -> String {
-    format!(
-        "{{\"operations\": [{{\"id\": \"write-report\", \"intent\": \"write the summary\", \
-          \"capability\": \"runtime.artifact\", \"external_effect\": true, \
-          \"input\": \"directory={}\\nname=summary.md\\nbody=the figures\"}}]}}",
-        directory.display()
-    )
+    // A JSON encoder, not a hand-built string: a Windows path contains backslashes that would
+    // otherwise reach the plan as invalid escapes.
+    serde_json::json!({
+        "operations": [{
+            "id": "write-report",
+            "intent": "write the summary",
+            "capability": "runtime.artifact",
+            "external_effect": true,
+            "input": format!(
+                "directory={}\nname=summary.md\nbody=the figures",
+                directory.display()
+            ),
+        }]
+    })
+    .to_string()
 }
 
 /// Create a directory the guarded placement accepts (it refuses a group-writable one).

@@ -2484,6 +2484,8 @@ mod approval_tests {
 
     impl ArtifactBackend {
         fn writing(directory: &std::path::Path, name: &str, body: &str) -> Self {
+            // `json!` escapes the path: on Windows it contains backslashes, which a hand-built
+            // string would carry into the JSON as invalid escapes.
             let plan = json!({
                 "operations": [{
                     "id": "write",
@@ -3082,6 +3084,7 @@ mod approval_tests {
 mod integration_defect_tests {
     use super::*;
     use rc_core::workload::{Journal, Session, StepState, Workload};
+    use serde_json::json;
     use std::time::Duration;
 
     const NOON: i64 = 1_795_780_800;
@@ -3199,12 +3202,16 @@ mod integration_defect_tests {
             let link = dir.path().join("linked");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             workload(dir.path(), "report");
-            let plan = format!(
-                "{{\"operations\": [{{\"id\": \"write\", \"capability\": \"runtime.artifact\", \
-                  \"intent\": \"write it\", \"external_effect\": true, \
-                  \"input\": \"directory={}\\nname=report.md\\nbody=x\"}}]}}",
-                link.display()
-            );
+            let plan = json!({
+                "operations": [{
+                    "id": "write",
+                    "capability": rc_core::runtime_tools::CAPABILITY_ARTIFACT,
+                    "intent": "write it",
+                    "external_effect": true,
+                    "input": format!("directory={}\nname=report.md\nbody=x", link.display()),
+                }]
+            })
+            .to_string();
             let mut registry = RunRegistry::new();
             registry
                 .start(spec(dir.path(), "report"), OneArtifact { plan })
