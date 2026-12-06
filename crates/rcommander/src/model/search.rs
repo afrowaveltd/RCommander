@@ -194,6 +194,10 @@ impl SearchJob {
                         size: found.size,
                     };
                     if tx.send(SearchEvent::Hit(hit)).is_err() {
+                        // Nobody is listening: the job was dropped without being cancelled. Stop the walk at
+                        // its next entry rather than finishing a traversal whose results have no reader —
+                        // the same thing the classical worker does, for the same reason.
+                        thread_cancel.cancel();
                         return;
                     }
                 }
