@@ -9984,6 +9984,13 @@ and no assertion changed. Five consecutive runs at 16 threads pass. It is the sa
 ambient-search-path fixtures fixed at the top of this section: a test that depends on a machine's
 transient state is not evidence.
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47669113208` | `8d36a78` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47669116261` | `8d36a78` | **success** |
+
 ### Not done, and not claimed
 
 - **The Model Library management view (39.3–39.5) is not implemented.** The distinctions the owner asked

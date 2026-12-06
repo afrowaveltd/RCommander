@@ -112,6 +112,13 @@ The finding worth keeping is that the Arabic fallback picks an installed face by
 runner had one that looked Arabic-capable without covering the script, so Arabic draws as boxes there.
 Verifying real coverage needs a character-map parser in production code, which this slice does not add.
 
+### Hosted verification
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47669113208` | `8d36a78` | **success** (authentication guard, Windows test build, Linux workspace; opt-in jobs skipped by design) |
+| Windows portable test build `47669116261` | `8d36a78` | **success** |
+
 ### What is not done, and is not claimed
 
 - **No live provider request was made.** The live acceptance is prepared (`Docs/LiveProviderAcceptance.md`
