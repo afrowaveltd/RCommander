@@ -265,6 +265,59 @@ impl Model {
             .collect()
     }
 
+    /// Where the model this conversation is actually using runs, with its evidence.
+    ///
+    /// The *answering* binding is used when there is one — routing, handover and fallback all change it,
+    /// and a status line describing the preferred model instead of the one that answered is exactly the
+    /// kind of claim this work removes. With no answer yet, the configured selection is described.
+    pub fn chat_locality(
+        &self,
+    ) -> Option<(
+        rc_core::locality::Locality,
+        rc_core::locality::LocalityEvidence,
+        String,
+    )> {
+        let agent = &self.settings.agent;
+        let catalogue =
+            rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+        let receipt = self.chat_session.last_receipt.as_ref();
+        let entry = receipt
+            .and_then(|receipt| {
+                catalogue.models.iter().find(|model| {
+                    model.connection_id == receipt.connection_id
+                        && model.model_id == receipt.provider_model
+                })
+            })
+            .or_else(|| {
+                let selected = self.chat_session.model.trim();
+                let selected = (!selected.is_empty()).then_some(selected);
+                selected
+                    .and_then(|name| {
+                        catalogue
+                            .models
+                            .iter()
+                            .find(|model| model.model_id == name && model.enabled)
+                    })
+                    .or_else(|| {
+                        // Nothing has answered yet: describe the model the owner selected, when the
+                        // catalogue knows it.
+                        let configured = agent.model.trim();
+                        catalogue
+                            .models
+                            .iter()
+                            .find(|model| model.model_id == configured)
+                    })
+            })?;
+        let evidence = rc_core::providers::model_locality(&catalogue, entry);
+        let provider = catalogue
+            .connections
+            .iter()
+            .find(|connection| connection.id == entry.connection_id)
+            .map(|connection| connection.kind.label().to_string())
+            .unwrap_or_default();
+        Some((evidence.locality, evidence, provider))
+    }
+
     pub(crate) fn chat_generation_diagnostics(&self) -> Option<&GenerationDiagnostics> {
         self.chat_session.generation_diagnostics.as_ref()
     }

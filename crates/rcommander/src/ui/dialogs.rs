@@ -2298,7 +2298,6 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
 /// is refused instead of stored.
 enum CatalogueEdit {
     ModelEnabled(String, bool),
-    ModelLocal(String, bool),
     ModelPrice(String, Option<u8>),
     ModelQuotas(String, String),
     Quota(
@@ -2347,7 +2346,7 @@ fn model_rows(
         .model_catalog
         .models
         .iter()
-        .map(ModelRow::of)
+        .map(|entry| ModelRow::of(entry, &state.draft.agent.model_catalog))
         .collect();
     let mut edits: Vec<CatalogueEdit> = Vec::new();
     for row in entries {
@@ -2356,14 +2355,11 @@ fn model_rows(
             if ui.checkbox(&mut enabled, &labels[0]).changed() {
                 edits.push(CatalogueEdit::ModelEnabled(row.id.clone(), enabled));
             }
-            let mut local = row.local;
-            let locality = if local {
-                labels[1].clone()
-            } else {
-                labels[2].clone()
-            };
-            if ui.checkbox(&mut local, locality).changed() {
-                edits.push(CatalogueEdit::ModelLocal(row.id.clone(), local));
+            // Derived, shown, and not editable here: where inference runs is a fact about the endpoint and
+            // the provider's own answers, not a preference. The advanced rationale is on hover.
+            let locality = ui.label(RichText::new(model.t(row.locality)).small());
+            if let Some(note) = &row.locality_note {
+                locality.on_hover_text(note);
             }
             // Price class 0..=5, or unclassified. It is evidence about cost, never a currency
             // estimate, and it never reorders a route.
@@ -2430,7 +2426,12 @@ struct ModelRow {
     id: String,
     provider_model: String,
     enabled: bool,
-    local: bool,
+    /// Localisation key of the *derived* locality, and the bounded note behind it.
+    ///
+    /// There is no checkbox: RCommander determines the technical fact, and the owner is shown it. An
+    /// explicit override is honoured where one exists, and the note says so.
+    locality: &'static str,
+    locality_note: Option<String>,
     price: Option<u8>,
     context: Option<u64>,
     output: Option<u64>,
@@ -2439,12 +2440,17 @@ struct ModelRow {
 }
 
 impl ModelRow {
-    fn of(entry: &rc_core::model_catalog::ModelProfile) -> ModelRow {
+    fn of(
+        entry: &rc_core::model_catalog::ModelProfile,
+        catalogue: &rc_core::model_catalog::ModelCatalog,
+    ) -> ModelRow {
+        let evidence = rc_core::providers::model_locality(catalogue, entry);
         ModelRow {
             id: entry.id.clone(),
             provider_model: entry.model_id.clone(),
             enabled: entry.enabled,
-            local: entry.local,
+            locality: evidence.locality.label_key(),
+            locality_note: evidence.detail.clone(),
             price: entry.price_class,
             context: entry.context_tokens,
             output: entry.max_output_tokens,
@@ -2685,9 +2691,7 @@ fn apply_edits(model: &Model, state: &mut OptionsState, edits: Vec<CatalogueEdit
             CatalogueEdit::ModelEnabled(id, enabled) => {
                 model.set_model_enabled(&mut catalogue, &id, enabled)
             }
-            CatalogueEdit::ModelLocal(id, local) => {
-                model.set_model_local(&mut catalogue, &id, local)
-            }
+
             CatalogueEdit::ModelPrice(id, price) => {
                 model.set_model_price(&mut catalogue, &id, price)
             }

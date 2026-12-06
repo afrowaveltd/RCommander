@@ -154,7 +154,18 @@ fn draw_row(
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(model.t("providers.field.locality")).small());
-                ui.label(RichText::new(model.t(row.locality.label_key())));
+                let locality = ui.label(RichText::new(model.t(row.locality.label_key())));
+                // The ordinary user sees the answer; the reason is one hover away, which is where
+                // advanced technical detail belongs.
+                let why = row.locality_evidence.as_ref().and_then(|evidence| {
+                    evidence
+                        .detail
+                        .clone()
+                        .map(|detail| format!("{detail}\n{}", evidence.source.code()))
+                });
+                if let Some(why) = why {
+                    locality.on_hover_text(why);
+                }
                 ui.label(RichText::new(model.t("providers.field.credential")).small());
                 let credential = model.t(row.credential.label_key());
                 ui.label(RichText::new(credential).color(

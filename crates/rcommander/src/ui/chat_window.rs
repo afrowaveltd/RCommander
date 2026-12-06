@@ -632,6 +632,29 @@ fn chat_status(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool, w
             let label = model.tf("ai.chat.answering_model", &[("model", actual)]);
             ui.add(egui::Label::new(RichText::new(label).small().strong()).wrap());
         }
+        // Where the model that answers actually runs. Derived from evidence, never from the owner's
+        // global permission: the setting says what is allowed in general, this says what happens here.
+        if let Some((locality, evidence, provider)) = model.chat_locality() {
+            let label = format!("{} — {provider}", model.t(locality.label_key()),);
+            let mut hint = model.t(locality.explanation_key());
+            if locality.is_on_device() {
+                hint.push('\n');
+                hint.push_str(&model.t("locality.on_device.private"));
+            }
+            if let Some(detail) = &evidence.detail {
+                hint.push('\n');
+                hint.push_str(detail);
+            }
+            let colour = if locality.is_on_device() {
+                palette.directory
+            } else if locality.is_established() {
+                palette.warning
+            } else {
+                palette.hidden
+            };
+            ui.add(egui::Label::new(RichText::new(label).small().color(colour)).wrap())
+                .on_hover_text(hint);
+        }
         if let Some(usage) = usage_text(model) {
             ui.add(egui::Label::new(RichText::new(usage).small()).wrap())
                 .on_hover_text(model.t("ai.usage.hint"));
