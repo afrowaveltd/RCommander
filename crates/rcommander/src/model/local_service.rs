@@ -20,8 +20,8 @@ use super::{CommandOutcome, Dialog, Model};
 use rc_core::providers::{ProviderConnection, ProviderKind};
 use rc_core::system_info::SystemHost;
 use rc_runtime::local_service::{
-    self, CliProfiles, HttpProbe, LaunchRequest, PlanError, ServiceState, StartError, StartOptions,
-    StartPlan, Supervised,
+    self, CliProfiles, HttpProbe, LaunchRequest, PlanError, ServiceState, StartError, StartPlan,
+    Supervised,
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -302,7 +302,9 @@ impl Model {
     /// Build the exact start command and ask the owner to review it.
     ///
     /// Nothing is started here. The plan may run the engine's own read-only listing on the worker
-    /// thread, and the resulting command is what the dialog shows.
+    /// thread, and the resulting command is what the dialog shows. The plan is derived from the
+    /// connection's stored startup configuration, so the review shows — and approval then stores — the
+    /// command the owner configured rather than one made of defaults.
     pub fn offer_service_start(&mut self, connection: &str) -> CommandOutcome {
         if let Some(phase) = self.service_phase() {
             let text = self.t(phase.key());
@@ -319,8 +321,6 @@ impl Model {
             self.report_error(text.clone());
             return CommandOutcome::Failed(text);
         }
-        let kind = configured.kind;
-        let base_url = configured.base_url.clone();
         // An endpoint that answers must not be given a second server: the offer is refused here, in
         // the sentence the owner needs, instead of at the port.
         if let Some(state) = self.service_states.get(connection)
@@ -338,21 +338,15 @@ impl Model {
         }
         let models = self.connection_models(connection);
         let connection = connection.to_string();
-        let options = StartOptions::default();
-        let worker_connection = connection.clone();
+        // The plan comes from this connection's own startup configuration. A default plan would offer a
+        // command the owner did not configure — and, because approving stores what was reviewed, would
+        // replace the configuration with the defaults of the engine that happened to be installed.
+        let worker_connection = configured;
         let task = WizardTask::start(PLAN_BUDGET, move |_control| {
             let host = SystemHost;
             let profiles = CliProfiles::default();
-            local_service::plan_for(
-                kind,
-                &worker_connection,
-                &base_url,
-                &models,
-                &options,
-                &host,
-                &profiles,
-            )
-            .map_err(ServiceFailure::Plan)
+            local_service::start_plan(&worker_connection, &models, &host, &profiles)
+                .map_err(ServiceFailure::Plan)
         });
         self.service_job = Some(ServiceJob::Plan { task, connection });
         let text = self.t(ServicePhase::Planning.key());
@@ -638,13 +632,22 @@ impl Model {
         else {
             return;
         };
+        // The extra arguments the owner configured are part of the configuration, not of the plan: the
+        // plan appends them after the engine's own, so storing them again here records the same options
+        // the plan was derived from. Blanking them would both drop the owner's choice and make every
+        // later derivation differ from the approved command, which would ask forever.
+        let arguments = connection
+            .startup
+            .as_ref()
+            .map(|startup| startup.arguments.clone())
+            .unwrap_or_default();
         connection.startup = Some(rc_core::providers::StartupConfig {
             program: Some(plan.program.to_string_lossy().into_owned()),
             run_configuration: plan
                 .run_configuration
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned()),
-            arguments: Vec::new(),
+            arguments,
             automatic,
             approved_command: plan.command_line(),
             approved_at: now,
@@ -1221,10 +1224,19 @@ mod automatic_tests {
         model.poll_local_service();
     }
 
-    /// The exact command this fixture's plan produces, without running anything.
-    fn expected_command(dir: &Path) -> String {
-        let model = model(dir, None);
+    /// The exact command a configuration produces, without running anything.
+    ///
+    /// The fixture program is what the plan must use. A fixture that left the program unset would ask
+    /// the *real* search path for `ollama`, so the test would pass on a machine that happens to have the
+    /// engine installed and fail on a clean one — which is exactly what the hosted gate caught.
+    fn command_for(dir: &Path, startup: rc_core::providers::StartupConfig) -> String {
+        let model = model(dir, Some(startup.clone()));
         let configured = model.configured_connection("engine").unwrap().clone();
+        assert_eq!(
+            configured.startup.as_ref(),
+            Some(&startup),
+            "the fixture's own configuration is what is planned"
+        );
         let plan = local_service::start_plan(
             &configured,
             &model.connection_models("engine"),
@@ -1233,6 +1245,58 @@ mod automatic_tests {
         )
         .expect("the fixture plan");
         plan.command_line()
+    }
+
+    /// The message of the reviewed start dialog, when one is on screen.
+    fn service_review_message(model: &Model) -> Option<String> {
+        match model.dialogs.last() {
+            Some(Dialog::Confirm {
+                message,
+                action: ConfirmAction::StartLocalService,
+                ..
+            }) => Some(message.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_review_offers_the_configured_program_rather_than_the_engine_default() {
+        // The review is the only path to a process, so it must show the plan the owner's configuration
+        // actually produces. Offering a default plan would misdescribe what is about to run and, on
+        // approval, overwrite the configuration the owner reviewed with the defaults.
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(
+            dir.path(),
+            Some(configured(dir.path(), false, "/old/program serve")),
+        );
+        assert!(matches!(
+            model.offer_service_start("engine"),
+            CommandOutcome::Ok
+        ));
+        settle(&mut model);
+        let message = service_review_message(&model).expect("a reviewed command is offered");
+        let program = dir.path().join("fixture-engine");
+        assert!(
+            message.contains(&program.to_string_lossy().into_owned()),
+            "the offered command is the configured one: {message}"
+        );
+    }
+
+    #[test]
+    fn a_configured_program_is_planned_even_when_the_engine_is_not_on_the_search_path() {
+        // The same fact from the other side, and the one the gate actually hit: a connection whose
+        // program the owner configured needs no engine on the ambient search path.
+        let dir = tempfile::tempdir().unwrap();
+        let command = command_for(dir.path(), configured(dir.path(), true, ""));
+        assert!(
+            command.contains(
+                &dir.path()
+                    .join("fixture-engine")
+                    .to_string_lossy()
+                    .into_owned()
+            ),
+            "{command}"
+        );
     }
 
     #[test]
@@ -1318,8 +1382,11 @@ mod automatic_tests {
     #[test]
     fn an_approval_that_forbids_automatic_startup_still_asks() {
         let dir = tempfile::tempdir().unwrap();
-        let approved = expected_command(dir.path());
+        // The owner approved this exact command but not automatic startup.
+        let wanted = configured(dir.path(), false, "");
+        let approved = command_for(dir.path(), wanted.clone());
         let mut model = model(dir.path(), Some(configured(dir.path(), false, &approved)));
+        assert!(!wanted.automatic, "this fixture is the not-automatic case");
         let waiting = PendingRestart {
             connection: "engine".into(),
             input: "hello".into(),
@@ -1345,7 +1412,8 @@ mod automatic_tests {
     #[test]
     fn approving_a_review_stores_the_command_and_the_automatic_choice_together() {
         let dir = tempfile::tempdir().unwrap();
-        let mut model = model(dir.path(), None);
+        // A configuration whose program is the fixture, so this test needs no engine on the search path.
+        let mut model = model(dir.path(), Some(configured(dir.path(), false, "")));
         let connection = model.configured_connection("engine").unwrap().clone();
         let plan = local_service::start_plan(
             &connection,
@@ -1375,6 +1443,53 @@ mod automatic_tests {
             Some(plan.program.to_string_lossy().as_ref())
         );
         assert!(stored.validate().is_ok());
+        settle(&mut model);
+    }
+
+    #[test]
+    fn approving_a_review_keeps_the_owner_arguments_and_authorises_the_same_command_later() {
+        // Two facts about one approval. The owner's extra arguments are part of the configuration, so
+        // approving must keep them rather than silently drop them; and once approved, deriving the same
+        // plan again is the *same* command, which is the whole unattended-start guarantee. A review that
+        // wiped the arguments would fail both: the configuration would change under the owner, and every
+        // later start would look materially different and ask again forever.
+        let dir = tempfile::tempdir().unwrap();
+        let with_arguments = |approved: &str| {
+            let mut startup = configured(dir.path(), true, approved);
+            startup.arguments = vec!["--ctx-size".to_string(), "4096".to_string()];
+            startup
+        };
+        let mut model = model(dir.path(), Some(with_arguments("")));
+        assert!(matches!(
+            model.offer_service_start("engine"),
+            CommandOutcome::Ok
+        ));
+        settle(&mut model);
+        let message = service_review_message(&model).expect("a reviewed command is offered");
+        assert!(
+            message.contains("--ctx-size"),
+            "the review shows the arguments: {message}"
+        );
+        // Authorizing the repeat is its own answer, given in the same review.
+        model.set_service_review_automatic(true);
+        assert!(matches!(model.approve_service_start(), CommandOutcome::Ok));
+        let stored = model
+            .configured_connection("engine")
+            .and_then(|connection| connection.startup.clone())
+            .expect("the reviewed configuration is stored");
+        assert_eq!(stored.arguments, vec!["--ctx-size", "4096"]);
+        assert!(stored.automatic);
+        // The same configuration, derived again, is the approved command and needs no second answer.
+        let connection = model.configured_connection("engine").unwrap().clone();
+        let plan = local_service::start_plan(
+            &connection,
+            &model.connection_models("engine"),
+            &SystemHost,
+            &CliProfiles::default(),
+        )
+        .expect("a plan");
+        assert_eq!(plan.command_line(), stored.approved_command);
+        assert!(model.service_may_start_automatically("engine", &plan));
         settle(&mut model);
     }
 
