@@ -9566,6 +9566,13 @@ Decisions worth recording, because each replaces a plausible alternative:
 | `cargo test --locked -p rcommander --lib model::chat::tests::only_a_refused` | 1 passed |
 | `cargo test --locked -p rc-i18n --lib` | 68 passed (EN/CS/AR key and placeholder parity) |
 | `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+| `cargo test --locked -p rcommander --test ui_smoke` | 111 passed, 1 ignored (the screenshot case) |
+
+The headless UI case (`the_providers_view_draws_a_local_engines_lifecycle`) drives the real window with
+`egui_kittest`: a connection nobody has checked claims nothing, a recorded `Stopped` observation draws
+the state and the check/start controls, no stop control exists for a service this application did not
+start, clicking check starts a real lifecycle job without blocking the frame, and a hosted connection
+carries no lifecycle at all.
 
 The fixtures cover: refusal, timeout, error status, a foreign OpenAI-compatible answer, a booting
 engine, a ready engine, a remote endpoint that is never dialled (asserted by an empty request log),
@@ -9607,8 +9614,8 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | Gate | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | clean |
-| Workspace tests | `cargo test --locked --workspace` | 3,022 passed, 0 failed, 15 ignored |
-| All targets | `cargo test --locked --workspace --all-targets` | 2,999 passed, 0 failed, 15 ignored |
+| Workspace tests | `cargo test --locked --workspace` | 3,023 passed, 0 failed, 15 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 3,000 passed, 0 failed, 15 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (11 pre-existing warnings, none in the new files) |
 

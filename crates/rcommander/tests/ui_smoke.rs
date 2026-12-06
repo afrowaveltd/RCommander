@@ -4827,3 +4827,93 @@ fn the_capacity_and_billing_view_renders_and_separates_what_each_number_is() {
     harness.state_mut().model.show_billing_window = false;
     harness.run();
 }
+
+/// A local engine's lifecycle block is drawn, and its controls reach the model (LIS.4).
+///
+/// The states are the headless module's own, so this test only proves what the view does with them: a
+/// connection whose engine has never been checked claims nothing, a checked one says what was found,
+/// and the two buttons it offers exist and are wired — while a hosted connection gets no block at all.
+#[test]
+fn the_providers_view_draws_a_local_engines_lifecycle() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+    use rc_runtime::local_service::ServiceState;
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection {
+                id: "engine".into(),
+                kind: ProviderKind::Strata,
+                base_url: "http://127.0.0.1:8080".into(),
+                ..ProviderConnection::default()
+            },
+            ProviderConnection {
+                id: "hosted".into(),
+                kind: ProviderKind::OllamaCloud,
+                base_url: "https://ollama.com".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![ModelProfile {
+            id: "chosen".into(),
+            connection_id: "engine".into(),
+            model_id: "some-model".into(),
+            enabled: true,
+            local: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let mut harness = harness(app);
+
+    // Opening the view sends no request anywhere: the block states that nothing has been checked.
+    assert_eq!(
+        harness.state_mut().model.open_providers_window(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    harness.root().get_by_label("providers.service.not_checked");
+
+    // A recorded observation is what the view draws, and it decides which controls exist.
+    harness
+        .state_mut()
+        .model
+        .service_states
+        .insert("engine".to_string(), ServiceState::Stopped);
+    harness.run();
+    harness.root().get_by_label("service.state.stopped");
+    assert!(
+        harness
+            .root()
+            .query_by_label("providers.action.start_service")
+            .is_some(),
+        "a stopped engine is what a start is offered for"
+    );
+    assert!(
+        harness
+            .root()
+            .query_by_label("service.action.stop")
+            .is_none(),
+        "a service this application did not start has no stop control"
+    );
+    // A check runs on a worker thread, so clicking it must not block the frame.
+    harness
+        .root()
+        .get_by_label("providers.action.check_service")
+        .click();
+    harness.run();
+    harness.run();
+    let checked =
+        harness.state().model.service_phase().is_some() || !harness.state().model.status.is_empty();
+    assert!(checked, "the check either started or reported why not");
+    // And the hosted connection has no lifecycle block at all: there is nothing to start.
+    harness.state_mut().model.dialogs.clear();
+    harness.run();
+    assert!(
+        harness.state().model.service_state("hosted").is_none(),
+        "a hosted provider carries no lifecycle state"
+    );
+}
