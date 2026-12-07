@@ -11320,16 +11320,28 @@ capability, no new architecture, no change to progressive analysis or synthesis.
 checksum verification → directory comparison, over a temporary tree with nested folders, similar names, a
 Unicode name and an occupied destination, and it asserts that no provider is configured before it starts.
 
-Three things it pins that no existing fixture did:
+What it pins, per an independent review that found the first version of the fixture proving less than the
+report claimed:
 
-- **The journey, not the steps.** The reveal is *followed* by the viewer, the editor, the copy and the
-  verification, so a regression in how one hands to the next — a lost selection, a stolen focus, a stale
-  preview — fails here rather than in the field.
-- **File identity by path.** The revealed row is asserted to be *that* file, and the file the copy is made
-  from is the file the checksum verifies. The workflow's own failure mode — copying something other than what
-  the person believes is selected — is what the assertions are shaped to catch.
-- **The collision and the interruption.** The copy meets a destination file of the same name and must ask;
-  an operation whose source disappears mid-flight must report and leave both folders as they were.
+- **The target comes from the search.** The hits are read from the dialog the window publishes them into —
+  the list a person clicks — and the fixture fails if the search returns nothing or the wrong file. The
+  earlier version read chat transcript lines and then reconstructed a known path, which could not have
+  detected a search engine that returned nothing.
+- **Acceptance goes through the shared seam.** `Model::accept_search_result(mode, path)`, not
+  `reveal_in_panel` directly, so the test exercises the path the dialog uses.
+- **One file, throughout.** The file that is searched for, accepted, previewed, edited, saved, copied and
+  verified is the same file, asserted by path at every handover. The earlier version edited one file and
+  copied another — which is precisely the failure mode worth catching.
+- **The journey, not the steps.** A lost selection, a stolen focus or a stale preview breaks the chain here.
+- **The comparison is checked, not merely invoked.** The copy's name appears as a difference, and a file
+  written identically into both panel folders compares equal. Accepting "the command ran" proved nothing.
+- **The collision and the interruption.** The copy meets a destination file of the same name and keeps both;
+  a copy whose source disappears reports and leaves the destination byte-for-byte as it was; a cancelled copy
+  leaves no partial tree behind.
+
+**The fixture was also shown to fail when a connection breaks.** Making `accept_search_result` return `Ok`
+without revealing makes two of the four fixtures fail on the revealed row — the evidence the review asked for
+that this tests the workflow and not just the pieces.
 
 ### Defects found, and their disposition
 
@@ -11358,7 +11370,8 @@ show.
 | Gate | Result |
 | --- | --- |
 | `cargo fmt --all --check` | clean |
-| `native_workflow` fixtures | **3 passed** |
+| `native_workflow` fixtures | **4 passed** (search acceptance, Unicode name, missing source, cancellation) |
+| Bite test | with `accept_search_result` made a no-op, the workflow fixtures **fail** |
 | `no_ai_file_manager` | **9 passed** |
 | `ui_smoke` | **122 passed**, 1 ignored |
 | `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | clean |

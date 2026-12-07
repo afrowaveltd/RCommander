@@ -55,6 +55,10 @@ The fixture behind this walkthrough drives the same entry points these keys driv
 nested folders, similar names, a Unicode name and an occupied destination — and it runs with
 `model.settings.agent.model_catalog.connections.is_empty()` asserted, so a provider cannot be involved.
 
+What the fixture asserts about the preview is the model's half of it: that **F3 hands the file that was found
+to the view layer**, and that the panel and the row under the cursor are unchanged afterwards. Opening a
+viewer window and restoring keyboard focus is the desktop's half, and it is what the manual checklist is for.
+
 It does **not** prove the desktop. Focus, key handling and window behaviour on a real Linux or Windows
 session are separate acceptance, and the checklist for it is in
 [ManualAcceptance-NativeWorkflow.md](ManualAcceptance-NativeWorkflow.md).
