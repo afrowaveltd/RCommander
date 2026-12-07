@@ -11371,11 +11371,12 @@ show.
 | --- | --- |
 | `cargo fmt --all --check` | clean |
 | `native_workflow` fixtures | **4 passed** (search acceptance, Unicode name, missing source, cancellation) |
+| Neighbouring fixtures | `intelligent_search` 12, `reveal_in_panel` 17, `no_ai_file_manager` 9, `ui_smoke` 122 (1 ignored) |
 | Bite test | with `accept_search_result` made a no-op, the workflow fixtures **fail** |
 | `no_ai_file_manager` | **9 passed** |
 | `ui_smoke` | **122 passed**, 1 ignored |
 | `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | clean |
-| Workspace suite on this branch | **3,282 passed, 0 failed, 15 ignored** (3,279 preserved, 3 added) |
+| Workspace suite on this branch | **3,283 passed, 0 failed, 15 ignored** (3,279 preserved, 4 added), reproduced on three consecutive runs |
 
 **What is not claimed**: no native Linux or Windows desktop acceptance was run. Focus, key handling and window
 behaviour on a real session are what the manual checklist is for, and a headless fixture or a cross-compilation
