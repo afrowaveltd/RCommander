@@ -11217,3 +11217,21 @@ Working tree identical to `7b9c724`; the last verified implementation is `a5fef2
 and **3,246 all-targets** passing and both hosted workflows green (quality gates `47896249885`, portable
 `47896258533`). The downloadable Windows artifact from that run is the one to use for practical acceptance;
 nothing in it claims automatic consolidation.
+
+## Phase 43.6 recovery checkpoint 1 — accepted evidence owns analysis copy
+
+The original clipboard fixture passed on `8ac24bf`. The diagnostic
+reconnection at `96304d8` reproduced the missing clipboard output with
+two different traces. A successful synthesis left provisional text in
+the footer and the pointer click missed an enabled control. A forced
+provider stage failure left a genuinely disabled copy control after
+the transcript reports were withdrawn, although the response ID and all
+17 accepted findings were intact.
+
+The verified correction binds the copy fallback to the current ordinary
+analysis and clears provisional output on completion, failure and stop.
+Linux x86_64, Rust/Cargo 1.97.1, isolated profile. Focused chat tests
+**245 passed, 0 failed, 1 ignored**, fmt and application all-targets
+Clippy passed. See the Phase 43.6 recovery section of
+[DevelopmentHandoff.md](DevelopmentHandoff.md) for reproduction commands.
+Automatic synthesis and the remaining owner actions are pending at this checkpoint.

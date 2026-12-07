@@ -2838,3 +2838,78 @@ The explicit partial-analysis action: when the owner stops reading, offer *conti
 been read*, or *close*, with the existing synthesis contract labelling the limited coverage. It is small
 because the synthesis, the partial flag and the UI stage line already exist; what is missing is the owner's
 choice at the moment they stop.
+
+## Phase 43.6 recovery — reproduced on the application chat surface
+
+The starting branch was `development/saturday-workspace-followup` at
+`8ac24bfce037ecb99ee4498f94cf8698b027e846`, clean and equal to the remote.
+The original clipboard fixture passed before any edits. The recovery branch
+`recovery/phase-43-6` preserves a diagnostic reconnection of the existing
+composer. The previous reverted edit was unavailable, so the reconnection
+tests the documented withdrawal of transcript fragments with the real
+worker and composer. The baseline and probes ran on Linux x86_64 with Rust
+and Cargo 1.97.1 and separate temporary `RCOMMANDER_CONFIG_DIR` profiles.
+
+Reproduction command (baseline without switches, diagnostic reconnection
+on the recovery branch):
+
+```sh
+cargo test --locked -p rcommander --lib analysis_details_and_progressive_copy_survive_failure_and_continuation -- --nocapture
+```
+
+| Probe | Result |
+| --- | --- |
+| Starting revision | 1 passed, 0 failed |
+| Recovery branch, normal provider | Exit 101, 0 passed, 1 failed. Final clipboard command count was 0, expected 1. |
+| Recovery branch with `RC_SYNTHESIS_RED_FAIL_STAGE=1` | Exit 101, same assertion. The actual mock provider returned `synthetic stage failure`. |
+| Recovery branch with `RC_SYNTHESIS_RED_CLEAR_PROVISIONAL=1` | Exit 0, 1 passed across both chat surfaces. |
+
+Response 2 stayed current after the mock interrupted reading. Line 3 carried
+one report over 2,060 of 28,000 bytes. After the first continuation, lines 3
+and 5 supplied copyable fragments and nine findings covered 15,793 bytes.
+At settled reading, lines 3, 5 and 7 contained the reports, all belonged
+to response 2, and 17 findings covered all 28,000 bytes. Withdrawal removed
+those three model lines and left an empty streaming line 9 with the same
+response ID. The unrelated model line 0 had no response ID.
+
+The normal provider returned four successful synthesis responses in the
+4,096-token window. The final 85-byte answer reached line 9 and the response
+became complete. Copy was enabled with one fragment, but leftover synthesis
+provisional output displaced the footer and the click emitted no clipboard
+command. Clearing that provisional output on the answer event moved the
+floating fixture's copy button from y=403–423 to y=516–536 and restored
+the original fixture on both surfaces. A separate failure case returned
+no synthesis answer. Failure removed the empty line 9 and left zero
+fragments while all 17 findings survived. The response was incomplete
+and the actual access-kit control was disabled. The two failures require
+clearing provisional output at termination and sourcing the fallback copy
+from accepted evidence owned by the current response. Neither trace contained
+private source text or credentials.
+
+The probes exercised a provider interruption followed by continuation.
+Explicit cancellation during synthesis remains for the lifecycle tests.
+The next checkpoint will add the independent ownership correction on the
+verified development branch before connecting production synthesis.
+
+Diagnostic reconstruction and its commands are preserved at `96304d8`
+on `recovery/phase-43-6`. The development branch continues from `8ac24bf`.
+
+### Checkpoint 1 — response ownership
+
+The development branch now copies accepted findings from the active ordinary
+analysis by response ID. Invalidated sources, withdrawn transcripts, system
+notes, provisional output, and older responses do not participate. This also
+makes accepted evidence copyable if a future synthesis withdraws its display.
+Ordinary chat and workspace copy still use their transcript response. Clearing
+provisional output at terminal events keeps the footer stable across both chat
+surfaces.
+
+The new model regression was red before the fix (exit 101, fragments `[]`
+instead of `["accepted finding"]`). With the correction,
+`cargo test --locked -p rcommander --lib chat` passed **245**, failed **0**,
+and ignored **1** (the opt-in native Windows acceptance). This includes the
+original interrupted/continued copy fixture and the normal clipboard fixture,
+both across embedded and floating chat. `cargo fmt --all --check` and
+`cargo clippy --locked -p rcommander --all-targets -- -D warnings` exited 0.
+The real synthesis-failure scenario remains in the recovery experiment until the
+production trigger and its routed acceptance fixture are connected.

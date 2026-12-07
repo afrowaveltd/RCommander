@@ -244,27 +244,48 @@ struct ChatResponse {
     id: u64,
     complete: bool,
     answering_model: String,
+    target: ResponseTarget,
+}
+
+#[derive(Clone, Copy)]
+enum ResponseTarget {
+    Transcript,
+    AnalysisFindings,
 }
 
 impl ChatSession {
-    /// Visible model fragments of the latest answer, in transcript order.
-    /// A new turn with no output has no copy target, even if older answers remain.
+    /// The latest answer's copy target. Original analysis uses its current accepted evidence
+    /// even when the transcript fragment that displayed it is withdrawn.
     pub(crate) fn response_fragments(&self) -> impl Iterator<Item = &str> {
-        let current = self.latest_response.as_ref().map(|response| response.id);
-        let target = self
-            .lines
-            .iter()
-            .rev()
-            .find(|line| line.speaker != Speaker::System);
-        self.lines.iter().filter_map(move |line| {
-            let belongs = match current {
-                Some(id) => line.response_id == Some(id),
-                // Imported transcripts have no live turn metadata.
-                None => target.is_some_and(|last| last.seq == line.seq),
+        let response = self.latest_response.as_ref();
+        let findings = response
+            .is_some_and(|response| matches!(response.target, ResponseTarget::AnalysisFindings));
+        let evidence = self.progressive.iter().filter(move |pass| {
+            findings && response.is_some_and(|response| pass.response_id == response.id)
+        });
+        let imported = response
+            .is_none()
+            .then(|| {
+                self.lines
+                    .iter()
+                    .rfind(|line| line.speaker != Speaker::System)
+            })
+            .flatten();
+        let transcript = self.lines.iter().filter_map(move |line| {
+            let belongs = match response {
+                Some(response) => !findings && line.response_id == Some(response.id),
+                None => imported.is_some_and(|last| last.seq == line.seq),
             };
             (belongs && line.speaker == Speaker::Model && !line.text.is_empty())
                 .then_some(line.text.as_str())
-        })
+        });
+        transcript.chain(
+            evidence
+                .flat_map(|pass| &pass.sources)
+                .filter(|source| source.failed.is_none())
+                .flat_map(|source| &source.findings)
+                .map(|finding| finding.report.as_str()),
+        )
     }
 
     /// Append text the provider is still producing for the current analysis range.
@@ -2092,6 +2113,14 @@ impl Model {
                 .map_or(self.chat_session.next_seq, |pass| pass.response_id),
             complete: false,
             answering_model: String::new(),
+            target: if progressive
+                .as_ref()
+                .is_some_and(|pass| pass.workspace.is_none())
+            {
+                ResponseTarget::AnalysisFindings
+            } else {
+                ResponseTarget::Transcript
+            },
         });
         if !continuing {
             self.chat_session.turn_input.clone_from(&input);
@@ -2754,6 +2783,7 @@ impl Model {
     }
 
     fn finish_chat_fragment(&mut self) {
+        self.chat_session.clear_analysis_provisional();
         if let Some(line) = self.chat_session.lines.last_mut()
             && line.streaming
         {
@@ -3889,6 +3919,7 @@ impl Model {
                     finished = true;
                 }
                 Ok(ChatEvent::Done(reply)) => {
+                    self.chat_session.clear_analysis_provisional();
                     self.chat_session.record_answering_model(&reply.model);
                     if job.cold
                         && let Some(duration) = job.load_duration
@@ -7239,6 +7270,57 @@ mod tests {
         assert!(model.chat_session.clear_analysis_provisional());
         assert!(model.chat_session.analysis_provisional().is_none());
         assert!(!model.chat_session.clear_analysis_provisional());
+    }
+
+    #[test]
+    fn interrupted_analysis_copies_accepted_findings_without_a_transcript_fragment() {
+        let (profile, mut model, _) = local_tool_model(vec!["accepted finding"]);
+        marked_panel(
+            &mut model,
+            profile.path(),
+            &[("alpha.log", "synthetic input")],
+        );
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model
+            .chat()
+            .push(super::Speaker::Model, "older unrelated answer");
+        model.chat().input = "Review the original".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        let session = &mut model.chat_session;
+        let response = session.latest_response.as_mut().unwrap();
+        let id = response.id;
+        response.complete = false;
+        assert!(
+            session
+                .lines
+                .iter()
+                .any(|line| line.response_id == Some(id))
+        );
+        // A synthesis can replace every range transcript fragment with a streaming placeholder.
+        session.lines.retain(|line| line.response_id != Some(id));
+        session.push_streaming(true);
+        session.push_analysis_provisional("unaccepted synthesis text");
+        model.record_chat_failure("synthetic synthesis failure", true);
+
+        let session = &mut model.chat_session;
+        assert_eq!(
+            session.response_fragments().collect::<Vec<_>>(),
+            ["accepted finding"]
+        );
+        assert!(session.analysis_provisional().is_none());
+        assert!(session.response_is_incomplete());
+
+        // Losing validity or moving to a different response cannot revive accepted text.
+        let response = session.latest_response.as_mut().unwrap();
+        response.id += 1;
+        assert_eq!(session.response_fragments().count(), 0);
+        session.latest_response.as_mut().unwrap().id = id;
+        session.progressive.as_mut().unwrap().sources[0]
+            .findings
+            .clear();
+        assert_eq!(session.response_fragments().count(), 0);
     }
 
     #[test]
