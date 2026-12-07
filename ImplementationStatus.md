@@ -11362,8 +11362,9 @@ show.
 | `no_ai_file_manager` | **9 passed** |
 | `ui_smoke` | **122 passed**, 1 ignored |
 | `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | clean |
+| Workspace suite on this branch | **3,282 passed, 0 failed, 15 ignored** (3,279 preserved, 3 added) |
 
 **What is not claimed**: no native Linux or Windows desktop acceptance was run. Focus, key handling and window
 behaviour on a real session are what the manual checklist is for, and a headless fixture or a cross-compilation
-is not a substitute. The workspace-wide suites were not re-run in this worktree on this branch; the branch
-changes only test files and documentation.
+is not a substitute. The all-targets suite and the hosted workflows were not run on this branch; it changes only
+test files and documentation, and the workspace suite passes.
