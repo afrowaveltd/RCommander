@@ -151,7 +151,7 @@ impl Model {
         for source in progress
             .sources
             .iter()
-            .filter(|source| !source.reports.is_empty())
+            .filter(|source| !source.findings.is_empty())
         {
             let verify = || {
                 source.target.validate(&policy, now)?;

@@ -576,7 +576,11 @@ impl Model {
                 index: source.index,
                 name: source.name.clone(),
                 path: source.path.display().to_string(),
-                reports: source.reports.clone(),
+                reports: source
+                    .findings
+                    .iter()
+                    .map(|finding| finding.report.clone())
+                    .collect(),
                 covered_bytes: source
                     .checkpoint
                     .next_offset()

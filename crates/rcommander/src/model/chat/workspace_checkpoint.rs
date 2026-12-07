@@ -388,7 +388,7 @@ impl LiveCheckpoint {
             ));
         }
         for (source, saved) in progress.sources.iter().zip(sources) {
-            if source.reports.is_empty() {
+            if source.findings.is_empty() {
                 continue;
             }
             let (digest, prefix) = source
@@ -1070,10 +1070,20 @@ impl Model {
             }
             if let Some(last) = saved.findings.last() {
                 source.checkpoint = AnalysisCheckpoint::restored(prefix, &last.text);
-                source.reports = saved
+                // The durable record already pairs each span with its text; it becomes the same
+                // finding record the worker and the session use, so a restored analysis has
+                // consistent evidence rather than two collections that could disagree.
+                source.findings = saved
                     .findings
                     .iter()
-                    .map(|finding| finding.text.clone())
+                    .map(|finding| crate::model::chat::progressive::RangeFinding {
+                        span: rc_runtime::workspace_synthesis::RangeSpan {
+                            start: finding.start,
+                            end: finding.end,
+                        },
+                        report: finding.text.clone(),
+                        model: finding.model.clone(),
+                    })
                     .collect();
                 source.reads = saved.findings.len() as u64;
                 source.completed = saved.complete();

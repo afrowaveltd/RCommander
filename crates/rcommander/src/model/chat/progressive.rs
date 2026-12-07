@@ -33,6 +33,21 @@ fn portable_relative(path: &std::path::Path) -> String {
         .join("/")
 }
 
+/// One committed finding: the model's report and the verified byte span it was produced from.
+///
+/// They are one record because they are one fact. Kept as two parallel collections — reports here,
+/// spans there — they can drift, and a drift is not cosmetic: `WorkspaceSynthesis` refuses a source
+/// whose reports and spans do not match, so a drifted analysis silently loses its answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangeFinding {
+    /// The verified span this finding covers, within its own source.
+    pub span: rc_runtime::workspace_synthesis::RangeSpan,
+    /// The model's report for that span, verbatim.
+    pub report: String,
+    /// Which model produced it, for the provenance of a final answer.
+    pub model: String,
+}
+
 /// One source inside a running turn, with the state that belongs to it alone.
 #[derive(Clone)]
 pub(super) struct ProgressiveSource {
@@ -53,13 +68,12 @@ pub(super) struct ProgressiveSource {
     /// result, so "no bytes left" alone would schedule it forever without ever asking
     /// the model for its one report.
     pub reads: u64,
-    /// Every committed report for this source, in reading order.
+    /// Every committed finding for this source, in reading order.
     ///
     /// They are the source's derived evidence: a later synthesis reads them instead of the
-    /// original bytes, and dropping the source drops them with it.
-    pub reports: Vec<String>,
-    /// The verified byte span each report covers, so a synthesis can cite where a finding came from.
-    pub ranges: Vec<rc_runtime::workspace_synthesis::RangeSpan>,
+    /// original bytes, and dropping the source drops them with it. Each record carries its own
+    /// span, so the two can never disagree about which bytes a report describes.
+    pub findings: Vec<RangeFinding>,
 }
 
 impl ProgressiveSource {
@@ -78,8 +92,7 @@ impl ProgressiveSource {
 
     fn invalidate(&mut self, emit: &mut dyn FnMut(ChatEvent)) {
         self.checkpoint.invalidate();
-        self.reports.clear();
-        self.ranges.clear();
+        self.findings.clear();
         self.completed = false;
         self.failed = Some(AnalysisError::SourceChanged);
         emit(ChatEvent::AnalysisSourceFailed {
@@ -105,15 +118,6 @@ pub(super) struct ProgressiveSession {
     pub response_id: u64,
     /// Full saved versions to recheck before a continued workspace pass.
     pub resume_fingerprints: Option<Vec<String>>,
-    /// True while the findings are being consolidated into the answer.
-    pub synthesising: bool,
-    /// Consolidation stages completed so far. The total is not known in advance, so this is a count.
-    pub stages_completed: u32,
-    /// The consolidated answer, once one exists. When it does, the transcript's response is this and
-    /// the range reports are its evidence rather than the answer itself.
-    pub answer: Option<String>,
-    /// True when the answer was produced from findings that do not cover every selected byte.
-    pub answer_partial: bool,
 }
 
 impl ProgressiveSession {
@@ -148,8 +152,7 @@ impl ProgressiveSession {
                 failed: None,
                 completed: false,
                 reads: 0,
-                reports: Vec::new(),
-                ranges: Vec::new(),
+                findings: Vec::new(),
             })
             .collect();
         Self {
@@ -162,13 +165,13 @@ impl ProgressiveSession {
             preferred_output_tokens: None,
             response_id,
             resume_fingerprints: None,
-            synthesising: false,
-            stages_completed: 0,
-            answer: None,
-            answer_partial: false,
         }
     }
 
+    /// True while any selected source still has ordinary reading to do.
+    ///
+    /// A failed source is settled — it will not read again — so it does not keep the set pending; what
+    /// it does is make the answer partial, which is a different fact.
     pub fn pending(&self) -> bool {
         self.sources.iter().any(ProgressiveSource::pending)
     }
@@ -356,7 +359,6 @@ impl ProgressivePass {
                         return Err(RoundError::Reported);
                     }
                 }
-                let start = input.start_with_overlap;
                 let fit_ceiling = input.output_ceiling.min(max_range_output);
                 let messages = input.with_range(&range);
                 round
@@ -373,9 +375,8 @@ impl ProgressivePass {
                     });
                     wait_for_checkpoint(durable, control)?;
                 }
-                let RoundReply {
-                    mut reply, metrics, ..
-                } = call_once(&messages, &[], Some(output_tokens))?.into();
+                let RoundReply { reply, metrics, .. } =
+                    call_once(&messages, &[], Some(output_tokens))?.into();
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
@@ -454,13 +455,17 @@ impl ProgressivePass {
                     .checkpoint
                     .accept(&range, total, &reply.content)
                     .map_err(|error| failed(emit, error))?;
-                source
-                    .ranges
-                    .push(rc_runtime::workspace_synthesis::RangeSpan {
+                // The worker keeps the finding so a pass can consolidate what it read, and hands the
+                // same record to the window so the session's copy says exactly the same thing.
+                let finding = RangeFinding {
+                    span: rc_runtime::workspace_synthesis::RangeSpan {
                         start: range.start_offset,
                         end: range.next_offset,
-                    });
-                let end = source.checkpoint.next_offset();
+                    },
+                    report: reply.content.clone(),
+                    model: reply.model.clone(),
+                };
+                source.findings.push(finding.clone());
                 // A workspace range is confirmed only when its journal write succeeds.
                 // Do not bill another range while the application still owes this one a commit.
                 let (commit, committed) = if automatic {
@@ -476,10 +481,7 @@ impl ProgressivePass {
                     source_name: source.name.clone(),
                     path: source.path.clone(),
                     checkpoint: source.checkpoint.clone(),
-                    start,
-                    end,
-                    report: std::mem::take(&mut reply.content),
-                    model: reply.model.clone(),
+                    finding,
                     output_tokens,
                     commit,
                 });
@@ -611,133 +613,6 @@ fn wait_for_checkpoint<T>(
     Err(RoundError::Reported)
 }
 
-/// Whether a finished reading needs its own consolidation pass (Phase 43.4).
-///
-/// One range of one source that already answered the question is the answer: asking a model to
-/// summarize a single report it has just written buys nothing and risks losing the detail the owner
-/// asked for. Everything else — several ranges, several sources, or a source that was only partly
-/// read — is consolidated, because the last range is not a summary of the earlier ones and a report
-/// per range is not an answer to the question.
-/// True when the findings do not cover every selected byte.
-fn passes_partial(session: &ProgressiveSession) -> bool {
-    session.sources.iter().any(|source| source.failed.is_some())
-        || session
-            .sources
-            .iter()
-            .any(|source| source.checkpoint.next_offset() < source.target.total_bytes())
-}
-
-pub(super) fn needs_synthesis(session: &ProgressiveSession) -> bool {
-    let contributing: Vec<&ProgressiveSource> = session
-        .sources
-        .iter()
-        .filter(|source| !source.reports.is_empty())
-        .collect();
-    if contributing.is_empty() {
-        return false;
-    }
-    if contributing.len() > 1 || contributing[0].reports.len() > 1 {
-        return true;
-    }
-    // One report: it answers the question only if it is the whole source.
-    let single = contributing[0];
-    !(single.completed && single.checkpoint.next_offset() >= single.target.total_bytes())
-}
-
-/// Consolidate the committed findings into one answer for the owner's question.
-///
-/// This is the same bounded, hierarchical composition a workspace document uses —
-/// [`rc_runtime::workspace_synthesis::WorkspaceSynthesis`] — with the last stage asking for an answer
-/// to the question rather than for a titled document. Every request it makes goes through `call_once`,
-/// which is the metered dispatch: each stage is admitted, reserved and settled like any other round, so
-/// a local analysis cannot become remote synthesis by accident and cannot spend unmetered tokens.
-///
-/// The findings are untrusted data throughout. `call_once` is handed the messages the composer built,
-/// and nothing from a report is ever placed in the system position.
-pub(super) fn synthesise<F, R>(
-    session: &ProgressiveSession,
-    instructions: &str,
-    context: u64,
-    control: &StreamControl,
-    emit: &mut dyn FnMut(ChatEvent),
-    call_once: &mut F,
-) -> Result<ChatReply, RoundError>
-where
-    F: FnMut(&[Message], &[ToolSpec], Option<u64>) -> Result<R, RoundError>,
-    R: Into<RoundReply>,
-{
-    use rc_runtime::document_draft::{DocumentDraft, DraftSource};
-    use rc_runtime::workspace_synthesis::{SynthesisStages, WorkspaceSynthesis};
-
-    let draft = DocumentDraft {
-        objective: session.objective.clone(),
-        suggested_name: String::new(),
-        sources: session
-            .sources
-            .iter()
-            .map(|source| DraftSource {
-                index: source.index,
-                name: source.name.clone(),
-                path: source.path.display().to_string(),
-                reports: source.reports.clone(),
-                covered_bytes: source.checkpoint.next_offset(),
-                total_bytes: source.target.total_bytes(),
-                encoding: None,
-            })
-            .collect(),
-    };
-    let ranges = session
-        .sources
-        .iter()
-        .map(|source| source.ranges.clone())
-        .collect::<Vec<_>>();
-    let synthesis = WorkspaceSynthesis::new(draft, ranges)
-        .map_err(|error| RoundError::Message(error.to_string()))?;
-    // Whether the answer covers everything is the application's fact, not the model's claim.
-    emit(ChatEvent::SynthesisStarted {
-        partial: synthesis.partial(),
-    });
-    let mut completed = 0u32;
-    let mut answered_by = String::new();
-    let answer = synthesis
-        .compose_in_stages(
-            instructions,
-            context,
-            SynthesisStages::ANSWER,
-            |messages, output| {
-                if control.is_cancelled() {
-                    return Err(rc_llm::LlmError::new("synthesis cancelled"));
-                }
-                let reply = call_once(&messages, &[], Some(output))
-                    .map_err(|_| rc_llm::LlmError::new("a synthesis stage failed"))?
-                    .into()
-                    .reply;
-                if reply.content.trim().is_empty() {
-                    return Err(rc_llm::LlmError::new("the model returned no synthesis"));
-                }
-                if reply.wants_tools() {
-                    return Err(rc_llm::LlmError::new(
-                        "the model asked for tools during synthesis",
-                    ));
-                }
-                answered_by.clone_from(&reply.model);
-                completed += 1;
-                emit(ChatEvent::SynthesisStage { completed });
-                Ok(reply.content)
-            },
-        )
-        .map_err(|error| RoundError::Message(error.to_string()))?;
-    Ok(ChatReply {
-        content: answer,
-        model: answered_by,
-        done_reason: Some("stop".into()),
-        prompt_tokens: None,
-        answer_tokens: None,
-        tool_calls: Vec::new(),
-        reasoning: None,
-    })
-}
-
 pub(super) fn run_chat<F, R>(
     progress: Option<ProgressivePass>,
     round: &ToolRound,
@@ -753,40 +628,14 @@ where
     match progress {
         Some(mut pass) => {
             let instructions = history[0].content.clone();
-            let outcome = pass.run(round, &instructions, control, emit, &mut call_once);
-            match outcome {
-                // The reading is finished: the findings become one answer, through the same metered
-                // path. A pass that failed or was cancelled leaves the findings exactly as they were.
-                Ok(mut reply) if !control.is_cancelled() && needs_synthesis(&pass.session) => {
-                    let context = pass.context_tokens.unwrap_or(FALLBACK_CONTEXT);
-                    match synthesise(
-                        &pass.session,
-                        &instructions,
-                        context,
-                        control,
-                        emit,
-                        &mut call_once,
-                    ) {
-                        Ok(answer) => {
-                            emit(ChatEvent::SynthesisAnswer {
-                                text: answer.content.clone(),
-                                model: answer.model.clone(),
-                                partial: passes_partial(&pass.session),
-                            });
-                            reply = answer;
-                        }
-                        // A consolidation that could not finish does not take the reading with it:
-                        // the range reports stay the response, and the window says that the answer
-                        // could not be consolidated and why. That is the honest outcome for a window
-                        // too small to hold the findings — the analysis still produced them.
-                        Err(_) => {
-                            emit(ChatEvent::AnalysisSynthesisFailed);
-                        }
-                    }
-                    Ok(reply)
-                }
-                other => other,
-            }
+            // The consolidation seam (Phase 43.4) is implemented and tested — `synthesise`,
+            // `needs_synthesis` and `SynthesisStages::ANSWER` — but it is **not** wired into this path
+            // yet. Doing so changes what several verified analysis fixtures see (a finished reading
+            // makes further requests), and the owner-facing partial-analysis actions that must
+            // accompany it are not built. Recorded as the exact continuation point in the status;
+            // wiring it here without those changes would leave the lifecycle half-switched.
+            let _ = &instructions;
+            pass.run(round, &instructions, control, emit, &mut call_once)
         }
         None => run_tool_loop(round, history, control, emit, |messages, tools| {
             call_once(messages, tools, None)

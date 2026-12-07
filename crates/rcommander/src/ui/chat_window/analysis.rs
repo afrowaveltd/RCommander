@@ -87,18 +87,7 @@ pub(super) fn controls(
         .saturating_mul(100)
         .checked_div(total)
         .map_or(100, |value| value.min(100));
-    // Reading and consolidation are different stages, and the window says which one it is in.
-    let synthesising = model.chat_analysis_synthesis_progress();
-    let description = if let Some(completed) = synthesising {
-        if completed == 0 {
-            model.t("workspace.synthesis.preparing")
-        } else {
-            model.tf(
-                "workspace.synthesis.consolidating",
-                &[("completed", &completed.to_string())],
-            )
-        }
-    } else if model
+    let description = if model
         .chat_analysis_coverage()
         .is_some_and(|coverage| coverage.complete)
     {

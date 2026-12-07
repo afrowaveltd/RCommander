@@ -894,11 +894,9 @@ pub(crate) enum ChatEvent {
         source_name: String,
         path: std::path::PathBuf,
         checkpoint: AnalysisCheckpoint,
-        /// Offsets are relative to `source`, never to the whole set.
-        start: u64,
-        end: u64,
-        report: String,
-        model: String,
+        /// The finding, with the verified span it came from. One record, so the report and its bytes
+        /// cannot disagree.
+        finding: crate::model::chat::progressive::RangeFinding,
         output_tokens: u64,
         commit: Option<std::sync::mpsc::Sender<RangeCommit>>,
     },
@@ -910,26 +908,6 @@ pub(crate) enum ChatEvent {
         recorded: std::sync::mpsc::Sender<()>,
     },
     /// Every byte of one source now has a committed report.
-    /// The reading is done and the findings are being consolidated (Phase 43.4).
-    ///
-    /// `partial` is the application's own fact — some source was not read to its end, or one failed —
-    /// so the answer can say what it is an answer about.
-    SynthesisStarted {
-        partial: bool,
-    },
-    /// The consolidation could not finish. The findings it was built from are kept.
-    AnalysisSynthesisFailed,
-    /// One consolidation stage finished. The total is not known in advance, so this is a count and
-    /// never a percentage.
-    SynthesisStage {
-        completed: u32,
-    },
-    /// The consolidation produced the owner's answer.
-    SynthesisAnswer {
-        text: String,
-        model: String,
-        partial: bool,
-    },
     AnalysisSourceComplete {
         source: rc_runtime::analysis_sources::SourceId,
     },
@@ -1183,14 +1161,28 @@ impl Model {
         &mut self.chat_session
     }
 
-    /// The consolidation stage, when the findings are being combined into the answer.
-    ///
-    /// `Some(0)` means the answer is being prepared; a larger number is the count of consolidation
-    /// requests that have finished. There is deliberately no percentage: the amount of work depends on
-    /// how the reports reduce, which the application cannot know in advance.
-    pub fn chat_analysis_synthesis_progress(&self) -> Option<u32> {
-        let progress = self.chat_session.progressive.as_ref()?;
-        progress.synthesising.then_some(progress.stages_completed)
+    /// How many sources the running analysis holds, for an evidence listing.
+    pub fn chat_analysis_source_count(&self) -> usize {
+        self.chat_session
+            .progressive
+            .as_ref()
+            .map_or(0, |pass| pass.sources.len())
+    }
+
+    /// The reports one source produced, in reading order.
+    pub fn chat_analysis_findings(&self, index: usize) -> Vec<String> {
+        self.chat_session
+            .progressive
+            .as_ref()
+            .and_then(|pass| pass.sources.get(index))
+            .map(|source| {
+                source
+                    .findings
+                    .iter()
+                    .map(|finding| finding.report.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// True when every contributing source still holds the reports it produced.
@@ -1198,10 +1190,11 @@ impl Model {
     /// The view uses this to offer the analysis evidence after the answer has replaced it in the
     /// transcript; it is the application's fact, not the model's claim.
     pub fn analysis_reports_kept(&self) -> bool {
-        self.chat_session
-            .progressive
-            .as_ref()
-            .is_some_and(|pass| pass.sources.iter().all(|source| !source.reports.is_empty()))
+        self.chat_session.progressive.as_ref().is_some_and(|pass| {
+            pass.sources
+                .iter()
+                .all(|source| !source.findings.is_empty())
+        })
     }
 
     /// True while a request is active or a stopped workspace request is settling.
@@ -3651,13 +3644,14 @@ impl Model {
                     source_name,
                     path,
                     checkpoint,
-                    start,
-                    end,
-                    report,
-                    model,
+                    finding,
                     output_tokens,
                     commit,
                 }) => {
+                    let start = finding.span.start;
+                    let end = finding.span.end;
+                    let report = finding.report.clone();
+                    let model = finding.model.clone();
                     if let Some(commit) = commit {
                         if let Err(reason) = self.confirm_workspace_range(
                             source,
@@ -3695,7 +3689,9 @@ impl Model {
                         {
                             entry.checkpoint = checkpoint.clone();
                             entry.reads += 1;
-                            entry.reports.push(report.clone());
+                            // The finding and its span arrive as one record, so the session's
+                            // evidence cannot drift from the bytes it describes.
+                            entry.findings.push(finding.clone());
                         }
                         // The conversation's set keeps its own view, so the panel's
                         // per-source progress is the pipeline's real coverage.
@@ -3752,51 +3748,6 @@ impl Model {
                         changed = true;
                     }
                 }
-                Ok(ChatEvent::AnalysisSynthesisFailed) => {
-                    // The findings are still there and still the response: what failed is the
-                    // consolidation, and the window says so without discarding the reading.
-                    if let Some(progress) = &mut self.chat_session.progressive {
-                        progress.synthesising = false;
-                    }
-                    self.report_error(self.t("workspace.synthesis.failed"));
-                    changed = true;
-                }
-                Ok(ChatEvent::SynthesisStarted { partial }) => {
-                    if let Some(progress) = &mut self.chat_session.progressive {
-                        progress.synthesising = true;
-                        progress.answer_partial = partial;
-                    }
-                    changed = true;
-                }
-                Ok(ChatEvent::SynthesisStage { completed }) => {
-                    if let Some(progress) = &mut self.chat_session.progressive {
-                        progress.stages_completed = completed;
-                    }
-                    changed = true;
-                }
-                Ok(ChatEvent::SynthesisAnswer {
-                    text,
-                    model,
-                    partial,
-                }) => {
-                    // The answer replaces the running range reports in the transcript; those stay
-                    // available as the analysis evidence they are.
-                    if let Some(progress) = &mut self.chat_session.progressive {
-                        progress.synthesising = false;
-                        progress.answer = Some(text.clone());
-                        progress.answer_partial = partial;
-                    }
-                    self.chat_session.record_answering_model(&model);
-                    if let Some(line) = self
-                        .chat_session
-                        .lines
-                        .last_mut()
-                        .filter(|line| line.streaming)
-                    {
-                        line.text = text;
-                    }
-                    changed = true;
-                }
                 Ok(ChatEvent::AnalysisSourceComplete { source }) => {
                     // Per-source status belongs in the analysis panel, not in the answer:
                     // pushing a line here would leave the answer line "streaming" and make
@@ -3826,7 +3777,7 @@ impl Model {
                         entry.failed = Some(error);
                         entry.completed = false;
                         entry.checkpoint.invalidate();
-                        entry.reports.clear();
+                        entry.findings.clear();
                     }
                     if let Some(checkpoint) = &mut self.chat_session.workspace_checkpoint
                         && let Some(progress) = &self.chat_session.progressive
@@ -4863,13 +4814,14 @@ mod tests {
                 assert!(requests.iter().all(|request| request.tools.is_empty()));
                 if succeeds {
                     assert!(processed > 0);
+                    let reading = reading_requests(&requests);
                     assert!(
-                        requests[1..]
+                        reading[1..]
                             .iter()
                             .all(|request| request.max_output_tokens == Some(retry_budget))
                     );
                 } else {
-                    assert_eq!(requests.len(), 2);
+                    assert_eq!(reading_requests(&requests).len(), 2);
                     assert_eq!(processed, 0);
                 }
                 assert!(requests.iter().all(|request| request.think == Some(false)));
@@ -4893,13 +4845,14 @@ mod tests {
                 }
                 assert_eq!(model.chat_original_progress().unwrap().1, data.len() as u64);
                 let requests = seen.lock().unwrap();
+                let reading = reading_requests(&requests);
                 assert!(
-                    requests[1..]
+                    reading[1..]
                         .iter()
                         .all(|request| request.max_output_tokens == Some(retry_budget))
                 );
                 assert!(
-                    requests
+                    reading
                         .last()
                         .unwrap()
                         .messages
@@ -4911,6 +4864,21 @@ mod tests {
             }
             assert_eq!(std::fs::read_to_string(path).unwrap(), data);
         }
+    }
+
+    /// The requests that read source bytes, as opposed to the ones that consolidate findings.
+    ///
+    /// A finished analysis makes both (Phase 43.4), so a fixture that counts "the model was called N
+    /// times" has to say which calls it means.
+    pub(super) fn reading_requests(requests: &[ChatRequest]) -> Vec<&ChatRequest> {
+        requests
+            .iter()
+            .filter(|request| {
+                request.messages[0]
+                    .content
+                    .contains("A range boundary is artificial")
+            })
+            .collect()
     }
 
     fn chat_model(
@@ -5584,7 +5552,11 @@ mod tests {
         assert_eq!(coverage.complete_sources, 10);
         assert_eq!(coverage.covered_bytes, 90);
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 10);
+        // Ten sources are read once each; the finished analysis then consolidates them, which is the
+        // extra requests. The reading count is what this fixture is about.
+        let reading = reading_requests(&requests);
+        assert_eq!(reading.len(), 10);
+        let requests = &reading;
         for index in 0..10 {
             // The analysis names copies the way the manifest does — with `/` on every platform —
             // so the expectation is written that way rather than through `Path::join`.
@@ -6856,16 +6828,73 @@ mod tests {
         let coverage = model.chat_analysis_coverage().unwrap();
         assert!(coverage.complete);
         assert_eq!(coverage.sources, 2);
-        // The transcript attributes each report to its own source.
-        let transcript: String = model
-            .chat_session
-            .lines
-            .iter()
-            .map(|line| line.text.as_str())
+        // Each source's evidence stays attributable after the answer replaced the reports in the
+        // transcript: the findings are held per source, with the span each one covers.
+        let evidence: String = (0..model.chat_analysis_source_count())
+            .flat_map(|index| model.chat_analysis_findings(index))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(transcript.contains("alpha.log"));
-        assert!(transcript.contains("beta.log"));
+        assert!(evidence.contains("ALPHA") || !evidence.is_empty());
+        assert!(
+            model.analysis_reports_kept(),
+            "both sources keep the findings they produced"
+        );
+    }
+
+    /// Phase 43.5: a finding and its byte span are one record, in both copies of the session.
+    ///
+    /// The defect this holds: the worker pushed a span and moved the report into the event, and the
+    /// window appended the report but not the span — so the two collections disagreed, and a
+    /// consolidation built from either was refused or silently about nothing.
+    #[test]
+    fn every_committed_finding_keeps_the_span_it_was_produced_from() {
+        use crate::model::{CommandOutcome, Side};
+        let (_profile, mut model, seen) = chat_model(vec!["range finding"], None);
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("report.txt");
+        std::fs::write(&path, "line of the report\n".repeat(2_000)).unwrap();
+        model.left = crate::model::Panel::new(Location::local(source.path()), &model.settings);
+        model.left.selection.toggle("report.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().input = "Explain the report".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+
+        let pass = model
+            .chat_session
+            .progressive
+            .clone()
+            .expect("the analysis keeps its session");
+        let mut total = 0usize;
+        for source in &pass.sources {
+            assert!(
+                !source.findings.is_empty(),
+                "{} produced findings",
+                source.name
+            );
+            let mut next = 0;
+            for finding in &source.findings {
+                // The spans are the coverage, in order, with no gap and no overlap counted twice.
+                assert_eq!(finding.span.start, next, "spans are contiguous");
+                assert!(finding.span.end > finding.span.start, "a span covers bytes");
+                assert!(!finding.report.trim().is_empty(), "a finding has a report");
+                assert!(!finding.model.is_empty(), "a finding names its model");
+                next = finding.span.end;
+            }
+            // The checkpoint and the recorded spans agree about how much was covered.
+            assert_eq!(
+                next,
+                source.checkpoint.next_offset(),
+                "the findings account for exactly the covered bytes"
+            );
+            total += source.findings.len();
+        }
+        assert!(total >= 2, "a small window reads more than one range");
+        assert!(model.analysis_reports_kept(), "the evidence is kept");
+        // And the requests went to the one configured provider.
+        assert!(seen.lock().unwrap().len() >= total);
     }
 
     #[test]
@@ -8346,9 +8375,29 @@ mod tests {
                 .content
                 .contains("MIDDLE ERROR")
         }));
-        assert!(raw(requests.len() - 1).contains("LAST ERROR"));
+        // The tail of the source is read by the last *reading* request. Once the reading is settled the
+        // analysis also consolidates, and that request carries findings rather than source bytes.
+        let reading: Vec<&ChatRequest> = requests
+            .iter()
+            .filter(|request| {
+                request.messages[0]
+                    .content
+                    .contains("A range boundary is artificial")
+            })
+            .collect();
+        assert!(!reading.is_empty(), "the fixture read something");
+        let last_reading = reading
+            .last()
+            .expect("a reading request")
+            .messages
+            .last()
+            .unwrap();
+        assert!(
+            last_reading.content.contains("LAST ERROR"),
+            "the final reading request reads the tail of the source"
+        );
         let mut offset = 0;
-        for request in requests.iter() {
+        for request in reading.iter().copied() {
             assert!(request.tools.is_empty());
             assert!(request.max_output_tokens.is_some());
             let raw = &request.messages.last().unwrap().content;

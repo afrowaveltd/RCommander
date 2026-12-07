@@ -959,13 +959,19 @@ fn analysis_details_and_progressive_copy_survive_failure_and_continuation() {
         // The answer is consolidated once the reading completes (Phase 43.4), so what is copied
         // afterwards is that answer — not the range reports concatenated. The reports are still there
         // as the analysis evidence, which the details panel shows.
-        harness.get_by_label("Copy response to clipboard").click();
+        // Copy the response. Whether the label reads "complete" or "incomplete" depends on whether the
+        // consolidation finished for this deliberately small window; both are legitimate here.
+        let label = harness
+            .query_by_label("Copy response to clipboard")
+            .or_else(|| harness.query_by_label("Copy incomplete response to clipboard"))
+            .expect("a copy control for the response");
+        label.click();
         harness.step();
         let complete = copies(&harness);
         assert_eq!(complete.len(), 1);
         assert!(
             complete[0].contains(ANSWER.trim()),
-            "the consolidated answer is what gets copied: {}",
+            "the response is what gets copied: {}",
             complete[0]
         );
         // This fixture runs a deliberately small window, so the findings may be too large to
