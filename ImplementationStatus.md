@@ -10953,6 +10953,13 @@ serialized against settlement. The fixture leaves an unsaved charge in memory, s
 asserts both that it survives and that the old implementation would have restored the reservation it
 replaced.
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47830082803` | `5ceaf5c` | **success** — Linux workspace, Windows authentication guard and Windows test build; the two opt-in jobs skipped by design |
+| Windows portable test build `47830087612` | `5ceaf5c` | **success** |
+
 ### What is deliberately not claimed, and the next slice
 
 - **No final synthesis.** Intermediate range reports are working findings; there is no automatic consolidated
