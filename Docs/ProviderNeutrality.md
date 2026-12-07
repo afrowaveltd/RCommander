@@ -132,3 +132,23 @@ For review purposes, these are defects rather than preferences:
   not measure or read from a cited source;
 - a recommendation that quietly widens a disclosure permission, authorizes a download, or spends
   money (Phase 39.10 §eligibility).
+
+## 4. When a configured provider cannot answer (Phase 43.1)
+
+A provider that is configured, enabled and eligible is not therefore *reachable*, and the owner should
+not have to know the difference. The recovery path added in Phase 43.1 keeps this policy's promises in
+four places:
+
+- **The order is the owner's.** When a provider fails, the next candidate is the next model in the route
+  the owner wrote — never a provider this code prefers. `rc_core::routing::candidates` exposes exactly
+  the order the router itself would consider, so a fallback cannot quietly rank a name higher than the
+  owner did.
+- **A local fallback stays local.** Automatic recovery only ever moves between on-device providers. A
+  paid or remote provider is offered as a choice, never selected: the policy's disclosure and cost rules
+  do not stop applying because a service was slow to start.
+- **No provider is treated as special.** The mechanism is generic over local engines (`LocalEngine`), and
+  the same `start_plan`/`launch`/`identify` path serves every one of them. Strata is not privileged by
+  having a longer startup budget; it has that budget because it loads weights before it answers.
+- **A temporary failure is not a verdict.** A provider that could not start is eligible again on the next
+  request. There is no cooldown list, no scoring penalty and no memory of a failure across turns, because
+  an engine that is down at nine o'clock is not evidence about nine-thirty.

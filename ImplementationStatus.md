@@ -10578,3 +10578,134 @@ leaving the dialog open with the message); and 4 review regressions in `tests/re
 - **Local paths only**; a remote or archive location is not silently treated as local.
 - **Arabic shaping and bidi rendering, the keyboard route to the row menu, and real-desktop acceptance**
   remain the recorded open items; this slice changed none of them.
+
+## 2026-12-06 — Phase 43.1: local provider recovery, automatic fallback and chat model selection
+
+Continuation on `development/saturday-workspace-followup` from `68496c3`, after the owner reported a
+failure they met in ordinary use: Strata was the preferred provider, Strata was not running, asking a
+question produced an error whose cause could not be read from the chat window, and the only way to find
+out which provider was responsible was to open Settings and read the routing page.
+
+### The root cause, established before anything was changed
+
+Three defects compounded, and each one alone would have produced the reported experience:
+
+1. **The waiting request was empty.** `PendingRestart.input` was filled from `chat_session.input` at the
+   moment the turn *failed* — but a send clears the draft when it starts (`replace_draft(String::new())`).
+   The frozen request therefore carried an empty string, and the resume path in
+   `resume_waiting_request` re-sent nothing at all. Even a perfectly successful automatic start could not
+   answer the question.
+2. **A failed start discarded the request.** `poll_local_service` set `pending_restart = None` when a
+   start failed, so there was nothing left to fall back with — by construction, not by accident.
+3. **There was no fallback.** The only path from a failed local provider was a one-per-session offer to
+   start the reviewed command. If that could not work, the owner was told and left to retype.
+
+Two further defects were found while establishing that path, and are fixed here:
+
+4. **`start_configured_service` derived the plan on the calling (UI) thread**, although its own comment
+   said the work happens on the worker. Deriving a plan may run the engine's own configuration listing
+   (`strata models list --output json`, bounded at 20 s), so a "start it for me" could freeze the window
+   for as long as that listing takes.
+5. **`poll_local_service` reported "not in flight" after handing a plan to a start.** A caller that loops
+   until it returns false — the new recovery does — would stop between the two steps.
+
+### What was implemented
+
+**A faithful frozen request** (`PendingRestart`). It now carries the turn's own text and placement
+(captured when the turn begins, never read back from the draft), the conversation's model selection, the
+models already tried, and the prompt/output sizes the request was routed with. A retry re-sends *that*.
+
+**A single recovery path** (`model/chat_recovery.rs`). `ChatRecovery` holds the frozen request, the
+provider the route preferred, the provider being tried, a stage, and the steps taken. Stages are
+`Planning`, `AwaitingApproval`, `Starting`, `Resuming`, `FallingBack`, `Unavailable`, `Cancelled`, and the
+surface shows the current one in the chat window. The orchestration is generic over
+`rc_runtime::local_service::LocalEngine`; no engine has its own branch.
+
+**Demand-driven startup, off the window thread.** `start_configured_service` now creates the same
+`ServiceJob::Plan` the reviewed path uses, with a `PlanIntent`: when the plan comes back unchanged from
+what the owner approved (`may_start_automatically`), it starts without a second dialog; anything else
+opens the ordinary review. Nothing starts because RCommander started.
+
+**Fallback through the owner's own route.** `rc_core::routing::candidates` is new: the ordered candidate
+list the router itself would consider, with admission's verdict on each. The recovery walks it, skipping
+models already tried, and only ever moves to another **on-device** provider. A remote or paid provider is
+offered as an alternative, never selected. A strict selection (`ModelSelection::Only`) stops the walk
+entirely rather than being quietly widened.
+
+**No loop, and no duplicate answer.** A provider is in `tried` before its retry is sent; a provider that
+fails *after* being repaired advances instead of being repaired again; the turn's transcript lines are
+withdrawn before the retry, so one question produces one user line and one answer. `produced_output`
+records whether the provider emitted anything at all — an answer fragment or a tool round — and a turn
+that produced output is never replayed against another provider.
+
+**No double charge.** A connection that was never established now abandons its reservation instead of
+being charged conservatively (`dispatch::run`), because nothing reached the provider. That is what makes
+"retry on another provider" cost one answer rather than two.
+
+**A model selector in the chat surface.** The status row now carries a combo box labelled *Model*: the
+route itself (the default), then the catalogue in route order, each entry naming its provider, model and
+locality, with a state or reason where there is one, and a link to the Providers/Capacity/Routing page.
+Choosing a model binds the conversation (`Prefer`), and a checkbox beside it turns that into a
+requirement (`Only`). Neither writes settings. `set_model_selection` refuses while an answer is running,
+so a choice cannot silently apply to a turn already on the wire.
+
+**The owner's words stay where they are.** A recovery saves and restores the draft around its retry, so a
+question typed while a Strata profile loads is still there afterwards and is not sent as the retry.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,241 passed, 0 failed, 15 ignored** (3,223 preserved, 18 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,218 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New fixtures: 4 in `rc_core::routing` for the candidate API (order with verdicts, the connection each
+candidate names, agreement with `choose` across twelve catalogue shapes, and no route meaning no
+candidates); 1 in `rc_runtime::dispatch` for the abandoned reservation; 9 in
+`tests/provider_recovery.rs` (a stopped provider started for the question and answered exactly once; a
+provider that cannot start falling back to an already-running local one; a strict choice never widened; a
+preferred choice still answered; a draft typed during recovery not replacing the question; a stop retiring
+the recovery with a late ready event not reviving it; a temporary failure not disabling the provider; no
+remote provider used as an automatic fallback; and the selector listing the route with providers and
+localities); 4 in `src/ui/chat_window/model_tests.rs` (the selector present and named in EN, CS and AR on
+both surfaces, choosing a model binding the conversation while leaving the saved route untouched, automatic
+restoring the route, and the recovery sentence drawn where the question is); and the lifecycle tests in
+`model/local_service.rs`, which now assert the new contract instead of the old one.
+
+### What the new fixtures found
+
+- **The chat combo box had no accessible name.** `egui_kittest`'s accessibility check reported it on the
+  first run; it now carries a *Model* caption, so it is reachable and announced rather than only clickable.
+- **A start that hands over to a start looked finished.** Fixed in `poll_local_service` (defect 5 above);
+  without it the recovery stopped between "plan approved" and "service starting".
+
+### Live acceptance: not performed, and why
+
+Strata (`~/.local/bin/strata`) and Ollama (`/usr/local/bin/ollama`) are both installed on this machine,
+but no controlled live run was made: starting the owner's real inference services is an operation on
+their machine and their models, and the primary scenario needs a Strata installation with a run
+configuration this session did not create. The evidence above is deterministic fixtures over the real
+code path — routing, dispatch, the lifecycle job, the worker thread and the resume — with a scripted
+identity probe and a fixture backend. **No real inference was verified.** The command sequence to do it is
+in `Docs/LiveProviderAcceptance.md`.
+
+### What is deliberately not claimed
+
+- **Readiness still does not verify the model, only the service.** `launch` waits until the engine
+  identifies itself (`/health` for Strata, version plus root sentence for Ollama) and reports ready; it
+  does not compare the loaded profile with the configured model. A Strata server that came up with a
+  different model would be reported ready and then fail its first request. Recorded as the next gap rather
+  than fixed here.
+- **Ollama's start path is authorized through the same reviewed command**, so a first-time Ollama start
+  asks exactly as a Strata start does. Nothing auto-authorizes an engine the owner has not approved.
+- **The selector is a control in the chat surface, not a command**: no menu entry, no binding, so the
+  Phase 42.1 command-inventory invariants are untouched.
+- **Recovery is per turn.** A conversation that fell back to another model stays on that model for that
+  turn; the next question returns to the owner's route (`a_temporary_failure_does_not_disable_the_provider`
+  holds this).
+- **Arabic shaping and bidi rendering, the keyboard route to the row menu and real-desktop acceptance**
+  remain the recorded open items; this slice changed none of them.

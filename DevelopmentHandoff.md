@@ -2467,3 +2467,103 @@ foundation was built to serve — exposing the deterministic operations (listing
 checksums, compare, archive listing) through one typed contract organised by operation rather than by command
 name — preceded by the recorded UI gaps (history selection, the four missing entry points, the keyboard row
 menu) if ordinary file management is the priority.
+
+## 2026-12-06 — Phase 43.1: local provider recovery, fallback and chat model selection
+
+### Original goal
+
+The owner met a real failure in ordinary use: Strata was the preferred provider, Strata was stopped,
+asking a question produced an error with no readable cause, and only the Settings routing page said why.
+The slice had to make RCommander manage its configured inference infrastructure instead of making the
+owner manage it: attempt an authorized startup, fall back to an authorized local provider when that
+cannot work, keep the original question through all of it, and let a model be chosen from the chat
+window itself.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `68496c3`, equal to `origin` |
+| Workspace baseline | **3,223** passed, 0 failed, 15 ignored |
+| All-targets baseline | **3,200** passed |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+
+### The root cause, and the two defects found on the way
+
+1. **The waiting request was empty.** `PendingRestart.input` was filled from the chat input *after* the
+   send had cleared it, so every resume re-sent nothing. This is why the question had to be typed again
+   even in the branches that were meant to preserve it.
+2. **A failed start dropped the request** (`pending_restart = None`), so there was nothing to fall back
+   with.
+3. **No fallback existed at all** — only a one-per-session offer to start the reviewed command.
+4. **The automatic start planned on the UI thread**, though its comment claimed a worker, and the plan may
+   run `strata models list` for up to 20 s.
+5. **`poll_local_service` reported "not in flight" between a plan and its start**, which stops any caller
+   that loops on it — the new recovery does exactly that.
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| (this slice) | `rc_core::routing::candidates`, the frozen request, `model/chat_recovery.rs`, the off-thread automatic start, the dispatch accounting fix, the chat model selector, 18 fixtures |
+| (this slice, docs) | Status, handoff, `Docs/ProviderNeutrality.md` §4 |
+
+### Decisions worth reading
+
+**The request is frozen, not re-read.** Everything the retry needs is copied out of the turn that failed —
+its text, its placement, its sizes, what it already tried — because the alternative is reading a draft the
+owner may have replaced while a profile loaded. The draft is saved and restored around the retry, so both
+halves of that rule hold at once.
+
+**The provider order is `routing::candidates`, not a second opinion.** A fallback that invented its own
+ranking could prefer a model the owner ranked lower than one that was still eligible. Exposing the router's
+own ordered candidates — and asserting in a fixture that it agrees with `choose` across twelve catalogue
+shapes — is what prevents a second, subtly different router from growing here.
+
+**Automatic recovery is local-only, and that is a policy line, not an oversight.** Falling back to a cloud
+provider is a disclosure and a possible cost; the application offers that as a choice and never takes it.
+`allow_remote_models` is permission for a request to *be routed* remotely, not permission for a recovery to
+send it there.
+
+**A turn that produced anything is never replayed.** `produced_output` covers both an answer fragment and a
+tool round, and both are reasons not to send the same request to a second provider: the work already done
+would be done twice. The owner is told why, and the existing continuation mechanisms remain the way to carry
+on.
+
+**A connection that never opened is not charged for.** The dispatcher already abandoned reservations for a
+429 on the grounds that the provider generated nothing; a refused connection is the same fact with a
+different cause. Without it, "retry on another provider" would cost two answers' allowance for one answer.
+
+**The selector never writes settings.** `Automatic` / `Prefer` / `Only` live on the conversation, the route
+in the catalogue is untouched, and a fixture asserts exactly that after a selection is made.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace -j 16` | **3,241 passed, 0 failed, 15 ignored** (3,223 preserved, 18 added) |
+| `cargo test --locked --workspace --all-targets` | **3,218 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+### What is not done, and is not claimed
+
+- **No live acceptance run.** Both engines are installed here, but starting the owner's services and using
+  their models is their decision, and the scenario needs a Strata installation with a run configuration this
+  session did not create. The evidence is deterministic fixtures over the real code path; **no real
+  inference was verified.** The procedure is in `Docs/LiveProviderAcceptance.md`.
+- **Readiness verifies the service, not the model.** `launch` waits for the engine to identify itself and
+  does not compare the loaded profile with the configured model. This is the next gap.
+- **No new command, menu entry or binding**, so the Phase 42.1 inventory invariants are untouched.
+- **The recovery is per turn**; the next question returns to the owner's route.
+- **Arabic shaping and bidi, the keyboard row menu and real-desktop acceptance** remain open.
+
+### Recommended next slice
+
+The model-identity half of readiness: after the engine identifies itself, ask it which model it loaded and
+compare that with the connection's configured models (Strata's `/v1/models` and `/props` already carry this;
+Ollama's `/api/tags` does). That closes the last way a "ready" service can still fail the first request, and
+it is the piece live acceptance would otherwise discover for us.
