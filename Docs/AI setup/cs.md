@@ -106,3 +106,23 @@ dostupné bez zavření aplikace.
 Engine, který jste spustili sami, RCommander nikdy nespustí, nezastaví ani nerestartuje.
 Poskytovatel zaregistrovaný jako služba operačního systému je rozpoznán jako běžící a
 použit; RCommander služby neinstaluje, nepovoluje ani nepřekonfiguruje.
+
+### Okno zůstává použitelné, dokud model pracuje
+
+Model může odpovídat sekundy, minuty nebo hodiny, včetně dlouhé postupné analýzy
+jednoho velkého souboru. Okno je po celou dobu použitelné: můžete procházet oba panely,
+posouvat přepis, zrušit požadavek, otevřít **Konfiguraci**, přepínat její karty a číst
+náhledy tras, zatímco model stále pracuje.
+
+Účtování požadavku probíhá ve dvou krátkých krocích místo jednoho dlouhého: rozpočet se
+ověří a rezervuje před odesláním, požadavek pak běží bez držení zámku a výsledek se
+zaúčtuje, až se vrátí. Proto **Modely a trasy** nemusí čekat na běžící požadavek.
+
+Jeden důsledek je vidět, ne skrytý: zatímco je požadavek mezi těmito kroky, náhledy tras
+upozorní, že jsou pozastaveny, dokud model odpovídá. Objeví se znovu, jakmile se
+vyrovná. Žádné číslo se mezitím neodhaduje — rozpočet, který nelze přečíst, se
+nezobrazuje jako plný.
+
+Uložení konfigurace znovu načte rozpočty **na místě**, takže již běžící požadavek se
+stále vyrovná proti rezervaci, kterou si vzal. Změna modelu, parametrů generování nebo
+cíle se nikdy netýká již odeslaného požadavku; týká se následujícího.

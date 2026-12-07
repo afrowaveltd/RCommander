@@ -2641,6 +2641,12 @@ Reproduction before repair: with the blocking `lock()` restored, the configurati
 *"the page waited 20.00 s for a busy ledger"*; with the ledger back inside inference, the readability fixture
 fails with `WouldBlock`. Both were run against the unfixed code, then against the fix.
 
+**What the hosted Windows job found.** `progressive_original_analysis_stops_at_confirmed_bytes_and_resumes_the_pinned_source`
+was synchronising on the ledger lock — it waited for the worker to release it as a way of knowing a stopped
+round had settled. On Linux that passed by timing; with the ledger no longer held across inference the barrier
+was gone and the job failed with "An answer is still running". The fixture now waits for the round to end
+(bounded) instead of for a lock, which is what it always meant. Repeated five times locally with no flake.
+
 ### What is not done, and is not claimed
 
 - **No native desktop acceptance.** The headless measurement (≈6 ms to render the Models page with a provider

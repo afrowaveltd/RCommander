@@ -4509,6 +4509,7 @@ mod tests {
     use rc_core::location::Location;
     use rc_llm::{ChatReply, ChatRequest, LlmError, Model as LlmModel, Provider};
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     #[test]
     fn connection_failure_names_the_actual_endpoint_without_url_secrets() {
@@ -8563,8 +8564,20 @@ mod tests {
         assert!(confirmed > 0 && confirmed < total);
         assert_eq!(model.chat_stop(), CommandOutcome::Ok);
         release.send(()).unwrap();
-        // The second provider call holds the quota ledger while it settles.
-        drop(model.quota_ledger().unwrap().unwrap().lock().unwrap());
+        // Wait for the stopped round to finish settling. This used to wait on the ledger, which the
+        // worker held for the whole of a provider call — a lock the answer no longer holds while it
+        // streams (Phase 43.2), and which was never a true barrier to begin with.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while model.chat_is_running() {
+            assert!(
+                Instant::now() < deadline,
+                "the stopped round never settled: {:?}",
+                model.chat_recovery().map(|recovery| recovery.stage)
+            );
+            model.poll_chat();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        model.poll_chat();
         assert_eq!(calls.lock().unwrap().len(), 2);
         assert_eq!(model.chat_original_progress().unwrap().1, confirmed);
         model

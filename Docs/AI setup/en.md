@@ -105,3 +105,25 @@ without closing the application.
 An engine you started yourself is never started, stopped or restarted by RCommander. A
 provider registered as an operating-system service is recognised as running and used;
 RCommander does not install, enable or reconfigure services.
+
+### The window keeps working while a model does
+
+A model can take seconds, minutes or hours to answer, including a long progressive
+analysis of one large file. The window stays usable throughout: you can browse either
+panel, scroll the transcript, cancel the request, open **Configuration** and switch
+between its tabs, and read the routing previews, while the model is still working.
+
+The accounting that pays for a request is taken in two short steps rather than held for
+the whole answer: the allowance is checked and reserved before anything is sent, the
+request then runs without holding it, and the result is booked when it comes back. That
+is why **Models and Routing** does not have to wait for a running request.
+
+One consequence is visible rather than hidden: while a request is between those two
+steps, the routing previews say they are paused while a model is answering. They appear
+again as soon as it settles. No number is guessed in the meantime — an allowance that
+cannot be read is not shown as if it were full.
+
+Saving configuration re-reads the allowances **in place**, so a request that is already
+running still settles against the reservation it took. A change of model, generation
+settings or destination never applies to a request that has already been sent; it
+applies to the next one.

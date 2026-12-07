@@ -10811,6 +10811,13 @@ headless measurement and is not native desktop acceptance**: no real window mana
 inference. The reported defect came from a real desktop, and the fix is structural, but the claim stops at
 what was measured.
 
+**One fixture had to stop using a lock as a barrier.** `progressive_original_analysis_stops_at_confirmed_bytes_and_resumes_the_pinned_source`
+waited on `quota_ledger().lock()` to know that a stopped round had finished settling — the lock the worker
+held was, accidentally, its only synchronisation. It passed on Linux by timing and failed on the Windows job.
+It now waits on the fact that matters (`chat_is_running()` becoming false, bounded) instead of on a lock that
+is no longer held. That is a test-correctness fix, not a behaviour change, and it is recorded here because the
+hosted Windows job is what found it.
+
 ### Recorded, not fixed
 
 - **Provider and model discovery still calls the provider on the calling thread.** `discover_models` and
