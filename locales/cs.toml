@@ -2224,3 +2224,10 @@ authors = ["RCommander contributors"]
 "workspace.read_percent" = "Čtu dokument — hotovo {percent} % ({processed} z {total} bajtů)."
 "workspace.read_conclude" = "Čtení dokončeno. Zjištění výše jsou odpovědí pro jednotlivé úseky; původní otázka je z nich zodpovězena."
 "ai.chat.analysis_stage" = "Fáze: {stage}"
+
+# Závěrečná syntéza (fáze 43.4)
+"workspace.synthesis.consolidating" = "Slučuji zjištění — krok {completed}…"
+"workspace.synthesis.preparing" = "Připravuji závěrečnou odpověď."
+"workspace.synthesis.failed" = "Zjištění se nepodařilo sloučit do jedné odpovědi; zprávy pro jednotlivé úseky zůstávají níže. Kontext modelu může být pro jejich spojení příliš malý."
+"workspace.synthesis.partial" = "Tato odpověď vznikla z částečného čtení: nebyly projity všechny vybrané bajty."
+"analysis.evidence" = "Zprávy pro jednotlivé úseky jsou důkazem k této odpovědi."

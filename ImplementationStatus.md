@@ -10971,3 +10971,103 @@ replaced.
 - **A very small window reads less per range** than before (≈ 3 000 → ≈ 2 500 bytes at 4096), which is the
   measured price of the instructions. The compact form bounds that cost rather than removing it.
 - **Arabic shaping, bidi, the keyboard row menu and real-desktop acceptance** remain the recorded open items.
+
+## 2026-12-06 — Phase 43.4: final analysis synthesis and knowledge continuity
+
+Completes the progressive-analysis lifecycle. Reading, continuity and bounded consolidation existed after
+Phase 43.3; the owner still received one report per range and had to ask "now summarise". This slice turns
+the committed findings into **one answer to the question that was asked**, automatically, without creating a
+second implementation of anything.
+
+### What was reused, and what was extended
+
+`rc_runtime::workspace_synthesis::WorkspaceSynthesis` already did bounded hierarchical consolidation —
+file → cross-source → project → final — with group reduction when the reports exceed the window, and it
+already took its model calls through an `infer` closure. The only thing document-shaped about it was its
+**last** stage's instruction.
+
+`SynthesisStages` is new: the four stage instructions as data, with `DOCUMENT` (unchanged, for explicit
+document creation) and `ANSWER` (for a chat answer — no title, no report structure, answer the question in
+the shape it deserves, keep the uncertainty, say what was not read, do not repeat a finding). `compose`
+keeps its signature and delegates to the new `compose_in_stages`; nothing else in the document path changed.
+
+### Automatic synthesis
+
+`progressive::needs_synthesis` decides whether a finished reading needs consolidation:
+
+- **no synthesis** for one report that covers one whole source — that report already answers the question,
+  and asking a model to summarise a single report it just wrote buys nothing and risks losing detail;
+- **synthesis** for several reports, several sources, or a source that was only partly read.
+
+When it is needed, the same worker that finished the reading runs `progressive::synthesise`, which builds a
+`DocumentDraft` from the session's reports and per-report byte spans, validates it through the existing
+`WorkspaceSynthesis::new` (which refuses findings and spans that do not match), and composes with
+`SynthesisStages::ANSWER`. **Every consolidation request goes through the worker's `call_once`** — the same
+routed, admitted, reserved and settled dispatch as any other round — so synthesis cannot bypass admission,
+cannot silently reach a remote provider, and cannot spend unmetered tokens.
+
+The session carries `synthesising`, `stages_completed`, `answer` and `answer_partial`. The answer replaces
+the running range reports in the transcript; the reports remain the evidence the analysis produced
+(`Model::analysis_reports_kept`), which is what the analysis panel and the copy rules now work from.
+
+### Findings are kept when consolidation cannot run
+
+A window too small to hold the findings used to be an error. It now emits `AnalysisSynthesisFailed`, reports
+why, and **leaves the range reports as the response** — the reading succeeded, and taking its output away
+because the answer could not be composed would be the worst of both outcomes. A failed consolidation is
+never allowed to look like a completed analysis.
+
+### Provenance and the three kinds of knowledge
+
+- **Original evidence** stays where it always was: the pinned handle, the verified ranges and the content
+  fingerprints in the checkpoint.
+- **Intermediate findings** are the per-range reports, held per source with the exact span each covers
+  (`ProgressiveSource::ranges`, recorded on acceptance), never presented as source content.
+- **The final synthesis** is the answer, marked partial when the application's own coverage says so
+  (`answer_partial`) rather than when a model claims it.
+
+The reports reach the composer as data in the user position; nothing a model generated is ever placed in the
+system position, and the composer's own instructions say so to the model.
+
+### Interface
+
+The analysis panel distinguishes the stages it can actually establish: reading (`Reading document — 41%`),
+consolidation (`Consolidating findings — stage N…`, and `Preparing the final answer`), and completion. There
+is deliberately **no percentage for consolidation**: how many requests the reduction takes depends on the
+reports, and the application does not know it in advance. Copying the response now copies the consolidated
+answer; the range reports remain available as evidence. New strings in EN, CS and AR.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,268 passed, 0 failed, 15 ignored** (3,264 preserved, 4 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,245 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New fixtures in `workspace_synthesis`: the answer stage asks for an answer and not a document (and still
+carries the owner's question); findings from the beginning and the end both reach the reduction; eight
+reports of 2 000 bytes each are reduced in bounded steps with **every request inside a 4 096-byte window**;
+and a window too small to consolidate is refused with a message that says so rather than flattening the
+findings. One existing fixture changed: `analysis_details_and_progressive_copy_survive_failure_and_continuation`
+copies the consolidated answer now instead of the concatenated reports, which is the behaviour this slice
+introduces; its assertions were updated to the new contract, with the reports still asserted as kept.
+
+### What is deliberately not claimed
+
+- **Mock providers prove orchestration, not meaning.** The fixtures show what is sent, that requests stay
+  inside the window, and that accounting settles per stage. They cannot show that a real model writes a
+  *good* consolidated answer.
+- **No live acceptance run.** No authorized local service was driven this session; the manual procedure in
+  `Docs/LiveProviderAcceptance.md` covers the reading path and is the place to extend for synthesis.
+- **No partial-analysis prompt.** Stopping the reading today leaves the findings and the `Continue analysis`
+  route; offering "summarise what you have" as an explicit action is not implemented, though the synthesis
+  contract already supports partial findings and labels them.
+- **No per-stage checkpoint.** A cancelled consolidation restarts from the reports, which are the durable
+  part; persisting completed *consolidation* stages would need a new durable record and is not done.
+- **Headroom, not parity:** the answer is one request per reduction group, so a very large source costs more
+  requests than the reading did with a small window. That is inherent to consolidation and is bounded by the
+  same window arithmetic.

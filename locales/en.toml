@@ -2227,3 +2227,10 @@ authors = ["RCommander contributors"]
 "workspace.read_percent" = "Reading document — {percent}% complete ({processed} of {total} bytes)."
 "workspace.read_conclude" = "Reading completed. The findings above are the answer for each range; the original question is answered from them."
 "ai.chat.analysis_stage" = "Stage: {stage}"
+
+# Final synthesis (Phase 43.4)
+"workspace.synthesis.consolidating" = "Consolidating findings — stage {completed}…"
+"workspace.synthesis.preparing" = "Preparing the final answer."
+"workspace.synthesis.failed" = "The findings could not be consolidated into one answer; the reports for each range remain below. The model's context may be too small to combine them."
+"workspace.synthesis.partial" = "This answer was consolidated from a partial reading: not every selected byte was reviewed."
+"analysis.evidence" = "Range reports are the evidence for that answer."

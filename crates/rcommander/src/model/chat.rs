@@ -910,6 +910,26 @@ pub(crate) enum ChatEvent {
         recorded: std::sync::mpsc::Sender<()>,
     },
     /// Every byte of one source now has a committed report.
+    /// The reading is done and the findings are being consolidated (Phase 43.4).
+    ///
+    /// `partial` is the application's own fact — some source was not read to its end, or one failed —
+    /// so the answer can say what it is an answer about.
+    SynthesisStarted {
+        partial: bool,
+    },
+    /// The consolidation could not finish. The findings it was built from are kept.
+    AnalysisSynthesisFailed,
+    /// One consolidation stage finished. The total is not known in advance, so this is a count and
+    /// never a percentage.
+    SynthesisStage {
+        completed: u32,
+    },
+    /// The consolidation produced the owner's answer.
+    SynthesisAnswer {
+        text: String,
+        model: String,
+        partial: bool,
+    },
     AnalysisSourceComplete {
         source: rc_runtime::analysis_sources::SourceId,
     },
@@ -1161,6 +1181,27 @@ impl Model {
     /// The chat session, created on first use.
     pub fn chat(&mut self) -> &mut ChatSession {
         &mut self.chat_session
+    }
+
+    /// The consolidation stage, when the findings are being combined into the answer.
+    ///
+    /// `Some(0)` means the answer is being prepared; a larger number is the count of consolidation
+    /// requests that have finished. There is deliberately no percentage: the amount of work depends on
+    /// how the reports reduce, which the application cannot know in advance.
+    pub fn chat_analysis_synthesis_progress(&self) -> Option<u32> {
+        let progress = self.chat_session.progressive.as_ref()?;
+        progress.synthesising.then_some(progress.stages_completed)
+    }
+
+    /// True when every contributing source still holds the reports it produced.
+    ///
+    /// The view uses this to offer the analysis evidence after the answer has replaced it in the
+    /// transcript; it is the application's fact, not the model's claim.
+    pub fn analysis_reports_kept(&self) -> bool {
+        self.chat_session
+            .progressive
+            .as_ref()
+            .is_some_and(|pass| pass.sources.iter().all(|source| !source.reports.is_empty()))
     }
 
     /// True while a request is active or a stopped workspace request is settling.
@@ -3710,6 +3751,51 @@ impl Model {
                         }
                         changed = true;
                     }
+                }
+                Ok(ChatEvent::AnalysisSynthesisFailed) => {
+                    // The findings are still there and still the response: what failed is the
+                    // consolidation, and the window says so without discarding the reading.
+                    if let Some(progress) = &mut self.chat_session.progressive {
+                        progress.synthesising = false;
+                    }
+                    self.report_error(self.t("workspace.synthesis.failed"));
+                    changed = true;
+                }
+                Ok(ChatEvent::SynthesisStarted { partial }) => {
+                    if let Some(progress) = &mut self.chat_session.progressive {
+                        progress.synthesising = true;
+                        progress.answer_partial = partial;
+                    }
+                    changed = true;
+                }
+                Ok(ChatEvent::SynthesisStage { completed }) => {
+                    if let Some(progress) = &mut self.chat_session.progressive {
+                        progress.stages_completed = completed;
+                    }
+                    changed = true;
+                }
+                Ok(ChatEvent::SynthesisAnswer {
+                    text,
+                    model,
+                    partial,
+                }) => {
+                    // The answer replaces the running range reports in the transcript; those stay
+                    // available as the analysis evidence they are.
+                    if let Some(progress) = &mut self.chat_session.progressive {
+                        progress.synthesising = false;
+                        progress.answer = Some(text.clone());
+                        progress.answer_partial = partial;
+                    }
+                    self.chat_session.record_answering_model(&model);
+                    if let Some(line) = self
+                        .chat_session
+                        .lines
+                        .last_mut()
+                        .filter(|line| line.streaming)
+                    {
+                        line.text = text;
+                    }
+                    changed = true;
                 }
                 Ok(ChatEvent::AnalysisSourceComplete { source }) => {
                     // Per-source status belongs in the analysis panel, not in the answer:

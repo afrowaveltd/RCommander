@@ -2762,3 +2762,77 @@ Final synthesis after verified completion: one bounded pass over the confirmed r
 owner's original question, removes repetition introduced by overlap, resolves open continuity notes, cites
 source spans, and says plainly what was not read (failures, cancelled sources, genuine gaps). It should run
 through the same three-stage dispatch and be refused rather than silently escalated to a remote provider.
+
+## 2026-12-06 — Phase 43.4: final analysis synthesis and knowledge continuity
+
+### Original goal
+
+Complete the progressive-analysis lifecycle: after the reading finishes, the owner should receive one
+coherent answer to the question they asked, not a review per range and a prompt to "now summarise".
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `55a5d2f`, equal to `origin` |
+| Workspace baseline | **3,264** passed, 0 failed, 15 ignored |
+| All-targets baseline | **3,241** passed |
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| (this slice) | `SynthesisStages` + `compose_in_stages`, `needs_synthesis`, `progressive::synthesise`, per-report spans, the synthesis events, the stage line, 4 fixtures |
+| (this slice, docs) | Status and handoff |
+
+### Decisions worth reading
+
+**Extend the composer, do not write a second one.** `WorkspaceSynthesis` already reduced reports in bounded
+groups and already took its requests through a closure; only its last instruction was document-shaped. The
+stage texts became data, `ANSWER` was added beside `DOCUMENT`, and the document path is byte-identical.
+
+**Synthesis runs in the worker that finished the reading, through the same `call_once`.** That single
+decision is what keeps every Phase 43.1–43.3 guarantee: admission, reservation, settlement, cancellation,
+provider selection and the local-verification gate all apply to a synthesis request because it *is* a routed
+request, not because a second path re-checked them.
+
+**One report over one whole source is the answer.** The rule is explicit and tested, and it is the honest
+opposite of the failure mode the brief warns about: synthesis is not skipped because the last range reached
+EOF, it is skipped when there is exactly one finding that already covers everything.
+
+**A failed consolidation keeps the findings.** The reading succeeded; throwing its output away because the
+answer could not be composed would be worse than showing the reports and saying why.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace -j 16` | **3,268 passed, 0 failed, 15 ignored** |
+| `cargo test --locked --workspace --all-targets` | **3,245 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+One fixture changed and why: `analysis_details_and_progressive_copy_survive_failure_and_continuation`
+asserted that the copied response was the concatenation of the range reports. It is now the consolidated
+answer — the behaviour this phase introduces — and the fixture was updated to assert that, while still
+asserting the reports are kept as evidence.
+
+### What is not done, and is not claimed
+
+- **Mocks prove orchestration, not meaning.** Nothing here shows that a real model writes a good answer.
+- **No live acceptance.** No authorized local service was driven this session.
+- **No "summarise what you have" action** for a deliberately stopped reading, though the contract supports
+  partial findings and labels them.
+- **No per-stage consolidation checkpoint**: a cancelled consolidation restarts from the reports.
+- **Answer-shape quality is a model property**; the instruction asks for the shape the question deserves and
+  the fixtures can only assert that it is asked for.
+
+### Recommended next slice
+
+The explicit partial-analysis action: when the owner stops reading, offer *continue*, *summarise what has
+been read*, or *close*, with the existing synthesis contract labelling the limited coverage. It is small
+because the synthesis, the partial flag and the UI stage line already exist; what is missing is the owner's
+choice at the moment they stop.

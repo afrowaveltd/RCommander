@@ -5,10 +5,45 @@ use rc_llm::{LlmError, Message};
 use std::fmt::Write as _;
 
 const FRAMING_BYTES: u64 = 64;
-const FILE: &str = "File findings. Consolidate these reports from the same file. Keep source and byte citations, definitions, calls, dependencies and unresolved questions.";
-const CROSS_FILE: &str = "Cross-file relationships. Reconcile definitions, callers and dependencies across these summaries. Carry forward cited findings and any references outside the group.";
-const PROJECT: &str = "Project synthesis. Organize the evidence around the requested document. Carry forward citations, disagreements and open questions.";
-const DOCUMENT: &str = "Final document. Write one Markdown document with a title. Cite source numbers and byte ranges. State any coverage gaps and label inferences.";
+/// The stage instructions for each level of consolidation.
+///
+/// They are data rather than constants because the *last* one is what the result is for: a workspace
+/// document is not a chat answer, and the owner who asked a question should not receive a titled report
+/// with a bibliography unless that is what they asked for. Everything above the last stage is the same
+/// work in both cases — consolidate, keep the citations, carry the open questions forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SynthesisStages {
+    /// Reports from one source, consolidated.
+    pub file: &'static str,
+    /// Summaries of several sources, reconciled.
+    pub cross_source: &'static str,
+    /// The whole set, organized.
+    pub project: &'static str,
+    /// The last stage: what the owner receives.
+    pub final_stage: &'static str,
+}
+
+impl SynthesisStages {
+    /// Consolidation into one new workspace document.
+    pub const DOCUMENT: SynthesisStages = SynthesisStages {
+        file: "File findings. Consolidate these reports from the same file. Keep source and byte citations, definitions, calls, dependencies and unresolved questions.",
+        cross_source: "Cross-file relationships. Reconcile definitions, callers and dependencies across these summaries. Carry forward cited findings and any references outside the group.",
+        project: "Project synthesis. Organize the evidence around the requested document. Carry forward citations, disagreements and open questions.",
+        final_stage: "Final document. Write one Markdown document with a title. Cite source numbers and byte ranges. State any coverage gaps and label inferences.",
+    };
+
+    /// Consolidation into one answer to a question, in the conversation.
+    ///
+    /// The differences from [`Self::DOCUMENT`] are deliberate and each answers something the owner
+    /// asked for: no title or report structure, the question answered first, and a length that fits a
+    /// chat turn rather than a file.
+    pub const ANSWER: SynthesisStages = SynthesisStages {
+        file: "Consolidate the reports from this file. Keep every definition, relationship, number and open question that a reader of the whole file would need, with the byte ranges they came from.",
+        cross_source: "Reconcile these files with each other. Keep what they agree on, what they disagree on, and what one states that another does not; keep the source and byte references.",
+        project: "Organize the evidence around the question that was asked. Keep the confirmed findings, the open questions and the gaps; drop the repetition the overlapping reads produced.",
+        final_stage: "Answer the question that was asked, using the material above. Answer it directly and in the user's language, in the shape the question deserves: a paragraph, a list or an explanation as appropriate — not a titled report unless the question asked for one. Distinguish what the source states from what you infer, keep genuine uncertainty instead of resolving it by guessing, say plainly what was not read, and do not repeat the same finding twice.",
+    };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RangeSpan {
@@ -77,6 +112,21 @@ impl WorkspaceSynthesis {
         &self,
         instructions: &str,
         context: u64,
+        infer: impl FnMut(Vec<Message>, u64) -> Result<String, LlmError>,
+    ) -> Result<String, LlmError> {
+        self.compose_in_stages(instructions, context, SynthesisStages::DOCUMENT, infer)
+    }
+
+    /// The same consolidation, with the last stage supplied by the caller.
+    ///
+    /// A workspace document and a chat answer differ only in what the final request asks for: every
+    /// stage above it is the same bounded reduction, which is why this is a parameter and not a second
+    /// implementation.
+    pub fn compose_in_stages(
+        &self,
+        instructions: &str,
+        context: u64,
+        stages: SynthesisStages,
         mut infer: impl FnMut(Vec<Message>, u64) -> Result<String, LlmError>,
     ) -> Result<String, LlmError> {
         let mut composer = Composer {
@@ -92,12 +142,12 @@ impl WorkspaceSynthesis {
         };
         let output = (context / 10).clamp(64, 768);
         let final_output = (context / 4).clamp(128, 4_096);
-        let allowance = [FILE, CROSS_FILE, PROJECT]
+        let allowance = [stages.file, stages.cross_source, stages.project]
             .into_iter()
             .map(|stage| composer.capacity(stage, output))
             .min()
             .unwrap_or(0);
-        let final_allowance = composer.capacity(DOCUMENT, final_output);
+        let final_allowance = composer.capacity(stages.final_stage, final_output);
         let summary_limit = (allowance / 3).min(final_allowance);
         if summary_limit < 100 {
             return Err(context_error());
@@ -131,12 +181,14 @@ impl WorkspaceSynthesis {
                 files.push(format!("{heading}: No confirmed report."));
                 continue;
             }
-            let summary = composer.reduce(FILE, reports, allowance, output, summary_limit)?;
+            let summary =
+                composer.reduce(stages.file, reports, allowance, output, summary_limit)?;
             files.push(format!("{heading}:\n{summary}"));
         }
-        let relationships = composer.reduce(CROSS_FILE, files, allowance, output, summary_limit)?;
-        let project = composer.send(PROJECT, &relationships, output, summary_limit)?;
-        composer.send(DOCUMENT, &project, final_output, 24_000)
+        let relationships =
+            composer.reduce(stages.cross_source, files, allowance, output, summary_limit)?;
+        let project = composer.send(stages.project, &relationships, output, summary_limit)?;
+        composer.send(stages.final_stage, &project, final_output, 24_000)
     }
 }
 
@@ -240,4 +292,144 @@ fn context_error() -> LlmError {
     LlmError::new(
         "The selected model's context is too small for this stage of workspace synthesis.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document_draft::{DocumentDraft, DraftSource};
+
+    /// One source of `reports`, each covering `span` bytes, all of them read.
+    fn draft(reports: &[&str], span: u64) -> (DocumentDraft, Vec<Vec<RangeSpan>>) {
+        let mut ranges = Vec::new();
+        let mut next = 0;
+        let mut spans = Vec::new();
+        for _ in reports {
+            spans.push(RangeSpan {
+                start: next,
+                end: next + span,
+            });
+            next += span;
+        }
+        ranges.push(spans);
+        let draft = DocumentDraft {
+            objective: "Explain how the reader works".into(),
+            suggested_name: String::new(),
+            sources: vec![DraftSource {
+                index: 1,
+                name: "reader.rs".into(),
+                path: "/tmp/reader.rs".into(),
+                reports: reports.iter().map(|report| (*report).to_string()).collect(),
+                covered_bytes: next,
+                total_bytes: next,
+                encoding: None,
+            }],
+        };
+        (draft, ranges)
+    }
+
+    /// Every request a composer makes, as `(system, user)` pairs.
+    fn run(
+        draft: DocumentDraft,
+        ranges: Vec<Vec<RangeSpan>>,
+        context: u64,
+    ) -> (Result<String, LlmError>, Vec<(String, String)>) {
+        let synthesis = WorkspaceSynthesis::new(draft, ranges).unwrap();
+        let mut seen = Vec::new();
+        let outcome = synthesis.compose_in_stages(
+            "You assist in RCommander.",
+            context,
+            SynthesisStages::ANSWER,
+            |messages, _output| {
+                seen.push((messages[0].content.clone(), messages[1].content.clone()));
+                Ok(format!("answer {}", seen.len()))
+            },
+        );
+        (outcome, seen)
+    }
+
+    #[test]
+    fn the_answer_stage_asks_for_an_answer_and_not_for_a_document() {
+        let (draft, ranges) = draft(&["first findings", "second findings"], 512);
+        let (_outcome, seen) = run(draft, ranges, 8192);
+        let last = seen.last().expect("a final request");
+        assert!(
+            last.0.contains("Answer the question that was asked"),
+            "{}",
+            last.0
+        );
+        assert!(
+            !last.0.contains("Write one Markdown document with a title"),
+            "a chat answer must not be asked for as a document: {}",
+            last.0
+        );
+        // And the owner's own question is in every request, including the last.
+        assert!(
+            last.1.contains("Explain how the reader works"),
+            "{}",
+            last.1
+        );
+    }
+
+    #[test]
+    fn findings_from_the_beginning_and_the_end_reach_the_final_request() {
+        let (draft, ranges) = draft(&["BEGINNING marker", "middle marker", "END marker"], 512);
+        let (_outcome, seen) = run(draft, ranges, 16384);
+        let last = &seen.last().expect("a final request").1;
+        // The reduction keeps citations, and the end of the source is not dropped in favour of the
+        // most recent report.
+        assert!(last.contains("answer"), "{last}");
+        assert!(
+            seen.iter()
+                .any(|(_, user)| user.contains("BEGINNING marker")),
+            "the first range was read by some request"
+        );
+        assert!(
+            seen.iter().any(|(_, user)| user.contains("END marker")),
+            "the last range was read by some request"
+        );
+    }
+
+    #[test]
+    fn a_report_too_large_for_one_request_is_reduced_in_bounded_steps() {
+        // Eight reports of ~2 000 bytes each cannot fit one 4 096-byte request; the composer must
+        // reduce them in groups rather than truncating or dropping them.
+        let reports: Vec<String> = (0..8)
+            .map(|index| format!("{index}{}", "x".repeat(2_000)))
+            .collect();
+        let borrowed: Vec<&str> = reports.iter().map(String::as_str).collect();
+        let (draft, ranges) = draft(&borrowed, 2_000);
+        let (outcome, seen) = run(draft, ranges, 4_096);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert!(
+            seen.len() > 2,
+            "a hierarchical reduction takes more than one request: {}",
+            seen.len()
+        );
+        // Every request stayed inside its window, which is the property that makes a small model
+        // able to read a document larger than itself.
+        for (system, user) in &seen {
+            assert!(
+                system.len() + user.len() < 4_096,
+                "a request was larger than the window: {}",
+                system.len() + user.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_that_cannot_hold_the_findings_is_refused_rather_than_flattened() {
+        let reports: Vec<String> = (0..4)
+            .map(|i| format!("{i}{}", "y".repeat(4_000)))
+            .collect();
+        let borrowed: Vec<&str> = reports.iter().map(String::as_str).collect();
+        let (draft, ranges) = draft(&borrowed, 4_000);
+        let (outcome, _seen) = run(draft, ranges, 1_024);
+        let error = outcome.expect_err("a window this small cannot consolidate");
+        assert!(
+            error.message.contains("too small"),
+            "the refusal must say what is wrong: {}",
+            error.message
+        );
+    }
 }

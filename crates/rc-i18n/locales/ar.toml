@@ -2171,3 +2171,10 @@ authors = ["RCommander contributors"]
 "workspace.read_percent" = "أقرأ المستند — اكتمل {percent}% ({processed} من {total} بايت)."
 "workspace.read_conclude" = "اكتملت القراءة. النتائج أعلاه هي الإجابة لكل نطاق، ومنها تُستخلص الإجابة عن السؤال الأصلي."
 "ai.chat.analysis_stage" = "المرحلة: {stage}"
+
+# التجميع النهائي (المرحلة 43.4)
+"workspace.synthesis.consolidating" = "أُجمّع النتائج — المرحلة {completed}…"
+"workspace.synthesis.preparing" = "أُهيّئ الإجابة النهائية."
+"workspace.synthesis.failed" = "تعذّر تجميع النتائج في إجابة واحدة؛ تبقى تقارير النطاقات أدناه. قد يكون سياق النموذج أصغر من أن يجمعها."
+"workspace.synthesis.partial" = "جُمّعت هذه الإجابة من قراءة جزئية: لم تُراجَع كل البايتات المختارة."
+"analysis.evidence" = "تقارير النطاقات هي الدليل على هذه الإجابة."
