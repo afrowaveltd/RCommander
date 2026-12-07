@@ -2951,3 +2951,27 @@ as the embedded locale copies. The synchronized files passed the locale
 tests and the whole workspace rerun with a fresh profile. Automatic synthesis
 is verified with recording mocks on Linux x86_64, Rust/Cargo 1.97.1. The next
 checkpoint is the partial summary, continuation, end and retry controls.
+
+### Checkpoint 3 — partial summary, continuation, end and retry
+
+After `4cd348c`, paused original analysis has **Continue analysis**,
+**Summarize what has been read**, and **End analysis**. A failed synthesis with
+eligible evidence offers **Retry synthesis**. The two synthesis actions use
+the same job, router and dispatcher as the automatic path. They revalidate
+the accepted prefix and make no new range requests. The partial answer records
+its byte coverage in the transcript and clipboard. Continuing keeps the
+prior answer in history and makes the resumed findings current. Ending keeps
+confirmed results and revokes an active remote grant. The existing remote
+revocation path now retains accepted findings while retiring that original
+analysis. Embedded and portable packs include EN, CS and AR strings.
+Existing EN and CS chat help describes the lifecycle.
+
+The three action fixtures failed before the buttons existed (exit 101).
+They now prove both chat surfaces retain earlier partial answers, that a
+keyboard user can end a paused analysis, and that retry does no new reading
+or provider call when its source changed. In isolated profiles on Linux
+x86_64 with Rust/Cargo 1.97.1, the five lifecycle tests passed, the focused
+chat suite passed 250 with one opt-in local Ollama edit ignored, the 83
+locale tests passed, and formatting and application all-targets Clippy
+exited 0. Next comes the synthesis completion and in-flight cancellation
+matrix, followed by final local and hosted verification.

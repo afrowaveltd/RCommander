@@ -20,9 +20,11 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 Po dokončení odpovědi použijte u bloku **Kopírovat kód**. Zkopíruje se
 obsah bloku včetně původních mezer a konců řádků. **Kopírovat odpověď**
 zkopíruje danou zprávu v Markdownu. **Kopírovat odpověď do schránky** vedle
-volby **Vložit text ze schránky** zkopíruje poslední odpověď včetně výsledků
-ze všech navazujících dávek téže analýzy. **Kopírovat neúplnou odpověď
-do schránky** zkopíruje dosud přijatý text. Zkopírovaný text spravuje
+volby **Vložit text ze schránky** zkopíruje poslední odpověď v Markdownu.
+Po sloučení zjištění z analýzy originálu se zkopíruje výsledná odpověď.
+Do té doby lze přes **Kopírovat neúplnou odpověď do schránky** zkopírovat
+potvrzená zjištění z jednotlivých úseků, i když se je nepodařilo sloučit.
+Zkopírovaný text spravuje
 operační systém. Před vložením do terminálu příkaz
 zkontrolujte, zejména pokud chat upozorní na více řádků nebo skryté řídicí
 znaky. Kopírování funguje i při zakázaném spouštění příkazů agentem.
@@ -108,6 +110,19 @@ zůstává zdroj připnutý a rozepsaný text se při pokračování zachová. Z
 nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
 analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
 je dostupné v aktuálním chatu. Originál se pouze čte.
+
+Dokud zbývá nepřečtený obsah, volba **Shrnout dosud přečtené** sloučí
+potvrzená zjištění a označí odpověď ověřeným rozsahem v bajtech. Po částečné
+odpovědi lze pokračovat ve čtení. Dřívější odpověď zůstane v chatu se svým
+původním rozsahem. Volba **Ukončit analýzu** zastaví další čtení a slučování
+zjištění pro danou otázku a zachová dostupné výsledky.
+
+Po skončení čtení chat sloučí zjištění do jedné odpovědi na původní otázku.
+Pokud jediná zpráva pokrývá celý jediný vybraný zdroj, použije se přímo jako
+odpověď. Když se sloučení nezdaří, volba **Zkusit syntézu znovu** znovu
+ověří zdroje a využije potvrzená zjištění, pokud jsou zdroje a oprávnění pro
+poskytovatele stále platné. Zprávy z jednotlivých úseků zůstávají v chatu
+k nahlédnutí.
 
 Označené soubory mají přednost před souborem pod kurzorem. Pokud vyberete nový
 zdroj a odešlete další otázku, chat zobrazí přesné cesty pro volby **Přidat**

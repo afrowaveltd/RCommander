@@ -5,13 +5,32 @@ use crate::model::chat::{ChatAnalysisSource, SourceConsent};
 use crate::{model::Model, theme::Palette};
 use egui::RichText;
 
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Continue,
+    Summarize,
+    End,
+    Retry,
+}
+
+impl Action {
+    pub(super) fn run(self, model: &mut Model) -> crate::model::CommandOutcome {
+        match self {
+            Self::Continue => model.chat_continue_original(),
+            Self::Summarize => model.chat_summarize_analysis(),
+            Self::End => model.chat_end_analysis(),
+            Self::Retry => model.chat_retry_analysis_synthesis(),
+        }
+    }
+}
+
 pub(super) fn controls(
     ui: &mut egui::Ui,
     model: &mut Model,
     state: &mut ChatUi,
     palette: &Palette,
     running: bool,
-) -> bool {
+) -> Option<Action> {
     if let Some(target) = model.chat_remote_destination() {
         ui.label(
             RichText::new(model.tf("ai.remote.active", &[("target", &target)]))
@@ -52,9 +71,7 @@ pub(super) fn controls(
         // progress enquiry, because a workspace with no analysis yet still needs the workflow.
         workspace_editing_actions(ui, model, palette);
     }
-    let Some((_, processed, total)) = model.chat_original_progress() else {
-        return false;
-    };
+    let (_, processed, total) = model.chat_original_progress()?;
     let active = model.chat_workspace_active_range();
     let progress = if model.chat_workspace_is_progressive() {
         let processing = active.map_or(0, |(_, bytes)| bytes);
@@ -126,14 +143,37 @@ pub(super) fn controls(
             model.chat_pause_workspace();
         }
     }
-    !running
-        && model.chat_can_continue_analysis()
-        && ui
-            .add_enabled(
-                !model.chat_session.has_clipboard_draft(),
-                egui::Button::new(model.t("workspace.read_continue")).small(),
-            )
-            .clicked()
+    if running {
+        return None;
+    }
+    let mut chosen = None;
+    for (available, key, action) in [
+        (
+            model.chat_can_continue_analysis(),
+            "workspace.read_continue",
+            Action::Continue,
+        ),
+        (
+            model.chat_can_summarize_analysis(),
+            "workspace.synthesis.summarize",
+            Action::Summarize,
+        ),
+        (
+            model.chat_can_retry_analysis_synthesis(),
+            "workspace.synthesis.retry",
+            Action::Retry,
+        ),
+        (
+            model.chat_can_end_analysis(),
+            "workspace.synthesis.end",
+            Action::End,
+        ),
+    ] {
+        if available && ui.small_button(model.t(key)).clicked() {
+            chosen = Some(action);
+        }
+    }
+    chosen
 }
 
 /// Propose, review, promote: the copy workflow in one strip.

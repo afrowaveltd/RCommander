@@ -228,7 +228,7 @@ fn body(
     let mut send = false;
     let mut stop = false;
     let mut clear = false;
-    let mut resume_analysis = false;
+    let mut analysis_action = None;
     let mut paste_clipboard = false;
     let copy_reply = model.t("ai.chat.clipboard.copy_reply");
     let copy_code = model.t("ai.chat.clipboard.copy_code");
@@ -253,7 +253,7 @@ fn body(
             stop = true;
         }
         if model.chat_session.read_original {
-            resume_analysis = analysis::controls(ui, model, ui_state, palette, running);
+            analysis_action = analysis::controls(ui, model, ui_state, palette, running);
         } else {
             let label = model.t("ai.chat.context_free");
             let hint = model.t("ai.chat.context_free_hint");
@@ -274,7 +274,7 @@ fn body(
             // An open workspace is local evidence even before anything has been read, and its
             // owner needs the propose/review/promote steps on this surface from the start.
             if model.has_workspace() && !model.chat_session.context_free {
-                resume_analysis = analysis::controls(ui, model, ui_state, palette, running);
+                analysis_action = analysis::controls(ui, model, ui_state, palette, running);
             }
         }
     });
@@ -492,8 +492,8 @@ fn body(
         CommandOutcome::None
     } else if send {
         model.chat_send_from(placement)
-    } else if resume_analysis {
-        model.chat_continue_original()
+    } else if let Some(action) = analysis_action {
+        action.run(model)
     } else {
         CommandOutcome::None
     };

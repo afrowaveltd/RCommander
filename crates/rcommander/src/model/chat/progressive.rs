@@ -118,6 +118,9 @@ pub(super) struct ProgressiveSession {
     pub edits: bool,
     pub preferred_output_tokens: Option<u64>,
     pub response_id: u64,
+    /// Ending the analysis releases further inference while retaining the accepted checkpoint.
+    pub ended: bool,
+    pub synthesis_failed: bool,
     /// Full saved versions to recheck before a continued workspace pass.
     pub resume_fingerprints: Option<Vec<String>>,
 }
@@ -166,6 +169,8 @@ impl ProgressiveSession {
             edits: false,
             preferred_output_tokens: None,
             response_id,
+            ended: false,
+            synthesis_failed: false,
             resume_fingerprints: None,
         }
     }
@@ -189,7 +194,14 @@ impl ProgressiveSession {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AnalysisOperation {
+    Read,
+    Synthesise,
+}
+
 pub(super) struct ProgressivePass {
+    pub operation: AnalysisOperation,
     pub session: ProgressiveSession,
     pub context_tokens: Option<u64>,
     pub output_tokens: u64,
@@ -641,6 +653,9 @@ where
     match progress {
         Some(mut pass) => {
             let instructions = history[0].content.clone();
+            if pass.operation == AnalysisOperation::Synthesise {
+                return pass.synthesise(round, &instructions, control, emit, &mut call_once);
+            }
             let reading = pass.run(round, &instructions, control, emit, &mut call_once)?;
             if !control.is_cancelled() && synthesis::needs_synthesis(&pass.session) {
                 return pass.synthesise(round, &instructions, control, emit, &mut call_once);

@@ -20,9 +20,10 @@ can ask about what you are looking at without switching windows. Open it from
 After an answer finishes, select **Copy code** on a fenced block to copy its
 contents with the original spacing and line breaks. **Copy response** copies
 that message's Markdown. **Copy response to clipboard**, beside **Paste clipboard
-text**, copies the latest answer in Markdown, including original-analysis reports
-from its continuation batches. **Copy incomplete response to clipboard** copies
-the text received so far. The operating system manages the copied text.
+text**, copies the latest answer in Markdown. When original analysis produces a
+consolidated answer, the footer copies that answer. Until then, the incomplete
+response copies confirmed range findings. A failed consolidation leaves those
+findings available to copy. The operating system manages the copied text.
 Review commands before using your terminal, especially
 when the chat flags multiple lines or hidden control characters. Copying is a
 desktop action that works with agent execution denied.
@@ -112,6 +113,19 @@ pinned and continuation keeps the current chat draft. A changed, replaced,
 deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
 session. The original stays read-only.
+
+While unread content remains, **Summarize what has been read** combines the
+confirmed findings and labels the answer with its verified byte coverage.
+You can continue reading after a partial answer. The transcript keeps the
+earlier answer with its original coverage. **End analysis** stops further
+reading and synthesis for that question and retains the available findings.
+
+When reading settles, the chat combines the findings into one answer to your
+original question. If one report already covers the only selected source,
+that report is the answer. If consolidation fails, **Retry synthesis** checks
+the sources again and reuses the confirmed findings when the sources and
+provider authorization are still valid. The range reports remain in the
+transcript for inspection.
 
 Marks take precedence over the highlighted file. When you select a new source
 and send another question, the chat shows the exact paths for **Add** or

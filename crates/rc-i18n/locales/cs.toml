@@ -2227,7 +2227,11 @@ authors = ["RCommander contributors"]
 
 # Závěrečná syntéza (fáze 43.4)
 "workspace.synthesis.consolidating" = "Slučuji zjištění — krok {completed}…"
-"workspace.synthesis.preparing" = "Připravuji závěrečnou odpověď."
+"workspace.synthesis.preparing" = "Slučuji potvrzená zjištění…"
 "workspace.synthesis.failed" = "Zjištění se nepodařilo sloučit. Zprávy z potvrzených úseků jsou stále dostupné."
-"workspace.synthesis.partial" = "Tato odpověď vznikla z částečného čtení: nebyly projity všechny vybrané bajty."
+"workspace.synthesis.partial" = "Částečná odpověď vychází z {covered} z {total} prověřených bajtů výběru."
 "analysis.evidence" = "Zprávy pro jednotlivé úseky jsou důkazem k této odpovědi."
+"workspace.synthesis.summarize" = "Shrnout dosud přečtené"
+"workspace.synthesis.end" = "Ukončit analýzu"
+"workspace.synthesis.retry" = "Zkusit syntézu znovu"
+"workspace.synthesis.ended" = "Analýza skončila. Potvrzená zjištění a údaje o pokrytí jsou stále dostupné."

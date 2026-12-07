@@ -11254,3 +11254,16 @@ A separate provider-failure fixture verified copy fallback on both surfaces.
 Linux x86_64 with Rust/Cargo 1.97.1, **3,272 workspace tests passed**,
 **15 ignored**, formatting and workspace all-targets Clippy clean.
 Partial summary, end and retry controls remain pending at this checkpoint.
+
+## Phase 43.6 recovery checkpoint 3 — owner actions
+
+Partial summary, end and retry share the ordinary original-analysis job.
+Summary preserves the original objective and byte checkpoint without asking
+the provider to read a new range. The partial answer carries fixed byte
+coverage as reading continues. End retires the analysis and its active
+disclosure grant. Retry revalidates the accepted evidence and goes through
+the same admission and accounting path. An invalidated source is excluded
+from the current copy target. Verified through the application with recording
+fixtures and EN, CS and AR locale parity. **250 focused chat tests passed**,
+**1 opt-in live edit ignored**, **83 locale tests passed**, fmt and application
+all-targets Clippy passed. Final platform and hosted checks are pending.

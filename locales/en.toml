@@ -2230,7 +2230,11 @@ authors = ["RCommander contributors"]
 
 # Final synthesis (Phase 43.4)
 "workspace.synthesis.consolidating" = "Consolidating findings — stage {completed}…"
-"workspace.synthesis.preparing" = "Preparing the final answer."
+"workspace.synthesis.preparing" = "Consolidating confirmed findings…"
 "workspace.synthesis.failed" = "The findings could not be consolidated. The confirmed range reports are still available."
-"workspace.synthesis.partial" = "This answer was consolidated from a partial reading: not every selected byte was reviewed."
+"workspace.synthesis.partial" = "Partial answer based on {covered} of {total} selected bytes reviewed."
 "analysis.evidence" = "Range reports are the evidence for that answer."
+"workspace.synthesis.summarize" = "Summarize what has been read"
+"workspace.synthesis.end" = "End analysis"
+"workspace.synthesis.retry" = "Retry synthesis"
+"workspace.synthesis.ended" = "Analysis ended. Confirmed findings and coverage are still available."

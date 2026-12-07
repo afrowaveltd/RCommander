@@ -22,7 +22,9 @@ use rc_core::generation::GenerationBinding;
 
 use super::{CommandOutcome, Model, Side};
 pub(crate) mod document;
-use progressive::{MAX_RETRY_OUTPUT, ProgressivePass, ProgressiveSession, run_chat};
+use progressive::{
+    AnalysisOperation, MAX_RETRY_OUTPUT, ProgressivePass, ProgressiveSession, run_chat,
+};
 use rc_core::admission::Refusal;
 use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
 pub use rc_runtime::chat_context::estimate_prompt_tokens;
@@ -231,6 +233,7 @@ pub(crate) enum Pin {
 struct RoutedTurn {
     placement: Option<Side>,
     pin: Option<Pin>,
+    analysis_operation: AnalysisOperation,
 }
 
 /// What the routing decision settled about a turn before it ran.
@@ -252,7 +255,6 @@ enum ResponseTarget {
     Transcript,
     AnalysisFindings,
     Synthesising,
-    SynthesisFailed,
     Synthesis { line: u64, partial: bool },
 }
 
@@ -264,9 +266,7 @@ impl ChatSession {
         let findings = response.is_some_and(|response| {
             matches!(
                 response.target,
-                ResponseTarget::AnalysisFindings
-                    | ResponseTarget::Synthesising
-                    | ResponseTarget::SynthesisFailed
+                ResponseTarget::AnalysisFindings | ResponseTarget::Synthesising
             )
         });
         let evidence = self.progressive.iter().filter(move |pass| {
@@ -308,7 +308,14 @@ impl ChatSession {
         if let Some(response) = self.latest_response.as_mut()
             && matches!(response.target, ResponseTarget::Synthesising)
         {
-            response.target = ResponseTarget::SynthesisFailed;
+            response.target = ResponseTarget::AnalysisFindings;
+            if let Some(pass) = self
+                .progressive
+                .as_mut()
+                .filter(|pass| pass.response_id == response.id)
+            {
+                pass.synthesis_failed = true;
+            }
             return true;
         }
         false
@@ -1382,7 +1389,7 @@ impl Model {
         self.chat_send_request(
             None,
             progressive.objective.clone(),
-            Some(progressive),
+            Some((progressive, AnalysisOperation::Read)),
             false,
             None,
             None,
@@ -1396,13 +1403,95 @@ impl Model {
                 .progressive
                 .as_ref()
                 .is_some_and(|progress| {
-                    progress.pending()
+                    !progress.ended
+                        && progress.pending()
                         && (self.chat_session.read_original
                             || progress.workspace.as_ref().is_some_and(|workspace| {
                                 self.workspace() == Some(workspace)
                                     && !self.chat_session.context_free
                             }))
                 })
+    }
+
+    fn ordinary_analysis_for_action(&self) -> Option<&ProgressiveSession> {
+        self.chat_session.progressive.as_ref().filter(|pass| {
+            self.chat_session.read_original && pass.workspace.is_none() && !pass.ended
+        })
+    }
+
+    fn analysis_ready_for_synthesis(&self) -> Option<&ProgressiveSession> {
+        if self.chat_is_running() || self.chat_session.has_clipboard_draft() {
+            return None;
+        }
+        self.ordinary_analysis_for_action().filter(|pass| {
+            pass.remote
+                .as_ref()
+                .is_none_or(|run| run.access.can_continue())
+                && pass
+                    .sources
+                    .iter()
+                    .any(|source| !source.findings.is_empty())
+        })
+    }
+
+    pub(crate) fn chat_can_summarize_analysis(&self) -> bool {
+        self.analysis_ready_for_synthesis()
+            .is_some_and(|pass| pass.pending() && !pass.synthesis_failed)
+    }
+
+    pub(crate) fn chat_can_retry_analysis_synthesis(&self) -> bool {
+        self.analysis_ready_for_synthesis()
+            .is_some_and(|pass| pass.synthesis_failed)
+    }
+
+    pub(crate) fn chat_can_end_analysis(&self) -> bool {
+        !self.chat_is_running()
+            && self
+                .ordinary_analysis_for_action()
+                .is_some_and(|pass| pass.pending() || pass.synthesis_failed)
+    }
+
+    pub(crate) fn chat_summarize_analysis(&mut self) -> CommandOutcome {
+        self.chat_start_synthesis(false)
+    }
+
+    pub(crate) fn chat_retry_analysis_synthesis(&mut self) -> CommandOutcome {
+        self.chat_start_synthesis(true)
+    }
+
+    fn chat_start_synthesis(&mut self, retry: bool) -> CommandOutcome {
+        let Some(pass) = self
+            .analysis_ready_for_synthesis()
+            .filter(|pass| pass.synthesis_failed == retry && (retry || pass.pending()))
+            .cloned()
+        else {
+            return CommandOutcome::None;
+        };
+        self.chat_send_request(
+            self.chat_session.turn_placement,
+            pass.objective.clone(),
+            Some((pass, AnalysisOperation::Synthesise)),
+            false,
+            None,
+            self.session_pin(),
+        )
+    }
+
+    pub(crate) fn chat_end_analysis(&mut self) -> CommandOutcome {
+        if !self.chat_can_end_analysis() {
+            return CommandOutcome::None;
+        }
+        if let Some(pass) = self.chat_session.progressive.as_mut() {
+            pass.ended = true;
+            if let Some(run) = pass.remote.take() {
+                run.access.revoke();
+            }
+        }
+        self.chat_cancel_remote_review();
+        let note = self.t("workspace.synthesis.ended");
+        self.chat_session.push(Speaker::System, &note);
+        self.report(note);
+        CommandOutcome::Ok
     }
 
     pub(crate) fn chat_workspace_is_progressive(&self) -> bool {
@@ -1737,6 +1826,13 @@ impl Model {
         self.chat_document_cancel();
         if let Some(progressive) = &mut self.chat_session.progressive {
             progressive.remove(id);
+            if let Some(response) = self.chat_session.latest_response.as_mut()
+                && response.id == progressive.response_id
+                && matches!(response.target, ResponseTarget::Synthesis { .. })
+            {
+                response.target = ResponseTarget::AnalysisFindings;
+                response.complete = false;
+            }
         }
         if self.chat_session.sources.is_empty() {
             self.exit_original_analysis();
@@ -1783,7 +1879,7 @@ impl Model {
         &mut self,
         placement: Option<Side>,
         input: String,
-        continuation: Option<ProgressiveSession>,
+        continuation: Option<(ProgressiveSession, AnalysisOperation)>,
         selection_reviewed: bool,
         approved_remote: Option<std::sync::Arc<remote::RemoteRun>>,
         pin: Option<Pin>,
@@ -1798,7 +1894,15 @@ impl Model {
             return CommandOutcome::Failed(message);
         }
         let continuing = continuation.is_some();
-        let mut progressive = continuation;
+        let (mut progressive, analysis_operation) = continuation
+            .map_or((None, AnalysisOperation::Read), |(pass, operation)| {
+                (Some(pass), operation)
+            });
+        if analysis_operation == AnalysisOperation::Read
+            && let Some(pass) = progressive.as_mut()
+        {
+            pass.synthesis_failed = false;
+        }
         let remote = approved_remote.or_else(|| progressive.as_ref()?.remote.clone());
         let clipboard_turn = self.chat_session.has_clipboard_draft();
         if remote
@@ -2152,7 +2256,9 @@ impl Model {
                 .map_or(self.chat_session.next_seq, |pass| pass.response_id),
             complete: false,
             answering_model: String::new(),
-            target: if progressive
+            target: if analysis_operation == AnalysisOperation::Synthesise {
+                ResponseTarget::Synthesising
+            } else if progressive
                 .as_ref()
                 .is_some_and(|pass| pass.workspace.is_none())
             {
@@ -2217,6 +2323,7 @@ impl Model {
                 RoutedTurn {
                     placement,
                     pin: pin.clone(),
+                    analysis_operation,
                 },
                 (original_round, progressive.clone()),
                 automatic_round,
@@ -2307,6 +2414,7 @@ impl Model {
             round.model.clone_from(&model);
             let local_required = self.t("workspace.read_local_only");
             let pass = progressive.clone().map(|session| ProgressivePass {
+                operation: analysis_operation,
                 session,
                 context_tokens: None,
                 output_tokens: OUTPUT_RESERVE,
@@ -2805,6 +2913,7 @@ impl Model {
 
     /// Mark the pending answer line as stopped and report why nothing will arrive.
     fn abort_chat_request(&mut self, message: &str) {
+        self.chat_session.settle_failed_synthesis();
         self.record_chat_failure(
             message,
             self.chat_session.read_original || self.chat_session.has_clipboard_draft(),
@@ -2959,7 +3068,11 @@ impl Model {
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<(String, std::thread::JoinHandle<()>), String> {
-        let RoutedTurn { placement, pin } = route;
+        let RoutedTurn {
+            placement,
+            pin,
+            analysis_operation,
+        } = route;
         let (original_round, progressive) = original;
         let reviewed = history.reviewed.clone();
         let agent = &self.settings.agent;
@@ -3146,6 +3259,7 @@ impl Model {
         let local_required = self.t("workspace.read_local_only");
         let context_too_small = self.t("ai.chat.context_too_small");
         let pass = progressive.map(|session| ProgressivePass {
+            operation: analysis_operation,
             session,
             context_tokens: entry.effective_context_tokens(),
             output_tokens: max_output.min(baseline_output),
@@ -3826,8 +3940,20 @@ impl Model {
                 }
                 Ok(ChatEvent::SynthesisCompleted { text, partial }) => {
                     self.finish_chat_fragment();
-                    let text = if partial {
-                        format!("> {}\n\n{text}", self.t("workspace.synthesis.partial"))
+                    if let Some(pass) = self.chat_session.progressive.as_mut() {
+                        pass.synthesis_failed = false;
+                    }
+                    let text = if partial
+                        && let Some((_, covered, total)) = self.chat_original_progress()
+                    {
+                        let label = self.tf(
+                            "workspace.synthesis.partial",
+                            &[
+                                ("covered", &covered.to_string()),
+                                ("total", &total.to_string()),
+                            ],
+                        );
+                        format!("> {label}\n\n{text}")
                     } else {
                         text
                     };

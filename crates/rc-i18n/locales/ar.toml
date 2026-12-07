@@ -2174,7 +2174,11 @@ authors = ["RCommander contributors"]
 
 # التجميع النهائي (المرحلة 43.4)
 "workspace.synthesis.consolidating" = "أُجمّع النتائج — المرحلة {completed}…"
-"workspace.synthesis.preparing" = "أُهيّئ الإجابة النهائية."
+"workspace.synthesis.preparing" = "أجمع النتائج المؤكدة…"
 "workspace.synthesis.failed" = "تعذّر تجميع النتائج. لا تزال تقارير النطاقات المؤكدة متاحة."
-"workspace.synthesis.partial" = "جُمّعت هذه الإجابة من قراءة جزئية: لم تُراجَع كل البايتات المختارة."
+"workspace.synthesis.partial" = "إجابة جزئية تستند إلى مراجعة {covered} من أصل {total} بايت محدد."
 "analysis.evidence" = "تقارير النطاقات هي الدليل على هذه الإجابة."
+"workspace.synthesis.summarize" = "تلخيص ما تمت قراءته"
+"workspace.synthesis.end" = "إنهاء التحليل"
+"workspace.synthesis.retry" = "إعادة محاولة التجميع"
+"workspace.synthesis.ended" = "انتهى التحليل. لا تزال النتائج المؤكدة وبيانات التغطية متاحة."

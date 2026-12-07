@@ -690,7 +690,7 @@ impl Model {
         self.chat_send_request(
             None,
             review.input,
-            continuation,
+            continuation.map(|pass| (pass, super::AnalysisOperation::Read)),
             true,
             Some(Arc::new(RemoteRun {
                 target: review.target,
@@ -746,8 +746,9 @@ impl Model {
             let workspace = remote.workspace_versions.is_some();
             remote.access.revoke();
             self.chat_stop();
-            if !workspace {
-                self.chat_session.progressive = None;
+            if !workspace && let Some(pass) = self.chat_session.progressive.as_mut() {
+                pass.ended = true;
+                pass.remote = None;
             }
         }
     }

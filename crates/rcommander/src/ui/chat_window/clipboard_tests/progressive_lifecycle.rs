@@ -298,3 +298,122 @@ fn failed_automatic_synthesis_leaves_confirmed_findings_copyable_on_both_surface
         assert_eq!(copies(&harness), [expected]);
     }
 }
+
+fn copied_response(harness: &mut Harness<'_, (Model, ChatUi)>, incomplete: bool) -> String {
+    let key = if incomplete {
+        "ai.chat.clipboard.copy_incomplete"
+    } else {
+        "ai.chat.clipboard.copy_response"
+    };
+    click(harness, key);
+    let output = copies(harness);
+    assert_eq!(output.len(), 1);
+    output[0].to_owned()
+}
+
+#[test]
+fn partial_answer_uses_the_confirmed_prefix_and_reading_can_resume() {
+    for embedded in [false, true] {
+        let (mut harness, backend, total) = lifecycle_fixture(embedded);
+        start_reading(&mut harness, embedded);
+        let model = &harness.state().0;
+        let covered = model.chat_original_progress().unwrap().1;
+        let prefix = model.chat_analysis_evidence(0).to_vec();
+        let before = backend.requests.lock().unwrap().len();
+
+        click(&mut harness, "workspace.synthesis.summarize");
+        settle(&mut harness);
+        let model = &harness.state().0;
+        assert_eq!(model.chat_original_progress().unwrap().1, covered);
+        assert!(covered < total);
+        assert_eq!(model.chat_analysis_evidence(0), prefix);
+        {
+            let recorded = backend.requests.lock().unwrap();
+            assert!(recorded.len() > before);
+            assert!(
+                recorded[before..]
+                    .iter()
+                    .all(|(_, request)| !is_reading(request))
+            );
+        }
+        let partial = copied_response(&mut harness, true);
+        assert!(partial.contains(&format!("{covered} of {total}")));
+        assert!(partial.contains("Consolidated records: NORTH-ALDER"));
+        assert!(!partial.contains("SOUTH-ELM"));
+
+        finish_reading(&mut harness);
+        let model = &harness.state().0;
+        assert_eq!(model.chat_original_progress().unwrap().1, total);
+        assert!(model.chat_analysis_evidence(0).starts_with(&prefix));
+        assert!(
+            model
+                .chat_session
+                .lines
+                .iter()
+                .any(|line| line.text == partial)
+        );
+        assert_eq!(copied_response(&mut harness, false), FINAL_ANSWER);
+    }
+}
+
+#[test]
+fn ending_a_paused_analysis_keeps_coverage_and_disables_further_work() {
+    let (mut harness, backend, total) = lifecycle_fixture(true);
+    start_reading(&mut harness, true);
+    let covered = harness.state().0.chat_original_progress().unwrap().1;
+    assert!(covered > 0 && covered < total);
+    let before = backend.requests.lock().unwrap().len();
+    let control = harness.state().0.t("workspace.synthesis.end");
+    harness.get_by_label(&control).focus();
+    harness.step();
+    harness.key_press(egui::Key::Space);
+    harness.step();
+    settle(&mut harness);
+
+    let model = &harness.state().0;
+    assert!(!model.chat_can_continue_analysis());
+    assert_eq!(model.chat_original_progress().unwrap().1, covered);
+    assert_eq!(backend.requests.lock().unwrap().len(), before);
+    assert!(copied_response(&mut harness, true).contains("NORTH-ALDER"));
+}
+
+#[test]
+fn retry_uses_evidence_without_reading_and_rejects_changed_sources() {
+    for changed in [false, true] {
+        let (mut harness, backend, total) = lifecycle_fixture(true);
+        backend.fail_next_stage.store(true, Ordering::SeqCst);
+        start_reading(&mut harness, true);
+        finish_reading(&mut harness);
+        let model = &harness.state().0;
+        assert_eq!(model.chat_original_progress().unwrap().1, total);
+        assert!(model.chat_session.response_is_incomplete());
+        let before = backend.requests.lock().unwrap().len();
+        if changed {
+            let path = model.analysis_original_path().unwrap();
+            std::fs::write(path, "a changed source").unwrap();
+        }
+
+        click(&mut harness, "workspace.synthesis.retry");
+        settle(&mut harness);
+        let model = &harness.state().0;
+        let recorded = backend.requests.lock().unwrap();
+        if changed {
+            assert_eq!(recorded.len(), before);
+            assert_eq!(model.chat_original_progress().unwrap().1, 0);
+            assert!(model.chat_analysis_evidence(0).is_empty());
+            assert!(model.chat_session.response_fragments().next().is_none());
+        } else {
+            assert!(recorded.len() > before);
+            assert!(
+                recorded[before..]
+                    .iter()
+                    .all(|(_, request)| !is_reading(request))
+            );
+            assert_eq!(model.chat_original_progress().unwrap().1, total);
+        }
+        drop(recorded);
+        if !changed {
+            assert_eq!(copied_response(&mut harness, false), FINAL_ANSWER);
+        }
+    }
+}
