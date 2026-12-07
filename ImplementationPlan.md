@@ -254,6 +254,36 @@ Run large live tests only within owner-approved resource budgets; distinguish
 not executed, partially executed and fully verified in status. This requirement
 does not authorize refactoring the large source file itself.
 
+**Implementation guidance — source navigation, not just sequential summarization:**
+
+Reuse the same practical method used by the independent reviewer: deterministic
+local source inspection produces a compact map of names, scopes and locations;
+the model receives the map and relevant original ranges rather than the entire
+file at once. For a detailed whole-file objective, maintain a worklist of
+unread/inspected/explained items with source-versioned references and allow
+targeted rereads when resolving relationships or uncertainty. Do not rely on a
+rolling summary as the sole memory of earlier code. Use accepted per-range
+findings and existing document composition as durable evidence/output; avoid
+unnecessary lossy consolidation. For a focused question, inspect only the
+relevant ranges and report the resulting limited coverage honestly.
+
+Existing building blocks: `TextTarget::read_range` and its source/permission
+validation, the native `read_selected_text` broker tool (currently bounded to
+8 KiB), local search, and the existing progressive evidence contract. Reuse
+them rather than implement a second reader or broker. Targeted revisits must
+not advance the sequential confirmed-coverage cursor, double-count evidence
+or silently broaden approved sources; revalidate identity and policy and
+account for every inference. A local symbol/line map is also source-derived
+data and inherits the same disclosure restrictions. Keep a lexical inventory
+clearly distinct from a language-aware parse: `rc_core::syntax` is a
+highlighter, not a parser. A trustworthy semantic inventory and resolved
+call relationships may use existing suitable language tools; do not make a
+new parser, index service or LSP integration a prerequisite of PA.1–PA.3.
+Where no reliable language-aware navigation exists, use bounded text ranges
+and report unresolved relationships. Treat this as implementation guidance
+for PA.4 and a future extension of existing navigation, not authority to
+expand tomorrow's stabilization into a new subsystem.
+
 ### Compact chat and original-analysis details (owner request, 2026-12-02)
 
 **Ready, small independent usability slice:** [#62](https://github.com/afrowaveltd/RCommander/issues/62), Stage A/K, cross-reference 14.8/14.9 and 16 chat UI. Build on the verified original-analysis foundation (#56/#60/#61). No dependency on multi-file analysis (#57), document creation (#58), or the provider-independent generation settings follow-up (#53).
