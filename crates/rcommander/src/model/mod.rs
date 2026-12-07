@@ -1509,22 +1509,24 @@ impl Model {
             return Ok(());
         };
         let directory = self.config_dir();
-        let catalogue = self.settings.agent.model_catalog.clone();
-        let fresh = match rc_core::quota::QuotaLedger::load_in(&directory, &catalogue) {
-            Ok(fresh) => fresh,
-            Err(error) => {
-                // Keep the instance that exists rather than leaving the session without one; the error
-                // is what the next request reports.
-                let message = format!("{}: {error}", directory.display());
-                self.quota_ledger_error = Some(message.clone());
-                return Err(message);
-            }
-        };
+        let quotas = self.settings.agent.model_catalog.quotas.clone();
+        // Update the limits *inside* the lock and touch nothing else.
+        //
+        // Reading the file first and assigning the result was a real race: the read happens outside
+        // the lock, so a request settling in between would have its charge replaced by the older
+        // snapshot that was read a moment earlier — losing accounting for work that really happened.
+        // `set_quotas` changes only the limits, keeps every charge and reservation, marks the ledger
+        // dirty, and is serialized against settlement like any other ledger mutation. The charges
+        // themselves live in the ledger, not in the catalogue, so nothing else needs re-reading.
         {
             let mut guard = shared
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = fresh;
+            if let Err(error) = guard.set_quotas(&quotas) {
+                let message = format!("{}: {error}", directory.display());
+                self.quota_ledger_error = Some(message.clone());
+                return Err(message);
+            }
         }
         self.quota_ledger_error = None;
         Ok(())

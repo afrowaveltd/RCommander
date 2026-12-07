@@ -298,3 +298,85 @@ fn saving_configuration_keeps_one_writable_ledger_and_its_outstanding_hold() {
         other => panic!("the allowance should be known after a settled request: {other:?}"),
     }
 }
+
+#[test]
+fn a_reload_keeps_accounting_that_only_exists_in_memory() {
+    // The hazard the old implementation had: it read the ledger file outside the lock and assigned the
+    // result, so anything newer than that file was replaced by it. The case where that is visible
+    // without any timing luck is a charge the ledger could not save — it exists in memory and nowhere
+    // else, and a reload that re-reads the file would throw it away.
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = model_with_pool(dir.path(), 1_000);
+    let catalogue = rc_core::ai_configuration::effective_chat_catalogue(
+        &model.settings.agent,
+        &model.settings.agent.model_catalog,
+    );
+    let shared = model.quota_ledger().unwrap().unwrap();
+    let dispatcher = dispatcher();
+    let now = chrono::Local::now().timestamp();
+
+    let admitted = {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        dispatcher
+            .admit(&catalogue, &mut guard, &request("unsaved"), now)
+            .expect("the request is admitted")
+    };
+    // From here the ledger cannot persist, so what follows exists in memory only: the file it wrote
+    // during admission still describes an outstanding reservation, and the settled charge is nowhere.
+    let blocked = dir.path().join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.set_path(&blocked);
+    }
+    let executed = dispatcher.execute(&admitted, &mut |_resolved, chat| {
+        Ok(ChatReply {
+            content: "answered".into(),
+            model: chat.model.clone(),
+            done_reason: Some("stop".into()),
+            prompt_tokens: Some(60),
+            answer_tokens: Some(40),
+            tool_calls: Vec::new(),
+            reasoning: None,
+        })
+    });
+    let outcome = {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        dispatcher.settle(&mut guard, admitted, executed)
+    };
+    let DispatchOutcome::Answered { receipt, .. } = outcome else {
+        panic!("the request should have settled: {outcome:?}");
+    };
+    assert!(
+        receipt.save_error.is_some(),
+        "the fixture needs an unsaved charge, and this one could not be written"
+    );
+
+    // The owner saves configuration. Whatever the file holds, the memory reading is the true one.
+    model.settings.agent.model_catalog.quotas[0].tokens = 5_000;
+    model
+        .reload_quota_ledger()
+        .expect("the limits are re-applied");
+
+    let guard = shared
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert!(
+        guard.outstanding().is_empty(),
+        "the settlement that only existed in memory survived: a reload that re-read the file would \
+         have restored the reservation it replaced"
+    );
+    match guard.remaining("pool", chrono::Local::now().timestamp()) {
+        rc_core::quota::Remaining::Known { tokens, .. } => assert_eq!(
+            tokens, 4_900,
+            "the unsaved charge survived the reload, and the new limit is in force"
+        ),
+        other => panic!("the allowance should be known: {other:?}"),
+    }
+}
