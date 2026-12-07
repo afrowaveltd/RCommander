@@ -1901,6 +1901,8 @@ profiles), cross-referenced to Phases 38, 39 and 43.
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
+| Hosted quality gates `47864488237` (`f4b8f12`) | success — Linux workspace, Windows authentication guard, Windows test build |
+| Hosted portable test build `47864493776` (`f4b8f12`) | success |
 | Hosted quality gates `47830082803` (`5ceaf5c`) | success — Linux workspace, Windows authentication guard, Windows test build; opt-in jobs skipped by design |
 | Hosted portable test build `47830087612` (`5ceaf5c`) | success |
 | Hosted quality gates `47818905869` (`7042013`) | success — Linux workspace, Windows authentication guard, Windows test build; opt-in jobs skipped by design |

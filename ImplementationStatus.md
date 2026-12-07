@@ -10479,6 +10479,13 @@ fixed rather than papered over:
    them; their captions were adjacent text rather than labels. They are now `labelled_by` their captions, so a
    screen reader announces what each field is for.
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47864488237` | `f4b8f12` | **success** — Linux workspace, Windows authentication guard and Windows test build; the two opt-in jobs skipped by design |
+| Windows portable test build `47864493776` | `f4b8f12` | **success** |
+
 ### What is deliberately not claimed
 
 - **Intelligent reveal is a local heuristic, not AI**: panel state only, no provider, no cost.
