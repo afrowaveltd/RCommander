@@ -10492,6 +10492,95 @@ explicit owner statement; presentation and transport agree; private data still
 requires verified local weights; no ordinary local setup requires a locality
 decision.
 
+
+## Future workflow family — Reverse engineering and legacy recovery (owner direction, 2026-12-07, recorded)
+
+**Backlog only.** Do not start implementation during the current stabilization cycle.
+Extend the existing research (37), knowledge (31), workflow (32), tool catalogue,
+broker, durable workspaces and team contracts; do not create parallel authorities.
+
+The owner specifies the desired outcome, not the technical procedure. A user may
+simply say "I connected an unknown printer; make it work." RCommander should
+identify the selected device, research documentation and archived drivers itself,
+discover suitable tools, and coordinate specialist agents. Prefer an existing
+compatible solution in practical recovery mode; offer independent reconstruction
+when the owner requests it, without silently using the withheld reference driver.
+Distinguish unavailable evidence, hypotheses, verified behaviour and unsupported
+features. No guarantee that every device or binary can be recovered.
+
+- **Unknown binary and legacy software analysis:** inert identification, hashes,
+  format/architecture, strings, disassembly/decompilation, semantic regions and
+  defensive malware heuristics. Never automatically execute an unknown binary.
+  Dynamic analysis requires an authorized isolated environment.
+- **Retro reconstruction:** preserve original gameplay, rules, timing and controls;
+  optional faithful redraw/modern visual presentation, native PC builds or an
+  appropriate emulator. Reusable controller mapping for one-button four-direction
+  joysticks, keyboard (arrows/Space), modern gamepads, multiple players and
+  deterministic replay tests. Respect source and asset licences; age is not a
+  licence. Separate logic from presentation and hardware.
+- **Legacy hardware recovery:** start from the physically attached device even
+  when the owner has no driver disk or model name. Identify USB or other authorized
+  interfaces, research official/archived sources and related devices, analyze
+  inert drivers, develop compatible user-space integration where practical,
+  and test against the actual selected hardware. Use narrowly scoped device access,
+  bounded experiments, audit, cancellation, and explicit approval for privileged
+  installation or material/irreversible operations. No arbitrary firmware writes
+  or undocumented hazardous commands under ordinary experiment approval.
+- **Living capability catalogue:** discover existing tools by capability, format,
+  architecture, platform, version, compatibility limits, licence, provenance and
+  verified usage; use reviewed tools rather than reinventing them. Add newly
+  discovered tools and reusable workflows to local knowledge, with optional
+  opt-in Afrowave web sharing of reviewed, versioned, non-private knowledge.
+  Downloads and community contributions are untrusted; integrity, review and
+  permission checks remain mandatory, and offline use remains possible.
+- **Adaptive progressive evidence budgets:** existing text analysis should
+  eventually scale source range, overlap, continuity and report/output budgets
+  with effective model context and purpose, while retaining separate conservative
+  ordinary-read limits. Start with measured small/medium/large caps, never infer
+  tokens from bytes without a conservative budget, preserve exact source spans
+  across model changes, and later use semantic/instruction boundaries for binary
+  evidence. Verify quality, request count, accounting, latency and cancellation.
+
+### Printer recovery acceptance — diagnostic monoscope (planned)
+
+A successful printer recovery should offer a quick test page and a full,
+attractive diagnostic monoscope, preferably localized. Suggested footer:
+"Recovered with RCommander — I'm alive again!" The page is diagnostic evidence,
+not just a decorative success claim.
+
+- Paper size (A4/Letter/etc.), printable-area and safe-area frames, corner and
+  center marks, calibrated mm rulers, dimensional reference shapes, orientation.
+  Respect actual unprintable margins; distinguish the expected edge from the
+  achievable edge. Include horizontal/vertical/diagonal fine lines, grids,
+  circles, resolution patterns, small text and multilingual glyphs, raster and
+  vector-derived samples, grayscale ramps and halftone patterns.
+- For colour-capable devices include RGB input swatches and CMYK separation/
+  process-colour patches where the output pipeline supports them, ramps,
+  registration and banding patterns. Label the actual colour path; do not claim
+  independent physical channels or accurate colour measurement from an ordinary
+  photograph. Print device, driver version, requested mode, resolution, paper
+  format, test date and test ID. Keep toner/paper use bounded by owner approval.
+- The host driver may implement PCL or other supported input languages using a
+  licensed renderer and translate to the device's actual native raster/protocol,
+  even where the printer itself lacks that language. Do not claim native PCL
+  support or physical features not provided by the device. Distinguish renderer,
+  spooler/filter and device transport, and test the input-to-output path.
+- Verify transport acceptance separately from correct physical output. Compare
+  the printed page with its reference using user confirmation or an authorized
+  camera/scanner; calibrate physical measurements where needed. A successful
+  transfer alone is not proof of print quality. OKI B4300 is an owner-available
+  candidate for a future controlled experiment; actual unit capabilities and
+  supported interfaces must be measured, not presumed.
+
+**Future DoD:** a reviewed workflow starts from a selected real device or inert
+source, obtains the necessary tools and evidence without requiring technical
+expertise from the owner, preserves findings across agent/model handover, and
+produces a bounded, independently verified result or a specific blocker. For
+printers, deliver reproducible test artifacts and actual physical acceptance
+evidence; record unsupported functions and distinguish emulated input-language
+support from native hardware capabilities. No new code is authorized by this
+backlog entry during stabilization.
+
 ## Working rules
 
 1. **Tests first.** A step's tests exist before its implementation; a step is done
