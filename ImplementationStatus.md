@@ -11149,6 +11149,13 @@ consolidation wired (during the work on this phase) a finished reading makes fur
 count **reading** requests through a shared helper (`reading_requests`), which identifies them by their own
 instruction text. Those changes are correct whatever happens to the trigger, and they are kept.
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47896249885` | `a5fef2c` | **success** — Linux workspace, Windows authentication guard and Windows test build; the two opt-in jobs skipped by design |
+| Windows portable test build `47896258533` | `a5fef2c` | **success** |
+
 ### Remaining, in priority order
 
 1. **Wire the automatic trigger** together with the partial-analysis actions, and update the analysis
