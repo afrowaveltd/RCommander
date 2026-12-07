@@ -184,6 +184,76 @@ Windows acceptance from cross-compilation. Record evidence and actual selected
 budget defaults in status/handoff. This is stabilization of existing behavior,
 not authorization for new unrelated features.
 
+#### PA.4 — Large real-source acceptance: detailed code comprehension (owner request, 2026-12-07)
+
+This is part of the immediate PA stabilization acceptance, not a new binary
+analysis, indexing or autonomous development feature. Use the actual
+RCommander source as a demanding, reproducible workload after the smaller
+Czech transcript acceptance in PA.1–PA.3.
+
+**Pinned baseline:** `fd5695b5500ba590e695b6dab99166324e29bd25`,
+`crates/rcommander/src/model/chat.rs`: 449,803 UTF-8 bytes, 10,492 lines,
+289 textual function/method declaration matches including test code
+(approximate inventory, not an AST-derived count). This was the largest
+source file by byte size in the inspected repository tree. Preserve the
+exact revision or record the hash and size of the actual tested copy; do not
+assume those counts remain current. At the old 8 KiB maximum this requires
+at least 55 fresh ranges before smaller effective-budget limits.
+
+**Owner objective:** read the entire source and explain every function and
+method individually, including its purpose, inputs/outputs, important state
+changes, error/cancellation paths, relevant callers/callees and dependencies
+where observable, and its relationship to the other functions and the
+module lifecycle. Cover important types and invariants, the interaction
+between recovery, authorization, accepted evidence, UI events and accounting,
+and the purpose of the in-file tests. Do not confuse a generic outline with
+detailed code comprehension. Explicitly identify dependencies whose actual
+implementation is outside the selected file instead of inventing their
+behavior. Cross-file verification is a separate optional follow-up.
+
+**Acceptance contract:**
+
+- Generate an independent source inventory, preferably with a Rust-aware
+  parser/test-side tool, of named functions/methods and their source locations.
+  Distinguish duplicate names, impl/trait scopes, cfg/test sections, nested
+  items and declarations without bodies. The textual count above is only a
+  size indicator. Do not give the oracle's answers to the model.
+- Verify complete byte coverage from application evidence and independently
+  audit semantic coverage against that inventory: each relevant item receives
+  an attributable explanation with line or byte references; no missing item
+  may be silently described as covered. Inspect representative early, middle,
+  late and cross-range items, including lifecycle/error paths and tests.
+  Reading all bytes is necessary, not sufficient for understanding them.
+- Use cross-range examples (definition in one region, use in another) and
+  independent source review to check actual relationships, not just whether
+  a method name appears. Report gaps, misinterpretations and unverified
+  external dependencies. Include questions that require combining findings
+  across distant ranges. Do not claim a model understands the whole project
+  from analysis of this one file.
+- Honor the explicit request for a detailed answer. Keep accepted per-range
+  findings and source provenance; do not reduce hundreds of explanations to
+  one generic overview. A complete answer may be a structured multi-part
+  analysis or an existing reviewed document artifact when one response
+  cannot fit safely. Use existing continuation/composition/copy mechanisms;
+  if they cannot preserve the required detail, record the gap rather than
+  marking the test passed or expanding scope into a new artifact engine.
+- Run a bounded application-path recording-provider fixture and an authorized
+  real local Strata test (record exact model, quantization, effective context,
+  reasoning/output settings, selected budgets, source hash, calls, elapsed
+  time, token use, coverage and synthesis outcome). Compare the same source
+  and objective under old and adaptive budgets where practical. Respect
+  cancellation, local-only privacy and resource limits; no unapproved cloud
+  fallback. Preserve usable intermediate results if capacity runs out.
+- Measure semantic coverage and correctness separately from throughput and
+  token use. Record explicit full/partial/failed outcomes. Do not equate
+  absence of `length` or successful mock inference with live comprehension.
+
+Suggested acceptance sequence: original 12,342-byte transcript, then a
+medium-sized real module, then pinned `chat.rs` with a capable local model.
+Run large live tests only within owner-approved resource budgets; distinguish
+not executed, partially executed and fully verified in status. This requirement
+does not authorize refactoring the large source file itself.
+
 ### Compact chat and original-analysis details (owner request, 2026-12-02)
 
 **Ready, small independent usability slice:** [#62](https://github.com/afrowaveltd/RCommander/issues/62), Stage A/K, cross-reference 14.8/14.9 and 16 chat UI. Build on the verified original-analysis foundation (#56/#60/#61). No dependency on multi-file analysis (#57), document creation (#58), or the provider-independent generation settings follow-up (#53).
