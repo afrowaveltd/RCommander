@@ -8564,15 +8564,18 @@ mod tests {
         assert!(confirmed > 0 && confirmed < total);
         assert_eq!(model.chat_stop(), CommandOutcome::Ok);
         release.send(()).unwrap();
-        // Wait for the stopped round to finish settling. This used to wait on the ledger, which the
-        // worker held for the whole of a provider call — a lock the answer no longer holds while it
-        // streams (Phase 43.2), and which was never a true barrier to begin with.
+        // Wait until nothing else is running before continuing the analysis. This used to wait on the
+        // ledger lock, which only worked because a provider call held it from admission to settlement —
+        // and which the answer no longer holds while it streams (Phase 43.2). The two facts that
+        // genuinely order this turn are the chat round and the verification of the local model, so those
+        // are what the fixture waits for, bounded so a regression fails rather than hangs.
         let deadline = Instant::now() + Duration::from_secs(30);
-        while model.chat_is_running() {
+        while model.chat_is_running() || model.verification_gate.is_busy() {
             assert!(
                 Instant::now() < deadline,
-                "the stopped round never settled: {:?}",
-                model.chat_recovery().map(|recovery| recovery.stage)
+                "the stopped round never settled: chat_running={} verifying={}",
+                model.chat_is_running(),
+                model.verification_gate.is_busy()
             );
             model.poll_chat();
             std::thread::sleep(Duration::from_millis(2));
