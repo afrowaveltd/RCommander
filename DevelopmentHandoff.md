@@ -2975,3 +2975,31 @@ chat suite passed 250 with one opt-in local Ollama edit ignored, the 83
 locale tests passed, and formatting and application all-targets Clippy
 exited 0. Next comes the synthesis completion and in-flight cancellation
 matrix, followed by final local and hosted verification.
+
+### Checkpoint 4 — terminal stage and cancellation contracts
+
+After `008fd27`, a synthesis connection failure leaves retry to the owner.
+The regression showed the ordinary local-service recovery path could
+otherwise replay the original reading question. Another regression held
+the first synthesis request open while changing its source. Without a
+stage-boundary identity check it made six synthesis calls instead of one.
+Each stage now rechecks evidence source identity before dispatch. The
+existing checkpoint fingerprint is verified around synthesis, and
+invalidation events are delivered before a terminal routed failure.
+
+A synthesis stage only feeds the next stage on valid text completion.
+The Ollama stream accepts a terminal `done: true` without `done_reason`.
+The OpenAI-style adapters require a finish reason for a completed stream.
+Tests cover normal `stop`, an absent reason with and without evidence of
+output exhaustion, empty text, tool calls, length, filtering, cancellation,
+and unknown or failed outcomes. In-flight cancellation charges the already
+sent request and prevents another request or a late answer from reviving
+the ended analysis. Multi-source coverage with a changed source produces
+a labelled partial answer over the remaining findings. A single whole-source
+finding incurs no synthesis request.
+
+The focused suite `cargo test --locked -p rcommander --lib chat` passed
+**254**, failed **0**, and ignored **1** opt-in live edit on Linux x86_64,
+Rust/Cargo 1.97.1. The source-change and connection-replay regressions were
+both red before the corrections (exit 101). At this checkpoint the full
+local matrix, hosted quality gates and Windows portable build are pending.

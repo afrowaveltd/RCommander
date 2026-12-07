@@ -76,6 +76,16 @@ impl ProgressivePass {
                 if control.is_cancelled() {
                     return Err(LlmError::new("Synthesis was cancelled."));
                 }
+                // Recheck identity and access between stages. The surrounding
+                // fingerprint checks also cover rewrites that metadata can miss.
+                let now = chrono::Utc::now().timestamp();
+                if let Some(source) = self.session.sources.iter_mut().find(|source| {
+                    !source.findings.is_empty()
+                        && source.target.validate(&round.policy, now).is_err()
+                }) {
+                    source.invalidate(emit);
+                    return Err(LlmError::new("A source changed during synthesis."));
+                }
                 let output = output.min(self.retry_output_tokens);
                 if output < self.minimum_output_tokens {
                     return Err(LlmError::new("The synthesis output budget cannot fit the configured generation settings."));
@@ -140,9 +150,15 @@ impl ProgressivePass {
 }
 
 fn validate_stage(reply: &ChatReply, output: u64) -> Result<(), LlmError> {
+    // Ollama can finish its stream with done=true and no reason. The OpenAI-style
+    // adapters require a finish reason for a completed stream and pass it through.
     match reply.done_reason.as_deref() {
         Some("stop") => {}
-        Some(reason) => return Err(LlmError::new(format!("Synthesis stopped: {reason}."))),
+        Some(reason) => {
+            return Err(LlmError::new(format!(
+                "Synthesis stopped with the provider reason {reason}."
+            )));
+        }
         None if reply.answer_tokens.is_some_and(|tokens| tokens >= output) => {
             return Err(LlmError::new("Synthesis reached its output limit."));
         }
@@ -157,4 +173,57 @@ fn validate_stage(reply: &ChatReply, output: u64) -> Result<(), LlmError> {
         return Err(LlmError::new("The model returned an empty synthesis."));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(reason: Option<&str>) -> ChatReply {
+        ChatReply {
+            content: "a synthesis stage".into(),
+            model: "fixture".into(),
+            done_reason: reason.map(str::to_owned),
+            prompt_tokens: None,
+            answer_tokens: None,
+            tool_calls: Vec::new(),
+            reasoning: None,
+        }
+    }
+
+    #[test]
+    fn only_a_complete_text_stage_can_feed_the_next_stage() {
+        for reason in [None, Some("stop")] {
+            assert!(validate_stage(&reply(reason), 300).is_ok());
+        }
+        for reason in [
+            "length",
+            "max_tokens",
+            "max_output_tokens",
+            "content_filter",
+            "error",
+            "cancelled",
+            "tool_calls",
+            "incomplete",
+            "unknown",
+        ] {
+            let error = validate_stage(&reply(Some(reason)), 300).unwrap_err();
+            assert!(error.message.contains(reason));
+        }
+
+        let mut exhausted = reply(None);
+        exhausted.answer_tokens = Some(300);
+        assert!(validate_stage(&exhausted, 300).is_err());
+        exhausted.answer_tokens = Some(299);
+        assert!(validate_stage(&exhausted, 300).is_ok());
+
+        let mut empty = reply(Some("stop"));
+        empty.content = " \n".into();
+        assert!(validate_stage(&empty, 300).is_err());
+
+        let mut tool = reply(Some("stop"));
+        tool.tool_calls
+            .push(rc_llm::ToolCall::new("unexpected", serde_json::json!({})));
+        assert!(validate_stage(&tool, 300).is_err());
+    }
 }

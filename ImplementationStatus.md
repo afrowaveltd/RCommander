@@ -11267,3 +11267,18 @@ from the current copy target. Verified through the application with recording
 fixtures and EN, CS and AR locale parity. **250 focused chat tests passed**,
 **1 opt-in live edit ignored**, **83 locale tests passed**, fmt and application
 all-targets Clippy passed. Final platform and hosted checks are pending.
+
+## Phase 43.6 recovery checkpoint 4 — synthesis termination
+
+Invalid stage outputs cannot feed a subsequent synthesis stage. A valid
+terminal stream can omit an optional finish reason when the adapter
+allows it. Source identity changes stop further synthesis requests and
+invalidations reach the session before routing failure retires the job.
+A synthesis connection failure retains the explicit retry rather than
+replaying the original read through service recovery. Cancellation stops
+the job and preserves its admitted charge without accepting a late answer.
+
+The focused chat suite passed **254**, failed **0**, and ignored **1**
+opt-in live local edit. The fixtures cover single-source shortcut, partial
+multi-source consolidation, connection failure, cancellation, and source
+change between stages. The full verification matrix follows.

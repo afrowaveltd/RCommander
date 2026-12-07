@@ -3391,6 +3391,7 @@ impl Model {
             let mut emit = move |event: ChatEvent| {
                 let _ = emit_sender.send(event);
             };
+            let mut dispatch_failure = None;
             let outcome = run_chat(
                 pass,
                 &round,
@@ -3508,12 +3509,17 @@ impl Model {
                             })
                         }
                         other => {
-                            report_dispatch_outcome(&worker_sender, &other, now, &catalogue);
+                            dispatch_failure = Some((other, now));
                             Err(super::toolchat::RoundError::Reported)
                         }
                     }
                 },
             );
+            // Synthesis can invalidate evidence while unwinding a failed call.
+            // Publish those events before a terminal routing failure retires the job.
+            if let Some((failure, now)) = dispatch_failure {
+                report_dispatch_outcome(&worker_sender, &failure, now, &catalogue);
+            }
             if outcome.is_ok() && !worker_control.is_cancelled() && can_probe {
                 generation::report_runtime_context(&generation, &worker_sender, || {
                     backend.model_context_tokens(&resolved)
@@ -4322,6 +4328,9 @@ impl Model {
             }
             if let Some(mut message) = failure {
                 if self.chat_session.settle_failed_synthesis() {
+                    // The original reading already produced evidence. Service recovery
+                    // would replay the original turn instead of retrying these findings.
+                    unavailable = None;
                     message = format!("{}\n\n{message}", self.t("workspace.synthesis.failed"));
                 }
                 // A recoverable provider failure is not reported as the end of the conversation: the
@@ -8989,6 +8998,27 @@ mod tests {
                 .all(|request| request.contains("ALPHA-ROW") && !request.contains("BETA-ROW"))
         );
         assert!(!model.chat_analysis_coverage().unwrap().complete);
+        drop(requests);
+        for _ in 0..8 {
+            if !model.chat_can_continue_analysis() {
+                break;
+            }
+            assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+            settle(&mut model);
+        }
+        assert!(!model.chat_can_continue_analysis());
+        let requests = calls.lock().unwrap();
+        let final_request = requests.last().unwrap();
+        assert!(
+            final_request
+                .contains(rc_runtime::workspace_synthesis::SynthesisStages::ANSWER.final_stage)
+        );
+        assert!(final_request.contains("Coverage is partial"));
+        assert!(!final_request.contains("BETA-ROW"));
+        let answer = model.chat_session.response_fragments().next().unwrap();
+        assert!(answer.contains("Partial answer based on 90000 of 171000"));
+        assert!(answer.ends_with("range findings"));
+        assert!(model.chat_session.response_is_incomplete());
     }
 
     #[test]

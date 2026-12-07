@@ -4,7 +4,7 @@ use rc_core::{
     providers::{ProviderConnection, ResolvedModel},
 };
 use rc_runtime::workspace_synthesis::SynthesisStages;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 const FACTS: [&str; 3] = ["NORTH-ALDER", "MIDDLE-CEDAR", "SOUTH-ELM"];
 const OBJECTIVE: &str = "Connect the records from the beginning, middle, and end.";
@@ -12,7 +12,13 @@ const FINAL_ANSWER: &str = "Consolidated records: NORTH-ALDER MIDDLE-CEDAR SOUTH
 
 struct LifecycleBackend {
     requests: Mutex<Vec<(String, ChatRequest)>>,
-    fail_next_stage: AtomicBool,
+    stage_failure: Mutex<Option<LlmError>>,
+    stage_gate: Mutex<Option<StageGate>>,
+}
+
+struct StageGate {
+    entered: Sender<()>,
+    resume: Receiver<()>,
 }
 
 fn is_reading(request: &ChatRequest) -> bool {
@@ -31,8 +37,15 @@ impl rc_runtime::Backend for LifecycleBackend {
             .lock()
             .unwrap()
             .push((resolved.connection_id.clone(), request.clone()));
-        if !is_reading(request) && self.fail_next_stage.swap(false, Ordering::SeqCst) {
-            return Err(LlmError::new("synthetic synthesis provider failure"));
+        if !is_reading(request) {
+            if let Some(error) = self.stage_failure.lock().unwrap().take() {
+                return Err(error);
+            }
+            let gate = self.stage_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.entered.send(()).unwrap();
+                gate.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
         }
         let payload = &request.messages.last().unwrap().content;
         let facts = FACTS
@@ -72,7 +85,8 @@ fn lifecycle_fixture(
     let (mut harness, _) = fixture("en", embedded, vec![]);
     let backend = Arc::new(LifecycleBackend {
         requests: Mutex::default(),
-        fail_next_stage: AtomicBool::default(),
+        stage_failure: Mutex::default(),
+        stage_gate: Mutex::default(),
     });
     let model = &mut harness.state_mut().0;
     original(model);
@@ -263,7 +277,8 @@ fn failed_automatic_synthesis_leaves_confirmed_findings_copyable_on_both_surface
             .0
             .chat()
             .push(Speaker::Model, "older unrelated answer");
-        backend.fail_next_stage.store(true, Ordering::SeqCst);
+        *backend.stage_failure.lock().unwrap() =
+            Some(LlmError::new("synthetic synthesis provider failure"));
         start_reading(&mut harness, embedded);
         finish_reading(&mut harness);
         let model = &harness.state().0;
@@ -321,6 +336,7 @@ fn partial_answer_uses_the_confirmed_prefix_and_reading_can_resume() {
         let prefix = model.chat_analysis_evidence(0).to_vec();
         let before = backend.requests.lock().unwrap().len();
 
+        harness.state_mut().0.chat().input = "Keep this next question".into();
         click(&mut harness, "workspace.synthesis.summarize");
         settle(&mut harness);
         let model = &harness.state().0;
@@ -352,6 +368,7 @@ fn partial_answer_uses_the_confirmed_prefix_and_reading_can_resume() {
                 .iter()
                 .any(|line| line.text == partial)
         );
+        assert_eq!(model.chat_session.input, "Keep this next question");
         assert_eq!(copied_response(&mut harness, false), FINAL_ANSWER);
     }
 }
@@ -381,7 +398,8 @@ fn ending_a_paused_analysis_keeps_coverage_and_disables_further_work() {
 fn retry_uses_evidence_without_reading_and_rejects_changed_sources() {
     for changed in [false, true] {
         let (mut harness, backend, total) = lifecycle_fixture(true);
-        backend.fail_next_stage.store(true, Ordering::SeqCst);
+        *backend.stage_failure.lock().unwrap() =
+            Some(LlmError::new("synthetic synthesis provider failure"));
         start_reading(&mut harness, true);
         finish_reading(&mut harness);
         let model = &harness.state().0;
@@ -414,6 +432,105 @@ fn retry_uses_evidence_without_reading_and_rejects_changed_sources() {
         drop(recorded);
         if !changed {
             assert_eq!(copied_response(&mut harness, false), FINAL_ANSWER);
+        }
+    }
+}
+
+#[test]
+fn a_single_confirmed_report_over_the_only_source_is_already_the_answer() {
+    let (mut harness, backend, _) = lifecycle_fixture(true);
+    let path = harness.state().0.analysis_original_path().unwrap();
+    std::fs::write(path, "NORTH-ALDER\n").unwrap();
+    start_reading(&mut harness, true);
+    let model = &harness.state().0;
+    let [finding] = model.chat_analysis_evidence(0) else {
+        panic!("one accepted finding");
+    };
+    let report = finding.report.clone();
+    let recorded = backend.requests.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert!(is_reading(&recorded[0].1));
+    drop(recorded);
+    assert_eq!(copied_response(&mut harness, false), report);
+}
+
+#[test]
+fn a_synthesis_connection_failure_waits_for_explicit_retry() {
+    let (mut harness, backend, _) = lifecycle_fixture(true);
+    start_reading(&mut harness, true);
+    let before = backend.requests.lock().unwrap().len();
+    *backend.stage_failure.lock().unwrap() = Some(LlmError {
+        message: "synthetic connection failure".into(),
+        notice: None,
+        transport: Some(rc_llm::http::HttpErrorKind::Connection),
+    });
+    click(&mut harness, "workspace.synthesis.summarize");
+    settle(&mut harness);
+
+    let model = &harness.state().0;
+    assert!(model.chat_recovery().is_none());
+    assert!(model.service_job.is_none());
+    assert!(model.chat_can_retry_analysis_synthesis());
+    assert_eq!(backend.requests.lock().unwrap().len(), before + 1);
+    assert!(copied_response(&mut harness, true).contains("NORTH-ALDER"));
+}
+
+#[test]
+fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
+    for cancel in [true, false] {
+        let (mut harness, backend, _) = lifecycle_fixture(true);
+        start_reading(&mut harness, true);
+        let before = backend.requests.lock().unwrap().len();
+        let coverage = harness.state().0.chat_original_progress().unwrap().1;
+        let (entered, wait) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        *backend.stage_gate.lock().unwrap() = Some(StageGate { entered, resume });
+        click(&mut harness, "workspace.synthesis.summarize");
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        harness.step();
+        assert!(harness.state().0.chat_analysis_synthesising());
+
+        let model = &mut harness.state_mut().0;
+        if cancel {
+            assert_eq!(model.chat_stop(), crate::model::CommandOutcome::Ok);
+            assert_eq!(model.chat_end_analysis(), crate::model::CommandOutcome::Ok);
+        } else {
+            std::fs::write(model.analysis_original_path().unwrap(), "source replaced").unwrap();
+        }
+        release.send(()).unwrap();
+        settle(&mut harness);
+        let model = &harness.state().0;
+        // A stopped UI job drops its receiver immediately. Let the independent
+        // dispatch settle the already sent request before checking the call count.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let ledger = rc_core::quota::QuotaLedger::load_in(
+                model.config_dir(),
+                &model.settings.agent.model_catalog,
+            )
+            .unwrap();
+            if ledger.outstanding().is_empty() {
+                assert_eq!(ledger.charges("analysis").len(), before + 1);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(backend.requests.lock().unwrap().len(), before + 1);
+        assert!(
+            model
+                .chat_session
+                .lines
+                .iter()
+                .all(|line| !line.text.contains("Consolidated records:"))
+        );
+        if cancel {
+            assert_eq!(model.chat_original_progress().unwrap().1, coverage);
+            assert!(!model.chat_can_continue_analysis());
+            assert!(copied_response(&mut harness, true).contains("NORTH-ALDER"));
+        } else {
+            assert!(model.chat_analysis_evidence(0).is_empty());
+            assert_eq!(model.chat_session.response_fragments().count(), 0);
         }
     }
 }
