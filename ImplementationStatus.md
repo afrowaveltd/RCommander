@@ -10818,6 +10818,25 @@ It now waits on the fact that matters (`chat_is_running()` becoming false, bound
 is no longer held. That is a test-correctness fix, not a behaviour change, and it is recorded here because the
 hosted Windows job is what found it.
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47818905869` | `7042013` | **success** — Linux workspace, Windows authentication guard and Windows test build (downloadable artifact); the two opt-in jobs skipped by design |
+| Windows portable test build `47818901438` | `7042013` | **success** |
+| Runs `47807339655`/`47807344741` (`e226186`) and `47814895098`/`47814898739` (`2529eb6`) | — | **failed**, and their evidence is what found a fixture defect rather than a product one: see the note below |
+
+### The two hosted failures, in full
+
+Both are the same one-shot fixture, `progressive_original_analysis_stops_at_confirmed_bytes_and_resumes_the_pinned_source`,
+and neither is a product regression. The fixture had been using the ledger lock as its barrier — it called
+`quota_ledger().lock()` and let the blocking acquisition tell it that a stopped round had finished settling.
+That worked only because a provider call held the ledger from admission to settlement; once the answer no
+longer holds it while streaming, the barrier stopped being a barrier, and the continuation was sometimes
+refused as "still busy". The fixture now waits on the call itself, retrying only that outcome, bounded, and
+reports both guards in the message if it never becomes possible. The behaviour under test — continuing works
+once the stopped round has retired — is unchanged.
+
 ### Recorded, not fixed
 
 - **Provider and model discovery still calls the provider on the calling thread.** `discover_models` and
