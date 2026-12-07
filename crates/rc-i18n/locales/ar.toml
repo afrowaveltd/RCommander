@@ -2154,3 +2154,11 @@ authors = ["RCommander contributors"]
 "ai.model.settings" = "المزوّدون والسعة والمسارات…"
 "ai.model.selected" = "تستخدم هذه المحادثة الآن {model}."
 "ai.model.caption" = "النموذج"
+
+# Route previews while a model is answering (Phase 43.2)
+"ai.route.preview_busy" = "معاينات المسارات متوقفة مؤقتًا أثناء إجابة النموذج."
+"ai.route.preview_busy.hint" = "يجري الطلب الجاري التحقق من المخصّص. تعود المعاينات بمجرد تسويته، ولا يُخمَّن أي شيء في الأثناء."
+
+"ai.model.price_role" = "فئة السعر"
+"ai.quota.period_role" = "فترة الحصة"
+"ai.quota.window_role" = "نافذة الحصة"

@@ -1493,6 +1493,43 @@ impl Model {
         self.load_quota_ledger().map(Some)
     }
 
+    /// Re-read the durable allowance under the current catalogue, keeping the one shared instance.
+    ///
+    /// Saving settings changes the limits, and the ledger was loaded with the old ones — but dropping the
+    /// `Arc` would let a worker that is still settling keep the old instance alive while the window loads
+    /// a second one over the same file. Two writable ledgers for one file is how accounting records are
+    /// lost, so the contents are replaced in place and the identity everyone holds stays the same.
+    ///
+    /// A reload between a worker's reservation and its settlement is safe by construction: the intent was
+    /// persisted when it was taken, so the freshly read ledger still knows about the outstanding hold.
+    pub fn reload_quota_ledger(&mut self) -> Result<(), String> {
+        let Some(shared) = self.quota_ledger.clone() else {
+            // Nothing is loaded yet, so the next request reads the new catalogue itself.
+            self.quota_ledger_error = None;
+            return Ok(());
+        };
+        let directory = self.config_dir();
+        let catalogue = self.settings.agent.model_catalog.clone();
+        let fresh = match rc_core::quota::QuotaLedger::load_in(&directory, &catalogue) {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                // Keep the instance that exists rather than leaving the session without one; the error
+                // is what the next request reports.
+                let message = format!("{}: {error}", directory.display());
+                self.quota_ledger_error = Some(message.clone());
+                return Err(message);
+            }
+        };
+        {
+            let mut guard = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = fresh;
+        }
+        self.quota_ledger_error = None;
+        Ok(())
+    }
+
     pub(crate) fn load_quota_ledger(
         &mut self,
     ) -> Result<std::sync::Arc<std::sync::Mutex<rc_core::quota::QuotaLedger>>, String> {

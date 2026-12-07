@@ -2569,3 +2569,95 @@ The model-identity half of readiness: after the engine identifies itself, ask it
 compare that with the connection's configured models (Strata's `/v1/models` and `/props` already carry this;
 Ollama's `/api/tags` does). That closes the last way a "ready" service can still fail the first request, and
 it is the piece live acceptance would otherwise discover for us.
+
+## 2026-12-06 — Phase 43.2: UI responsiveness, ledger locking and concurrent inference
+
+### Original goal
+
+Fix the defect the owner met on a real Linux desktop: with a progressive original-file analysis running
+against a local Ollama model, opening **Models and Routing** froze the window until the window manager
+called the application not responding — and it stayed unresponsive afterwards. The essential acceptance
+condition was stated plainly: a model may take seconds, minutes or hours, and the interface must stay
+responsive throughout.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `171fcb3`, equal to `origin` |
+| Workspace baseline | **3,245** passed, 0 failed, 15 ignored |
+| All-targets baseline | **3,222** passed |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+
+### The root cause
+
+`Dispatcher::run` combined admission, reservation, the durable intent, the provider call and settlement
+under one `&mut QuotaLedger`, and `chat.rs` took the lock around it. One mutex was therefore held for the
+entire length of an answer. The configuration page acquires the same mutex with a blocking `lock()` to
+compute route previews, so the page did not freeze — it waited, for as long as the model took.
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| (this slice) | The three-stage dispatcher, every shared-ledger caller moved onto it, the non-blocking configuration page and assignment proposal, the in-place ledger reload, the accessible names, 10 fixtures |
+| (this slice, docs) | Status, handoff, `Docs/ProviderNeutrality.md` unaffected, `Docs/Ollama and local models` accounting note |
+
+### Decisions worth reading
+
+**The split is a lifetime, not a lock type.** Replacing `lock()` with `try_lock()` in the UI would have made
+the page render, but every preview would then have been a guess. The dispatcher now returns an `Admitted`
+value that holds no guard and no reference to one, so Stage B *cannot* reach the ledger: the property is
+enforced by the type, not by a convention that a future edit can quietly break.
+
+**When the allowance is busy, the page says so.** The preview line has a third state — "previews are paused
+while a model is answering" — instead of falling back to the old `preview_route(None)`, which built an empty
+ledger and would have displayed a full allowance nobody had. That helper is untouched for its legitimately
+ledger-free callers; the UI simply no longer uses that shape.
+
+**One writable ledger.** Saving settings used to drop the `Arc` and let the next request load a second
+instance over the same file, while a worker might still be settling into the first. The reload now replaces
+the *contents*, keeping the identity every thread holds. This is safe because a reservation's intent is
+persisted when it is taken, so a freshly read ledger still knows about the outstanding hold — a fixture
+proves the settlement lands.
+
+**The accounting rules did not move.** Stage C is the old tail of `run`, logic unchanged: a rate limit is
+not usage, a refused connection is not usage, anything else is charged conservatively. The 23 existing
+dispatch fixtures pass without edits, including the two that pin those decisions.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace -j 16` | **3,255 passed, 0 failed, 15 ignored** (3,245 preserved, 10 added) |
+| `cargo test --locked --workspace --all-targets` | **3,232 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Reproduction before repair: with the blocking `lock()` restored, the configuration-page fixture fails with
+*"the page waited 20.00 s for a busy ledger"*; with the ledger back inside inference, the readability fixture
+fails with `WouldBlock`. Both were run against the unfixed code, then against the fix.
+
+### What is not done, and is not claimed
+
+- **No native desktop acceptance.** The headless measurement (≈6 ms to render the Models page with a provider
+  blocked, ~1 ms with another thread holding the ledger) is real, and it is not the same claim as "the Linux
+  window manager stayed responsive".
+- **Provider and model discovery still block the caller.** `discover_models` and `refresh_ai_models` both call
+  `list_models()` synchronously, bounded by a five-second connection timeout. They are never on the inference
+  path, but clicking **Discover** against an unreachable provider freezes the window for that timeout. Moving
+  them onto the existing `WizardTask` worker is the next precise slice; half-building it here would have left
+  the slice unfinished.
+- **Other settings pages still have unnamed widgets.** The all-tabs sweep disables the accessibility check for
+  those tabs and says so in the fixture; the Models page — the one this slice touched — keeps it on.
+- **Phase 43.1 guarantees are preserved and re-verified**: automatic startup, local fallback, strict
+  selection, request continuity, no unauthorized remote fallback, progressive analysis, workspace analysis,
+  tool rounds and ordinary no-AI file management all still pass.
+
+### Recommended next slice
+
+The two discovery paths: put `discover_models` and `refresh_ai_models` on the worker pattern the lifecycle
+already uses, so the last configuration control that can freeze the window stops being able to.

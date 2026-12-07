@@ -3236,39 +3236,45 @@ impl Model {
                     one.tools = tools.to_vec();
                     let stream_sender = worker_sender.clone();
                     let mut metrics = rc_llm::GenerationMetrics::default();
-                    let (outcome, now, elapsed) = {
-                        // The ledger protects provider accounting. Release it before the broker
-                        // waits for approval or calls an MCP tool.
+                    if worker_control.is_cancelled() {
+                        return Err(super::toolchat::RoundError::Message(
+                            "request cancelled".into(),
+                        ));
+                    }
+                    if progressive {
+                        round.admit(&worker_control).map_err(|denial| {
+                            super::toolchat::RoundError::Message(denial.message)
+                        })?;
+                    }
+                    let now = chrono::Local::now().timestamp();
+                    let started = Instant::now();
+                    let _ = stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens, started));
+                    // The ledger is held twice and briefly: once to admit and reserve, once to settle.
+                    // It is *not* held while the provider generates, so opening Configuration during a
+                    // long answer — or a long progressive analysis — does not wait for the model.
+                    let admitted = {
                         let mut guard = ledger.lock().unwrap_or_else(|error| error.into_inner());
-                        if worker_control.is_cancelled() {
-                            return Err(super::toolchat::RoundError::Message(
-                                "request cancelled".into(),
-                            ));
-                        }
-                        if progressive {
-                            round.admit(&worker_control).map_err(|denial| {
-                                super::toolchat::RoundError::Message(denial.message)
-                            })?;
-                        }
-                        let now = chrono::Local::now().timestamp();
-                        let started = Instant::now();
-                        let _ =
-                            stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens, started));
-                        let outcome = dispatcher.dispatch_stream(
-                            &catalogue,
-                            &mut guard,
-                            &one,
-                            &worker_control,
-                            &mut |event| {
-                                if let StreamEvent::Metrics(measured) = event {
-                                    metrics.merge(measured);
-                                }
-                                let _ = stream_sender.send(provider_event(event, progressive));
-                            },
-                            now,
-                        );
-                        (outcome, now, started.elapsed())
+                        dispatcher.admit(&catalogue, &mut guard, &one, now)
                     };
+                    let outcome = match admitted {
+                        Ok(admitted) => {
+                            let executed = dispatcher.execute_stream(
+                                &admitted,
+                                &worker_control,
+                                &mut |event| {
+                                    if let StreamEvent::Metrics(measured) = event {
+                                        metrics.merge(measured);
+                                    }
+                                    let _ = stream_sender.send(provider_event(event, progressive));
+                                },
+                            );
+                            let mut guard =
+                                ledger.lock().unwrap_or_else(|error| error.into_inner());
+                            dispatcher.settle(&mut guard, admitted, executed)
+                        }
+                        Err(refused) => *refused,
+                    };
+                    let elapsed = started.elapsed();
                     match outcome {
                         DispatchOutcome::Answered { reply, receipt } => {
                             let _ = worker_sender.send(ChatEvent::RoundUsage(

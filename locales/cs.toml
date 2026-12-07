@@ -2207,3 +2207,11 @@ authors = ["RCommander contributors"]
 "ai.model.settings" = "Poskytovatelé, kapacita a trasy…"
 "ai.model.selected" = "Tato konverzace nyní používá {model}."
 "ai.model.caption" = "Model"
+
+# Route previews while a model is answering (Phase 43.2)
+"ai.route.preview_busy" = "Náhledy tras jsou pozastaveny, dokud model odpovídá."
+"ai.route.preview_busy.hint" = "Rozpočet právě ověřuje běžící požadavek. Náhledy se objeví, jakmile se vyrovná; nic se zde mezitím neodhaduje."
+
+"ai.model.price_role" = "Cenová třída"
+"ai.quota.period_role" = "Období kvóty"
+"ai.quota.window_role" = "Okno kvóty"

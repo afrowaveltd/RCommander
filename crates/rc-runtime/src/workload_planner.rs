@@ -347,8 +347,12 @@ impl<B: Backend> ModelPlanner<B> {
         );
         request.allow_remote = self.allow_remote;
         let now = (self.clock)();
-        let mut ledger = match self.ledger.lock() {
-            Ok(ledger) => ledger,
+        // Admit and reserve under the ledger, then let it go: the provider call below can take
+        // minutes, and the configuration window reads the same ledger.
+        let admitted = match self.ledger.lock() {
+            Ok(mut ledger) => self
+                .dispatcher
+                .admit(&self.catalogue, &mut ledger, &request, now),
             Err(_) => {
                 self.signal = Signal::Unavailable {
                     reason: "workload.plan.ledger_poisoned".into(),
@@ -356,10 +360,23 @@ impl<B: Backend> ModelPlanner<B> {
                 return Err(self.signal_reason());
             }
         };
-        let outcome = self
-            .dispatcher
-            .dispatch(&self.catalogue, &mut ledger, &request, now);
-        drop(ledger);
+        let outcome = match admitted {
+            Ok(admitted) => {
+                let executed = self.dispatcher.execute(&admitted, &mut |resolved, chat| {
+                    self.dispatcher.backend().chat(resolved, chat)
+                });
+                match self.ledger.lock() {
+                    Ok(mut ledger) => self.dispatcher.settle(&mut ledger, admitted, executed),
+                    Err(_) => {
+                        self.signal = Signal::Unavailable {
+                            reason: "workload.plan.ledger_poisoned".into(),
+                        };
+                        return Err(self.signal_reason());
+                    }
+                }
+            }
+            Err(refused) => *refused,
+        };
         self.usage.requests = self.usage.requests.saturating_add(1);
         match outcome {
             DispatchOutcome::Answered { reply, receipt } => {

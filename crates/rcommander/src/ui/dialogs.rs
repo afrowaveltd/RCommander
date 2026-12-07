@@ -6,6 +6,8 @@ use egui::{Context, RichText};
 use rc_core::config::SavedConnection;
 
 #[cfg(test)]
+mod responsiveness_tests;
+#[cfg(test)]
 mod search_mode_tests;
 #[cfg(test)]
 mod workspace_tests;
@@ -2093,7 +2095,8 @@ fn rescue_model_selector(ui: &mut egui::Ui, model: &mut Model, state: &mut Optio
     };
     ui.horizontal(|ui| {
         ui.label(model.t("ai.rescue.label"));
-        egui::ComboBox::from_id_salt("ai.rescue.model")
+        // Named for assistive technology as well as captioned visibly (Phase 43.2).
+        egui::ComboBox::new("ai.rescue.model", model.t("ai.rescue.label"))
             .selected_text(selected)
             .show_ui(ui, |ui| {
                 if ui
@@ -2403,7 +2406,7 @@ fn model_rows(
                 .price
                 .map(|price| price.to_string())
                 .unwrap_or_else(|| labels[3].clone());
-            egui::ComboBox::from_id_salt(format!("price-{}", row.id))
+            egui::ComboBox::new(format!("price-{}", row.id), model.t("ai.model.price_role"))
                 .selected_text(selected)
                 .width(90.0)
                 .show_ui(ui, |ui| {
@@ -2550,54 +2553,60 @@ fn quota_rows(
             }
             ui.label(egui::RichText::new(model.t("ai.route.tokens")).small());
             let mut period = quota.period;
-            egui::ComboBox::from_id_salt(format!("period-{}", quota.id))
-                .selected_text(period_label(period))
-                .width(90.0)
-                .show_ui(ui, |ui| {
-                    for choice in [
-                        rc_core::model_catalog::QuotaPeriod::Hour,
-                        rc_core::model_catalog::QuotaPeriod::Day,
-                        rc_core::model_catalog::QuotaPeriod::Week,
-                        rc_core::model_catalog::QuotaPeriod::Month,
-                    ] {
-                        if ui
-                            .selectable_label(period == choice, period_label(choice))
-                            .clicked()
-                        {
-                            period = choice;
-                            edits.push(CatalogueEdit::Quota(
-                                quota.id.clone(),
-                                tokens,
-                                choice,
-                                quota.window,
-                            ));
-                        }
+            egui::ComboBox::new(
+                format!("period-{}", quota.id),
+                model.t("ai.quota.period_role"),
+            )
+            .selected_text(period_label(period))
+            .width(90.0)
+            .show_ui(ui, |ui| {
+                for choice in [
+                    rc_core::model_catalog::QuotaPeriod::Hour,
+                    rc_core::model_catalog::QuotaPeriod::Day,
+                    rc_core::model_catalog::QuotaPeriod::Week,
+                    rc_core::model_catalog::QuotaPeriod::Month,
+                ] {
+                    if ui
+                        .selectable_label(period == choice, period_label(choice))
+                        .clicked()
+                    {
+                        period = choice;
+                        edits.push(CatalogueEdit::Quota(
+                            quota.id.clone(),
+                            tokens,
+                            choice,
+                            quota.window,
+                        ));
                     }
-                });
+                }
+            });
             let mut window = quota.window;
-            egui::ComboBox::from_id_salt(format!("window-{}", quota.id))
-                .selected_text(window_label(window))
-                .width(110.0)
-                .show_ui(ui, |ui| {
-                    for choice in [
-                        rc_core::model_catalog::QuotaWindow::Rolling,
-                        rc_core::model_catalog::QuotaWindow::Calendar,
-                        rc_core::model_catalog::QuotaWindow::ProviderDefined,
-                    ] {
-                        if ui
-                            .selectable_label(window == choice, window_label(choice))
-                            .clicked()
-                        {
-                            window = choice;
-                            edits.push(CatalogueEdit::Quota(
-                                quota.id.clone(),
-                                tokens,
-                                quota.period,
-                                choice,
-                            ));
-                        }
+            egui::ComboBox::new(
+                format!("window-{}", quota.id),
+                model.t("ai.quota.window_role"),
+            )
+            .selected_text(window_label(window))
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                for choice in [
+                    rc_core::model_catalog::QuotaWindow::Rolling,
+                    rc_core::model_catalog::QuotaWindow::Calendar,
+                    rc_core::model_catalog::QuotaWindow::ProviderDefined,
+                ] {
+                    if ui
+                        .selectable_label(window == choice, window_label(choice))
+                        .clicked()
+                    {
+                        window = choice;
+                        edits.push(CatalogueEdit::Quota(
+                            quota.id.clone(),
+                            tokens,
+                            quota.period,
+                            choice,
+                        ));
                     }
-                });
+                }
+            });
             if ui.small_button(model.t("ai.route.remove")).clicked() {
                 remove = Some(quota.id.clone());
             }
@@ -2712,31 +2721,48 @@ fn route_rows(
     }
     apply_edits(model, state, edits);
     // The wizard's "why": what the router would do for each route right now.
-    let previews: Vec<(String, String)> = {
-        let shared = model.quota_ledger().ok().flatten();
-        let locked = shared.as_ref().map(|ledger| match ledger.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        });
-        let ledger = locked.as_deref();
-        let catalogue = state.draft.agent.model_catalog.clone();
-        catalogue
-            .routes
-            .iter()
-            .map(|route| {
-                (
-                    route.task.clone(),
-                    model.preview_line(&catalogue, ledger, &route.task),
-                )
-            })
-            .collect()
-    };
-    for (task, preview) in previews {
-        ui.label(
-            egui::RichText::new(format!("{task}: {preview}"))
-                .small()
-                .color(palette.hidden),
-        );
+    //
+    // The allowance lives behind the lock a generating worker holds between admission and settlement,
+    // so it is read with `try_lock` and never waited for: a settings page that freezes while a model is
+    // thinking is the defect this exists to prevent. When the ledger is busy, the honest answer is that
+    // the quota-dependent part is temporarily unavailable — not a preview computed from an empty ledger,
+    // which would advertise an allowance nobody has.
+    let shared = model.quota_ledger().ok().flatten();
+    let handled = shared.as_ref().and_then(|ledger| match ledger.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    });
+    let catalogue = state.draft.agent.model_catalog.clone();
+    match handled {
+        Some(ledger) => {
+            let previews: Vec<(String, String)> = catalogue
+                .routes
+                .iter()
+                .map(|route| {
+                    (
+                        route.task.clone(),
+                        model.preview_line(&catalogue, Some(&ledger), &route.task),
+                    )
+                })
+                .collect();
+            // Released before anything is drawn: the guard is a guard, and a label does not need it.
+            drop(ledger);
+            for (task, preview) in previews {
+                ui.label(
+                    egui::RichText::new(format!("{task}: {preview}"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+        }
+        None => {
+            if !catalogue.routes.is_empty() {
+                let text = model.t("ai.route.preview_busy");
+                ui.add(egui::Label::new(RichText::new(text).small().color(palette.warning)).wrap())
+                    .on_hover_text(model.t("ai.route.preview_busy.hint"));
+            }
+        }
     }
 }
 
@@ -3632,10 +3658,10 @@ fn options(
             .mcp_servers
             .clone_from(&model.settings.agent.mcp_servers);
         model.settings = state.draft.clone();
-        // The ledger holds the limits it was loaded with; the catalogue just changed, so it is
-        // dropped and reloaded on the next request (its history stays in the file).
-        model.quota_ledger = None;
-        model.quota_ledger_error = None;
+        // The ledger holds the limits it was loaded with and the catalogue just changed, so it is
+        // re-read — in place. Dropping the handle instead would leave a worker settling into an old
+        // instance while the window loaded a second one over the same file: two writers, one file.
+        let ledger_error = model.reload_quota_ledger().err();
         model.set_language(&language);
         model.keymap = {
             let mut km = rc_core::keymap::KeyMap::defaults();
@@ -3643,6 +3669,11 @@ fn options(
             km
         };
         model.settings.fonts.sanitise();
+        if let Some(error) = ledger_error {
+            // The settings were saved; what could not be re-read is the allowance, and saying so is
+            // better than pretending the new limits are in force.
+            model.report_error(error);
+        }
         model.dialogs.clear();
         // A changed profile or pre-approval list has to take effect now, not after a restart.
         model.refresh_policy();

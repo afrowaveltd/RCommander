@@ -769,9 +769,13 @@ impl Model {
         let ledger = self.quota_ledger().ok().flatten();
         let catalogue = &self.settings.agent.model_catalog;
         let now = chrono::Local::now().timestamp();
-        let locked = ledger.as_ref().map(|ledger| match ledger.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
+        // Never wait here: a proposal is drawn from a settings page, and the ledger may be busy with a
+        // model that is generating. A busy ledger means the allowance is *unknown*, which the proposal
+        // already reports as an uncertainty rather than as an empty quota.
+        let locked = ledger.as_ref().and_then(|ledger| match ledger.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
         });
         let remaining = |profile: &rc_core::model_catalog::ModelProfile| -> Option<u64> {
             let ledger = locked.as_deref()?;

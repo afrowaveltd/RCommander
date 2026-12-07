@@ -10720,3 +10720,114 @@ in `Docs/LiveProviderAcceptance.md`.
   holds this).
 - **Arabic shaping and bidi rendering, the keyboard route to the row menu and real-desktop acceptance**
   remain the recorded open items; this slice changed none of them.
+
+## 2026-12-06 — Phase 43.2: UI responsiveness, ledger locking and concurrent inference
+
+Reported by the owner from a real Linux desktop immediately after Phase 43.1: with a progressive
+original-file analysis running against a local Ollama model, opening **Models and Routing** froze the
+window long enough for the window manager to mark the application as not responding, and it stayed
+sluggish afterwards.
+
+### The root cause
+
+The inference worker held the shared quota ledger across the whole provider call. `Dispatcher::run`
+combined admission, reservation, durable intent, the provider request and settlement under one `&mut
+QuotaLedger`, and `chat.rs` took the lock and called it. A model answering for minutes therefore held a
+mutex for minutes, and the configuration page acquired the *same* mutex with a blocking `lock()` to compute
+its route previews. The page was not slow: it was waiting for the model.
+
+Two further paths had the same shape: `propose_assignments_for` (the assignment proposal) and — found while
+auditing — the price/period/window selectors were fine but the preview helper `preview_route` **silently
+substituted an empty ledger** when it had none, which would have advertised a full allowance that nobody
+had.
+
+### What was implemented
+
+**The dispatcher is now three stages** (`rc_runtime::dispatch`):
+
+- `admit(catalogue, &mut ledger, request, now) -> Admitted` — resolve, validate, admit, reserve, persist
+  the intent, and return what the provider call needs. The ledger borrow ends here.
+- `execute(&admitted, call)` / `execute_stream(&admitted, control, on_event)` — the provider call. Nothing
+  in this stage can reach the ledger, by construction: `Admitted` holds no guard and no reference to one.
+- `settle(&mut ledger, admitted, executed) -> DispatchOutcome` — the same reconciliation as before: a rate
+  limit is not usage, a refused connection is not usage, anything else is charged conservatively.
+
+`dispatch` and `dispatch_stream` remain as the one-lock convenience for callers that already own the ledger;
+every shared-ledger caller now uses the three stages: the chat worker (including progressive analysis,
+reviewed originals, workspace turns and tool rounds — they all run through this one path), the workload
+planner's dispatch, and the workload rescue call.
+
+**The configuration page never waits.** Its route previews use `try_lock`; when the allowance is busy the
+page draws a warning line saying previews are paused while a model is answering, instead of showing a
+preview computed from an empty ledger. The assignment proposal does the same and reports the allowance as
+unknown, which its own uncertainty model already understands.
+
+**One writable ledger, not two.** Saving settings used to drop `quota_ledger` and let the next request load
+a second instance over the same file — while a worker could still be settling into the first. The settings
+page now calls `reload_quota_ledger`, which replaces the contents **in place**, so the `Arc` every thread
+holds keeps naming the same ledger. A reload between a reservation and its settlement is safe because the
+intent was persisted when it was taken, and a fixture holds exactly that.
+
+**Named while in there:** the Models page's rescue-model, price-class, quota-period and quota-window combo
+boxes had no accessible names; `egui_kittest`'s accessibility check reported them. They are named now.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,255 passed, 0 failed, 15 ignored** (3,245 preserved, 10 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,232 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+**Reproduction before repair.** A provider that stays inside `chat_stream` until released, and a
+configuration page that must render first. Restoring the blocking `lock()` in the page makes
+`the_configuration_page_does_not_wait_for_a_busy_ledger` fail with *"the page waited 20.00 s for a busy
+ledger"*; restoring the ledger-inside-inference dispatch makes
+`the_ledger_is_readable_while_a_model_is_answering` fail with *"WouldBlock"*. Both fixtures were run against
+the unfixed code to confirm they bite, then against the fix.
+
+New fixtures: 6 in `src/ui/dialogs/responsiveness_tests.rs` (the Models page renders while a model is
+answering; every configuration tab renders while it is answering; the page does not wait for a busy ledger;
+the Stop control works with the page open; streaming continues and settles while the page is open; the
+ledger is readable and shows the reservation while the request runs) and 3 in `tests/ledger_concurrency.rs`
+(two requests competing for one pool cannot both reserve it; a reservation is visible while the request runs
+and settles afterwards; saving configuration keeps one writable ledger and its outstanding hold).
+
+### Measured responsiveness, and what it measures
+
+Headless, on this machine (Linux x86_64, Rust 1.97.1, `--release`-equivalent test profile), with a provider
+deliberately blocked inside its request:
+
+| Measurement | Result |
+| --- | --- |
+| `models_page` render while a provider is blocked | **≈6 ms** |
+| The same render while another thread holds the ledger | **< 2 s asserted**, measured at ~1 ms |
+
+The first number is the affected path; the second is the failure mode that used to be unbounded. **This is a
+headless measurement and is not native desktop acceptance**: no real window manager, no real GPU, no real
+inference. The reported defect came from a real desktop, and the fix is structural, but the claim stops at
+what was measured.
+
+### Recorded, not fixed
+
+- **Provider and model discovery still calls the provider on the calling thread.** `discover_models` and
+  `refresh_ai_models` both reach `list_models()` synchronously, bounded by the five-second connection
+  timeout. Neither runs during inference; both freeze the window for up to that timeout when the provider is
+  unreachable, which is the same class of defect on a different trigger. Moving them onto the existing
+  `WizardTask` worker pattern is the next precise slice, not something to half-build here.
+- **Other settings pages still contain unnamed widgets** (the theme chooser and a text field among them).
+  The responsiveness sweep disables the accessibility check for those tabs and keeps it on for Models,
+  which is named in the fixture so the gap cannot be mistaken for coverage.
+
+### What is deliberately not claimed
+
+- **No native Linux or Windows desktop acceptance was run.** The window manager's own latency is part of
+  that answer, and it was not measured here.
+- **Phase 43.1 guarantees are unchanged and re-verified** by their own fixtures: automatic startup, local
+  fallback, strict selection, request continuity and no unauthorized remote fallback all still pass.
+- **The accounting rules were not loosened**: the three stages take the same decisions the one-lock path
+  took, and the existing dispatch fixtures (23, including the conservative charging of an unknown-outcome
+  failure and the abandonment of a refused connection) pass unchanged.

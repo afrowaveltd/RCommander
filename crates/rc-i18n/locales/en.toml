@@ -2210,3 +2210,11 @@ authors = ["RCommander contributors"]
 "ai.model.settings" = "Providers, capacity and routing…"
 "ai.model.selected" = "This conversation now uses {model}."
 "ai.model.caption" = "Model"
+
+# Route previews while a model is answering (Phase 43.2)
+"ai.route.preview_busy" = "Route previews are paused while a model is answering."
+"ai.route.preview_busy.hint" = "The allowance is being checked by the running request. The previews appear again as soon as it settles; nothing here is guessed in the meantime."
+
+"ai.model.price_role" = "Price class"
+"ai.quota.period_role" = "Quota period"
+"ai.quota.window_role" = "Quota window"

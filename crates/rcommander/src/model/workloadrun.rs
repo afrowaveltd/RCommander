@@ -791,16 +791,25 @@ impl Model {
         request.allow_remote = allow_remote;
         let backend = self.run_backend(&catalogue);
         let dispatcher = rc_runtime::Dispatcher::new(backend);
-        let mut ledger = match ledger.lock() {
-            Ok(ledger) => ledger,
+        // The rescue call can take as long as any other inference, so the ledger is taken twice and
+        // briefly rather than held across it: the configuration window reads the same one.
+        let now = chrono::Local::now().timestamp();
+        let admitted = match ledger.lock() {
+            Ok(mut guard) => dispatcher.admit(&catalogue, &mut guard, &request, now),
             Err(_) => return Err(self.t("workload.rescue.no_ledger")),
         };
-        let outcome = dispatcher.dispatch(
-            &catalogue,
-            &mut ledger,
-            &request,
-            chrono::Local::now().timestamp(),
-        );
+        let outcome = match admitted {
+            Ok(admitted) => {
+                let executed = dispatcher.execute(&admitted, &mut |resolved, chat| {
+                    dispatcher.backend().chat(resolved, chat)
+                });
+                match ledger.lock() {
+                    Ok(mut guard) => dispatcher.settle(&mut guard, admitted, executed),
+                    Err(_) => return Err(self.t("workload.rescue.no_ledger")),
+                }
+            }
+            Err(refused) => *refused,
+        };
         match outcome {
             rc_runtime::DispatchOutcome::Answered { reply, .. } => Ok(reply.content),
             other => Err(format!("{other:?}")),

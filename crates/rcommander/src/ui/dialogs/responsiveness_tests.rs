@@ -1,0 +1,476 @@
+//! The configuration window while a model is answering (Phase 43.2).
+//!
+//! The defect these fixtures exist for was reported from a real Linux desktop: with a progressive
+//! original-file analysis running against a local Ollama model, opening **Models and Routing** froze the
+//! window badly enough for the window manager to call the application unresponsive.
+//!
+//! The cause was structural, so these tests are too: a provider that is deliberately held inside its own
+//! request, and a configuration page that must render *before* that provider is released. A fixture that
+//! rendered the page after inference finished would prove nothing, so the blocked provider is a barrier
+//! and the assertion is what happened while the barrier was still up.
+//!
+//! Every wait here is bounded: a regression fails with a sentence instead of hanging CI overnight.
+
+use super::*;
+use crate::model::dialogs::OptionsState;
+use egui_kittest::Harness;
+use rc_core::config::Settings;
+use rc_core::location::Location;
+use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
+use rc_core::providers::{ProviderConnection, ProviderKind};
+use rc_llm::{ChatReply, ChatRequest, LlmError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a blocked provider may be held before the fixture gives up and releases it.
+///
+/// This is the *failure* path, not the happy path: on a correct build the release never happens before
+/// the assertions run. It is generous so that a slow CI machine does not turn a passing test into a
+/// failure, and finite so that a regression reports rather than hangs.
+const RELEASE_AFTER: Duration = Duration::from_secs(20);
+
+/// A provider that stays inside `chat_stream` until the fixture lets it out.
+struct BlockedBackend {
+    /// Signalled once the worker is inside the provider, holding whatever the request path holds.
+    entered: Mutex<Option<Sender<()>>>,
+    release: Mutex<Receiver<()>>,
+    released: Arc<AtomicBool>,
+}
+
+impl rc_runtime::Backend for BlockedBackend {
+    fn has_local_weights(&self, _resolved: &rc_core::providers::ResolvedModel) -> bool {
+        true
+    }
+
+    fn chat(
+        &self,
+        resolved: &rc_core::providers::ResolvedModel,
+        request: &ChatRequest,
+    ) -> Result<ChatReply, LlmError> {
+        self.block_until_released();
+        Ok(reply(resolved, request))
+    }
+
+    fn chat_stream(
+        &self,
+        resolved: &rc_core::providers::ResolvedModel,
+        request: &ChatRequest,
+        control: &rc_llm::StreamControl,
+        on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        // Announce before blocking, so the test knows the provider — and everything the request path
+        // holds around it — is genuinely in flight.
+        if let Some(sender) = self.entered.lock().unwrap().take() {
+            let _ = sender.send(());
+        }
+        // A cancelled request leaves immediately: the Stop control must work while this is blocked.
+        let deadline = Instant::now() + RELEASE_AFTER;
+        while !control.is_cancelled() {
+            if Instant::now() > deadline {
+                break;
+            }
+            match self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_millis(5))
+            {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        self.released.store(true, Ordering::SeqCst);
+        if control.is_cancelled() {
+            return Err(LlmError::new("request cancelled"));
+        }
+        on_event(rc_llm::StreamEvent::Activity);
+        on_event(rc_llm::StreamEvent::Text("answer after the wait"));
+        Ok(reply(resolved, request))
+    }
+}
+
+impl BlockedBackend {
+    fn block_until_released(&self) {
+        let deadline = Instant::now() + RELEASE_AFTER;
+        while Instant::now() < deadline {
+            match self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_millis(5))
+            {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        self.released.store(true, Ordering::SeqCst);
+    }
+}
+
+fn reply(resolved: &rc_core::providers::ResolvedModel, request: &ChatRequest) -> ChatReply {
+    ChatReply {
+        content: "answer after the wait".into(),
+        model: request.model.clone(),
+        done_reason: Some("stop".into()),
+        prompt_tokens: Some(40),
+        answer_tokens: Some(8),
+        tool_calls: Vec::new(),
+        reasoning: None,
+    }
+    .tap_model(&resolved.model_id)
+}
+
+/// Keeps the resolved model id visible in the fixture's answer, so a test can name who answered.
+trait TapModel {
+    fn tap_model(self, model: &str) -> Self;
+}
+
+impl TapModel for ChatReply {
+    fn tap_model(mut self, model: &str) -> Self {
+        if self.content.is_empty() {
+            self.content = format!("answered by {model}");
+        }
+        self
+    }
+}
+
+struct Fixture {
+    _profile: tempfile::TempDir,
+    model: Model,
+    entered: Receiver<()>,
+    release: Sender<()>,
+    released: Arc<AtomicBool>,
+}
+
+/// A routed application whose only provider is the blocked one.
+fn fixture() -> Fixture {
+    let profile = tempfile::tempdir().unwrap();
+    let (entered_tx, entered) = channel();
+    let (release, release_rx) = channel();
+    let released = Arc::new(AtomicBool::new(false));
+
+    let mut settings = Settings::default();
+    settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection {
+            id: "local".into(),
+            kind: ProviderKind::Ollama,
+            base_url: "http://127.0.0.1:11434".into(),
+            ..ProviderConnection::default()
+        }],
+        models: vec![ModelProfile {
+            id: "local-model".into(),
+            connection_id: "local".into(),
+            model_id: "qwen3:8b".into(),
+            enabled: true,
+            local: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        routes: vec![RoutingPreference {
+            task: "chat".into(),
+            model_ids: vec!["local-model".into()],
+            ..RoutingPreference::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let mut model = Model::for_test(
+        settings,
+        Location::local(profile.path()),
+        Location::local(profile.path()),
+    );
+    model.config_dir_override = Some(profile.path().to_path_buf());
+    model.ai_backend = Some(Arc::new(BlockedBackend {
+        entered: Mutex::new(Some(entered_tx)),
+        release: Mutex::new(release_rx),
+        released: released.clone(),
+    }));
+    Fixture {
+        _profile: profile,
+        model,
+        entered,
+        release,
+        released,
+    }
+}
+
+impl Fixture {
+    /// Start a question and wait until the provider is inside it.
+    fn start_answering(&mut self) {
+        self.model.chat_session.input = "what is in this folder?".to_string();
+        assert_eq!(
+            self.model.chat_send(),
+            crate::model::CommandOutcome::Ok,
+            "the fixture can start a question"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.entered.try_recv().is_err() {
+            assert!(
+                Instant::now() < deadline,
+                "the provider was never entered: {:?}",
+                self.model.last_error
+            );
+            self.model.poll_chat();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn release(&self) {
+        let _ = self.release.send(());
+    }
+
+    /// Run the chat and lifecycle polls until the answer is finished.
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.model.chat_is_running() {
+            assert!(Instant::now() < deadline, "the answer never finished");
+            self.model.poll_chat();
+            self.model.poll_local_service();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.model.poll_chat();
+    }
+}
+
+/// Render one configuration page, returning what the page asked the application to do.
+///
+/// The harness owns the model while it runs, so the fixture is rebuilt around it afterwards.
+fn render(model: Model, tab: OptionsTab) -> (Model, DialogAction, bool) {
+    render_with(model, tab, true)
+}
+
+/// The same, with the accessibility check optionally off.
+///
+/// The check stays **on** for the Models and Routing page — the surface the owner's report was about,
+/// and whose unlabelled combo boxes this slice named. Other settings pages still contain widgets that
+/// egui_kittest reports as unnamed (the theme chooser and a text field among them); that is a real
+/// accessibility gap, recorded in the status as its own piece of work, and it is not what these fixtures
+/// are measuring.
+fn render_with(
+    model: Model,
+    tab: OptionsTab,
+    check_accessibility: bool,
+) -> (Model, DialogAction, bool) {
+    let released = Arc::new(AtomicBool::new(true));
+    let state = OptionsState::new(&model.settings, tab);
+    let mut harness = Harness::builder()
+        .with_size([1100.0, 800.0])
+        .with_accessibility_check(check_accessibility)
+        .build_ui_state(
+            |ui, (model, state, action): &mut (Model, OptionsState, DialogAction)| {
+                let keys = SettingsKeys {
+                    enter: false,
+                    escape: false,
+                    popup: false,
+                };
+                let outcome = options(ui, model, state, keys);
+                if outcome != DialogAction::None {
+                    *action = outcome;
+                }
+            },
+            (model, state, DialogAction::None),
+        );
+    harness.run();
+    let (model, _, action) = harness.into_state();
+    (model, action, released.load(Ordering::SeqCst))
+}
+
+#[test]
+fn the_models_and_routing_page_renders_while_a_model_is_answering() {
+    let mut fixture = fixture();
+    fixture.start_answering();
+    // The watchdog: a build that waits for the ledger hangs here, so the provider is released after a
+    // bounded wait and the assertion below reports the regression instead of the test hanging.
+    let released = fixture.released.clone();
+    let release = fixture.release.clone();
+    let watchdog = std::thread::spawn(move || {
+        let deadline = Instant::now() + RELEASE_AFTER;
+        while Instant::now() < deadline {
+            if released.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = release.send(());
+    });
+    let (model, _action, _) = render(fixture.model, OptionsTab::Models);
+    fixture.model = model;
+    assert!(
+        !fixture.released.load(Ordering::SeqCst),
+        "the configuration page waited for the model instead of rendering"
+    );
+    fixture.release();
+    let _ = watchdog.join();
+    fixture.settle();
+    assert!(
+        fixture
+            .model
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains("answer after the wait")),
+        "the answer still arrived afterwards"
+    );
+}
+
+#[test]
+fn every_configuration_tab_renders_while_a_model_is_answering() {
+    let mut fixture = fixture();
+    fixture.start_answering();
+    for tab in OptionsTab::all() {
+        let (model, _action, _) = render_with(fixture.model, tab, tab == OptionsTab::Models);
+        fixture.model = model;
+        assert!(
+            !fixture.released.load(Ordering::SeqCst),
+            "the {} page waited for the model",
+            tab.key()
+        );
+    }
+    fixture.release();
+    fixture.settle();
+}
+
+/// How long the page takes to render while a request is blocked inside its provider.
+///
+/// The number is a headless measurement of the affected path, and it is printed rather than asserted so
+/// it can be quoted honestly: it says nothing about a real desktop, where the window manager's own
+/// latency is part of the answer.
+#[test]
+fn measure_the_configuration_page_while_a_model_is_answering() {
+    let mut fixture = fixture();
+    fixture.start_answering();
+    let started = Instant::now();
+    let (model, _action, _) = render(fixture.model, OptionsTab::Models);
+    let elapsed = started.elapsed();
+    fixture.model = model;
+    println!("models page rendered in {elapsed:?} while a provider was blocked");
+    assert!(
+        !fixture.released.load(Ordering::SeqCst),
+        "the measurement is only meaningful while the provider is still blocked"
+    );
+    fixture.release();
+    fixture.settle();
+}
+
+#[test]
+fn the_stop_control_works_while_the_configuration_page_is_open() {
+    let mut fixture = fixture();
+    fixture.start_answering();
+    let (model, _action, _) = render(fixture.model, OptionsTab::Models);
+    fixture.model = model;
+    // Stop is a chat control; it must work with the settings page up and the provider blocked.
+    assert_eq!(
+        fixture.model.chat_stop(),
+        crate::model::CommandOutcome::Ok,
+        "stop must not wait for the provider"
+    );
+    assert!(!fixture.model.chat_is_running(), "the answer was stopped");
+    fixture.release();
+    fixture.settle();
+}
+
+#[test]
+fn streaming_events_keep_arriving_while_the_configuration_page_is_open() {
+    let mut fixture = fixture();
+    fixture.start_answering();
+    // Render the page *while* the provider is blocked, then let the answer finish: the round must
+    // complete, which is only possible if the chat job was never dropped or stalled by the render.
+    let (model, _action, _) = render(fixture.model, OptionsTab::Models);
+    fixture.model = model;
+    fixture.release();
+    fixture.settle();
+    assert!(
+        !fixture.model.chat_is_running(),
+        "the round finished after the page was rendered"
+    );
+    assert!(
+        fixture
+            .model
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains("answer after the wait")),
+        "the streamed answer reached the transcript"
+    );
+    assert!(
+        fixture
+            .model
+            .chat_session
+            .last_receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.model_id == "local-model"),
+        "and accounting settled for the model that answered"
+    );
+}
+
+#[test]
+fn the_configuration_page_does_not_wait_for_a_busy_ledger() {
+    // A worker is inside its own accounting: between admission and settlement the ledger *is* held for
+    // a moment. The page must render anyway, and it must say that the quota-dependent part of the
+    // preview is unavailable rather than computing it from an empty ledger.
+    let mut fixture = fixture();
+    let shared = fixture
+        .model
+        .quota_ledger()
+        .expect("routing is enabled")
+        .expect("a ledger exists");
+    let (holding_tx, holding) = channel();
+    let (release_tx, release_rx) = channel();
+    let holder = std::thread::spawn(move || {
+        let guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = holding_tx.send(());
+        let timed_out = release_rx.recv_timeout(RELEASE_AFTER).is_err();
+        drop(guard);
+        timed_out
+    });
+    holding
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the fixture can hold the ledger");
+
+    let started = Instant::now();
+    let (model, _action, _) = render(fixture.model, OptionsTab::Models);
+    let elapsed = started.elapsed();
+    fixture.model = model;
+
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the page waited {elapsed:?} for a busy ledger"
+    );
+    let _ = release_tx.send(());
+    let timed_out = holder.join().expect("the holder finished");
+    assert!(
+        !timed_out,
+        "the page did not finish while the ledger was held"
+    );
+}
+
+#[test]
+fn the_ledger_is_readable_while_a_model_is_answering() {
+    let mut fixture = fixture();
+    // Load the ledger the way the application does before anything is dispatched.
+    let shared = fixture
+        .model
+        .quota_ledger()
+        .expect("routing is enabled")
+        .expect("a ledger exists");
+    fixture.start_answering();
+    // The reservation taken for the running request must be visible, and readable without waiting.
+    let guard = shared
+        .try_lock()
+        .expect("the ledger is not held while the provider is generating");
+    assert!(
+        !guard.outstanding().is_empty(),
+        "the running request's reservation is visible while it runs"
+    );
+    drop(guard);
+    fixture.release();
+    fixture.settle();
+    let guard = shared.try_lock().expect("readable after settlement");
+    assert!(
+        guard.outstanding().is_empty(),
+        "and settled once the answer arrived"
+    );
+}
