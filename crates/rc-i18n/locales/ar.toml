@@ -2162,3 +2162,12 @@ authors = ["RCommander contributors"]
 "ai.model.price_role" = "فئة السعر"
 "ai.quota.period_role" = "فترة الحصة"
 "ai.quota.window_role" = "نافذة الحصة"
+
+# مراحل القراءة التدريجية (المرحلة 43.3)
+"workspace.stage.first" = "النطاق الأول"
+"workspace.stage.intermediate" = "نتائج مرحلية"
+"workspace.stage.final" = "النطاق الأخير"
+"workspace.read_range_stage" = "{stage}: البايتات {start} حتى {end}"
+"workspace.read_percent" = "أقرأ المستند — اكتمل {percent}% ({processed} من {total} بايت)."
+"workspace.read_conclude" = "اكتملت القراءة. النتائج أعلاه هي الإجابة لكل نطاق، ومنها تُستخلص الإجابة عن السؤال الأصلي."
+"ai.chat.analysis_stage" = "المرحلة: {stage}"

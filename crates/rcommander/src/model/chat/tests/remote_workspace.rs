@@ -52,6 +52,24 @@ fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history()
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
         settle(&mut model);
         assert!(model.chat_remote_review().is_none());
+        // Each range carries the progressive-reading instructions now, so the source may need another
+        // approved pass to finish; completeness is what this fixture is about.
+        for _ in 0..16 {
+            if model.chat_analysis_coverage().is_some_and(|c| c.complete) {
+                break;
+            }
+            let outcome = model.chat_continue_original();
+            if outcome != CommandOutcome::Ok {
+                break;
+            }
+            settle(&mut model);
+            // Continuing a reviewed remote pass asks again, by design: each further range that leaves
+            // the machine is its own disclosure decision.
+            if model.chat_remote_review().is_some() {
+                assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+                settle(&mut model);
+            }
+        }
         let coverage = model.chat_analysis_coverage().unwrap();
         assert!(coverage.complete, "{coverage:?}");
         assert_eq!(coverage.covered_bytes, body.len() as u64);

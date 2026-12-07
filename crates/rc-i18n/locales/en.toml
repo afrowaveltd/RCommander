@@ -2218,3 +2218,12 @@ authors = ["RCommander contributors"]
 "ai.model.price_role" = "Price class"
 "ai.quota.period_role" = "Quota period"
 "ai.quota.window_role" = "Quota window"
+
+# Progressive reading stages (Phase 43.3)
+"workspace.stage.first" = "first range"
+"workspace.stage.intermediate" = "intermediate findings"
+"workspace.stage.final" = "final range"
+"workspace.read_range_stage" = "{stage}: bytes {start} up to {end}"
+"workspace.read_percent" = "Reading document — {percent}% complete ({processed} of {total} bytes)."
+"workspace.read_conclude" = "Reading completed. The findings above are the answer for each range; the original question is answered from them."
+"ai.chat.analysis_stage" = "Stage: {stage}"

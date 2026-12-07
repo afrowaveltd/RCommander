@@ -3663,9 +3663,24 @@ impl Model {
                             .record_checkpoint(source, checkpoint);
                         progress.preferred_output_tokens = Some(output_tokens);
                         progress.cursor = source_index % source_count.max(1);
+                        // The stage is stated in the owner's words as well as the bytes:
+                        // "intermediate findings" is what this line is, and the offsets stay available
+                        // in the same line for anyone who wants them.
+                        let total = progress
+                            .sources
+                            .iter()
+                            .find(|entry| entry.id == source)
+                            .map(|entry| entry.target.total_bytes())
+                            .unwrap_or(end);
+                        let stage =
+                            rc_runtime::original_analysis::ReadingStage::of(start, end >= total);
                         let range = self.tf(
-                            "workspace.read_range",
-                            &[("start", &start.to_string()), ("end", &end.to_string())],
+                            "workspace.read_range_stage",
+                            &[
+                                ("stage", &self.t(stage.key())),
+                                ("start", &start.to_string()),
+                                ("end", &end.to_string()),
+                            ],
                         );
                         let owner = source_reference(&path);
                         let label = if source_count > 1 {
@@ -8212,7 +8227,25 @@ mod tests {
         assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
         settle(&mut model);
         assert_eq!(model.chat().input, "Keep this unrelated draft");
-        assert_eq!(model.chat_continue_original(), CommandOutcome::None);
+        // Each range carries the progressive-reading instructions, so a file may now need another pass;
+        // what must hold is that continuing eventually finishes it, not that one pass already did.
+        for _ in 0..32 {
+            if model.chat_continue_original() != CommandOutcome::Ok {
+                break;
+            }
+            settle(&mut model);
+        }
+        assert_eq!(
+            model.chat_continue_original(),
+            CommandOutcome::None,
+            "the analysis must finish after enough passes"
+        );
+        assert!(
+            model
+                .chat_analysis_coverage()
+                .is_some_and(|coverage| coverage.complete),
+            "every byte was reviewed by the time there is nothing left to continue"
+        );
 
         let requests = seen.lock().unwrap();
         let raw = |index: usize| requests[index].messages.last().unwrap().content.as_str();
@@ -8476,7 +8509,19 @@ mod tests {
                 .iter()
                 .all(|prompt| prompt.len() < 1536 && prompt.contains("setting=value"))
         );
-        assert!(calls[1].contains("Previous model-generated summary:\nrouted answer"));
+        // Any later range carries the previous notes; which index that is depends on how many ranges
+        // the window needed, so the fixture asserts the fact rather than a position.
+        let carrying: Vec<&String> = calls
+            .iter()
+            .filter(|prompt| prompt.contains("Continuity notes from the previous range"))
+            .collect();
+        assert!(carrying.len() >= 2, "restarted ranges carry notes forward");
+        assert!(
+            carrying[1..]
+                .iter()
+                .any(|prompt| prompt.contains("routed answer")),
+            "the previous report's own words are carried forward: {carrying:?}"
+        );
         assert_eq!(model.chat_usage().unwrap().input, 8 * 300);
         assert!(!model.chat_usage().unwrap().input_estimated);
         assert_eq!(booked(&model), 12_000 - 8 * (300 + 120));

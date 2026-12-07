@@ -81,6 +81,12 @@ pub(super) fn controls(
             ],
         )
     };
+    // What is happening, in the owner's terms: a percentage rather than byte offsets, and one of four
+    // stages rather than whatever the last event happened to be called (Phase 43.3).
+    let percent = processed
+        .saturating_mul(100)
+        .checked_div(total)
+        .map_or(100, |value| value.min(100));
     let description = if model
         .chat_analysis_coverage()
         .is_some_and(|coverage| coverage.complete)
@@ -88,8 +94,9 @@ pub(super) fn controls(
         model.tf("workspace.read_complete", &[("total", &total.to_string())])
     } else {
         model.tf(
-            "workspace.read_progress",
+            "workspace.read_percent",
             &[
+                ("percent", &percent.to_string()),
                 ("processed", &processed.to_string()),
                 ("total", &total.to_string()),
             ],

@@ -2215,3 +2215,12 @@ authors = ["RCommander contributors"]
 "ai.model.price_role" = "Cenová třída"
 "ai.quota.period_role" = "Období kvóty"
 "ai.quota.window_role" = "Okno kvóty"
+
+# Fáze postupného čtení (fáze 43.3)
+"workspace.stage.first" = "první úsek"
+"workspace.stage.intermediate" = "průběžná zjištění"
+"workspace.stage.final" = "poslední úsek"
+"workspace.read_range_stage" = "{stage}: bajty {start} až {end}"
+"workspace.read_percent" = "Čtu dokument — hotovo {percent} % ({processed} z {total} bajtů)."
+"workspace.read_conclude" = "Čtení dokončeno. Zjištění výše jsou odpovědí pro jednotlivé úseky; původní otázka je z nich zodpovězena."
+"ai.chat.analysis_stage" = "Fáze: {stage}"

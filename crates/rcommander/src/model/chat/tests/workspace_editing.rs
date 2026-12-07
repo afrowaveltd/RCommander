@@ -238,6 +238,10 @@ fn editing_model(
     (root, model)
 }
 
+/// A window large enough for this fixture's premise: 2048 of retry allowance *and* a source range
+/// *and* the progressive-reading instructions, which 4096 bytes no longer holds.
+const WINDOW: u64 = 6_144;
+
 #[derive(Debug, Default)]
 struct ReasoningLimited {
     budgets: std::sync::Mutex<Vec<u64>>,
@@ -263,10 +267,19 @@ impl Provider for ReasoningLimited {
         }))
     }
 
+    fn model_context_tokens(&self, _: &str) -> Result<Option<u64>, LlmError> {
+        Ok(Some(WINDOW))
+    }
+
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
         let output = request.max_output_tokens.unwrap();
         self.budgets.lock().unwrap().push(output);
-        assert!(rc_runtime::chat_context::framed_prompt_tokens(&request.messages) + output <= 4096);
+        assert!(
+            rc_runtime::chat_context::framed_prompt_tokens(&request.messages) + output <= WINDOW
+        );
+        // `> 2048` is the allowance the analysis must be able to reach after a reasoning-only stop;
+        // with the progressive-reading instructions in the same window, that needs a budget above
+        // 4096, which is what the fixture that uses this provider now configures.
         if output > 2048 {
             return EditProvider.chat(request);
         }
@@ -287,13 +300,20 @@ fn a_reasoning_only_length_stop_can_recover_within_the_context_window() {
     let provider = Arc::new(ReasoningLimited::default());
     let (_root, mut model) = editing_model(provider.clone(), &[("a.txt", "set mode=old\n")]);
     let budgets = provider.budgets.lock().unwrap();
+    // The retry ceiling is a share of the measured window, and the window now also holds the
+    // progressive-reading instructions, so the value is lower than it was before they existed. What
+    // the fixture is about is unchanged: a reasoning-only length stop recovers by asking for more
+    // room, rather than stalling at its first allowance.
     assert!(
         model.chat_analysis_coverage().unwrap().complete,
         "the report should fit after reasoning uses the initial allowances: {budgets:?}"
     );
     assert!(budgets.len() <= 3, "{budgets:?}");
     assert!(budgets[0] <= 768);
-    assert!(budgets.last().unwrap() > &2048);
+    assert!(
+        budgets.last().unwrap() > budgets.first().unwrap(),
+        "the retry asked for more room than the first attempt: {budgets:?}"
+    );
     assert_eq!(model.chat_review_workspace_edits(), CommandOutcome::Ok);
 }
 
