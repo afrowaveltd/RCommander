@@ -16,6 +16,7 @@ pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
 pub mod chat;
+pub mod chat_recovery;
 pub mod chatpane;
 pub mod checkpoint;
 pub mod columns;
@@ -638,11 +639,17 @@ pub struct Model {
     pub service_starting_connection: Option<String>,
     /// True when the owner also asked this review to authorize automatic startup.
     pub service_review_automatic: bool,
-    /// The request that was waiting when a local engine had to start, so it resumes once.
+    /// Test seam for the lifecycle's identity reads (see `local_service::service_probe`).
     ///
-    /// Only one turn waits at a time: a second request while the engine starts is refused with the
-    /// ordinary failure, rather than queued behind an unknown wait.
-    pub pending_restart: Option<local_service::PendingRestart>,
+    /// Production leaves this empty and every read goes over the scoped HTTP transport.
+    pub service_probe_override:
+        Option<std::sync::Arc<dyn crate::model::local_service::ProbeFactory + Send + Sync>>,
+    /// A provider recovery in progress, with the turn it is recovering (Phase 43.1).
+    ///
+    /// The request inside it is frozen at the moment of failure, so a service that takes two minutes
+    /// to load cannot deliver a different message than the one that was asked. Only one recovery runs
+    /// at a time: a second failed turn is reported rather than queued behind an unknown wait.
+    pub chat_recovery: Option<chat_recovery::ChatRecovery>,
     /// Connections this session already offered a start for, so a repeated failure is not nagged.
     ///
     /// An offer is made once per connection: the owner who dismissed it has answered, and a dialog on
@@ -935,7 +942,8 @@ impl Model {
             service_owned: None,
             service_starting_connection: None,
             service_review_automatic: false,
-            pending_restart: None,
+            service_probe_override: None,
+            chat_recovery: None,
             service_offer_done: std::collections::BTreeSet::new(),
             search_job: None,
             show_transfer_manager: false,
@@ -1462,6 +1470,13 @@ impl Model {
     /// True when the Chat workload uses metered catalogue routing.
     pub fn routing_enabled(&self) -> bool {
         rc_core::ai_configuration::uses_routed_chat(&self.settings.agent)
+    }
+
+    /// The catalogue chat actually routes over, after the legacy migration and the local-model
+    /// completion step, without altering what the owner saved.
+    pub(crate) fn effective_catalogue(&self) -> rc_core::model_catalog::ModelCatalog {
+        let agent = &self.settings.agent;
+        rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog)
     }
 
     /// The durable token ledger for this profile, loaded once and shared with workers.

@@ -211,29 +211,13 @@ pub fn choose(
             fallback_task: None,
         };
     };
-    let mut order = candidate_order(catalog, route, ledger, workload, now);
+    let order = ordered(catalog, ledger, workload, now, route);
     let estimate = |model: &ModelProfile| {
         let request = candidate_requirement(model, workload);
         model
             .prices_at(now)
             .estimate(request.prompt_tokens, 0, request.max_output_tokens)
     };
-    if route.prefer_lower_cost {
-        order.sort_by_key(|candidate| {
-            let cost = estimate(candidate.model);
-            (
-                std::cmp::Reverse(candidate.model.priority),
-                candidate.equivalent.is_none(),
-                // Ordering never changes the owner's preference, but a genuinely on-device model is
-                // preferred when everything else ties.
-                !crate::providers::model_locality(catalog, candidate.model)
-                    .locality
-                    .is_on_device(),
-                cost.is_none(),
-                cost,
-            )
-        });
-    }
     let mut skipped = Vec::new();
     let mut recoveries: Vec<i64> = Vec::new();
     for candidate in &order {
@@ -292,6 +276,100 @@ pub fn choose(
         until: recoveries.into_iter().min(),
         skipped,
     }
+}
+
+/// The candidates for one route, in the order they will be offered.
+///
+/// Extracted so [`choose`] and [`candidates`] cannot disagree about the order: the fallback chain a
+/// caller walks after a provider fails is the sequence the router itself would have considered.
+fn ordered<'a>(
+    catalog: &'a ModelCatalog,
+    ledger: &QuotaLedger,
+    workload: &Workload,
+    now: i64,
+    route: &RoutingPreference,
+) -> Vec<Candidate<'a>> {
+    let mut order = candidate_order(catalog, route, ledger, workload, now);
+    if route.prefer_lower_cost {
+        let estimate = |model: &ModelProfile| {
+            let request = candidate_requirement(model, workload);
+            model
+                .prices_at(now)
+                .estimate(request.prompt_tokens, 0, request.max_output_tokens)
+        };
+        order.sort_by_key(|candidate| {
+            let cost = estimate(candidate.model);
+            (
+                std::cmp::Reverse(candidate.model.priority),
+                candidate.equivalent.is_none(),
+                // Ordering never changes the owner's preference, but a genuinely on-device model is
+                // preferred when everything else ties.
+                !crate::providers::model_locality(catalog, candidate.model)
+                    .locality
+                    .is_on_device(),
+                cost.is_none(),
+                cost,
+            )
+        });
+    }
+    order
+}
+
+/// One candidate the router would consider for a workload, with what admission says about it.
+///
+/// [`choose`] answers "which model runs this request". This answers the two questions a single
+/// decision cannot: **what comes next if that provider fails**, and **why every alternative was
+/// refused**. A caller that recovers from a failed provider walks this list in order instead of
+/// inventing an order of its own, so a fallback can never quietly prefer a model the owner ranked
+/// lower than one that is still eligible.
+///
+/// Order is the same one [`choose`] uses, including `prefer_equivalent` and cost-aware ordering.
+/// Nothing here is reserved, dialed or remembered.
+#[derive(Clone, Debug)]
+pub struct Eligible {
+    /// The catalogue model id.
+    pub model_id: String,
+    /// The connection it resolves through, when the catalogue can resolve it at all.
+    pub connection_id: Option<String>,
+    /// Whether inference would run on this machine, derived from evidence rather than read from a
+    /// stored flag (see [`crate::locality`]).
+    pub local: bool,
+    /// The owner's position for this candidate in the route.
+    pub preference: usize,
+    /// What admission decided about it for this workload.
+    pub admission: Admission,
+}
+
+/// Every candidate for this workload, in order, with admission's verdict on each.
+///
+/// The list is empty when the catalogue has no route for the task: nothing may be sent implicitly,
+/// which is the same answer [`choose`] gives as [`Decision::NoRoute`].
+pub fn candidates(
+    catalog: &ModelCatalog,
+    ledger: &QuotaLedger,
+    workload: &Workload,
+    now: i64,
+) -> Vec<Eligible> {
+    let Some(route) = route_for(catalog, &workload.task) else {
+        return Vec::new();
+    };
+    ordered(catalog, ledger, workload, now, route)
+        .into_iter()
+        .map(|candidate| {
+            let entry = candidate.model;
+            Eligible {
+                model_id: entry.id.clone(),
+                connection_id: crate::providers::resolve(catalog, &entry.id)
+                    .ok()
+                    .map(|resolved| resolved.connection_id.clone()),
+                local: crate::providers::model_locality(catalog, entry)
+                    .locality
+                    .is_on_device(),
+                preference: candidate.preference,
+                admission: candidate_admission(catalog, ledger, entry, workload, now),
+            }
+        })
+        .collect()
 }
 
 /// The ordered candidate list for one route, after applying `prefer_equivalent`.
@@ -852,6 +930,111 @@ mod tests {
             };
             assert_eq!(decided, action, "the owner's choice is reported unchanged");
         }
+    }
+
+    #[test]
+    fn the_candidate_list_is_the_route_order_with_each_verdict() {
+        let catalog = catalog();
+        let ledger = ledger(&catalog);
+        // A private workload: the two remote bindings are refused for egress, not for being last.
+        let listed = candidates(&catalog, &ledger, &chat(), NOON);
+        let ids: Vec<&str> = listed.iter().map(|item| item.model_id.as_str()).collect();
+        assert_eq!(ids, ["small-local", "other-remote", "small-remote"]);
+        assert!(listed[0].admission.is_admitted(), "the local model may run");
+        assert!(matches!(
+            listed[1].admission,
+            Admission::Refused(Refusal::RemoteNotAuthorized)
+        ));
+        assert!(!listed[1].local && listed[0].local);
+        // The order is the owner's, not the price's: this route is not cost-aware.
+        assert_eq!(
+            listed
+                .iter()
+                .map(|item| item.preference)
+                .collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn a_candidate_names_the_connection_it_would_use() {
+        let catalog = catalog();
+        let ledger = ledger(&catalog);
+        let listed = candidates(&catalog, &ledger, &chat(), NOON);
+        let by_id = |id: &str| {
+            listed
+                .iter()
+                .find(|item| item.model_id == id)
+                .unwrap_or_else(|| panic!("{id} should be listed"))
+        };
+        assert_eq!(by_id("small-local").connection_id.as_deref(), Some("here"));
+        assert_eq!(
+            by_id("small-remote").connection_id.as_deref(),
+            Some("there")
+        );
+        // A disabled connection leaves its models unresolvable, and the list says so rather than
+        // guessing which endpoint they used to mean.
+        let mut disabled = catalog.clone();
+        disabled.connections[1].enabled = false;
+        let mut open = chat();
+        open.allow_remote = true;
+        let listed = candidates(&disabled, &ledger, &open, NOON);
+        let remote = listed
+            .iter()
+            .find(|item| item.model_id == "small-remote")
+            .unwrap();
+        assert_eq!(remote.connection_id, None);
+        assert!(
+            matches!(
+                remote.admission,
+                Admission::Refused(Refusal::Unresolvable(_))
+            ),
+            "{:?}",
+            remote.admission
+        );
+    }
+
+    #[test]
+    fn the_candidate_list_agrees_with_the_decision_it_explains() {
+        // Whichever model `choose` picks is the first admitted candidate in the list, in every
+        // shape of the fixture: the two answers cannot drift apart.
+        let mut catalogue = catalog();
+        let contexts = [Some(8_192), Some(150)];
+        for context in contexts {
+            for allow_remote in [false, true] {
+                for enabled in [true, false] {
+                    catalogue.models[0].provider_context_tokens = context;
+                    catalogue.models[0].enabled = enabled;
+                    let ledger = ledger(&catalogue);
+                    let mut workload = chat();
+                    workload.allow_remote = allow_remote;
+                    let decision = choose(&catalogue, &ledger, &workload, NOON);
+                    let listed = candidates(&catalogue, &ledger, &workload, NOON);
+                    let first = listed
+                        .iter()
+                        .find(|item| item.admission.is_admitted())
+                        .map(|item| item.model_id.clone());
+                    assert_eq!(
+                        decision.model_id().map(str::to_string),
+                        first,
+                        "context {context:?}, remote {allow_remote}, enabled {enabled}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_with_no_route_has_no_candidates_to_fall_back_to() {
+        let catalog = catalog();
+        let ledger = ledger(&catalog);
+        let mut workload = chat();
+        workload.task = "unrouted".into();
+        assert!(candidates(&catalog, &ledger, &workload, NOON).is_empty());
+        assert!(matches!(
+            choose(&catalog, &ledger, &workload, NOON),
+            Decision::NoRoute { .. }
+        ));
     }
 
     #[test]

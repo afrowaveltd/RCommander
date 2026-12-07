@@ -694,6 +694,23 @@ impl<B: Backend> Dispatcher<B> {
                         receipt,
                     };
                 }
+                // A connection that was never established proves nothing was generated: the request
+                // did not reach the provider at all. The allowance goes back for the same reason a
+                // rate limit's does, and it is what lets a failed turn be retried on another provider
+                // without charging the owner twice for one answer.
+                if error.transport == Some(rc_llm::http::HttpErrorKind::Connection) {
+                    let _ = ledger.abandon(&request.request_id);
+                    if let Err(save) = ledger.save() {
+                        receipt.save_error = Some(save.to_string());
+                    }
+                    receipt.charged = Some(0);
+                    return DispatchOutcome::Failed {
+                        error: error.to_string(),
+                        notice: error.notice,
+                        transport: error.transport,
+                        receipt,
+                    };
+                }
                 // Anything else may have been processed before it failed; charge the reservation.
                 settle_and_save(ledger, &request.request_id, None, None, &mut receipt);
                 DispatchOutcome::Failed {

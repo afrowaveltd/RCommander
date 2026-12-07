@@ -35,7 +35,8 @@ impl Model {
         // The instruction is composed before the worker starts, so this flag only has to survive
         // this call. It selects both the wording and the range-by-range reading.
         self.chat_session.workspace_editing = true;
-        let outcome = self.chat_send_request(placement, input, None, false, None);
+        let pin = self.session_pin();
+        let outcome = self.chat_send_request(placement, input, None, false, None, pin);
         self.chat_session.workspace_editing = false;
         outcome
     }

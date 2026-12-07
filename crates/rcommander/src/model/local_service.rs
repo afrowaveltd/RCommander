@@ -34,6 +34,18 @@ const PLAN_BUDGET: Duration = Duration::from_secs(30);
 /// One identification is a two-second request; this bound covers the worker starting, not the engine.
 const INSPECT_BUDGET: Duration = Duration::from_secs(20);
 
+/// Builds the identity probe for one endpoint.
+///
+/// A trait object rather than a closure so the seam is `Send + Sync` like every other injection point
+/// in this application, and so a fixture can answer differently on the second read — which is what a
+/// service that becomes ready during the wait actually does.
+pub trait ProbeFactory {
+    fn for_target(
+        &self,
+        target: rc_llm::http::Target,
+    ) -> Box<dyn local_service::Probe + Send + Sync>;
+}
+
 /// What one lifecycle job is doing, so the surface can say it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServicePhase {
@@ -127,20 +139,59 @@ pub fn start_error_key(error: &StartError) -> &'static str {
     }
 }
 
-/// The request that was waiting when a local engine had to start.
+/// The turn that was waiting when a local engine had to start, frozen at the moment it failed.
 ///
-/// The owner should not have to submit the same prompt twice. What is kept is only what the turn needs to
-/// run again: the input text and whether the conversation was private at that moment. Nothing is replayed
-/// without a fresh admission, reservation and disclosure decision — resuming re-sends the request, it does
-/// not resume a half-finished one.
+/// The owner should not have to submit the same prompt twice, and — the other half of the same rule —
+/// must not have a *different* prompt sent by accident. So the text is copied out of the turn that
+/// actually failed rather than read from the draft later: the owner may type something else while a
+/// Strata profile loads, and what runs afterwards is still the question they asked.
+///
+/// What is kept is what re-running the turn needs. Everything else is decided again: admission,
+/// reservation and any disclosure review run for the retry exactly as they would for a new question,
+/// because a recovery is a second attempt, never a resumption of a half-finished one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingRestart {
     /// The connection whose engine has to be running.
     pub connection: String,
-    /// The text the owner asked, exactly as it was.
+    /// The text the owner asked, exactly as it was when the turn began.
     pub input: String,
     /// True when the withheld turn carried local evidence, so the resumed turn is held to the same rule.
     pub local_context: bool,
+    /// Where the question was asked, so a retry lands in the same surface.
+    pub placement: Option<super::Side>,
+    /// How the conversation chose its model, so a strict choice is not silently widened.
+    pub selection: super::chat_recovery::ModelSelection,
+    /// Models this turn has already been sent to, so no provider is tried twice for one question.
+    pub tried: Vec<String>,
+    /// The prompt size the request was routed with, so the fallback is admitted against the same need.
+    pub prompt_tokens: u64,
+    /// The output allowance it asked for, for the same reason.
+    pub max_output_tokens: u64,
+}
+
+impl PendingRestart {
+    /// The frozen request for a turn that failed, described by its own connection and text.
+    pub fn new(connection: impl Into<String>, input: impl Into<String>) -> Self {
+        PendingRestart {
+            connection: connection.into(),
+            input: input.into(),
+            local_context: false,
+            placement: None,
+            selection: super::chat_recovery::ModelSelection::Automatic,
+            tried: Vec::new(),
+            prompt_tokens: 0,
+            max_output_tokens: 0,
+        }
+    }
+}
+
+/// What a finished start plan should be used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanIntent {
+    /// Show the command and wait for the owner.
+    Ask,
+    /// Start it if it is what the owner already approved, otherwise ask.
+    StartIfApproved,
 }
 
 /// One lifecycle job.
@@ -155,6 +206,12 @@ pub enum ServiceJob {
     Plan {
         task: WizardTask<StartPlan, ServiceFailure>,
         connection: String,
+        /// What to do once the exact command exists.
+        ///
+        /// `Ask` is the owner's own start. `StartIfApproved` is a request that is already waiting: the
+        /// plan is derived on the worker, compared with what the owner approved, and started without a
+        /// second dialog **only** when the two agree. Either way the plan never blocks the window.
+        intent: PlanIntent,
     },
     Review {
         connection: String,
@@ -271,9 +328,9 @@ impl Model {
             self.report_error(text.clone());
             return CommandOutcome::Failed(text);
         };
-        let probe = HttpProbe::new(target, engine.probe_budget());
+        let probe = self.service_probe(target, engine.probe_budget());
         let task = WizardTask::start(INSPECT_BUDGET, move |_control| {
-            Ok::<ServiceState, ServiceFailure>(local_service::identify(engine, &probe))
+            Ok::<ServiceState, ServiceFailure>(local_service::identify(engine, probe.as_ref()))
         });
         self.service_job = Some(ServiceJob::Inspect {
             task,
@@ -348,7 +405,11 @@ impl Model {
             local_service::start_plan(&worker_connection, &models, &host, &profiles)
                 .map_err(ServiceFailure::Plan)
         });
-        self.service_job = Some(ServiceJob::Plan { task, connection });
+        self.service_job = Some(ServiceJob::Plan {
+            task,
+            connection,
+            intent: PlanIntent::Ask,
+        });
         let text = self.t(ServicePhase::Planning.key());
         self.report(text);
         CommandOutcome::Ok
@@ -389,7 +450,7 @@ impl Model {
         };
         let connection = plan.connection.clone();
         let engine = plan.engine;
-        let probe = HttpProbe::new(target, engine.probe_budget());
+        let probe = self.service_probe(target, engine.probe_budget());
         let wait = engine.start_budget();
         // The audit trail is the one the application already keeps: a process that was started is a
         // fact worth the same chain as a file operation.
@@ -413,7 +474,7 @@ impl Model {
                 plan: &worker_plan,
                 control,
                 wait,
-                probe: &probe,
+                probe: probe.as_ref(),
             });
             // The decision and what came of it belong in one chain: an approved command that then
             // failed is a different record from one the application never ran.
@@ -473,35 +534,71 @@ impl Model {
                     }
                     Err(failure) => self.report_service_failure(failure),
                 }
-                false
+                // A finished step can hand over to the next one (a plan becomes a start, a start
+                // becomes a resume). "In flight" describes the work that is still running, not the
+                // step that just ended — a caller that stops when this returns false would stop
+                // mid-recovery. A review is not work: it waits for the owner.
+                self.service_job_is_pending()
             }
-            ServiceJob::Plan { task, connection } => {
+            ServiceJob::Plan {
+                task,
+                connection,
+                intent,
+            } => {
                 let Some(result) = task.poll() else {
                     return true;
                 };
                 let connection = connection.clone();
+                let intent = *intent;
                 match result {
                     Ok(plan) => {
-                        // The job becomes a review and stays one until the owner answers: nothing is
-                        // started by the worker, and a stale answer is refused rather than acted on.
-                        self.open_service_review(&plan);
-                        self.service_job = Some(ServiceJob::Review { connection, plan });
+                        self.service_job = None;
+                        // A waiting request starts what the owner already approved, without asking a
+                        // second time; anything else — a first start, or a command that changed since it
+                        // was approved — is reviewed. The decision is made here rather than on the
+                        // caller's thread, which is what keeps the window responsive while the engine's
+                        // own configuration listing runs.
+                        if intent == PlanIntent::StartIfApproved
+                            && self.service_may_start_automatically(&connection, &plan)
+                        {
+                            let _ = self.launch_service(plan);
+                        } else {
+                            self.open_service_review(&plan);
+                            self.mark_recovery_awaiting_approval(&connection);
+                            self.service_job = Some(ServiceJob::Review { connection, plan });
+                        }
                     }
                     Err(failure) => {
                         self.service_job = None;
-                        self.report_service_failure(failure);
+                        self.report_service_failure_for(&connection, failure);
                     }
                 }
-                false
+                // A finished step can hand over to the next one (a plan becomes a start, a start
+                // becomes a resume). "In flight" describes the work that is still running, not the
+                // step that just ended — a caller that stops when this returns false would stop
+                // mid-recovery. A review is not work: it waits for the owner.
+                self.service_job_is_pending()
             }
-            ServiceJob::Review { .. } => {
-                // The review lives on the dialog stack. If it is gone, the owner dismissed it, and the
-                // job has to end: leaving it in flight would hide every lifecycle control for the rest
-                // of the session behind a question nobody can answer any more.
+            ServiceJob::Review { connection, .. } => {
+                // The review lives on the dialog stack. If it is gone, the owner answered it — and a
+                // "no" is an answer: nothing is started, and the turn that was waiting is offered to
+                // an authorized local provider instead of being abandoned with the question.
                 if !self.has_service_review() {
+                    let connection = connection.clone();
                     self.service_job = None;
+                    if self
+                        .chat_recovery
+                        .as_ref()
+                        .is_some_and(|recovery| recovery.current.connection == connection)
+                    {
+                        let _ = self.recovery_declined();
+                    }
                 }
-                false
+                // A finished step can hand over to the next one (a plan becomes a start, a start
+                // becomes a resume). "In flight" describes the work that is still running, not the
+                // step that just ended — a caller that stops when this returns false would stop
+                // mid-recovery. A review is not work: it waits for the owner.
+                self.service_job_is_pending()
             }
             ServiceJob::Start { task, connection } => {
                 let Some(result) = task.poll() else {
@@ -530,27 +627,33 @@ impl Model {
                         self.report(text);
                         // The turn that was waiting when the engine was not running runs now — once. The
                         // owner asked one question, so one question is answered.
-                        let resumed = self
-                            .pending_restart
-                            .take()
-                            .filter(|waiting| waiting.connection == connection);
-                        if let Some(waiting) = resumed {
-                            self.resume_waiting_request(waiting);
-                        }
+                        self.service_starting_connection = None;
+                        self.recovery_service_ready(&connection);
                     }
                     Err(failure) => {
                         // A failed start leaves the endpoint as it was found, so the last known state
                         // is not overwritten with a guess; the failure itself is the report. The waiting
-                        // turn is dropped with it — there is nothing to resume and it must not fire later
-                        // against a different provider.
+                        // turn is *not* dropped with it: an engine that will not start is exactly the
+                        // case an authorized local fallback exists for.
                         self.service_starting_connection = None;
-                        self.pending_restart = None;
-                        self.report_service_failure(failure);
+                        self.report_service_failure_for(&connection, failure);
                     }
                 }
-                false
+                // A finished step can hand over to the next one (a plan becomes a start, a start
+                // becomes a resume). "In flight" describes the work that is still running, not the
+                // step that just ended — a caller that stops when this returns false would stop
+                // mid-recovery. A review is not work: it waits for the owner.
+                self.service_job_is_pending()
             }
         }
+    }
+
+    /// True while a lifecycle task is running (as opposed to a review waiting for an answer).
+    pub fn service_job_is_pending(&self) -> bool {
+        matches!(
+            self.service_job,
+            Some(ServiceJob::Inspect { .. } | ServiceJob::Plan { .. } | ServiceJob::Start { .. })
+        )
     }
 
     /// Show the reviewed command and wait for the owner's answer.
@@ -666,84 +769,87 @@ impl Model {
             .is_some_and(|configured| local_service::may_start_automatically(configured, plan))
     }
 
-    /// Start the configured engine because a request needs it, without a second dialog.
+    /// Start the configured engine because a request needs it, without blocking the window.
     ///
-    /// This is the authorized path: the plan is derived, compared with the reviewed command, and started
-    /// only when they agree. When they do not, the owner is asked through the ordinary reviewed dialog —
-    /// the same one an ordinary start uses — because the configuration is materially different from what
-    /// was approved.
+    /// Deriving the plan can run the engine's own configuration listing, which is why it happens on the
+    /// worker like every other lifecycle job: the answer to "why did the window freeze while my message
+    /// waited" must not be "because it derived a command line".
+    ///
+    /// The decision between starting and asking is taken when the plan comes back
+    /// ([`PlanIntent::StartIfApproved`]), against the command the owner actually approved: unchanged, it
+    /// starts; changed, it asks. The waiting request is recorded first, so an answer of either kind
+    /// resumes it instead of the owner re-typing it.
     pub fn start_configured_service(
         &mut self,
-        connection: &str,
+        attempt: &super::chat_recovery::Attempt,
         resume: PendingRestart,
     ) -> CommandOutcome {
-        if self.service_phase().is_some() {
-            // Single flight: one start at a time. The request that is waiting is recorded, so the answer
-            // resumes it rather than the owner re-typing it.
-            self.pending_restart = Some(resume);
+        let connection = attempt.connection.as_str();
+        if let Some(phase) = self.service_phase() {
+            // Single flight: one lifecycle job at a time. The request that is waiting is recorded, so
+            // the answer resumes it rather than the owner re-typing it, and the surface says why the
+            // start did not begin immediately.
+            self.remember_waiting(attempt, resume);
+            let text = self.t(phase.key());
+            self.report(text);
             return CommandOutcome::None;
         }
         let Some(configured) = self.configured_connection(connection).cloned() else {
-            return CommandOutcome::Failed(self.t("service.plan.not_local"));
+            let text = self.t("service.plan.not_local");
+            self.report_service_failure_for(connection, ServiceFailure::Plan(PlanError::NotLocal));
+            return CommandOutcome::Failed(text);
         };
-        let models = self.connection_models(connection);
-        // Deriving the plan may run the engine's own listing, so it happens on the worker: the same job
-        // the reviewed path uses, with the reviewed answer already in hand.
-        let host = SystemHost;
-        let profiles = CliProfiles::default();
-        let plan = local_service::start_plan(&configured, &models, &host, &profiles);
-        match plan {
-            Ok(plan) if self.service_may_start_automatically(connection, &plan) => {
-                self.pending_restart = Some(resume);
-                let text = self.t(ServicePhase::Starting.key());
-                self.report(text);
-                self.launch_service(plan)
-            }
-            Ok(_) => {
-                // The configuration changed since it was approved: ask.
-                self.pending_restart = Some(resume);
-                self.offer_service_start(connection)
-            }
-            Err(error) => {
-                let failure = ServiceFailure::Plan(error);
-                self.report_service_failure(failure);
-                CommandOutcome::Failed(self.last_error.clone().unwrap_or_default())
-            }
+        if local_service::LocalEngine::for_kind(configured.kind).is_none() {
+            self.report_service_failure_for(connection, ServiceFailure::Plan(PlanError::NotLocal));
+            let text = self.t("service.plan.not_local");
+            return CommandOutcome::Failed(text);
         }
+        self.remember_waiting(attempt, resume);
+        let models = self.connection_models(connection);
+        let connection = connection.to_string();
+        let worker_connection = configured;
+        let task = WizardTask::start(PLAN_BUDGET, move |_control| {
+            let host = SystemHost;
+            let profiles = CliProfiles::default();
+            local_service::start_plan(&worker_connection, &models, &host, &profiles)
+                .map_err(ServiceFailure::Plan)
+        });
+        self.service_job = Some(ServiceJob::Plan {
+            task,
+            connection,
+            intent: PlanIntent::StartIfApproved,
+        });
+        let text = self.t(ServicePhase::Planning.key());
+        self.report(text);
+        CommandOutcome::Ok
     }
 
-    /// Run the request that was waiting for the engine, once, through the ordinary path.
-    ///
-    /// Nothing is replayed: the text goes back into the conversation and the normal send runs again, so the
-    /// request is admitted, reserved and (for a private turn) disclosure-checked exactly as it would have
-    /// been. A refusal now is reported like any other.
-    fn resume_waiting_request(&mut self, waiting: PendingRestart) -> CommandOutcome {
-        // Taking the waiting request is idempotent by construction: whoever resumes it, it is no longer
-        // queued, so one question cannot be answered twice.
-        if self
-            .pending_restart
-            .as_ref()
-            .is_some_and(|queued| queued == &waiting)
-        {
-            self.pending_restart = None;
+    /// Keep the request that is waiting for this start, so an answer of any kind resumes it.
+    fn remember_waiting(
+        &mut self,
+        attempt: &super::chat_recovery::Attempt,
+        resume: PendingRestart,
+    ) {
+        let mut resume = resume;
+        if !resume.tried.iter().any(|id| id == &attempt.model) {
+            resume.tried.push(attempt.model.clone());
         }
-        if self.chat_is_running() {
-            // Something else is answering; put the text back so the owner's words are not lost.
-            if self.chat_session.input.trim().is_empty() {
-                self.chat_session.input = waiting.input;
-            }
-            self.report(self.t("service.resume.deferred"));
-            return CommandOutcome::None;
+        if let Some(recovery) = &mut self.chat_recovery {
+            recovery.request = resume;
+            return;
         }
-        if self.chat_session.input.trim().is_empty() {
-            self.chat_session.input = waiting.input;
-        }
-        let message = self.t("service.resume.sending");
-        self.report(message);
-        match self.chat_send() {
-            CommandOutcome::Ok => CommandOutcome::Ok,
-            other => other,
-        }
+        // A start asked for outside a recovery still has one turn waiting for it; recording it as a
+        // recovery means the answer is handled by the same code path rather than by a second one.
+        self.chat_recovery = Some(super::chat_recovery::ChatRecovery {
+            request: resume,
+            preferred: attempt.clone(),
+            current: attempt.clone(),
+            stage: super::chat_recovery::RecoveryStage::Planning,
+            evidence: None,
+            steps: Vec::new(),
+            alternatives: Vec::new(),
+            resumed_once: false,
+        });
     }
 
     /// Stop the service this application started, if it holds one.
@@ -773,6 +879,24 @@ impl Model {
         self.service_job = None;
         self.service_owned = None;
         self.service_starting_connection = None;
+        self.chat_recovery = None;
+    }
+
+    /// The probe every lifecycle read uses.
+    ///
+    /// The real one is [`HttpProbe`], over the application's scoped transport. A fixture may supply a
+    /// transcript instead — the same seam `ai_provider` and `ai_backend` already provide — because
+    /// "the engine became ready and the request ran again" has to be provable without a GPU.
+    fn service_probe(
+        &self,
+        target: rc_llm::http::Target,
+        budget: Duration,
+    ) -> Box<dyn local_service::Probe + Send + Sync> {
+        match &self.service_probe_override {
+            Some(probe) => probe.for_target(target),
+            None => Box::new(HttpProbe::new(target, budget))
+                as Box<dyn local_service::Probe + Send + Sync>,
+        }
     }
 
     /// One configured connection, as the catalogue holds it.
@@ -1299,6 +1423,16 @@ mod automatic_tests {
         );
     }
 
+    /// A provider as a recovery names it, for the tests that start one on demand.
+    fn engine_attempt() -> crate::model::chat_recovery::Attempt {
+        crate::model::chat_recovery::Attempt {
+            model: "chosen".into(),
+            connection: "engine".into(),
+            engine: "Ollama",
+            local: true,
+        }
+    }
+
     #[test]
     fn an_approved_unchanged_configuration_starts_without_asking_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -1318,13 +1452,9 @@ mod automatic_tests {
             .command_line()
         };
         let mut model = model(dir.path(), Some(configured(dir.path(), true, &approved)));
-        let waiting = PendingRestart {
-            connection: "engine".into(),
-            input: "hello".into(),
-            local_context: false,
-        };
+        let waiting = PendingRestart::new("engine", "hello");
         assert!(matches!(
-            model.start_configured_service("engine", waiting),
+            model.start_configured_service(&engine_attempt(), waiting),
             CommandOutcome::Ok
         ));
         // No review dialog: the owner already answered this exact command.
@@ -1339,10 +1469,20 @@ mod automatic_tests {
             "an approved, unchanged configuration needs no second approval"
         );
         settle(&mut model);
-        // The fixture engine refuses to run, so the honest outcome is a reported failure — and the
-        // waiting request is dropped rather than fired later against something else.
+        // The fixture engine refuses to run, so the honest outcome is a reported failure. What the
+        // waiting request becomes is the point of this slice: it is not dropped, it moves on — and
+        // with no second provider in this catalogue it ends as an explanation that keeps the text.
         assert!(!model.service_is_running());
-        assert!(model.pending_restart.is_none());
+        let recovery = model.chat_recovery().expect("the request is still there");
+        assert_eq!(
+            recovery.stage,
+            crate::model::chat_recovery::RecoveryStage::Unavailable,
+            "the start failed and there was nothing else to try"
+        );
+        assert_eq!(
+            recovery.request.input, "hello",
+            "the owner's question is kept, not discarded with the failed start"
+        );
         assert!(model.last_error.is_some(), "the failure is reported");
     }
 
@@ -1354,13 +1494,9 @@ mod automatic_tests {
             dir.path(),
             Some(configured(dir.path(), true, "/old/program serve")),
         );
-        let waiting = PendingRestart {
-            connection: "engine".into(),
-            input: "hello".into(),
-            local_context: false,
-        };
+        let waiting = PendingRestart::new("engine", "hello");
         assert!(matches!(
-            model.start_configured_service("engine", waiting),
+            model.start_configured_service(&engine_attempt(), waiting),
             CommandOutcome::Ok
         ));
         settle(&mut model);
@@ -1376,7 +1512,12 @@ mod automatic_tests {
         );
         assert!(!model.service_is_running());
         // And the owner's question is preserved for the resume after approval.
-        assert!(model.pending_restart.is_some());
+        let recovery = model.chat_recovery().expect("the request is kept");
+        assert_eq!(
+            recovery.stage,
+            crate::model::chat_recovery::RecoveryStage::AwaitingApproval
+        );
+        assert_eq!(recovery.request.input, "hello");
     }
 
     #[test]
@@ -1387,13 +1528,9 @@ mod automatic_tests {
         let approved = command_for(dir.path(), wanted.clone());
         let mut model = model(dir.path(), Some(configured(dir.path(), false, &approved)));
         assert!(!wanted.automatic, "this fixture is the not-automatic case");
-        let waiting = PendingRestart {
-            connection: "engine".into(),
-            input: "hello".into(),
-            local_context: false,
-        };
+        let waiting = PendingRestart::new("engine", "hello");
         assert!(matches!(
-            model.start_configured_service("engine", waiting),
+            model.start_configured_service(&engine_attempt(), waiting),
             CommandOutcome::Ok
         ));
         settle(&mut model);
@@ -1501,7 +1638,7 @@ mod automatic_tests {
         let model = model(dir.path(), Some(configured(dir.path(), true, "/whatever")));
         assert!(model.service_phase().is_none());
         assert!(!model.service_is_running());
-        assert!(model.pending_restart.is_none());
+        assert!(model.chat_recovery().is_none());
         // Opening a management view does not probe or start either.
         let rows = model.provider_rows();
         assert_eq!(rows.len(), 1);
@@ -1509,30 +1646,31 @@ mod automatic_tests {
     }
 
     #[test]
-    fn the_waiting_question_is_resumed_once_and_never_replayed_twice() {
+    fn the_frozen_question_is_sent_again_once_and_never_twice() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = model(dir.path(), None);
         model.settings.agent.model_catalog = ModelCatalog::default();
-        // No catalogue means no backend; the resume has to put the text back rather than lose it.
-        model.chat_session.input.clear();
-        let waiting = PendingRestart {
-            connection: "engine".into(),
-            input: "the owner's question".into(),
-            local_context: false,
-        };
-        model.pending_restart = Some(waiting.clone());
-        let outcome = model.resume_waiting_request(waiting);
-        assert!(matches!(
-            outcome,
-            CommandOutcome::Ok | CommandOutcome::Failed(_) | CommandOutcome::None
-        ));
+        // No catalogue means no backend, so the resend has to report a failure rather than pretend an
+        // answer arrived — what matters here is that the queue is emptied exactly once.
+        let request = PendingRestart::new("engine", "the owner's question");
+        model.chat_recovery = Some(crate::model::chat_recovery::ChatRecovery {
+            request: request.clone(),
+            preferred: engine_attempt(),
+            current: engine_attempt(),
+            stage: crate::model::chat_recovery::RecoveryStage::Resuming,
+            evidence: None,
+            steps: Vec::new(),
+            alternatives: Vec::new(),
+            resumed_once: false,
+        });
+        let outcome = model.recovery_resume("chosen");
         assert!(
-            model.pending_restart.is_none(),
-            "a resumed request is not queued again"
+            matches!(outcome, CommandOutcome::Ok | CommandOutcome::Failed(_)),
+            "{outcome:?}"
         );
         assert!(
-            !model.chat_session.input.trim().is_empty() || model.chat_is_running(),
-            "the owner's words are either sent or put back, never silently dropped"
+            model.chat_recovery().is_none(),
+            "a resumed request is not queued again"
         );
     }
 }

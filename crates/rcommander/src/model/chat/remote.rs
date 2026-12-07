@@ -699,6 +699,8 @@ impl Model {
                 workspace_versions,
                 workspace_edits: edits,
             })),
+            // A reviewed remote send carries its own binding, so no session choice can widen it.
+            None,
         )
     }
 

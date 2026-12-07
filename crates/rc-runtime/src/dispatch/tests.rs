@@ -428,6 +428,39 @@ fn a_transport_failure_after_dispatch_is_charged_conservatively() {
 }
 
 #[test]
+fn a_connection_that_never_opened_is_not_charged_for() {
+    // The other half of the conservative rule above, and the one a provider recovery depends on: a
+    // refused connection proves the request never reached the provider, so the allowance goes back —
+    // otherwise the same question retried on another provider would be paid for twice.
+    let catalog = catalog(true, 1_000);
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = ledger(&dir, &catalog);
+    let dispatcher = Dispatcher::new(FakeBackend::failing(LlmError {
+        message: "the local engine is not reachable".into(),
+        notice: None,
+        transport: Some(rc_llm::http::HttpErrorKind::Connection),
+    }));
+    let outcome = dispatcher.dispatch(&catalog, &mut ledger, &request("tiny"), NOON);
+    let DispatchOutcome::Failed { receipt, .. } = outcome else {
+        panic!("a refused connection is reported as a failure, got {outcome:?}");
+    };
+    assert_eq!(
+        receipt.charged,
+        Some(0),
+        "nothing was generated, so nothing is charged"
+    );
+    assert_eq!(
+        remaining(&reopened(&dir, &catalog)),
+        1_000,
+        "the allowance is back for the retry"
+    );
+    assert!(
+        ledger.outstanding().is_empty(),
+        "no reservation is left open"
+    );
+}
+
+#[test]
 fn an_unwritable_ledger_stops_the_request_before_any_call() {
     let catalog = catalog(true, 1_000);
     let dir = tempfile::tempdir().unwrap();

@@ -1,0 +1,652 @@
+//! What happens between "the provider the route picked is not running" and an answer (Phase 43.1).
+//!
+//! The owner's complaint was not that a local engine was stopped. It was that asking a question
+//! produced an error they could not explain, that the question had to be typed again, and that the
+//! only way to find out what went wrong was to open Settings and read the routing page.
+//!
+//! So this module holds three rules:
+//!
+//! * **The question is kept, not the input box.** A turn is frozen at the moment it fails — its text,
+//!   its placement and what it already tried — and the retry re-sends *that*, never whatever happens
+//!   to be in the draft. The owner may edit freely while a service starts.
+//! * **Recovery is demand-driven and generic.** Nothing starts because RCommander started. A failed
+//!   request asks for its own engine through the existing reviewed-start machinery, and the same code
+//!   path serves every local engine: an engine is identified, started, waited for and verified by
+//!   `rc_runtime::local_service`, never by a second implementation here.
+//! * **A fallback is local or it is a decision.** When the configured provider cannot serve, the next
+//!   candidate in the owner's own route is tried — but only another on-device model. Falling back to a
+//!   paid or remote provider is a disclosure and a cost, so it is offered as a choice, never taken.
+//!
+//! What is deliberately absent: no timer, no background polling, no retry loop. Every attempt is the
+//! consequence of a request that is already waiting, and the request is attempted at most once per
+//! provider.
+
+use super::local_service::{PendingRestart, ServiceFailure};
+use super::{CommandOutcome, Model};
+use rc_core::providers::ProviderKind;
+
+/// How the owner wants a conversation's model chosen.
+///
+/// Session-scoped on purpose: a quick choice for this question must not rewrite the saved provider
+/// priorities, and a saved priority must not be overridden by a choice the owner forgot about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ModelSelection {
+    /// The configured route decides, in the owner's own order.
+    #[default]
+    Automatic,
+    /// This model answers when it can, and an authorized alternative may answer when it cannot.
+    Prefer(String),
+    /// Only this model. If it cannot answer, nothing else does.
+    Only(String),
+}
+
+impl ModelSelection {
+    /// The model this selection names, if it names one.
+    pub fn named(&self) -> Option<&str> {
+        match self {
+            ModelSelection::Automatic => None,
+            ModelSelection::Prefer(id) | ModelSelection::Only(id) => Some(id),
+        }
+    }
+
+    /// True when a fallback to another model is allowed under this selection.
+    pub fn allows_fallback(&self) -> bool {
+        !matches!(self, ModelSelection::Only(_))
+    }
+}
+
+/// One provider a turn was sent to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    /// The catalogue model id.
+    pub model: String,
+    /// The connection it resolves through.
+    pub connection: String,
+    /// The engine's own label, for the sentence the owner reads.
+    pub engine: &'static str,
+    /// Whether inference would run on this machine.
+    pub local: bool,
+}
+
+impl Attempt {
+    /// The provider's name as a person reads it.
+    pub fn label(&self) -> String {
+        self.engine.to_string()
+    }
+}
+
+/// Where a recovery has got to.
+///
+/// The stages are separate because they need different sentences and different patience: checking is
+/// instant, loading a Strata profile is not, and "waiting for the owner" is not progress at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryStage {
+    /// The service was not answering and its exact start command is being derived.
+    Planning,
+    /// The reviewed command is on screen.
+    AwaitingApproval,
+    /// The engine is running and being watched for readiness.
+    Starting,
+    /// The engine answered and the request is being sent again.
+    Resuming,
+    /// This provider could not serve; the next one is being considered.
+    FallingBack,
+    /// Nothing further can be tried automatically.
+    Unavailable,
+    /// The owner stopped the turn.
+    Cancelled,
+}
+
+impl RecoveryStage {
+    /// Localisation key for the stage.
+    pub fn key(self) -> &'static str {
+        match self {
+            RecoveryStage::Planning => "recovery.stage.planning",
+            RecoveryStage::AwaitingApproval => "recovery.stage.approval",
+            RecoveryStage::Starting => "recovery.stage.starting",
+            RecoveryStage::Resuming => "recovery.stage.resuming",
+            RecoveryStage::FallingBack => "recovery.stage.falling_back",
+            RecoveryStage::Unavailable => "recovery.stage.unavailable",
+            RecoveryStage::Cancelled => "recovery.stage.cancelled",
+        }
+    }
+
+    /// True while the application is still doing something about it.
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            RecoveryStage::Planning
+                | RecoveryStage::AwaitingApproval
+                | RecoveryStage::Starting
+                | RecoveryStage::Resuming
+                | RecoveryStage::FallingBack
+        )
+    }
+}
+
+/// What became of one provider during this recovery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttemptOutcome {
+    /// The provider failed the request that is being recovered.
+    Failed,
+    /// It was started and the request was sent to it again.
+    Started,
+    /// Its start failed.
+    StartFailed,
+    /// It was tried again after a start and failed again.
+    StillFailed,
+    /// It was not tried, with the stated reason.
+    Skipped(&'static str),
+}
+
+/// One provider, and what happened to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryStep {
+    pub attempt: Attempt,
+    pub outcome: AttemptOutcome,
+}
+
+/// A recovery in progress, and the request it is recovering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatRecovery {
+    /// The frozen request. Immutable for the life of the recovery.
+    pub request: PendingRestart,
+    /// The provider that failed first, which is the one the owner's route preferred.
+    pub preferred: Attempt,
+    /// The provider being tried now.
+    pub current: Attempt,
+    pub stage: RecoveryStage,
+    /// Bounded, application-owned evidence for the last step (never a whole response body).
+    pub evidence: Option<String>,
+    /// Every provider considered, in the order it was considered.
+    pub steps: Vec<RecoveryStep>,
+    /// The models to offer when nothing can be tried automatically.
+    pub alternatives: Vec<Attempt>,
+    /// True once the frozen request has been sent to `current`, so a second failure from the same
+    /// provider means "this one cannot serve" rather than "this one was not running".
+    pub resumed_once: bool,
+}
+
+impl ChatRecovery {
+    /// True when the provider that answered is not the one the route preferred.
+    pub fn left_the_preferred_provider(&self) -> bool {
+        self.current.model != self.preferred.model
+    }
+}
+
+/// One entry of the model selector, built from the catalogue rather than from a list of guesses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectableModel {
+    /// The catalogue model id.
+    pub model: String,
+    /// What the owner reads: `Strata — qwen3:8b — Local`.
+    pub label: String,
+    /// The provider's own name.
+    pub engine: String,
+    /// Whether inference runs on this machine.
+    pub local: bool,
+    /// False when the model is disabled or its connection is not resolvable.
+    pub enabled: bool,
+    /// What this session knows about the connection's engine, when it knows anything.
+    pub state: Option<&'static str>,
+    /// The reason the model cannot be used, when it cannot.
+    pub reason: Option<String>,
+}
+
+impl Model {
+    /// The recovery in progress, if any.
+    pub fn chat_recovery(&self) -> Option<&ChatRecovery> {
+        self.chat_recovery.as_ref()
+    }
+
+    /// The session's model selection.
+    pub fn model_selection(&self) -> &ModelSelection {
+        &self.chat_session.selection
+    }
+
+    /// Choose how this conversation picks its model. Never writes settings.
+    pub fn set_model_selection(&mut self, selection: ModelSelection) -> CommandOutcome {
+        if self.chat_is_running() {
+            let text = self.t("ai.chat.busy");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        }
+        if self.chat_session.selection == selection {
+            return CommandOutcome::None;
+        }
+        // The model in the transcript is the one that answered; a new choice applies to the next
+        // question, so the conversation itself is untouched.
+        self.chat_session.selection = selection;
+        let text = match self.model_selection().named() {
+            Some(model) => self.tf("ai.model.selected", &[("model", model)]),
+            None => self.t("ai.model.automatic"),
+        };
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// The catalogue models the selector offers, in the owner's route order.
+    ///
+    /// Order is the order the router would consider them, so "the second entry" and "the fallback"
+    /// are the same model — the selector explains the route instead of contradicting it.
+    pub fn selectable_models(&mut self) -> Vec<SelectableModel> {
+        let catalogue = self.effective_catalogue();
+        let ledger = self.quota_ledger().ok().flatten();
+        let workload = rc_core::routing::Workload::text("chat", 0, 0);
+        let now = chrono::Local::now().timestamp();
+        let mut ordered: Vec<String> = match &ledger {
+            Some(ledger) => match ledger.try_lock() {
+                Ok(guard) => rc_core::routing::candidates(&catalogue, &guard, &workload, now)
+                    .into_iter()
+                    .map(|candidate| candidate.model_id)
+                    .collect(),
+                Err(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        // A model the route does not list is still the owner's to choose explicitly, so the list is
+        // completed from the catalogue rather than truncated to the route.
+        for model in &catalogue.models {
+            if !ordered.contains(&model.id) {
+                ordered.push(model.id.clone());
+            }
+        }
+        ordered
+            .into_iter()
+            .filter_map(|id| self.selectable_model(&catalogue, &id))
+            .collect()
+    }
+
+    fn selectable_model(
+        &self,
+        catalogue: &rc_core::model_catalog::ModelCatalog,
+        id: &str,
+    ) -> Option<SelectableModel> {
+        let entry = catalogue.models.iter().find(|model| model.id == id)?;
+        let connection = catalogue
+            .connections
+            .iter()
+            .find(|connection| connection.id == entry.connection_id);
+        let engine = connection
+            .map(|connection| engine_label(connection.kind).to_string())
+            .unwrap_or_else(|| self.t("ai.model.unknown_provider"));
+        let resolved = rc_core::providers::resolve(catalogue, id);
+        let local = rc_core::providers::model_locality(catalogue, entry)
+            .locality
+            .is_on_device();
+        let state = connection
+            .and_then(|connection| self.service_state(&connection.id))
+            .map(rc_runtime::local_service::ServiceState::label_key);
+        let reason = match &resolved {
+            Ok(_) if entry.enabled => None,
+            Ok(_) => Some(self.t("ai.model.disabled")),
+            Err(error) => Some(error.to_string()),
+        };
+        let locality = if local {
+            self.t("ai.model.local")
+        } else {
+            self.t("ai.model.remote")
+        };
+        Some(SelectableModel {
+            model: id.to_string(),
+            // Engine, model, locality — the three facts that decide whether this is the entry the
+            // owner wants. The model's own name is the engine's, not the catalogue's internal id.
+            label: format!("{engine} — {} — {locality}", entry.model_id),
+            engine,
+            local,
+            enabled: reason.is_none(),
+            state,
+            reason,
+        })
+    }
+
+    /// The provider the running turn was sent to, as the surface can name it.
+    pub fn attempted_provider(&self) -> Option<&Attempt> {
+        self.chat_session.job_attempt()
+    }
+
+    /// Begin recovering the turn that failed on `failed`.
+    ///
+    /// Called with the provider whose connection failed. The request is frozen first, so every later
+    /// step — a start, an approval, a fallback — works from the same immutable text.
+    pub(crate) fn begin_provider_recovery(
+        &mut self,
+        failed: Attempt,
+        request: PendingRestart,
+    ) -> CommandOutcome {
+        let label = failed.label();
+        // A turn that fails again continues the recovery that is already under way. The preferred
+        // provider stays the one the route picked first, every model already tried stays excluded, and
+        // the steps so far stay for the report — restarting from scratch is precisely how a provider
+        // that is down would be selected again and again.
+        let (preferred, tried, mut steps, already_served) = match &self.chat_recovery {
+            Some(previous) => (
+                previous.preferred.clone(),
+                previous.request.tried.clone(),
+                previous.steps.clone(),
+                previous.resumed_once && previous.current.model == failed.model,
+            ),
+            None => (failed.clone(), Vec::new(), Vec::new(), false),
+        };
+        let mut request = request;
+        if !request.tried.iter().any(|id| id == &failed.model) {
+            request.tried.push(failed.model.clone());
+        }
+        for model in tried {
+            if !request.tried.contains(&model) {
+                request.tried.push(model);
+            }
+        }
+        steps.push(RecoveryStep {
+            attempt: failed.clone(),
+            outcome: AttemptOutcome::Failed,
+        });
+        self.chat_recovery = Some(ChatRecovery {
+            current: failed,
+            preferred,
+            request,
+            stage: RecoveryStage::Planning,
+            evidence: None,
+            steps,
+            alternatives: Vec::new(),
+            resumed_once: false,
+        });
+        self.report(self.tf("recovery.stopped", &[("engine", &label), ("detail", "")]));
+        // A provider that was started for this request and failed it anyway cannot serve it: moving on
+        // is the difference between a recovery and a loop. A provider that has not been given the
+        // request yet is repaired first — falling back before trying would answer on the wrong model
+        // for no reason.
+        if already_served {
+            return self.recovery_advance();
+        }
+        self.recovery_start_current()
+    }
+
+    /// The reviewed command for the current provider is on screen: the recovery is waiting, not busy.
+    pub(crate) fn mark_recovery_awaiting_approval(&mut self, connection: &str) {
+        if let Some(recovery) = &mut self.chat_recovery
+            && recovery.current.connection == connection
+        {
+            recovery.stage = RecoveryStage::AwaitingApproval;
+        }
+    }
+
+    /// The engine of the current provider reported ready: send the frozen request again.
+    pub(crate) fn recovery_service_ready(&mut self, connection: &str) -> CommandOutcome {
+        let Some(recovery) = &mut self.chat_recovery else {
+            return CommandOutcome::None;
+        };
+        if recovery.current.connection != connection {
+            // A start finished for a connection this recovery is not waiting for: the recovery is
+            // untouched, which is what keeps two conversations from resuming each other's request.
+            return CommandOutcome::None;
+        }
+        recovery.stage = RecoveryStage::Resuming;
+        if let Some(step) = recovery
+            .steps
+            .iter_mut()
+            .find(|step| step.attempt.connection == connection)
+        {
+            step.outcome = AttemptOutcome::Started;
+        }
+        let target = recovery.current.model.clone();
+        let label = recovery.current.label();
+        self.report(self.tf("recovery.ready", &[("engine", &label)]));
+        self.recovery_resume(&target)
+    }
+
+    /// A start for the current provider failed: try the next eligible local provider.
+    pub(crate) fn recovery_service_failed(&mut self, failure: ServiceFailure) {
+        let detail = failure.detail();
+        let key = failure.key();
+        let message = self.tf(key, &[("detail", &detail)]);
+        let Some(recovery) = &mut self.chat_recovery else {
+            // Not a recovery: an ordinary start the owner asked for.
+            self.report_error(message);
+            return;
+        };
+        let engine = recovery.current.label();
+        recovery.evidence = Some(message);
+        if let Some(step) = recovery
+            .steps
+            .iter_mut()
+            .rev()
+            .find(|step| step.attempt.connection == recovery.current.connection)
+        {
+            step.outcome = AttemptOutcome::StartFailed;
+        }
+        recovery.stage = RecoveryStage::FallingBack;
+        self.report(self.tf(
+            "recovery.start_failed",
+            &[("engine", &engine), ("detail", &detail)],
+        ));
+        let _ = self.recovery_advance();
+    }
+
+    /// The owner declined the reviewed start: an otherwise authorized local fallback may still run.
+    pub(crate) fn recovery_declined(&mut self) -> CommandOutcome {
+        let Some(recovery) = &mut self.chat_recovery else {
+            return CommandOutcome::None;
+        };
+        recovery.stage = RecoveryStage::FallingBack;
+        if let Some(step) = recovery
+            .steps
+            .iter_mut()
+            .rev()
+            .find(|step| step.attempt.connection == recovery.current.connection)
+        {
+            step.outcome = AttemptOutcome::Skipped("declined");
+        }
+        let _ = self.recovery_advance();
+        CommandOutcome::Ok
+    }
+
+    /// The owner stopped the turn: the recovery ends with it.
+    pub(crate) fn recovery_cancelled(&mut self) {
+        let Some(recovery) = &mut self.chat_recovery else {
+            return;
+        };
+        recovery.stage = RecoveryStage::Cancelled;
+        self.chat_recovery = None;
+    }
+
+    /// Repair the provider being tried: resume if it is up, start it if it is not.
+    fn recovery_start_current(&mut self) -> CommandOutcome {
+        let Some(snapshot) = self.chat_recovery.clone() else {
+            return CommandOutcome::None;
+        };
+        let connection = snapshot.current.connection.clone();
+        let model = snapshot.current.model.clone();
+        if self
+            .service_state(&connection)
+            .is_some_and(|state| state.is_ready())
+        {
+            return self.recovery_resume(&model);
+        }
+        let request = snapshot.request.clone();
+        let _ = self.start_configured_service(&snapshot.current, request);
+        CommandOutcome::Ok
+    }
+
+    /// Advance to the next provider, or explain why there is none.
+    fn recovery_advance(&mut self) -> CommandOutcome {
+        let Some(snapshot) = self.chat_recovery.clone() else {
+            return CommandOutcome::None;
+        };
+        // A strict selection uses one model and nothing else, so a fallback would contradict it.
+        if !snapshot.request.selection.allows_fallback() {
+            return self.recovery_exhausted();
+        }
+        let Some(next) = self.next_local_candidate(&snapshot.request.tried, &snapshot.request)
+        else {
+            return self.recovery_exhausted();
+        };
+        let engine = next.label();
+        let model = next.model.clone();
+        let connection = next.connection.clone();
+        if let Some(recovery) = &mut self.chat_recovery {
+            recovery.current = next.clone();
+            recovery.stage = RecoveryStage::Planning;
+            recovery.steps.push(RecoveryStep {
+                attempt: next.clone(),
+                outcome: AttemptOutcome::Skipped("trying"),
+            });
+        }
+        let _ = connection;
+        let _ = model;
+        self.report(self.tf(
+            "recovery.falling_back",
+            &[("engine", &engine), ("model", &next.model)],
+        ));
+        // Nothing starts merely because a service exists: the engine is asked for through the same
+        // reviewed-start path the preferred provider used, and only when this request needs it.
+        self.recovery_start_current()
+    }
+
+    /// Say that nothing further can be tried, and what the owner can do about it.
+    fn recovery_exhausted(&mut self) -> CommandOutcome {
+        let Some(snapshot) = self.chat_recovery.clone() else {
+            return CommandOutcome::None;
+        };
+        let preferred = snapshot.preferred.label();
+        let model = snapshot.preferred.model.clone();
+        let request = snapshot.request.clone();
+        let alternatives = self.local_alternatives(&request);
+        if let Some(recovery) = &mut self.chat_recovery {
+            recovery.stage = RecoveryStage::Unavailable;
+        }
+        if let Some(recovery) = &mut self.chat_recovery {
+            recovery.alternatives = alternatives;
+        }
+        let text = self.tf(
+            "recovery.exhausted",
+            &[("engine", &preferred), ("model", &model)],
+        );
+        // The stage stays in the session so the surface can show the attempts; the error is what the
+        // owner was waiting for.
+        self.report_error(text.clone());
+        CommandOutcome::Failed(text)
+    }
+
+    /// The on-device models that could still answer, in route order.
+    fn local_alternatives(&mut self, request: &PendingRestart) -> Vec<Attempt> {
+        let catalogue = self.effective_catalogue();
+        let Some(ledger) = self.quota_ledger().ok().flatten() else {
+            return Vec::new();
+        };
+        let workload = rc_core::routing::Workload::text(
+            "chat",
+            request.prompt_tokens,
+            request.max_output_tokens,
+        );
+        let now = chrono::Local::now().timestamp();
+        let Ok(guard) = ledger.try_lock() else {
+            return Vec::new();
+        };
+        rc_core::routing::candidates(&catalogue, &guard, &workload, now)
+            .into_iter()
+            .filter(|candidate| candidate.local && candidate.admission.is_admitted())
+            .filter_map(|candidate| self.attempt_for(&candidate.model_id))
+            .collect()
+    }
+
+    /// The next on-device candidate that has not been tried yet.
+    fn next_local_candidate(
+        &mut self,
+        tried: &[String],
+        request: &PendingRestart,
+    ) -> Option<Attempt> {
+        let catalogue = self.effective_catalogue();
+        let ledger = self.quota_ledger().ok().flatten()?;
+        let workload = rc_core::routing::Workload::text(
+            "chat",
+            request.prompt_tokens,
+            request.max_output_tokens,
+        );
+        let now = chrono::Local::now().timestamp();
+        let guard = ledger.try_lock().ok()?;
+        rc_core::routing::candidates(&catalogue, &guard, &workload, now)
+            .into_iter()
+            .find(|candidate| {
+                candidate.local
+                    && candidate.admission.is_admitted()
+                    && !tried.contains(&candidate.model_id)
+            })
+            .and_then(|candidate| self.attempt_for(&candidate.model_id))
+    }
+
+    /// Describe one catalogue model as a provider a turn can be sent to.
+    pub(crate) fn attempt_for(&self, model: &str) -> Option<Attempt> {
+        let catalogue = self.effective_catalogue();
+        let entry = catalogue.models.iter().find(|entry| entry.id == model)?;
+        let connection = catalogue
+            .connections
+            .iter()
+            .find(|connection| connection.id == entry.connection_id)?;
+        Some(Attempt {
+            model: entry.id.clone(),
+            connection: connection.id.clone(),
+            engine: engine_label(connection.kind),
+            local: rc_core::providers::model_locality(&catalogue, entry)
+                .locality
+                .is_on_device(),
+        })
+    }
+
+    /// Send the frozen request again, pinned to `target`.
+    ///
+    /// The pin is what stops the router from sending the retry straight back to the provider that just
+    /// failed, which is the shape an infinite loop takes. A pin is a fact about this attempt, not a
+    /// change of the owner's routing.
+    pub(crate) fn recovery_resume(&mut self, target: &str) -> CommandOutcome {
+        let Some(recovery) = self.chat_recovery.clone() else {
+            return CommandOutcome::None;
+        };
+        if self.chat_is_running() {
+            // Something else is answering. The recovery keeps its request, and the surface says so;
+            // the owner's newer question is not overwritten by the older one.
+            self.report(self.t("recovery.deferred"));
+            return CommandOutcome::None;
+        }
+        let mut request = recovery.request.clone();
+        if !request.tried.iter().any(|id| id == target) {
+            request.tried.push(target.to_string());
+        }
+        if let Some(recovery) = &mut self.chat_recovery {
+            recovery.resumed_once = true;
+        }
+        self.chat_recovery = None;
+        self.report(self.tf("recovery.sending", &[("model", target)]));
+        self.chat_send_frozen(request, target.to_string())
+    }
+}
+
+/// The engine's own name for a provider kind, as the owner reads it.
+pub(crate) fn engine_label(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Ollama => "Ollama",
+        ProviderKind::Strata => "Strata",
+        ProviderKind::DeepSeek => "DeepSeek",
+        ProviderKind::OllamaCloud => "Ollama Cloud",
+    }
+}
+
+impl Model {
+    /// Report a lifecycle failure, routing it into the recovery when it belongs to one.
+    ///
+    /// A start that a request is waiting for must not end as a bare error: the request is still there,
+    /// and what happens next is the difference between "ask again" and "answer anyway".
+    pub(crate) fn report_service_failure_for(&mut self, connection: &str, failure: ServiceFailure) {
+        let belongs = self
+            .chat_recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.current.connection == connection);
+        if belongs {
+            self.recovery_service_failed(failure);
+            return;
+        }
+        let detail = failure.detail();
+        let text = self.tf(failure.key(), &[("detail", &detail)]);
+        self.report_error(text);
+    }
+}

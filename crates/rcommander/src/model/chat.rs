@@ -177,6 +177,22 @@ pub struct ChatSession {
     job: Option<ChatJob>,
     /// Model the transcript belongs to, so a model switch is visible.
     pub model: String,
+    /// The text and placement of the turn that is running.
+    ///
+    /// Captured when the turn begins, so a recovery re-sends the question that was asked rather than
+    /// reading a draft the owner may have replaced in the meantime.
+    turn_input: String,
+    turn_placement: Option<Side>,
+    /// The routed turn that is being started: which provider it goes to and how big it is.
+    ///
+    /// Filled by the routing decision and consumed by the job that runs it, because the decision knows
+    /// the provider and the worker only knows the request.
+    pending_turn: Option<TurnRoute>,
+    /// How this conversation picks its model (Phase 43.1).
+    ///
+    /// Session-scoped: it is a choice about these questions, not a rewrite of the owner's saved
+    /// provider priorities.
+    pub selection: crate::model::chat_recovery::ModelSelection,
     /// What the last routed answer cost and which connection produced it (Phase 16.20).
     pub last_receipt: Option<Receipt>,
     last_usage: Option<ChatUsageSnapshot>,
@@ -196,6 +212,32 @@ pub struct ChatSession {
     latest_reasoning: String,
     /// Counter behind [`ChatLine::seq`].
     next_seq: u64,
+}
+
+/// How a conversation limits which model may answer it.
+///
+/// Kept deliberately small: it is a per-request constraint applied to a copy of the catalogue, never a
+/// rewrite of the stored route, so a choice made for one question cannot become a saved preference by
+/// accident.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Pin {
+    /// First in the route; the owner's other candidates remain behind it.
+    First(String),
+    /// The only model that may answer.
+    Only(String),
+}
+
+/// Where a turn was asked and which model it is pinned to.
+struct RoutedTurn {
+    placement: Option<Side>,
+    pin: Option<Pin>,
+}
+
+/// What the routing decision settled about a turn before it ran.
+struct TurnRoute {
+    attempt: super::chat_recovery::Attempt,
+    prompt_tokens: u64,
+    max_output: u64,
 }
 
 struct ChatResponse {
@@ -270,6 +312,11 @@ impl ChatSession {
         self.latest_response
             .as_ref()
             .is_some_and(|response| !response.complete)
+    }
+
+    /// The provider the running turn was sent to.
+    pub(crate) fn job_attempt(&self) -> Option<&super::chat_recovery::Attempt> {
+        self.job.as_ref()?.attempt.as_ref()
     }
 
     pub(crate) fn answering_model(&self) -> Option<&str> {
@@ -567,6 +614,7 @@ fn report_dispatch_outcome(
             {
                 let _ = sender.send(ChatEvent::LocalServiceUnavailable {
                     connection: connection.id.clone(),
+                    model: receipt.model_id.clone(),
                 });
             }
             let message = connection.map_or_else(
@@ -693,6 +741,18 @@ struct ChatJob {
     clipboard_turn: bool,
     /// How many transcript lines existed before this turn added its own.
     turn_lines: usize,
+    /// The provider this turn was sent to, so a failure can name it and recovery can replace it.
+    attempt: Option<super::chat_recovery::Attempt>,
+    /// The size the request was routed with, so a retry is admitted against the same need.
+    prompt_tokens: u64,
+    /// The output allowance it asked for, for the same reason.
+    max_output: u64,
+    /// True once the provider produced anything at all: an answer fragment or a tool round.
+    ///
+    /// This is what decides whether a failed turn may be retried elsewhere. A turn that produced
+    /// nothing did not happen and can be sent again; one that streamed half an answer, or ran a tool
+    /// that changed a file, has already done work that must not be duplicated.
+    produced_output: bool,
     usage: ChatUsage,
     workspace: Option<WorkspaceProcessing>,
     routed_worker: Option<std::thread::JoinHandle<()>>,
@@ -914,6 +974,8 @@ pub(crate) enum ChatEvent {
     /// error. It is a fact about the endpoint, not a permission: nothing is started by this event.
     LocalServiceUnavailable {
         connection: String,
+        /// The catalogue model the request was routed to, so the recovery can name it and exclude it.
+        model: String,
     },
     Done(Box<ChatReply>),
     Failed(String),
@@ -1171,7 +1233,46 @@ impl Model {
             return CommandOutcome::None;
         }
         self.chat_cancel_remote_review();
-        self.chat_send_request(placement, input, None, false, None)
+        let pin = self.session_pin();
+        self.chat_send_request(placement, input, None, false, None, pin)
+    }
+
+    /// How this conversation's own choice constrains the router, before any recovery decides.
+    fn session_pin(&self) -> Option<Pin> {
+        match &self.chat_session.selection {
+            super::chat_recovery::ModelSelection::Automatic => None,
+            super::chat_recovery::ModelSelection::Prefer(id) => Some(Pin::First(id.clone())),
+            super::chat_recovery::ModelSelection::Only(id) => Some(Pin::Only(id.clone())),
+        }
+    }
+
+    /// Send the frozen request again, pinned to the provider the recovery chose.
+    ///
+    /// This is the only path a recovery re-enters the ordinary send with, and the pin is why it cannot
+    /// loop: the request goes to the provider that was started for it, never back to the one that
+    /// failed, and the retry is admitted and reserved for that binding like any other turn.
+    pub(crate) fn chat_send_frozen(
+        &mut self,
+        request: super::local_service::PendingRestart,
+        target: String,
+    ) -> CommandOutcome {
+        // The chosen provider is the attempt; a strict session choice still outranks it, because the
+        // owner's "only this model" is a decision the recovery may not quietly widen.
+        let pin = match self.session_pin() {
+            Some(strict @ Pin::Only(_)) => Some(strict),
+            _ => Some(Pin::Only(target)),
+        };
+        // The owner may be typing while the service starts. A recovery sends the frozen question and
+        // puts the draft back untouched: their next question is not the answer to their last one.
+        let draft = self.chat_session.input.clone();
+        let clipboard = self.chat_session.has_clipboard_draft();
+        let outcome =
+            self.chat_send_request(request.placement, request.input, None, false, None, pin);
+        self.chat_session.input = draft;
+        if clipboard {
+            self.chat_session.clipboard_draft = true;
+        }
+        outcome
     }
 
     pub fn chat_continue_original(&mut self) -> CommandOutcome {
@@ -1189,6 +1290,7 @@ impl Model {
             progressive.objective.clone(),
             Some(progressive),
             false,
+            None,
             None,
         )
     }
@@ -1353,7 +1455,7 @@ impl Model {
         }
         self.chat_session.sources.keep(&pending.selection);
         // The question was held back intact; send it against the set the owner chose.
-        self.chat_send_request(pending.placement, pending.input, None, true, None)
+        self.chat_send_request(pending.placement, pending.input, None, true, None, None)
     }
 
     /// The original chosen when the user explicitly opened analysis.
@@ -1590,6 +1692,7 @@ impl Model {
         continuation: Option<ProgressiveSession>,
         selection_reviewed: bool,
         approved_remote: Option<std::sync::Arc<remote::RemoteRun>>,
+        pin: Option<Pin>,
     ) -> CommandOutcome {
         if self.chat_is_running() || self.verification_gate.is_busy() {
             let message = self.t(if self.chat_workspace_is_stopping() {
@@ -1957,6 +2060,8 @@ impl Model {
             answering_model: String::new(),
         });
         if !continuing {
+            self.chat_session.turn_input.clone_from(&input);
+            self.chat_session.turn_placement = placement;
             let user_line = self.chat_session.push(Speaker::User, input.clone());
             if clipboard_turn {
                 self.chat_session
@@ -2007,7 +2112,10 @@ impl Model {
         if routed {
             match self.spawn_routed_chat(
                 history,
-                placement,
+                RoutedTurn {
+                    placement,
+                    pin: pin.clone(),
+                },
                 (original_round, progressive.clone()),
                 automatic_round,
                 &control,
@@ -2412,6 +2520,7 @@ impl Model {
             .model_load_seconds
             .get(&estimate_key)
             .copied();
+        let routed_turn = self.chat_session.pending_turn.take();
         self.chat_session.job = Some(ChatJob {
             receiver,
             control,
@@ -2430,6 +2539,10 @@ impl Model {
             local_context: clipboard_turn || private_turn,
             clipboard_turn,
             turn_lines: turn_start,
+            attempt: routed_turn.as_ref().map(|turn| turn.attempt.clone()),
+            prompt_tokens: routed_turn.as_ref().map_or(0, |turn| turn.prompt_tokens),
+            max_output: routed_turn.as_ref().map_or(0, |turn| turn.max_output),
+            produced_output: false,
             usage: ChatUsage::default(),
             workspace: active_workspace.then(WorkspaceProcessing::default),
             routed_worker,
@@ -2625,27 +2738,49 @@ impl Model {
         workload: &mut rc_core::routing::Workload,
         read_original: bool,
         review: bool,
-        pinned_model: Option<&str>,
+        pin: Option<&Pin>,
     ) -> Result<rc_core::routing::Decision, String> {
         let baseline_output = workload.max_output_tokens;
         let generation_task = generation::task(read_original);
         let mut routing_catalogue = catalogue.clone();
-        if let Some(selected) = pinned_model {
-            for candidate in &mut routing_catalogue.models {
-                if candidate.id != selected {
-                    candidate.enabled = false;
+        match pin {
+            None => {}
+            // Strict: this model or nothing. A strict choice is the owner's, so a route that lists
+            // others must not quietly answer instead.
+            Some(Pin::Only(selected)) => {
+                for candidate in &mut routing_catalogue.models {
+                    if &candidate.id != selected {
+                        candidate.enabled = false;
+                    }
                 }
+                routing_catalogue
+                    .routes
+                    .retain(|route| route.task != "chat");
+                routing_catalogue
+                    .routes
+                    .push(rc_core::model_catalog::RoutingPreference {
+                        task: "chat".into(),
+                        model_ids: vec![selected.clone()],
+                        ..Default::default()
+                    });
             }
-            routing_catalogue
-                .routes
-                .retain(|route| route.task != "chat");
-            routing_catalogue
-                .routes
-                .push(rc_core::model_catalog::RoutingPreference {
-                    task: "chat".into(),
-                    model_ids: vec![selected.to_owned()],
-                    ..Default::default()
-                });
+            // Preferred: this model first, the owner's own order behind it. That is what makes a
+            // preferred choice a preference rather than a restriction.
+            Some(Pin::First(selected)) => {
+                let mut route = routing_catalogue
+                    .routes
+                    .iter()
+                    .find(|route| route.task == "chat")
+                    .cloned()
+                    .unwrap_or_default();
+                route.task = "chat".into();
+                route.model_ids.retain(|id| id != selected);
+                route.model_ids.insert(0, selected.clone());
+                routing_catalogue
+                    .routes
+                    .retain(|route| route.task != "chat");
+                routing_catalogue.routes.push(route);
+            }
         }
         let scoped_override = self
             .chat_generation_override()
@@ -2705,10 +2840,14 @@ impl Model {
     /// only known after the decision. The decision itself is taken here, on the calling thread,
     /// and not on the worker: it is pure and cheap, and the transcript has to say which model
     /// answered before anything is sent.
+    ///
+    /// `route` is what the conversation decided about this turn — where it was asked and which model
+    /// it is pinned to — kept together so the two cannot disagree.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_routed_chat(
         &mut self,
         history: OutgoingHistory,
-        placement: Option<Side>,
+        route: RoutedTurn,
         original: (
             Option<super::toolchat::ToolRound>,
             Option<ProgressiveSession>,
@@ -2717,6 +2856,7 @@ impl Model {
         control: &StreamControl,
         sender: &std::sync::mpsc::Sender<ChatEvent>,
     ) -> Result<(String, std::thread::JoinHandle<()>), String> {
+        let RoutedTurn { placement, pin } = route;
         let (original_round, progressive) = original;
         let reviewed = history.reviewed.clone();
         let agent = &self.settings.agent;
@@ -2754,16 +2894,21 @@ impl Model {
         );
         let baseline_output = workload.max_output_tokens;
         let generation_task = generation::task(read_original);
+        // A reviewed remote send pins the model it was reviewed for; otherwise the conversation's own
+        // choice decides, and a recovery's pin outranks it because the recovery knows which provider
+        // it just started. Neither rewrites the saved route.
+        let pinned = reviewed
+            .as_ref()
+            .and_then(|run| run.target.resolved.as_ref())
+            .map(|selected| selected.model_id.clone());
+        let pin = pinned.map(Pin::Only).or(pin);
         let decision = self.choose_routed_chat(
             &catalogue,
             &ledger,
             &mut workload,
             read_original,
             reviewed.is_some(),
-            reviewed
-                .as_ref()
-                .and_then(|run| run.target.resolved.as_ref())
-                .map(|selected| selected.model_id.as_str()),
+            pin.as_ref(),
         )?;
         let chosen = match &decision {
             rc_core::routing::Decision::Chosen { model_id, .. } => model_id.clone(),
@@ -2832,6 +2977,13 @@ impl Model {
         }
         // The transcript says which model answered, before the request leaves.
         self.chat_session.model = entry.model_id.clone();
+        // What this turn is and where it goes, recorded before the worker starts: the recovery needs
+        // the provider that was actually chosen, not the one the settings happen to name now.
+        self.chat_session.pending_turn = self.attempt_for(&chosen).map(|attempt| TurnRoute {
+            attempt,
+            prompt_tokens,
+            max_output,
+        });
         let estimate_key = catalogue
             .connections
             .iter()
@@ -3325,8 +3477,10 @@ impl Model {
         let mut finished = false;
         let mut done = false;
         let mut failure: Option<String> = None;
-        // The local engine this round could not reach, when that is why it failed.
-        let mut unavailable: Option<String> = None;
+        // The local engine this round could not reach, when that is why it failed, and the model the
+        // router had sent it to.
+        let mut unavailable: Option<(String, String)> = None;
+        let retry_unsafe_notice = self.t("recovery.output_unsafe");
         loop {
             match job.receiver.try_recv() {
                 Ok(event @ (ChatEvent::LocalContext | ChatEvent::OriginalContext)) => {
@@ -3381,6 +3535,9 @@ impl Model {
                 Ok(ChatEvent::Chunk(text)) => {
                     job.last_activity = Instant::now();
                     job.responding = true;
+                    // The provider produced something. A turn that streamed is never retried against
+                    // another provider, because the work it already did would be done twice.
+                    job.produced_output = true;
                     job.usage.chunk(text.chars().count());
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
@@ -3705,6 +3862,9 @@ impl Model {
                 }
                 Ok(ChatEvent::Tool(note)) => {
                     job.last_activity = Instant::now();
+                    // A tool round may already have changed a file: it is the strongest reason not to
+                    // replay a request somewhere else.
+                    job.produced_output = true;
                     // A tool round says what happened in the transcript, named by its server.
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
@@ -3748,10 +3908,11 @@ impl Model {
                 Ok(ChatEvent::Receipt(receipt)) => {
                     self.chat_session.last_receipt = Some(*receipt);
                 }
-                Ok(ChatEvent::LocalServiceUnavailable { connection }) => {
-                    // Remembered until the round ends: the offer belongs with the failure, not before
-                    // it, so the owner reads why the answer did not arrive and then decides.
-                    unavailable = Some(connection);
+                Ok(ChatEvent::LocalServiceUnavailable { connection, model }) => {
+                    // Remembered until the round ends: the recovery belongs with the failure, not
+                    // before it, so the owner reads why the answer did not arrive and then sees it
+                    // being dealt with.
+                    unavailable = Some((connection, model));
                 }
                 Ok(ChatEvent::RoutingFailed(routing_failure)) => {
                     let message = self.routing_failure_message(&routing_failure);
@@ -3877,34 +4038,41 @@ impl Model {
                 });
             }
             if let Some(message) = failure {
-                self.record_chat_failure(&message, job.local_context);
+                // A recoverable provider failure is not reported as the end of the conversation: the
+                // turn is still on its way, and telling the owner it failed while it is being retried
+                // is the sentence this slice exists to remove.
+                if unavailable.is_none() || job.produced_output {
+                    self.record_chat_failure(&message, job.local_context);
+                    // A failed answer is an error the user was waiting for, so it is an alert.
+                    self.report_error(message.clone());
+                }
                 changed = true;
-                // A failed answer is an error the user was waiting for, so it is an alert.
-                self.report_error(message);
-                // A local engine that is not running is the one failure this application can repair,
-                // so it is offered — once per connection per session, and only through the reviewed
-                // command. An offer the owner dismisses is not repeated on every failed message.
-                if let Some(connection) = unavailable {
-                    // A local engine that is not running is the one failure this application can repair.
-                    // The owner's earlier approval decides how: with automatic startup authorized and the
-                    // configuration unchanged, it starts and the question is asked again afterwards; in
-                    // every other case the reviewed command comes first. The prompt is kept either way, so
-                    // the owner does not have to type it twice.
-                    let waiting = super::local_service::PendingRestart {
-                        connection: connection.clone(),
-                        input: self.chat_session.input.trim().to_string(),
-                        local_context: job.local_context,
-                    };
-                    let automatic = self
-                        .configured_connection(&connection)
-                        .and_then(|configured| configured.startup.as_ref())
-                        .is_some_and(|startup| startup.automatic && startup.approved());
-                    if automatic {
-                        let _ = self.start_configured_service(&connection, waiting);
-                    } else if self.service_offer_done.insert(connection.clone()) {
-                        self.pending_restart = Some(waiting);
-                        let _ = self.offer_service_start(&connection);
+                // A configured local engine that is not running is the one failure this application
+                // can repair, and repairing it is the point of this slice: the turn is frozen, the
+                // engine is asked for through the reviewed-start path, and — when that cannot work —
+                // an authorized local provider answers instead. Only a turn that produced nothing is
+                // recovered; anything already streamed is left exactly as it is.
+                if let Some((connection, model)) = unavailable {
+                    if job.produced_output {
+                        // A partial answer and a tool round are not replayed against a second
+                        // provider: the work that already happened would be duplicated. The owner
+                        // decides what to do next, and is told why nothing was retried.
+                        self.record_chat_failure(&retry_unsafe_notice, job.local_context);
+                        self.report_error(retry_unsafe_notice.clone());
+                    } else if let Some(attempt) = job.attempt.clone().or_else(|| {
+                        self.attempt_for(&model)
+                            .filter(|attempt| attempt.connection == connection)
+                    }) {
+                        let frozen = self.frozen_turn(&attempt, &job);
+                        // The turn did not happen, so its lines are withdrawn: the retry adds exactly
+                        // one question and one answer, and the owner's transcript never shows two.
+                        self.chat_session.lines.truncate(job.turn_lines);
+                        let _ = self.begin_provider_recovery(attempt, frozen);
+                    } else {
+                        // No catalogue entry to start: this is not a startable provider at all.
+                        self.record_chat_failure(&message, job.local_context);
                     }
+                    changed = true;
                 }
             } else if done
                 && self
@@ -3947,6 +4115,29 @@ impl Model {
         changed
     }
 
+    /// Freeze the turn that just failed, as the request a recovery will send again.
+    ///
+    /// Everything here comes from the turn itself — its text, where it was asked, how the conversation
+    /// chose its model, what it already tried, and the size it was routed with. The draft is not read:
+    /// the owner may be typing a new question while the engine starts, and that new question must not
+    /// become the answer to the old one.
+    fn frozen_turn(
+        &self,
+        attempt: &super::chat_recovery::Attempt,
+        job: &ChatJob,
+    ) -> super::local_service::PendingRestart {
+        super::local_service::PendingRestart {
+            connection: attempt.connection.clone(),
+            input: self.chat_session.turn_input.clone(),
+            local_context: job.local_context,
+            placement: self.chat_session.turn_placement,
+            selection: self.chat_session.selection.clone(),
+            tried: vec![attempt.model.clone()],
+            prompt_tokens: job.prompt_tokens,
+            max_output_tokens: job.max_output,
+        }
+    }
+
     /// Revoke future admission for existing tool rounds before dropping the chat job.
     pub(super) fn cancel_chat_job(&mut self) -> bool {
         self.chat_authorization_invalidated
@@ -3970,6 +4161,9 @@ impl Model {
 
     /// Stop a running answer; the text received so far stays.
     pub fn chat_stop(&mut self) -> CommandOutcome {
+        // A stop stops the recovery too: a service that becomes ready after the owner cancelled must
+        // not resurrect the question they withdrew.
+        self.recovery_cancelled();
         let local_context = self
             .chat_session
             .job
@@ -8967,6 +9161,10 @@ mod tests {
                 local_context: false,
                 clipboard_turn: false,
                 turn_lines: 0,
+                attempt: None,
+                prompt_tokens: 0,
+                max_output: 0,
+                produced_output: false,
                 usage: ChatUsage::default(),
                 workspace: None,
                 routed_worker: None,
@@ -9022,6 +9220,10 @@ mod tests {
             local_context: false,
             clipboard_turn: false,
             turn_lines: 0,
+            attempt: None,
+            prompt_tokens: 0,
+            max_output: 0,
+            produced_output: false,
             usage: ChatUsage::default(),
             workspace: None,
             routed_worker: None,
