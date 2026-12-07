@@ -289,3 +289,33 @@ their captions, so a screen reader announces what each box is for.
   binding, so the command-inventory invariants of §1–§4 are untouched.
 - **Arabic shaping and bidi rendering, the keyboard route to the row menu and real-desktop acceptance**
   remain the recorded open items from §6; this slice changes none of them.
+
+## 10. Shared toolbox readiness (Phase 42.3a, review only)
+
+A source-based review of the deterministic operations the application already performs, against the
+classification in §5. Nothing here is exposed to a model by this slice, and no new catalogue was created: this
+extends the inventory rather than duplicating it.
+
+| Operation | Implementation | Native callers | Existing agent callers | Contract | Cancellation, limits | Authorization | Smallest missing connection |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Directory listing | `rc_core::listing::Listing::read(Location, ReadOptions, SortSpec)` | both panels, every refresh, quick search | none (MCP tools list through their own servers) | location + read options in, entries + totals out; no UI state | none (bounded by the directory itself) | policy `Request` is consulted before the panel reads when the location is protected | a typed operation wrapper that names the policy decision; the function itself is already UI-free |
+| File metadata | `rc_core::entry::Entry`, `content_identity`, `checksum::hash_file` | status bar, comparisons, verification | none | path in, size/kind/identity out | `hash_file` takes a `CancelToken` | reads only; protected paths go through the same policy check | the same wrapper as listing |
+| Name discovery | `rc_core::discovery::{Query, walk}` | the search dialog's intelligent mode | none | query in, batches of `Found` out with `Report` totals | shares the copy engine's `CancelToken`; result ceiling, batch ceiling, exclusions | local paths only; remote locations are refused by the caller | a wrapper that takes a root and a mask, so a future toolbox caller cannot substitute an unbounded walk |
+| Reveal in panel | `rc_core::reveal::plan` | search acceptance, the row menu | none | policy + facts in, `Plan` out (pure) | n/a | panel state only | the action half is application-owned (`Model::reveal_in_panel`); a toolbox caller does not need it |
+| Checksums | `rc_core::checksum::{hash_file, create_checksum_file, verify_checksum_file}` | checksum dialogs, the verification in §3's workflow | none | paths in, digests or a verification report out | `CancelToken` throughout | reads the named files only | already toolbox-shaped: pure, typed, cancellable |
+| Directory comparison | `rc_core::compare::compare_directories_by_content` | Compare directories | none | two locations in, per-entry differences out | bounded by the trees compared | reads only | the result is a UI-typed enum in places; a plain data form would be needed before exposure |
+| Archive listing | `rc_archive` backends through `rc_core::location::Location` | the panel's archive mode, unpacking | none | location in, entries out | bounded reads | unpacking is a destination-approved operation | listing is ready; extraction must stay behind the existing approval |
+
+**What the review establishes.** Every operation above is already a headless function taking typed input and
+returning typed output; the application is a caller of them, not their owner. That is what makes a shared
+toolbox possible without a second implementation.
+
+**What is missing, and it is the same thing six times.** There is no single place that a *non-UI* caller can
+call to have the policy decision, the cancellation token and the resource bound applied together. Each
+operation has the pieces; none has one entry point that does all three. That wrapper — one per operation
+class, not a framework — is the smallest missing connection, and it is deliberately not built in this
+stabilization slice.
+
+**What must not be exposed, and is not.** Raw command dispatch (`cm_*`), arbitrary shell execution and
+unrestricted file-system access stay out of any future toolbox by construction: the `cm_…` catalogue is a
+keyboard surface, and the operations above are the capabilities.

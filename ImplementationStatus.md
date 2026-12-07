@@ -11307,3 +11307,63 @@ Actions artifact, passed ZIP integrity checks and contains a PE x64
 executable with the expected runtime files. The checksum, exact commands
 and remaining practical Windows acceptance are in
 [DevelopmentHandoff.md](DevelopmentHandoff.md).
+
+## 2026-12-06 — Phase 42.3a (integration branch): the ordinary workflow, end to end
+
+Independent branch `integration/native-workflow-polish` from `683d630`. A stabilization slice: no new
+capability, no new architecture, no change to progressive analysis or synthesis.
+
+### What was delivered
+
+**One end-to-end fixture over the real application commands** (`crates/rcommander/tests/native_workflow.rs`,
+3 fixtures). It drives search → accept → reveal → F3 → F4 → save → re-preview → F5 copy with a collision →
+checksum verification → directory comparison, over a temporary tree with nested folders, similar names, a
+Unicode name and an occupied destination, and it asserts that no provider is configured before it starts.
+
+Three things it pins that no existing fixture did:
+
+- **The journey, not the steps.** The reveal is *followed* by the viewer, the editor, the copy and the
+  verification, so a regression in how one hands to the next — a lost selection, a stolen focus, a stale
+  preview — fails here rather than in the field.
+- **File identity by path.** The revealed row is asserted to be *that* file, and the file the copy is made
+  from is the file the checksum verifies. The workflow's own failure mode — copying something other than what
+  the person believes is selected — is what the assertions are shaped to catch.
+- **The collision and the interruption.** The copy meets a destination file of the same name and must ask;
+  an operation whose source disappears mid-flight must report and leave both folders as they were.
+
+### Defects found, and their disposition
+
+The investigation found **no confirmed integration defect**. What it found instead were three of my own wrong
+assumptions about the surfaces, each corrected against the code rather than the reverse:
+
+- a reveal into a directory a panel already shows keeps that panel (§8's rule — correct, and now exercised
+  both ways);
+- the copy destination is the other panel's *current* folder, which after a reveal is wherever that panel was
+  put — the fixture now reads the destination from the review instead of assuming it;
+- `cm_list`, `cm_edit` and `cm_copy` are the command ids, and the viewer and editor both hand the path back to
+  the view layer rather than acting themselves.
+
+No production code was changed, so there is no defect correction to commit separately. Recording that honestly
+matters more than manufacturing a fix: the workflow's ordinary path is intact as far as a headless fixture can
+show.
+
+### Documentation
+
+`Docs/NativeWorkflowWalkthrough.md` — the workflow in a person's words; `Docs/ManualAcceptance-NativeWorkflow.md`
+— a 13-step checklist for a real desktop; `Docs/CommandInventory.md` §10 — the shared-toolbox readiness review
+(seven operations, their callers, contracts, cancellation and limits, and the one connection each is missing).
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `native_workflow` fixtures | **3 passed** |
+| `no_ai_file_manager` | **9 passed** |
+| `ui_smoke` | **122 passed**, 1 ignored |
+| `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | clean |
+
+**What is not claimed**: no native Linux or Windows desktop acceptance was run. Focus, key handling and window
+behaviour on a real session are what the manual checklist is for, and a headless fixture or a cross-compilation
+is not a substitute. The workspace-wide suites were not re-run in this worktree on this branch; the branch
+changes only test files and documentation.
