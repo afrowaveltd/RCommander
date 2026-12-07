@@ -11294,3 +11294,16 @@ were **3,279 passed, 0 failed, 15 ignored** and all-targets results were
 [DevelopmentHandoff.md](DevelopmentHandoff.md) for exact commands and
 fixture scope. Hosted quality gates `47917253093` and Windows portable
 build `47917253268` are pending in this checkpoint.
+
+## Phase 43.6 recovery — required automated acceptance passed
+
+[Quality gates 47917253093](https://github.com/afrowaveltd/RCommander/actions/runs/47917253093)
+and [Windows portable build 47917253268](https://github.com/afrowaveltd/RCommander/actions/runs/47917253268)
+passed on `0a13ef9cd44bee9db40a771d4dc965e9fd18ffdc` with hosted Rust
+1.100.1. Linux CI matched the local workspace count of 3,279 passing and
+15 ignored. The portable Windows chat suite passed 130 with one opt-in
+live edit ignored. The `windows-test-48` package matched the downloaded
+Actions artifact, passed ZIP integrity checks and contains a PE x64
+executable with the expected runtime files. The checksum, exact commands
+and remaining practical Windows acceptance are in
+[DevelopmentHandoff.md](DevelopmentHandoff.md).

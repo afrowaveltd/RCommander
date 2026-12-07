@@ -3046,3 +3046,35 @@ and range reports remain visible. Exercise the end action and confirm that
 the accepted reports still copy. If synthesis fails in practical use,
 record the coverage, provider message, and whether an explicit retry
 reuses the reports.
+
+### Hosted acceptance and verified Windows portable package
+
+The mandatory hosted jobs passed on
+`0a13ef9cd44bee9db40a771d4dc965e9fd18ffdc` with Rust 1.100.1.
+[Quality gates 47917253093](https://github.com/afrowaveltd/RCommander/actions/runs/47917253093)
+finished at 2026-12-07 21:25:47 UTC. The Linux workspace passed 3,279,
+failed 0, and ignored 15. Linux Clippy and release, native Windows
+regressions, and the downloadable Windows test build passed. The two
+opt-in hosted jobs for SFTP and snapshots were skipped.
+
+[Windows portable build 47917253268](https://github.com/afrowaveltd/RCommander/actions/runs/47917253268)
+finished at 21:22:40 UTC. Its native chat suite passed 130, failed 0,
+and ignored one opt-in live edit. Both the GitHub Actions artifact and the
+[Windows portable ZIP](https://github.com/afrowaveltd/RCommander/releases/download/windows-test-48/RCommander-Windows-x64.zip)
+were downloaded and compared byte for byte. All 105 ZIP entries passed CRC
+verification. The package includes a PE x64 executable and the expected
+runtime resources. The `windows-test-48` tag resolves to the implementation
+SHA. The previous `windows-test-47` download is also available.
+
+```text
+SHA-256  45f756fb5477d201a30708d265a0c126ab87bc9394c8ed5b56edece342bf46d4
+```
+
+Implementation commits on `development/saturday-workspace-followup` were
+`bcc7007` (copy ownership), `4cd348c` (automatic synthesis), `008fd27`
+(owner actions), and `0a13ef9` (terminal stage contracts). Changes cover
+the chat model, progressive worker and synthesis adapter, remote grant
+retirement, shared chat controls, application fixtures, shared composition
+wording, the EN/CS/AR locale packs and the EN/CS chat help. Subsequent
+development-branch commits record evidence only. Practical Windows use
+with the intended local model remains the owner acceptance step.
