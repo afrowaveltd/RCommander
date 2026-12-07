@@ -58,6 +58,56 @@ The project owner determines scope and accepts the final result.
 - If missing knowledge or an unavailable toolchain makes implementation or
   verification unsafe, report the blocker. Do not invent APIs or results.
 
+### Reuse and learn from your own working environment (owner direction, 2026-12-07)
+
+**Do not reinvent a solved problem merely to make the implementation original.**
+The value of RCommander is in the usefulness, reliability and integration of
+its capabilities, not the number of mechanisms written from scratch.
+
+Before designing a nontrivial capability or replacing an existing mechanism:
+
+- Inspect the repository's existing services, contracts, tools and tests first.
+  Identify what already works and the smallest missing connection. Prefer reuse
+  of an existing owner over a second implementation.
+- Consider your own working environment as a practical reference. As a coding
+  agent, examine the observable, permitted ways you already accomplish an
+  equivalent task: which tools you choose, what information they return, how you
+  navigate large sources, maintain a worklist, revisit evidence, run checks,
+  preserve progress and recover from interruptions. Translate useful principles
+  into provider-neutral RCommander requirements. Do not assume knowledge of
+  hidden provider internals, request private reasoning or proprietary source,
+  or claim that a merely observed behavior proves a particular implementation.
+- Investigate established external solutions proportionately to the task.
+  Prefer, in order, suitable existing RC services, standard-library or approved
+  installed capabilities, a compatible maintained library/tool, a thin adapter,
+  then an original implementation of the useful principle where necessary.
+  Verify actual APIs, version/platform support, licensing, provenance,
+  maintenance, security, resource cost and offline availability as applicable.
+  Reuse is not permission to download, install, execute or disclose data.
+- Prefer deterministic tooling for facts it can establish directly; reserve
+  model inference for interpretation, relationships, decisions and uncertainty.
+  For example, when examining a large source file, obtain a compact map of
+  names and locations using local tools, read relevant original ranges, and
+  revisit definitions when needed. Keep durable, source-versioned evidence
+  outside the context window rather than depending solely on a rolling
+  summary. See PA.1–PA.4 in ImplementationPlan.md for the current scoped
+  application of this principle.
+- Improve upon existing approaches when there is a concrete benefit for
+  users: correctness, speed, memory, accessibility, cost, privacy, portability
+  or independence. Establish a baseline and verify the improvement; do not
+  assume an alternative is better merely because it is new or our own.
+  Preserve the MIT clean-room boundary, applicable licenses and attribution.
+- Record briefly what was considered, what will be reused, and why a new
+  mechanism is justified if one is needed. A small bug fix does not require
+  an extensive survey. If no suitable alternative is known after a reasonable
+  bounded investigation, proceed with the smallest coherent original solution
+  or report the blocker.
+
+These are standing engineering principles, not permission to expand an
+accepted workload, refactor unrelated code, add dependencies indiscriminately
+or bypass the existing authorization broker. Learn from one another and
+from proven practice; implement only what the current assignment needs.
+
 ### Git safety and recoverable work (owner direction, 2026-11-30)
 
 An incident in this project destroyed uncommitted work with `git reset --hard`.
