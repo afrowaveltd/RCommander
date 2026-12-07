@@ -8587,7 +8587,29 @@ mod tests {
             .open_in(Side::Left, Location::local(other.path()))
             .unwrap();
         model.left.selection.toggle("other.log");
-        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        // Continuing must be accepted once the stopped round has retired. The send consults two facts
+        // (its own busy guard and the verification gate), and a fixture must not assume that observing
+        // them a microsecond earlier is the same as them still holding — so the wait is on the *call*:
+        // the only outcome retried is "still busy", and anything else breaks out at once.
+        let busy = CommandOutcome::Failed(model.t("ai.chat.busy"));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut continued = busy.clone();
+        while Instant::now() < deadline {
+            continued = model.chat_continue_original();
+            if continued != busy {
+                break;
+            }
+            model.poll_chat();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            continued,
+            CommandOutcome::Ok,
+            "chat_running={} verifying={} workspace_stopping={}",
+            model.chat_is_running(),
+            model.verification_gate.is_busy(),
+            model.chat_workspace_is_stopping()
+        );
         settle(&mut model);
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 10);
