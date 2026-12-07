@@ -64,6 +64,126 @@ vertical slice before broad expansion. These entries are planned work, not
 claims of implementation. No roadmap entry implicitly expands an approved
 workload or authorizes external or privileged operations.
 
+### PA — Adaptive progressive analysis and synthesis budgets (owner priority, 2026-12-07)
+
+**Immediate stabilization priority for the next development session (2026-12-08).**
+Run after the current provider-recovery work is safely checkpointed, before new
+capability expansion. This promotes the text-analysis budget follow-up from the
+future REA backlog into the active integration queue. Reuse 16.10c, the verified
+range-finding/coverage contract and Phase 43.6's synthesis lifecycle. Preserve
+existing phase IDs and the last verified Windows portable artifact.
+
+**Owner principle: give the model room to work; constrain it only where a real
+context, generation, memory, quota, cost or explicit owner limit requires it.**
+The default should be adaptive and generous for capable models, not the narrowest
+budget shared by all models. Ordinary no-AI file management and ordinary bounded
+tool reads must remain unaffected.
+
+**Real acceptance observation (2026-12-07):** Strata with
+`qwen3.8-flash-next-iq3_s` read a 12,342-byte Czech C-programming transcript in
+two ranges (0–8192 and 8192–12342). It correctly identified the first artificial
+chunk boundary, carried forward the subject, and recognized the last range.
+Automatic synthesis then reported provider finish reason `length`; accepted
+findings remained visible and the incomplete-answer copy action was available.
+This is a live observed failure of consolidation, not a reading failure.
+The failed synthesis stage, actual request output allowance and contribution of
+reasoning are not established by the screenshot. Diagnose those before changing
+retry behavior. Do not treat 100% read coverage as proof of a completed answer.
+
+**Current code facts (reinspect before implementation):** `rc_core::original_text`
+limits ordinary/range reads to 8192 bytes; `rc_runtime::original_analysis`
+uses a 768-token output reserve, 256-byte overlap, 768-byte continuity summary,
+4096-byte report limit and a 1024-character report instruction.
+`rc_runtime::workspace_synthesis` caps intermediate output at 768 tokens and
+final output at 4096 tokens, also deriving byte/character limits and input
+allowances. The application additionally clamps synthesis output to its configured
+retry ceiling. These are multiple interacting restrictions, not one parameter.
+A provider's `length` outcome must still never be silently accepted as a
+complete stage.
+
+#### PA.1 — Diagnose and establish a coherent effective budget
+
+- Reproduce the reported length failure with a deterministic recording provider.
+  Record the stage, effective context, requested/effective generation allowance,
+  available reasoning/answer usage, provider finish reason and applicable caps.
+  Surface useful localized diagnostics without dumping private source or prompts.
+  An authorized bounded live Strata retest is separate evidence.
+- Reconcile model catalogue, runtime-reported effective context, provider-specific
+  generation constraints, reasoning settings, explicit user output limits,
+  current authorization/egress and admitted quota/cost. Distinguish tokens, bytes,
+  characters and provider accounting; do not assume a universal chars/token
+  ratio or infer that a nominal context is usable at runtime.
+- Use one coherent per-request analysis budget or a small shared policy with
+  typed limits, not scattered conflicting clamps. Keep finite hard safety bounds.
+  Preserve small-window behavior, explicit owner limits and conservative fallback
+  when capability information is unknown. Show the effective limits in existing
+  analysis/generation details, not a mandatory new settings screen.
+
+#### PA.2 — Generous adaptive reading and continuity
+
+- Scale original-analysis range size, overlap, continuity notes, report length
+  and generation allowance together according to the actual usable context and
+  requested detail. Distinguish the ordinary 8 KiB safe text-read default from
+  an explicitly bounded progressive-analysis read; do not globally enlarge
+  unrelated tool payloads or weaken source/permission validation.
+- Initial tuning candidates (not normative caps; validate by measurement):
+  effective contexts 4K/8K/16K tokens: roughly 2–4/8/8 KiB source ranges;
+  32K/64K: 16/32 KiB; 128K–256K: 64 KiB; 512K–1M: up to 128 KiB.
+  Grow overlap from 256 B toward 1–2 KiB, continuity from 768 B toward
+  2–4 KiB and report capacity from 4 KiB toward 8–16 KiB or more where
+  the objective needs it and the budget allows. These are starting ceilings,
+  not guaranteed fit or a requirement to fill the window.
+- Keep the original question, untrusted evidence boundary, UTF-8/encoding
+  correctness, exact byte spans, overlap semantics, cancellation, source
+  fingerprint and durable checkpoints. Recalculate for a smaller replacement
+  model without gaps, duplicate accepted spans or rereading verified work.
+  Avoid truncating important findings to an arbitrary small character cap.
+
+#### PA.3 — Generous synthesis, detailed answers and bounded recovery
+
+- Replace the fixed 768-token intermediate and 4096-token final ceilings with
+  context- and task-aware generation budgets. On a capable model, investigate
+  intermediate allowances of 2K–4K or more and final allowances of 8K–16K or
+  more for requested detailed analysis, subject to provider and explicit owner
+  limits, input room, reasoning overhead and admitted resource budget. Small
+  models retain the necessary bounded hierarchical reduction. Keep output
+  character/byte instructions, validation and retention consistent with the
+  actual token allowance; a larger token cap alone is not a sufficient fix.
+- Respect the owner's requested level of detail (brief explanation vs detailed
+  analysis of a large or complex source). Avoid needless repeated reductions
+  when confirmed findings fit a single final request; use the existing bounded
+  composer where reduction is necessary, keeping source provenance.
+- On a genuine output-limit finish, allow a bounded, metered retry with more
+  room if permitted, or a smaller evidence group/appropriate compression when
+  context actually requires it. No infinite retries, no silent model/remote
+  switch, no ignoring explicit caps or blindly restarting reading. Retain
+  accepted findings and coverage, preserve copy and retry actions, and explain
+  the actual stage and limit if synthesis still cannot complete. Do not promote
+  a truncated intermediate or final response to a completed result.
+- Preserve partial-summary/continue/end/retry semantics and stale-source
+  invalidation across all stages. No ledger mutex during inference; all calls
+  use existing admission/settlement. Maintain existing privacy policy and
+  cancellation. Do not change unrelated provider recovery or add new providers.
+
+**Acceptance and order:** test-first PA.1, then PA.2 and PA.3 as separately
+recoverable verified increments. Cover small effective windows and 32K/64K/
+256K/1M-capable model configurations (simulated where necessary), multilingual
+Czech and Arabic plus code, short and detailed objectives, multi-pass and
+multi-source analysis, a context downgrade, explicit low output setting,
+length failure followed by a bounded successful retry and exhausted retry,
+cancellation, changed sources, privacy and quota. Compare source coverage,
+quality of retained findings, actual request count, usage and wall time before
+and after; do not claim quality or speed gains from mock responses. Prove a
+detailed final answer can exceed the old cap where allowed, with no silent
+truncation. Run real application-path fixtures, workspace/all-targets tests,
+fmt, Clippy, Windows cross-check/release and hosted Windows portable build.
+Re-run the owner's Czech transcript with Strata where authorized, then a larger
+complex document and a genuinely small-context model; report real-provider
+results separately. Keep the last known-good artifact and do not claim native
+Windows acceptance from cross-compilation. Record evidence and actual selected
+budget defaults in status/handoff. This is stabilization of existing behavior,
+not authorization for new unrelated features.
+
 ### Compact chat and original-analysis details (owner request, 2026-12-02)
 
 **Ready, small independent usability slice:** [#62](https://github.com/afrowaveltd/RCommander/issues/62), Stage A/K, cross-reference 14.8/14.9 and 16 chat UI. Build on the verified original-analysis foundation (#56/#60/#61). No dependency on multi-file analysis (#57), document creation (#58), or the provider-independent generation settings follow-up (#53).
@@ -10533,13 +10653,9 @@ features. No guarantee that every device or binary can be recovered.
   opt-in Afrowave web sharing of reviewed, versioned, non-private knowledge.
   Downloads and community contributions are untrusted; integrity, review and
   permission checks remain mandatory, and offline use remains possible.
-- **Adaptive progressive evidence budgets:** existing text analysis should
-  eventually scale source range, overlap, continuity and report/output budgets
-  with effective model context and purpose, while retaining separate conservative
-  ordinary-read limits. Start with measured small/medium/large caps, never infer
-  tokens from bytes without a conservative budget, preserve exact source spans
-  across model changes, and later use semantic/instruction boundaries for binary
-  evidence. Verify quality, request count, accounting, latency and cancellation.
+- **Adaptive progressive evidence budgets:** promoted to the immediate
+  stabilization queue as PA.1–PA.3 above (owner decision, 2026-12-07).
+  Later binary/semantic-boundary extensions remain backlog only.
 
 ### Printer recovery acceptance — diagnostic monoscope (planned)
 
