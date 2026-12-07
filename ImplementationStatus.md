@@ -11165,3 +11165,55 @@ instruction text. Those changes are correct whatever happens to the trigger, and
 3. **Retry after a failed synthesis** without re-reading.
 4. **A synthesis response that was truncated or filtered** must not be marked complete.
 5. **Live acceptance**, still not run: no authorized local service was driven.
+
+## 2026-12-06 — Phase 43.6: attempted, not delivered — the trigger stays disconnected
+
+This phase set out to wire the automatic synthesis trigger and the three partial-analysis actions. **It is
+not delivered**, and the working tree is byte-identical to `7b9c724` because the attempt was reverted rather
+than shipped half-switched. This note records what was learned so the next attempt starts further along.
+
+### What was built, verified, and then reverted
+
+- **The trigger** in `run_chat`, guarded by the corrected `needs_synthesis` (settled reading, no workspace
+  analyses, single-report shortcut only for a single-source selection).
+- **`synthesise`** through `call_once` (metered dispatch) with `SynthesisStages::ANSWER`, plus
+  `stage_is_complete`, which refuses a stage whose finish reason is not a normal completion — the typed
+  outcome the brief asks for rather than string matching.
+- **Four events** (`SynthesisStarted`, `SynthesisStage`, `SynthesisAnswer`, `AnalysisSynthesisFailed` with the
+  provider's own reason) and the session state behind them.
+- **The three owner actions**: `summarize_analysis_so_far`, `end_analysis` (keeps findings, spans and
+  coverage; only stops further work) and `retry_analysis_synthesis`, with a compact control row in the
+  analysis panel, plus EN/CS/AR strings.
+
+All of it compiled, and the application suite was green except one legacy UI fixture.
+
+### Why it was reverted
+
+`analysis_details_and_progressive_copy_survive_failure_and_continuation` — an interrupted-then-continued
+analysis fixture — failed once the trigger ran: its final *copy response* control became disabled, meaning
+the response fragment set was empty after consolidation in that fixture's small window. Reproducing the
+cause needed more debugging than the remaining capacity allowed, and the fixture is exactly the kind that
+Phase 43.5 showed must not be relaxed to make a claim pass.
+
+Shipping the trigger with that failure unfixed would have left the lifecycle half-switched — the owner can
+neither ask for a partial answer nor decline one — and would have put an unverified workflow into the
+Windows build needed for practical acceptance. Reverting keeps the branch at its last verified state.
+
+### The exact continuation point
+
+1. Reproduce the disabled-copy defect with the trigger on: instrument `response_fragments()` and
+   `latest_response.complete` at the moment `SynthesisAnswer`/`AnalysisSynthesisFailed` arrive, in a small
+   window where consolidation fails. The suspicion is that the streaming line is finished or popped before
+   the repair, leaving `can_copy` false — which would also mean the owner cannot copy a failed
+   consolidation's findings, a real defect independent of the trigger.
+2. Re-apply the reverted work from this phase's description above (it is small and self-contained).
+3. Add the end-to-end acceptance fixture the phase requires, which must fail when the trigger is
+   disconnected and when the worker stops retaining findings.
+4. Then the three actions and the retry path.
+
+### State of the branch
+
+Working tree identical to `7b9c724`; the last verified implementation is `a5fef2c` with **3,269 workspace**
+and **3,246 all-targets** passing and both hosted workflows green (quality gates `47896249885`, portable
+`47896258533`). The downloadable Windows artifact from that run is the one to use for practical acceptance;
+nothing in it claims automatic consolidation.
