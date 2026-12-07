@@ -11282,3 +11282,15 @@ The focused chat suite passed **254**, failed **0**, and ignored **1**
 opt-in live local edit. The fixtures cover single-source shortcut, partial
 multi-source consolidation, connection failure, cancellation, and source
 change between stages. The full verification matrix follows.
+
+## Phase 43.6 recovery — local acceptance complete
+
+Implementation `0a13ef9cd44bee9db40a771d4dc965e9fd18ffdc` is on
+`origin/development/saturday-workspace-followup`. Formatting, focused
+chat, workspace, all-targets, workspace Clippy with warnings denied,
+Windows GNU cross-check and Linux release build passed. Workspace results
+were **3,279 passed, 0 failed, 15 ignored** and all-targets results were
+**3,256 passed, 0 failed, 15 ignored**. See
+[DevelopmentHandoff.md](DevelopmentHandoff.md) for exact commands and
+fixture scope. Hosted quality gates `47917253093` and Windows portable
+build `47917253268` are pending in this checkpoint.

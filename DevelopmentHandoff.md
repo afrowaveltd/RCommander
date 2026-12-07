@@ -3003,3 +3003,46 @@ The focused suite `cargo test --locked -p rcommander --lib chat` passed
 Rust/Cargo 1.97.1. The source-change and connection-replay regressions were
 both red before the corrections (exit 101). At this checkpoint the full
 local matrix, hosted quality gates and Windows portable build are pending.
+
+### Local verification and hosted runs
+
+All local gates below ran against
+`0a13ef9cd44bee9db40a771d4dc965e9fd18ffdc` on Linux x86_64 with Rust/Cargo
+1.97.1 and separate temporary profiles. The final implementation SHA is
+on `origin/development/saturday-workspace-followup` and descends from the
+roadmap commit `8ac24bf`. The diagnostic failure remains isolated on
+`recovery/phase-43-6` at `96304d8`.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rcommander --lib chat` | 254 passed, 0 failed, 1 ignored |
+| `cargo test --locked --workspace` | 3,279 passed, 0 failed, 15 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,256 passed, 0 failed, 15 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 |
+
+The ignored suite entries are opt-in live services, Codex capacity
+exchanges, engine startup, and UI snapshots. Local Windows evidence is a
+GNU cross-check. The new application acceptance uses recording providers
+in the real chat and dispatcher. One agent implemented and reviewed the
+change. Practical Windows use and real model answer quality remain manual.
+
+The hosted jobs were dispatched against the same implementation SHA.
+[Quality gates 47917253093](https://github.com/afrowaveltd/RCommander/actions/runs/47917253093)
+and [Windows portable build 47917253268](https://github.com/afrowaveltd/RCommander/actions/runs/47917253268)
+were in progress at this checkpoint. The earlier portable build from
+[a5fef2c, run 47896258533](https://github.com/afrowaveltd/RCommander/actions/runs/47896258533)
+is still the verified Windows download while these run. The two optional
+hosted jobs for live SFTP and snapshots were skipped by dispatch defaults.
+
+For practical Windows acceptance, extract the portable package and use a
+temporary configuration with the intended local model. Analyze a text file
+long enough to pause, with recognizable facts near its start, middle and
+end. Check the partial coverage copied with the first summary, then
+continue to the final single answer. Check that the earlier partial answer
+and range reports remain visible. Exercise the end action and confirm that
+the accepted reports still copy. If synthesis fails in practical use,
+record the coverage, provider message, and whether an explicit retry
+reuses the reports.
