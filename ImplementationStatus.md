@@ -11078,3 +11078,83 @@ introduces; its assertions were updated to the new contract, with the reports st
 - **Headroom, not parity:** the answer is one request per reduction group, so a very large source costs more
   requests than the reading did with a small window. That is inherent to consolidation and is bounded by the
   same window arithmetic.
+
+## 2026-12-06 — Phase 43.5: evidence ownership corrected, and what Phase 43.4 does not yet do
+
+An independent review of `progressive.rs` and `chat.rs` claimed two integration defects. **Both were real**,
+and both had the same cause: the analysis evidence was kept as two parallel collections.
+
+### The reproduced root causes
+
+1. **The worker kept no reports.** After `AnalysisCheckpoint::accept`, the worker pushed the span into
+   `source.ranges` and moved the report text into `ChatEvent::AnalysisRange`, keeping nothing. So
+   `needs_synthesis` saw no contributing reports (and therefore could never have run), and
+   `WorkspaceSynthesis::new` would have refused a source whose reports and spans differ in length.
+2. **The window kept no spans.** The event consumer appended `report` to `entry.reports` and never the span,
+   so the session's evidence was the mirror-image inconsistency — the shape that makes a synthesis about
+   nothing, or about the wrong bytes.
+3. **Premature synthesis was also real**, independently of the above: `run_chat` consolidated whenever a
+   pass returned successfully, and a pass stops at `RANGES_PER_PASS` with source still unread. A completed
+   reading pass would have been treated as a completed analysis.
+
+This is why Phase 43.4's own fixtures passed while the pipeline could not work: they exercised the composer
+directly, and the one application-level fixture asserted the *pre-synthesis* behaviour — the reports staying
+in the transcript. A green composer test was not evidence that the pipeline invoked it, exactly as the brief
+warned.
+
+### What was corrected
+
+`RangeFinding { span, report, model }` is now one record. The worker keeps the finding it accepted and hands
+the *same* record to the window, so the two copies agree by construction. The durable workspace record
+already paired span and text, so a restored analysis converts into the same record rather than a report list
+beside a separate span list. Source invalidation clears findings — both halves, together. Two accessors
+(`chat_analysis_findings`, `analysis_reports_kept`) expose the evidence to the view and to tests.
+
+`needs_synthesis` was corrected to require a **settled** reading (`!session.pending()`), to treat a failed
+source as settled-but-partial rather than pending, to apply the single-report shortcut only when the selection
+is exactly one source, and to leave workspace analyses to their explicit document composition.
+
+### What is *not* wired, and why — a correction to Phase 43.4
+
+**Automatic synthesis is not triggered.** The consolidation path (`synthesise`, `needs_synthesis`,
+`SynthesisStages::ANSWER`) was implemented in Phase 43.4 and this phase found that its trigger cannot be
+switched on safely yet: with the evidence defect fixed, a finished reading really does make further requests,
+which changes what several verified analysis fixtures observe; and the owner-facing partial-analysis actions
+that must accompany automatic synthesis (continue / summarise what has been read / end) do not exist. Wiring
+the trigger without them leaves the lifecycle half-switched — an answer appearing with no way to ask for a
+partial one or to decline it. The Phase 43.4 status section claimed the pipeline end-to-end; **that claim was
+wrong and is corrected here.** `SynthesisStages::ANSWER` and the composer's staged API remain, verified by
+their own fixtures, ready for the trigger.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,269 passed, 0 failed, 15 ignored** (3,268 preserved, 1 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,246 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New fixture: `every_committed_finding_keeps_the_span_it_was_produced_from` drives the application path — a
+real analysis over a temporary file — and asserts that every committed finding has a contiguous span, a
+non-empty report and its model, that the spans account for exactly the bytes the checkpoint covers, and that
+the evidence is kept.
+
+### Fixtures that changed, and why
+
+Several application fixtures counted "the model was called N times" or asserted on the *last* request. With
+consolidation wired (during the work on this phase) a finished reading makes further requests, so they now
+count **reading** requests through a shared helper (`reading_requests`), which identifies them by their own
+instruction text. Those changes are correct whatever happens to the trigger, and they are kept.
+
+### Remaining, in priority order
+
+1. **Wire the automatic trigger** together with the partial-analysis actions, and update the analysis
+   fixtures that observe request counts and transcripts.
+2. **The owner's choice when reading stops**: continue / summarise what has been read / end analysis, with
+   the answer labelled partial from the application's own coverage.
+3. **Retry after a failed synthesis** without re-reading.
+4. **A synthesis response that was truncated or filtered** must not be marked complete.
+5. **Live acceptance**, still not run: no authorized local service was driven.
