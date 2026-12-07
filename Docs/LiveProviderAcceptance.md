@@ -104,3 +104,30 @@ Once the three calls above are green, a bounded workload acceptance can be autho
 4. stop there, and inspect the journal.
 
 The prompt is the owner's, the output limit stays small, and the run is one step.
+
+## Provider recovery by hand, when the owner wants to see it
+
+Phase 43.1's behaviour is proven by deterministic fixtures over the real code path. Seeing it with a real
+engine is a separate, owner-authorized exercise, because it starts a service on this machine and loads a
+model. The scenario is:
+
+1. In **Models**, configure Strata as the first entry of the chat route and Ollama as the second, both with
+   an executable path. Approve each start command **with** "start automatically" — that approval is what
+   makes a recovery unattended; without it the review appears first, and declining it still allows the local
+   fallback.
+2. Stop Strata (`strata serve` is not running) and leave Ollama running.
+3. Ask a question in the chat window. What should happen: a line naming Strata and "preparing to start it",
+   then the service starting and the model loading, then either the same provider answering or — if the
+   start cannot work — a line saying Strata could not be started and that Ollama is being used, followed by
+   one answer.
+4. What must be true afterwards: the question appears **once** in the transcript, one answer follows, the
+   status row names the model that actually answered, and the chat input still holds whatever was typed
+   while the recovery ran.
+5. To see the fallback path deliberately, point Strata's executable at a program that exits immediately,
+   ask again, and confirm the same single-question/single-answer outcome with the fallback named.
+
+Stop anything the application started before finishing (`Stop service` in **Models**), and do not leave a
+model loaded that would not otherwise be.
+
+If none of this is run, the honest statement is the one in `ImplementationStatus.md`: the recovery is
+verified by fixtures, not by real inference.

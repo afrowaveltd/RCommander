@@ -1901,6 +1901,8 @@ profiles), cross-referenced to Phases 38, 39 and 43.
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
+| Hosted quality gates `47797337364` (`7cf6104`) | success — Linux workspace, Windows authentication guard, Windows test build; opt-in jobs skipped by design |
+| Hosted portable test build `47797341594` (`7cf6104`) | success |
 | Hosted quality gates `47709450997` (`d3c7ace`) | success — Linux workspace, Windows authentication guard, Windows test build; opt-in jobs skipped by design |
 | Hosted portable test build `47709454465` (`d3c7ace`) | success |
 | Lifecycle tests under `env -i PATH=<empty>` | reproduced the 3 CI failures before the fix; 18 passed after |
@@ -2507,7 +2509,7 @@ window itself.
 | Revision | Scope |
 | --- | --- |
 | (this slice) | `rc_core::routing::candidates`, the frozen request, `model/chat_recovery.rs`, the off-thread automatic start, the dispatch accounting fix, the chat model selector, 22 fixtures |
-| (this slice, docs) | Status, handoff, `Docs/ProviderNeutrality.md` §4 |
+| (this slice, docs) | Status, handoff, `Docs/ProviderNeutrality.md` §4, the manual procedure in `Docs/LiveProviderAcceptance.md` |
 
 ### Decisions worth reading
 

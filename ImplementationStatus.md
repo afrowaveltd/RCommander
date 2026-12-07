@@ -10679,6 +10679,14 @@ route untouched, automatic restoring the route, and the recovery sentence drawn 
 and the lifecycle tests in `model/local_service.rs`, which now assert the new contract instead of the old
 one.
 
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47797337364` | `7cf6104` | **success** — Linux workspace, Windows authentication guard and Windows test build (downloadable artifact) all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47797341594` | `7cf6104` | **success** |
+| Runs `47796930159`/`47796934687` | `ee574fd` | cancelled by the author once four more fixtures changed the revision, rather than left to report a result for code that had moved on |
+
 ### What the new fixtures found
 
 - **The chat combo box had no accessible name.** `egui_kittest`'s accessibility check reported it on the
