@@ -2506,7 +2506,7 @@ window itself.
 
 | Revision | Scope |
 | --- | --- |
-| (this slice) | `rc_core::routing::candidates`, the frozen request, `model/chat_recovery.rs`, the off-thread automatic start, the dispatch accounting fix, the chat model selector, 18 fixtures |
+| (this slice) | `rc_core::routing::candidates`, the frozen request, `model/chat_recovery.rs`, the off-thread automatic start, the dispatch accounting fix, the chat model selector, 22 fixtures |
 | (this slice, docs) | Status, handoff, `Docs/ProviderNeutrality.md` §4 |
 
 ### Decisions worth reading
@@ -2543,8 +2543,8 @@ in the catalogue is untouched, and a fixture asserts exactly that after a select
 | Gate | Result |
 | --- | --- |
 | `cargo fmt --all --check` | clean |
-| `cargo test --locked --workspace -j 16` | **3,241 passed, 0 failed, 15 ignored** (3,223 preserved, 18 added) |
-| `cargo test --locked --workspace --all-targets` | **3,218 passed, 0 failed, 15 ignored** |
+| `cargo test --locked --workspace -j 16` | **3,245 passed, 0 failed, 15 ignored** (3,223 preserved, 22 added) |
+| `cargo test --locked --workspace --all-targets` | **3,222 passed, 0 failed, 15 ignored** |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |

@@ -10657,24 +10657,27 @@ question typed while a Strata profile loads is still there afterwards and is not
 | Gate | Command | Result |
 | --- | --- | --- |
 | Formatting | `cargo fmt --all --check` | clean |
-| Workspace tests | `cargo test --locked --workspace -j 16` | **3,241 passed, 0 failed, 15 ignored** (3,223 preserved, 18 added) |
-| All targets | `cargo test --locked --workspace --all-targets` | **3,218 passed, 0 failed, 15 ignored** |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,245 passed, 0 failed, 15 ignored** (3,223 preserved, 22 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,222 passed, 0 failed, 15 ignored** |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
 | Release build | `cargo build --locked --workspace --release` | exit 0 |
 
 New fixtures: 4 in `rc_core::routing` for the candidate API (order with verdicts, the connection each
 candidate names, agreement with `choose` across twelve catalogue shapes, and no route meaning no
-candidates); 1 in `rc_runtime::dispatch` for the abandoned reservation; 9 in
-`tests/provider_recovery.rs` (a stopped provider started for the question and answered exactly once; a
-provider that cannot start falling back to an already-running local one; a strict choice never widened; a
-preferred choice still answered; a draft typed during recovery not replacing the question; a stop retiring
-the recovery with a late ready event not reviving it; a temporary failure not disabling the provider; no
-remote provider used as an automatic fallback; and the selector listing the route with providers and
-localities); 4 in `src/ui/chat_window/model_tests.rs` (the selector present and named in EN, CS and AR on
-both surfaces, choosing a model binding the conversation while leaving the saved route untouched, automatic
-restoring the route, and the recovery sentence drawn where the question is); and the lifecycle tests in
-`model/local_service.rs`, which now assert the new contract instead of the old one.
+candidates); 1 in `rc_runtime::dispatch` for the abandoned reservation; 13 in `tests/provider_recovery.rs`
+(a stopped provider started for the question and answered exactly once; a provider that cannot start
+falling back to an already-running local one; a strict choice never widened; a preferred choice still
+answered; a draft typed during recovery not replacing the question; a stop retiring the recovery with a
+late ready event not reviving it; a temporary failure not disabling the provider; no remote provider used
+as an automatic fallback; an answer that had already started not replayed anywhere; declining the start
+falling back rather than abandoning the question; a disabled model never re-enabled by a fallback; the
+fallback answer keeping the conversation and naming the model that answered; and the selector listing the
+route with providers and localities); 4 in `src/ui/chat_window/model_tests.rs` (the selector present and
+named in EN, CS and AR on both surfaces, choosing a model binding the conversation while leaving the saved
+route untouched, automatic restoring the route, and the recovery sentence drawn where the question is);
+and the lifecycle tests in `model/local_service.rs`, which now assert the new contract instead of the old
+one.
 
 ### What the new fixtures found
 

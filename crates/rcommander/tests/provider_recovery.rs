@@ -36,6 +36,8 @@ struct Recorder {
 
 struct FixtureBackend {
     record: Arc<Mutex<Recorder>>,
+    /// Text to stream before the connection drops, for the "already answered something" case.
+    partial: Option<String>,
     /// Catalogue model ids whose connection is refused however healthy it looks.
     refuse: Arc<Mutex<Vec<String>>>,
     /// Which connections are up. A provider that is not running refuses the connection.
@@ -45,6 +47,34 @@ struct FixtureBackend {
 impl rc_runtime::Backend for FixtureBackend {
     fn has_local_weights(&self, _resolved: &rc_core::providers::ResolvedModel) -> bool {
         true
+    }
+
+    fn chat_stream(
+        &self,
+        resolved: &rc_core::providers::ResolvedModel,
+        request: &ChatRequest,
+        _control: &rc_llm::StreamControl,
+        on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        // A provider that produced something and then failed: the shape a retry must refuse.
+        if let Some(partial) = &self.partial {
+            self.record
+                .lock()
+                .unwrap()
+                .refused
+                .push(resolved.model_id.clone());
+            on_event(rc_llm::StreamEvent::Activity);
+            on_event(rc_llm::StreamEvent::Text(partial));
+            return Err(LlmError {
+                message: "the connection was lost mid-answer".into(),
+                notice: None,
+                transport: Some(HttpErrorKind::Connection),
+            });
+        }
+        let reply = self.chat(resolved, request)?;
+        on_event(rc_llm::StreamEvent::Activity);
+        on_event(rc_llm::StreamEvent::Text(&reply.content));
+        Ok(reply)
     }
 
     fn chat(
@@ -335,6 +365,7 @@ fn fixture_with_dead(catalog: ModelCatalog, everyone_ready: bool, dead: &[&str])
     }
     model.ai_backend = Some(Arc::new(FixtureBackend {
         record: record.clone(),
+        partial: None,
         refuse: refuse.clone(),
         ready: ready.clone(),
     }));
@@ -700,6 +731,155 @@ fn a_remote_provider_is_never_used_as_an_automatic_fallback() {
     assert!(
         fixing.model.last_error.is_some(),
         "with nothing local left, the owner is told why"
+    );
+}
+
+#[test]
+fn an_answer_that_had_already_started_is_not_replayed_anywhere() {
+    // The provider streamed an opening sentence and then lost the connection. Sending the whole
+    // question to the other provider would repeat the work that already happened, so nothing is
+    // retried and the owner is told why.
+    let scripts = tempfile::tempdir().unwrap();
+    let broken = failing_engine_script(scripts.path());
+    let catalog = catalogue(ProviderKind::Strata, Some(broken), false);
+    let mut fixing = fixture_with_dead(catalog, false, &[]);
+    fixing.mark_up("preferred");
+    let partial = "The folder contains".to_string();
+    fixing.model.ai_backend = Some(Arc::new(FixtureBackend {
+        record: fixing.record.clone(),
+        partial: Some(partial.clone()),
+        refuse: fixing.refuse.clone(),
+        ready: fixing.ready.clone(),
+    }));
+    fixing.ask("what is in this folder?");
+    assert_eq!(
+        fixing.answered(),
+        Vec::<String>::new(),
+        "no provider was asked a second time"
+    );
+    assert!(
+        fixing
+            .answer_lines()
+            .iter()
+            .any(|line| line.contains(&partial)),
+        "the partial answer is kept verbatim: {:?}",
+        fixing.answer_lines()
+    );
+    assert!(
+        fixing
+            .model
+            .last_error
+            .as_deref()
+            .is_some_and(|text| text.starts_with("recovery.output_unsafe")),
+        "and the reason is stated: {:?}",
+        fixing.model.last_error
+    );
+}
+
+#[test]
+fn declining_the_start_falls_back_instead_of_abandoning_the_question() {
+    // The owner approved this exact command but not automatic startup, so the first question opens the
+    // review. Answering "no" must not throw the question away: another local provider may still run it.
+    let scripts = tempfile::tempdir().unwrap();
+    let program = engine_script(scripts.path());
+    let catalog = catalogue(ProviderKind::Ollama, Some(program), false);
+    let catalog = authorize(catalog, scripts.path(), false);
+    let mut fixing = fixture_with_dead(catalog, false, &[]);
+    fixing.observe_ready("fallback");
+    fixing.model.chat_session.input = "answer this please".to_string();
+    let _ = fixing.model.chat_send();
+    // Run until the review is on screen.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !fixing.model.service_awaiting_review() {
+        assert!(std::time::Instant::now() < deadline, "no review appeared");
+        fixing.model.poll_chat();
+        fixing.model.poll_local_service();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The owner answers "no" by dismissing it.
+    fixing.model.dialogs.pop();
+    fixing.settle();
+    assert_eq!(
+        fixing.answered(),
+        ["fallback-model"],
+        "the question was offered to the other local provider: {:?}",
+        fixing.model.chat_recovery().map(|recovery| recovery.stage)
+    );
+    assert_eq!(fixing.user_lines(), ["answer this please"]);
+    assert!(
+        !fixing.model.service_is_running(),
+        "declining started nothing"
+    );
+}
+
+#[test]
+fn a_disabled_model_is_never_brought_back_by_a_fallback() {
+    let scripts = tempfile::tempdir().unwrap();
+    let broken = failing_engine_script(scripts.path());
+    let mut catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    // The only other local model is switched off. A fallback must not switch it on.
+    for model in &mut catalog.models {
+        if model.id == "fallback-model" {
+            model.enabled = false;
+        }
+    }
+    let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
+    fixing.ask("is anything left?");
+    assert!(
+        fixing.answered().is_empty(),
+        "a disabled model stays disabled: {:?}",
+        fixing.answered()
+    );
+    assert!(
+        fixing
+            .model
+            .last_error
+            .as_deref()
+            .is_some_and(|text| text.starts_with("recovery.exhausted")),
+        "and the owner is told there is nothing left: {:?}",
+        fixing.model.last_error
+    );
+    assert!(
+        !fixing
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .find(|model| model.id == "fallback-model")
+            .unwrap()
+            .enabled,
+        "the owner's setting is untouched"
+    );
+}
+
+#[test]
+fn the_fallback_answer_keeps_the_conversation_and_names_the_model_that_answered() {
+    let scripts = tempfile::tempdir().unwrap();
+    let broken = failing_engine_script(scripts.path());
+    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
+    fixing.observe_ready("fallback");
+    fixing.ask("first question");
+    fixing.ask("second question");
+    // The conversation the owner had is still there, in order, and both answers are present.
+    assert_eq!(
+        fixing.user_lines(),
+        ["first question", "second question"],
+        "history is kept across a fallback"
+    );
+    assert_eq!(fixing.answer_lines().len(), 2, "each question was answered");
+    // And the turn records which model answered it, which is what the status row shows.
+    let receipt = fixing
+        .model
+        .chat_session
+        .last_receipt
+        .as_ref()
+        .expect("the answered turn kept its receipt");
+    assert_eq!(
+        receipt.model_id, "fallback-model",
+        "the actual answering model is recorded, not the preferred one"
     );
 }
 
