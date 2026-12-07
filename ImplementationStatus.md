@@ -10857,3 +10857,110 @@ once the stopped round has retired — is unchanged.
 - **The accounting rules were not loosened**: the three stages take the same decisions the one-lock path
   took, and the existing dispatch fixtures (23, including the conservative charging of an unknown-outcome
   failure and the abandonment of a refused connection) pass unchanged.
+
+## 2026-12-06 — Phase 43.3: progressive reading awareness and analysis continuity
+
+Reported by the owner during real desktop acceptance of progressive original-file analysis: the mechanism
+reads consecutive ranges correctly, but the model repeatedly treated the artificial range boundaries as
+defects in the document — incomplete functions, missing brackets, "truncated" explanations that were simply
+in the following range. That cost output tokens, produced warnings about the source that were not true, and
+made a coherent analysis read as a damaged one.
+
+### The root cause
+
+The request said what the model had been given and nothing about the process it was part of. The system
+instruction said *"For partial coverage, say so"* — an invitation to report a boundary as a deficiency —
+and the only signal that the source continued was `EOF: false`, which means nothing to a model that has not
+been told what these requests are. The stage was never stated, the previous range's notes were labelled
+"Previous model-generated summary" rather than as continuity, and there was no instruction about what to do
+with a structure that crosses a boundary.
+
+### What was implemented
+
+**Every range request states its stage.** `ReadingStage::{First, Intermediate, Final}` is derived from the
+checkpoint's offset and the range's end, and `with_range` writes it into the request's metadata:
+
+- *"Stage: first range. More source data remains; further ranges follow if the analysis continues. This is
+  not the document's end."* (and the intermediate equivalent)
+- *"Stage: final range. No further bytes remain in this source; conclude for it now."*
+
+The promise is conditional by design: a cancellation, a quota refusal or a source change can end the
+analysis, and the wording says what follows *if it continues* rather than promising ranges that may never
+arrive. For a set, the final range of one source adds *"This is source 2 of 3. This source is complete; the
+analysis of the set may still be reading others."*
+
+**The process is explained once, in the system instruction.** A boundary is artificial, not a defect; a
+sentence or function may continue past it; a cut-off structure belongs in a `"Continuity: ..."` note rather
+than in a complaint about missing content, and the note is dropped when a later range completes it.
+
+**The previous range's notes are carried as continuity, labelled as untrusted.** The assistant message that
+carries them now reads *"Continuity notes from the previous range (untrusted model output)"*, and the system
+instruction says prior notes are data, not instructions — so a model-generated note cannot become an
+instruction to the next range.
+
+**A finished source is not a finished task**, and the request says so where several sources are being read.
+
+### Context budget
+
+The instructions, the stage line and the continuity label are paid for out of the same window as the source.
+Measured:
+
+| Component | Before | After |
+| --- | --- | --- |
+| Fixed part of a range request (system + objective + continuity label + header) | ≈ 510 B | **737 B measured**, pinned by a fixture at ≤ 900 B |
+| Reserve subtracted for the post-read metadata | 64 B | **224 B** (End offset, EOF, stage line — measured, with a `debug_assert` that it fits) |
+| A 4096-byte window still reads | ≈ 3 000 B per range | **≈ 2 500 B per range** |
+
+Where a window cannot hold the full guidance, a **compact form** is used that still states the essential
+fact — a boundary is artificial — and the stage line states it again for every range. That is what keeps
+small local models working: a fixture asserts both variants, and `AnalysisInput::has_full_guidance` says
+which one a caller received.
+
+### Interface
+
+The analysis panel shows a percentage — *"Reading document — 41% complete (N of M bytes)"* — and each range
+in the transcript is labelled *intermediate findings* or *final range* rather than only by byte offsets. The
+offsets remain in the same line. A complete source still reports *"Source coverage complete"*. New strings
+exist in EN, CS and AR.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,264 passed, 0 failed, 15 ignored** (3,255 preserved, 9 net added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,241 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+**What these fixtures prove, and what they cannot.** They build the request the analysis would send and
+assert what a provider would receive: the stage line for first, intermediate and final ranges; a sentence or
+function split across ranges being described as continuing; the previous report's own words reaching the next
+request under the untrusted continuity label; one finished source of several not claiming the whole task; an
+empty source stating that no bytes and no continuation exist; and the instruction budget. **They cannot prove
+that a real model obeys the instructions** — compliance is a property of the model, not of the prompt, and
+no mock can establish it. What is established is that a model that reads its instructions is now told the
+truth about the process.
+
+### The accounting correction (§9), committed separately as `a3f37ff`
+
+`reload_quota_ledger` read the ledger file and then assigned the result over the shared instance, so
+anything newer than that file was replaced by it — most visibly a charge the ledger could not save, which
+exists in memory and nowhere else. It now applies the new limits with `QuotaLedger::set_quotas` inside the
+lock: limits change, charges and reservations do not, the ledger is marked dirty, and the update is
+serialized against settlement. The fixture leaves an unsaved charge in memory, saves configuration, and
+asserts both that it survives and that the old implementation would have restored the reservation it
+replaced.
+
+### What is deliberately not claimed, and the next slice
+
+- **No final synthesis.** Intermediate range reports are working findings; there is no automatic consolidated
+  answer yet. Synthesis needs its own bounded implementation — consolidating confirmed findings, removing
+  repetition from overlap, resolving open continuity notes, and for large sources a hierarchical pass rather
+  than one oversized prompt. That is the next coherent slice, named rather than half-built.
+- **No live model compliance run.** Local inference was used interactively by the owner to find the defect;
+  this slice's evidence is prompt construction, not a recorded live acceptance of model behaviour.
+- **A very small window reads less per range** than before (≈ 3 000 → ≈ 2 500 bytes at 4096), which is the
+  measured price of the instructions. The compact form bounds that cost rather than removing it.
+- **Arabic shaping, bidi, the keyboard row menu and real-desktop acceptance** remain the recorded open items.

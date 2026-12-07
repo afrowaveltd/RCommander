@@ -2669,3 +2669,94 @@ was gone and the job failed with "An answer is still running". The fixture now w
 
 The two discovery paths: put `discover_models` and `refresh_ai_models` on the worker pattern the lifecycle
 already uses, so the last configuration control that can freeze the window stops being able to.
+
+## 2026-12-06 — Phase 43.3: progressive reading awareness and analysis continuity
+
+### Original goal
+
+The owner's progressive original-file analysis read consecutive ranges correctly but the model treated every
+range boundary as a defect in the document — incomplete functions, missing brackets, "truncated"
+explanations that were in the next range. The goal was to make the model understand that it is reading one
+document progressively, without changing the source, and without losing small-model support.
+
+### Starting state, verified independently
+
+| Fact | Value |
+| --- | --- |
+| Branch | `development/saturday-workspace-followup` |
+| Starting revision | `609fa03`, equal to `origin` |
+| Workspace baseline | **3,255** passed, 0 failed, 15 ignored |
+| All-targets baseline | **3,232** passed |
+| Platform | Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR` |
+
+### Commits
+
+| Revision | Scope |
+| --- | --- |
+| `a3f37ff` | The accounting race from Phase 43.2, committed on its own as asked, with its fixture |
+| (this slice) | `ReadingStage`, the stage line, the process instruction, untrusted continuity, the compact variant, the percentage and stage labels, 15 request-level fixtures |
+| (this slice, docs) | Status, handoff, and the user-facing note in `Docs/AI setup/` |
+
+### Decisions worth reading
+
+**The stage is application metadata, not something the model infers.** `EOF: false` is a fact about bytes; it
+does not tell a model that the boundary is artificial. The stage line says the thing directly, and it is
+written for every range rather than once per pass.
+
+**The promise is conditional.** *"Further ranges follow if the analysis continues"* rather than *"the next
+range follows"*: a cancellation, a quota refusal or a source change can end the analysis, and a prompt that
+promised otherwise would be lying to the model on the one occasion it matters.
+
+**Continuity notes are labelled as untrusted model output.** The instruction that produced them is
+model-generated and influences the next request, so it is framed as data the model may use, never as an
+instruction it must follow — the same rule the source text already followed.
+
+**The budget is measured, not estimated.** The reserve for the post-read metadata went from 64 to 224 bytes
+because the stage line is real content in the request, and a fixture pins the fixed part of a request at
+under 900 bytes so the next person to add a sentence sees the cost as a number.
+
+**Small windows get the essential fact, not all of it.** When the full guidance does not fit, a compact form
+says that a boundary is artificial and leaves out how to carry a structure forward; the stage line, which is
+the load-bearing part, is always present. This is what keeps the 1–2 KB windows in the existing fixtures
+working instead of raising their floor.
+
+### Verification
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo test --locked --workspace -j 16` | **3,264 passed, 0 failed, 15 ignored** |
+| `cargo test --locked --workspace --all-targets` | **3,241 passed, 0 failed, 15 ignored** |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+### Fixtures that had to change, and why
+
+Four existing fixtures assumed the old per-range capacity or the old label:
+
+- the large-file and remote-workspace fixtures asserted that one settled pass finished the source; both now
+  continue, bounded, until coverage is complete — the behaviour under test is completeness, not a pass count;
+- the reasoning-only retry fixture needs a window where "ask for more" is possible at all (2 048 of retry
+  allowance plus a range plus the instructions do not fit 4 096), so it reports 6 144 from its provider;
+- the routed-context fixture asserted on `calls[1]`, which depends on how many ranges the window needed; it
+  now asserts the fact — some later range carries the previous notes — rather than a position.
+
+None of these is weakened in meaning, and each is commented with the reason.
+
+### What is not done, and is not claimed
+
+- **No final synthesis.** There is no consolidated answer across ranges yet; that is the next coherent slice,
+  and it needs its own bounded implementation (consolidate, de-duplicate overlap, resolve continuity notes,
+  hierarchical pass for large sources). Delivering a partial version would be worse than naming it.
+- **No recorded live compliance run.** The fixtures prove what the provider is sent; they cannot prove that a
+  real model obeys it. The defect was found in live use and the fix is verified as prompt construction.
+- **Per-range capacity is slightly lower** (≈ 3 000 → ≈ 2 500 bytes at a 4096-byte window). That is measured
+  and recorded, not hidden.
+
+### Recommended next slice
+
+Final synthesis after verified completion: one bounded pass over the confirmed range reports that answers the
+owner's original question, removes repetition introduced by overlap, resolves open continuity notes, cites
+source spans, and says plainly what was not read (failures, cancelled sources, genuine gaps). It should run
+through the same three-stage dispatch and be refused rather than silently escalated to a remote provider.
