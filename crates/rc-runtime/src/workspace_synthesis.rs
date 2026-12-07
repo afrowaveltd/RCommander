@@ -135,7 +135,7 @@ impl WorkspaceSynthesis {
             coverage: if self.partial() {
                 "Coverage is partial. Identify unreviewed content as a gap."
             } else {
-                "All selected working copies have confirmed range coverage."
+                "All selected sources have confirmed range coverage."
             },
             context,
             infer: &mut infer,

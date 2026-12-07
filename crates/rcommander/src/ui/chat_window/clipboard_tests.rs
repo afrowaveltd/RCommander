@@ -1123,3 +1123,5 @@ fn the_chat_surface_offers_the_workspace_edit_workflow_in_every_language() {
         );
     }
 }
+
+mod progressive_lifecycle;

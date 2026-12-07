@@ -2175,6 +2175,6 @@ authors = ["RCommander contributors"]
 # التجميع النهائي (المرحلة 43.4)
 "workspace.synthesis.consolidating" = "أُجمّع النتائج — المرحلة {completed}…"
 "workspace.synthesis.preparing" = "أُهيّئ الإجابة النهائية."
-"workspace.synthesis.failed" = "تعذّر تجميع النتائج في إجابة واحدة؛ تبقى تقارير النطاقات أدناه. قد يكون سياق النموذج أصغر من أن يجمعها."
+"workspace.synthesis.failed" = "تعذّر تجميع النتائج. لا تزال تقارير النطاقات المؤكدة متاحة."
 "workspace.synthesis.partial" = "جُمّعت هذه الإجابة من قراءة جزئية: لم تُراجَع كل البايتات المختارة."
 "analysis.evidence" = "تقارير النطاقات هي الدليل على هذه الإجابة."

@@ -251,6 +251,9 @@ struct ChatResponse {
 enum ResponseTarget {
     Transcript,
     AnalysisFindings,
+    Synthesising,
+    SynthesisFailed,
+    Synthesis { line: u64, partial: bool },
 }
 
 impl ChatSession {
@@ -258,8 +261,14 @@ impl ChatSession {
     /// even when the transcript fragment that displayed it is withdrawn.
     pub(crate) fn response_fragments(&self) -> impl Iterator<Item = &str> {
         let response = self.latest_response.as_ref();
-        let findings = response
-            .is_some_and(|response| matches!(response.target, ResponseTarget::AnalysisFindings));
+        let findings = response.is_some_and(|response| {
+            matches!(
+                response.target,
+                ResponseTarget::AnalysisFindings
+                    | ResponseTarget::Synthesising
+                    | ResponseTarget::SynthesisFailed
+            )
+        });
         let evidence = self.progressive.iter().filter(move |pass| {
             findings && response.is_some_and(|response| pass.response_id == response.id)
         });
@@ -273,7 +282,14 @@ impl ChatSession {
             .flatten();
         let transcript = self.lines.iter().filter_map(move |line| {
             let belongs = match response {
-                Some(response) => !findings && line.response_id == Some(response.id),
+                Some(response) => {
+                    line.response_id == Some(response.id)
+                        && match response.target {
+                            ResponseTarget::Transcript => true,
+                            ResponseTarget::Synthesis { line: seq, .. } => line.seq == seq,
+                            _ => false,
+                        }
+                }
                 None => imported.is_some_and(|last| last.seq == line.seq),
             };
             (belongs && line.speaker == Speaker::Model && !line.text.is_empty())
@@ -286,6 +302,16 @@ impl ChatSession {
                 .flat_map(|source| &source.findings)
                 .map(|finding| finding.report.as_str()),
         )
+    }
+
+    fn settle_failed_synthesis(&mut self) -> bool {
+        if let Some(response) = self.latest_response.as_mut()
+            && matches!(response.target, ResponseTarget::Synthesising)
+        {
+            response.target = ResponseTarget::SynthesisFailed;
+            return true;
+        }
+        false
     }
 
     /// Append text the provider is still producing for the current analysis range.
@@ -896,6 +922,11 @@ pub(crate) enum ChatEvent {
     Probe(Option<bool>),
     LocalContext,
     OriginalContext,
+    SynthesisStarted,
+    SynthesisCompleted {
+        text: String,
+        partial: bool,
+    },
     Activity,
     LoadDuration(Duration),
     ProviderMetrics(rc_llm::GenerationMetrics),
@@ -1192,18 +1223,26 @@ impl Model {
 
     /// The reports one source produced, in reading order.
     pub fn chat_analysis_findings(&self, index: usize) -> Vec<String> {
+        self.chat_analysis_evidence(index)
+            .iter()
+            .map(|finding| finding.report.clone())
+            .collect()
+    }
+
+    /// The accepted findings and their verified source spans, in reading order.
+    pub(crate) fn chat_analysis_evidence(&self, index: usize) -> &[progressive::RangeFinding] {
         self.chat_session
             .progressive
             .as_ref()
             .and_then(|pass| pass.sources.get(index))
-            .map(|source| {
-                source
-                    .findings
-                    .iter()
-                    .map(|finding| finding.report.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+            .map_or(&[], |source| source.findings.as_slice())
+    }
+
+    pub(crate) fn chat_analysis_synthesising(&self) -> bool {
+        self.chat_session
+            .latest_response
+            .as_ref()
+            .is_some_and(|response| matches!(response.target, ResponseTarget::Synthesising))
     }
 
     /// True when every contributing source still holds the reports it produced.
@@ -3625,7 +3664,7 @@ impl Model {
                     job.last_activity = Instant::now();
                     job.responding = true;
                     job.usage.chunk(characters);
-                    if !text.is_empty() {
+                    if !text.is_empty() && !self.chat_analysis_synthesising() {
                         self.chat_session.push_analysis_provisional(&text);
                     }
                     changed = true;
@@ -3777,6 +3816,32 @@ impl Model {
                         }
                         changed = true;
                     }
+                }
+                Ok(ChatEvent::SynthesisStarted) => {
+                    self.chat_session.clear_analysis_provisional();
+                    if let Some(response) = self.chat_session.latest_response.as_mut() {
+                        response.target = ResponseTarget::Synthesising;
+                    }
+                    changed = true;
+                }
+                Ok(ChatEvent::SynthesisCompleted { text, partial }) => {
+                    self.finish_chat_fragment();
+                    let text = if partial {
+                        format!("> {}\n\n{text}", self.t("workspace.synthesis.partial"))
+                    } else {
+                        text
+                    };
+                    let index = self.chat_session.push_streaming(true);
+                    let line = &mut self.chat_session.lines[index];
+                    line.text = text;
+                    line.streaming = false;
+                    if let Some(response) = self.chat_session.latest_response.as_mut() {
+                        response.target = ResponseTarget::Synthesis {
+                            line: line.seq,
+                            partial,
+                        };
+                    }
+                    changed = true;
                 }
                 Ok(ChatEvent::AnalysisSourceComplete { source }) => {
                     // Per-source status belongs in the analysis panel, not in the answer:
@@ -4119,14 +4184,20 @@ impl Model {
             }
             self.drop_tool_questions();
             if done && let Some(response) = &mut self.chat_session.latest_response {
-                response.complete = !self.chat_session.progressive.as_ref().is_some_and(|pass| {
-                    pass.response_id == response.id
-                        && (pass.pending()
-                            || (pass.workspace.is_some()
-                                && pass.sources.iter().any(|source| !source.completed)))
-                });
+                response.complete = match response.target {
+                    ResponseTarget::Synthesis { partial, .. } => !partial,
+                    _ => !self.chat_session.progressive.as_ref().is_some_and(|pass| {
+                        pass.response_id == response.id
+                            && (pass.pending()
+                                || (pass.workspace.is_some()
+                                    && pass.sources.iter().any(|source| !source.completed)))
+                    }),
+                };
             }
-            if let Some(message) = failure {
+            if let Some(mut message) = failure {
+                if self.chat_session.settle_failed_synthesis() {
+                    message = format!("{}\n\n{message}", self.t("workspace.synthesis.failed"));
+                }
                 // A recoverable provider failure is not reported as the end of the conversation: the
                 // turn is still on its way, and telling the owner it failed while it is being retried
                 // is the sentence this slice exists to remove.
@@ -4266,6 +4337,7 @@ impl Model {
             return CommandOutcome::None;
         }
         let note = self.t("ai.stopped");
+        self.chat_session.settle_failed_synthesis();
         self.finish_chat_fragment();
         let index = self.chat_session.push(Speaker::System, &note);
         self.chat_session.lines[index].local_context |= local_context;

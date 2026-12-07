@@ -8,6 +8,8 @@
 //! before opening the second makes that impossible for a model that only ever sees one
 //! source at a time.
 
+mod synthesis;
+
 use super::{ChatEvent, RangeCommit};
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
@@ -234,7 +236,7 @@ impl ProgressivePass {
         control: &StreamControl,
         emit: &mut dyn FnMut(ChatEvent),
         mut call_once: F,
-    ) -> Result<ChatReply, RoundError>
+    ) -> Result<Option<ChatReply>, RoundError>
     where
         F: FnMut(&[Message], &[ToolSpec], Option<u64>) -> Result<R, RoundError>,
         R: Into<RoundReply>,
@@ -516,7 +518,7 @@ impl ProgressivePass {
             emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
             return Err(RoundError::Reported);
         }
-        last_reply.ok_or(RoundError::Reported)
+        Ok(last_reply)
     }
 
     /// Re-read what every checkpoint covers and refuse to continue if a file changed.
@@ -534,7 +536,10 @@ impl ProgressivePass {
         let resume_fingerprints = self.session.resume_fingerprints.take();
         for (index, source) in self.session.sources.iter_mut().enumerate() {
             let expected = resume_fingerprints.as_ref().map(|digests| &digests[index]);
-            if source.failed.is_some() || (expected.is_none() && !source.checkpoint.has_coverage())
+            if source.failed.is_some()
+                || (expected.is_none()
+                    && !source.checkpoint.has_coverage()
+                    && source.findings.is_empty())
             {
                 continue;
             }
@@ -566,10 +571,18 @@ impl ProgressivePass {
                 }
                 continue;
             }
-            match source
-                .target
-                .verify_content(source.checkpoint.fingerprint(), &round.policy, now)
-            {
+            let fingerprint = source.checkpoint.fingerprint();
+            let verified = if fingerprint.is_empty() {
+                source
+                    .target
+                    .validate(&round.policy, now)
+                    .map(|()| rc_core::content_identity::Coverage::Full { bytes: 0 })
+            } else {
+                source
+                    .target
+                    .verify_content(fingerprint, &round.policy, now)
+            };
+            match verified {
                 Ok(coverage) => {
                     emit(ChatEvent::AnalysisVerified {
                         source: source.id,
@@ -628,14 +641,11 @@ where
     match progress {
         Some(mut pass) => {
             let instructions = history[0].content.clone();
-            // The consolidation seam (Phase 43.4) is implemented and tested — `synthesise`,
-            // `needs_synthesis` and `SynthesisStages::ANSWER` — but it is **not** wired into this path
-            // yet. Doing so changes what several verified analysis fixtures see (a finished reading
-            // makes further requests), and the owner-facing partial-analysis actions that must
-            // accompany it are not built. Recorded as the exact continuation point in the status;
-            // wiring it here without those changes would leave the lifecycle half-switched.
-            let _ = &instructions;
-            pass.run(round, &instructions, control, emit, &mut call_once)
+            let reading = pass.run(round, &instructions, control, emit, &mut call_once)?;
+            if !control.is_cancelled() && synthesis::needs_synthesis(&pass.session) {
+                return pass.synthesise(round, &instructions, control, emit, &mut call_once);
+            }
+            reading.ok_or(RoundError::Reported)
         }
         None => run_tool_loop(round, history, control, emit, |messages, tools| {
             call_once(messages, tools, None)

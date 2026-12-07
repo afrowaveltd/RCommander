@@ -2907,9 +2907,47 @@ surfaces.
 The new model regression was red before the fix (exit 101, fragments `[]`
 instead of `["accepted finding"]`). With the correction,
 `cargo test --locked -p rcommander --lib chat` passed **245**, failed **0**,
-and ignored **1** (the opt-in native Windows acceptance). This includes the
+and ignored **1** (the opt-in live local Ollama edit acceptance). This includes the
 original interrupted/continued copy fixture and the normal clipboard fixture,
 both across embedded and floating chat. `cargo fmt --all --check` and
 `cargo clippy --locked -p rcommander --all-targets -- -D warnings` exited 0.
 The real synthesis-failure scenario remains in the recovery experiment until the
 production trigger and its routed acceptance fixture are connected.
+
+### Checkpoint 2 — automatic final synthesis
+
+After `bcc7007`, the worker now consolidates an ordinary analysis only when
+reading has settled. The one-source, whole-source report is still the answer
+without another inference. The worker verifies its accepted evidence around the
+bounded composition and sends every stage through the ordinary chat dispatch.
+Workspace document composition stays an explicit action. The transcript
+retains the range reports for inspection, while the successful copy target
+points to the single new synthesis line. On failure it points to current valid
+range findings and the actual failure appears as system context.
+
+The routed application fixture runs both chat surfaces at 4,096 tokens. It
+asserts eight accepted ranges and zero synthesis calls at the first paused
+boundary, continuity of accepted spans, multiple file reductions, the objective
+and three original facts reaching the final request, a single copied answer,
+and one settled 80-token charge with a unique reservation per call. The test
+was red with the trigger disconnected and again with the worker's finding
+append removed. Both reached completed reading and failed the assertion for
+the consolidated transcript answer (exit 101). The append was then restored.
+A separate application fixture forces the first synthesis provider call to
+fail and verifies exact accepted-evidence copy with both footers.
+
+| Verification | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib chat` | 247 passed, 0 failed, 1 opt-in live edit ignored |
+| `cargo test --locked -p rc-runtime workspace_synthesis` | 4 passed, 0 failed |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed |
+| `cargo test --locked --workspace` | 3,272 passed, 0 failed, 15 ignored |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+
+The first workspace run caught three language-pack parity failures. The
+portable locale copies needed the updated synthesis failure message as well
+as the embedded locale copies. The synchronized files passed the locale
+tests and the whole workspace rerun with a fresh profile. Automatic synthesis
+is verified with recording mocks on Linux x86_64, Rust/Cargo 1.97.1. The next
+checkpoint is the partial summary, continuation, end and retry controls.

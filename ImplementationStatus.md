@@ -11235,3 +11235,22 @@ Linux x86_64, Rust/Cargo 1.97.1, isolated profile. Focused chat tests
 Clippy passed. See the Phase 43.6 recovery section of
 [DevelopmentHandoff.md](DevelopmentHandoff.md) for reproduction commands.
 Automatic synthesis and the remaining owner actions are pending at this checkpoint.
+
+## Phase 43.6 recovery checkpoint 2 — automatic synthesis through chat
+
+Settled original reading now consolidates worker-owned findings using
+`WorkspaceSynthesis`, `SynthesisStages::ANSWER` and the existing chat call
+path. An eight-range boundary with unread bytes does no synthesis. A
+single complete source report remains an immediate answer, and workspaces
+continue to use their explicit document workflow. Successful synthesis
+selects a single transcript line for copy. Failed synthesis keeps verified
+findings and explains the provider or composition failure.
+
+The 4,096-token routed fixture covers both chat surfaces, hierarchical
+evidence from three parts of a source, exact copy, byte coverage and
+per-request ledger settlement. Disabling the trigger or omitting the worker
+finding append each made the fixture fail at the final answer assertion.
+A separate provider-failure fixture verified copy fallback on both surfaces.
+Linux x86_64 with Rust/Cargo 1.97.1, **3,272 workspace tests passed**,
+**15 ignored**, formatting and workspace all-targets Clippy clean.
+Partial summary, end and retry controls remain pending at this checkpoint.

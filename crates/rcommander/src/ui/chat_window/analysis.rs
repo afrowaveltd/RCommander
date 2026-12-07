@@ -107,6 +107,9 @@ pub(super) fn controls(
     });
     ui.label(RichText::new(progress).small())
         .on_hover_text(detail);
+    if model.chat_analysis_synthesising() {
+        ui.label(RichText::new(model.t("workspace.synthesis.preparing")).small());
+    }
     if !running && let Some(notice) = model.workspace_pending_range_notice() {
         ui.label(RichText::new(notice).small().color(palette.warning));
     }
