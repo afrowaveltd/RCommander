@@ -444,6 +444,73 @@ layout candidates, not a proven complete diagnosis.
   Small independent stabilization increment, no new renderer dependency
   unless existing facilities demonstrably cannot meet the requirements.
 
+#### UX.3c — Resizable dialogs and genuine detachable chat (owner direction, 2026-12-08)
+
+Follow UX.3b and PA.3a stabilization; resizing may be an independent small
+increment. Distinguish an egui floating window inside RC from an actual
+native OS viewport. The owner wants to pull chat out of RC, maximize it,
+or move it to another monitor while retaining the same live conversation.
+
+- Inventory current chat placements and shared surface/focus management;
+  reuse the existing session and composer. Offer explicit detach/attach
+  actions (left/right panel, workspace-wide if supported, and native
+  window); dragging out is a convenience where reliable, not a prerequisite.
+  Do not create a second session, provider request or event consumer.
+  The original panel restores its listing, path, cursor, selection and tabs.
+  Preserve unsent text, stream, evidence, analysis/Stop controls and consent;
+  relocation is not a new inference or a new disclosure grant. A detached
+  chat can see both authorized file panels under existing scope rules.
+- Investigate the existing eframe/egui viewport mechanism, including
+  platform support, main-loop event delivery and focus; distinguish actual
+  native window support from embedded fallback. Maximize, restore, move
+  between monitors, resize, DPI changes, and return to panel. Closing
+  the native window returns the chat to its prior placement (proposed
+  default), rather than cancelling active work or losing the draft.
+  No separate process or duplicate runtime required for this feature.
+- Audit resizable windows across settings, provider/model management,
+  workspace/review, search, F3/F4 and other complex dialogs. Verified
+  at 0bff0b5: dialogs.rs show() uses fixed_size(settings_size(...)) for
+  Options, ButtonBar and ViewModes, with settings_size clamped to
+  960 x 620 logical points; the common window is center-anchored. Other
+  dialogs advertise resizable(true) but actual geometry needs testing.
+  Replace fixed geometry with sensible default/minimum size and
+  viewport-aware bounds, not a new arbitrary maximum. Preserve reachable
+  footers/OK/Cancel and keyboard behavior, scroll only overflowing content,
+  avoid resetting user-resized geometry every frame. Simple confirmation
+  dialogs may remain compact. Persist/restoring geometry per window type
+  is desirable, clamped to current available screen on reopen.
+- Test deterministic resize geometry, settings draft preservation, keyboard
+  focus, panel-to-native-to-panel transitions during streaming, exactly
+  one dispatch and completion, stop after relocation, close/reopen, both
+  panels still usable, localization EN/CS/AR and scaling. Native
+  maximize and multi-monitor behavior require real Linux and Windows
+  runtime acceptance; cross-compilation alone is not evidence.
+
+#### UX.3d — Native document basics and optional Craft MCP depth (owner direction, 2026-12-08)
+
+After chat stabilization, reuse Phase 17 and 31.2 extraction for AI as well
+as preview. Start with local read-only text and structure from PDF,
+DOCX/XLSX/PPTX and ODF, then extend formats according to available
+maintained compatible libraries. Use source-versioned page/section/sheet
+ranges, explicit coverage, bounded extraction and cancellation; no macro
+execution, external-resource loading, or unapproved disclosure. Keep
+scanned pages and unsupported/encrypted documents explicit; OCR is a
+separate capability. Do not equate F3 preview support with verified AI
+tool support.
+
+Simple operations (read, search, metadata, basic table extraction) should
+work locally without a Craft installation. Discover actual installed Craft
+MCP capabilities through the existing registry/broker (18.2b, Phase 18
+reference ecosystem), use specialized PDFCraft/GridCraft/DeckCraft and
+other tools for complex document work when available and authorized.
+Use real tool descriptions, formats and version compatibility; do not
+assume particular endpoints or invent tools. Preserve source evidence,
+permissions, external disclosure checks, cancellation, progress and
+artifact review. Explain missing capability or offer a native fallback
+when possible. Native and MCP routes share the same policy and source
+references, not a parallel extraction/authorization architecture. No
+mandatory external app, cloud dependency or automatic document mutation.
+
 #### UX.4 — Native system clipboard for files, images and text (owner correction, 2026-12-08)
 
 The owner expects ordinary desktop file-manager interoperability, not a
