@@ -1,0 +1,312 @@
+use super::*;
+
+#[test]
+fn chat_composer_asks_before_using_the_remembered_remote_model() {
+    use crate::Side;
+    use crate::model::chat_recovery::ModelSelection;
+    use crate::{theme::Palette, ui::chat_window};
+    use egui_kittest::{
+        Harness,
+        kittest::{By, Queryable},
+    };
+
+    for (language, embedded, checkbox) in [
+        ("en", false, "Allow remote analysis"),
+        ("cs", true, "Povolit vzdálenou analýzu"),
+        ("ar", true, "السماح بالتحليل عن بُعد"),
+    ] {
+        let wire = ReviewedWire::start_for_model(std::time::Duration::ZERO, "tiny:cloud");
+        let (mut model, local_calls, _profile) = routed_model(true, 100_000);
+        let catalogue = &mut model.settings.agent.model_catalog;
+        catalogue
+            .connections
+            .push(rc_core::providers::ProviderConnection::new(
+                "remote-fixture",
+                &wire.url,
+            ));
+        let mut remote = catalogue.models[0].clone();
+        remote.id = "remote-model".into();
+        remote.model_id = "tiny:cloud".into();
+        remote.connection_id = "remote-fixture".into();
+        catalogue.models.push(remote);
+        catalogue.routes[0]
+            .model_ids
+            .insert(0, "remote-model".into());
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        model.strings = Box::new(crate::i18n::TranslatorStrings::discover(
+            &locale_dir,
+            language,
+        ));
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(
+            model.set_model_selection(ModelSelection::Only("tiny".into())),
+            CommandOutcome::Ok
+        );
+
+        let mut ui = Harness::builder().allow_missing_glyphs().build_ui_state(
+            move |ui, (model, view)| {
+                if embedded {
+                    chat_window::pane(ui, model, view, &Palette::light(), Side::Right);
+                } else {
+                    chat_window::show(ui.ctx(), model, view, &Palette::light(), ui.max_rect());
+                }
+            },
+            (model, chat_window::ChatUi::default()),
+        );
+        let send = ui.state().0.t("ai.chat.send");
+        let yes = ui.state().0.t("dialog.yes");
+        let no = ui.state().0.t("dialog.no");
+        ui.state_mut().0.chat().input = "PRIVATE FIRST QUESTION".into();
+        ui.run();
+        ui.get_by_label(&send).click();
+        ui.step();
+        settle(&mut ui.state_mut().0);
+        assert_eq!(wire.count(), 0);
+
+        ui.get_by_label(checkbox).click();
+        ui.run();
+        assert_eq!(
+            ui.state_mut()
+                .0
+                .set_model_selection(ModelSelection::Only("remote-model".into())),
+            CommandOutcome::Ok
+        );
+        ui.state_mut().0.chat().input = "ONLY THIS REMOTE QUESTION".into();
+        ui.run();
+        ui.get_by_label(&send).click();
+        ui.run();
+        assert_eq!(wire.count(), 0);
+        assert!(
+            ui.state()
+                .0
+                .chat_remote_review()
+                .unwrap()
+                .contains(&wire.url)
+        );
+        ui.get_by_label(&no).click();
+        ui.run();
+        assert_eq!(wire.count(), 0);
+        assert_eq!(ui.state_mut().0.chat().input, "ONLY THIS REMOTE QUESTION");
+
+        ui.get_by_label(checkbox).click();
+        ui.run();
+        let draft = By::new().role(egui::accesskit::Role::MultilineTextInput);
+        ui.root().get(draft.clone()).focus();
+        ui.step();
+        ui.key_down(egui::Key::Enter);
+        ui.step();
+        assert!(ui.state().0.chat_remote_review().is_some(), "{language}");
+        ui.run();
+        let before_remote = booked(&ui.state().0);
+        ui.get_by_label(&yes).click();
+        ui.step();
+        settle(&mut ui.state_mut().0);
+        let bodies = wire.bodies();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(booked(&ui.state().0), before_remote - 65);
+        assert!(bodies[0].contains("ONLY THIS REMOTE QUESTION"));
+        assert!(bodies[0].contains("tiny:cloud"));
+        assert!(!bodies[0].contains("PRIVATE FIRST QUESTION"));
+        assert_eq!(
+            ui.state_mut()
+                .0
+                .chat()
+                .last_receipt
+                .as_ref()
+                .unwrap()
+                .connection_id,
+            "remote-fixture"
+        );
+
+        ui.state_mut().0.chat().input = "PRIVATE THIRD QUESTION".into();
+        ui.run();
+        ui.get_by_label(&send).click();
+        ui.step();
+        settle(&mut ui.state_mut().0);
+        assert_eq!(local_calls.lock().unwrap().len(), 2);
+        assert_eq!(wire.count(), 1);
+
+        let profile = ui.state().0.config_dir();
+        let settings_path = profile.join("settings.toml");
+        let mut writer = crate::settings_writer::SettingsWriter::new(&settings_path);
+        assert!(ui.state().0.settings_dirty);
+        assert!(matches!(
+            writer.force_save(&ui.state().0.settings, Instant::now()),
+            crate::settings_writer::SaveOutcome::Saved
+        ));
+        let mut settings = Settings::load(&settings_path).unwrap();
+        settings.agent.allow_remote_models = true;
+        let mut restarted = Model::for_test(
+            settings,
+            Location::local(&profile),
+            Location::local(&profile),
+        );
+        restarted.config_dir_override = Some(profile);
+        restarted.refresh_policy();
+        restarted.ai_backend = ui.state().0.ai_backend.clone();
+        assert!(!restarted.chat().allow_remote_next);
+        restarted.chat().input = "LOCAL AFTER RESTART".into();
+        assert_eq!(restarted.chat_send(), CommandOutcome::Ok);
+        settle(&mut restarted);
+        assert_eq!(local_calls.lock().unwrap().len(), 3);
+        assert_eq!(wire.count(), 1);
+        restarted.chat().allow_remote_next = true;
+        restarted.chat().input = "REMOTE WITH EXISTING PERMISSION".into();
+        assert_eq!(restarted.chat_send(), CommandOutcome::Ok);
+        assert!(restarted.chat_remote_review().is_none());
+        settle(&mut restarted);
+        assert_eq!(wire.count(), 2);
+        assert!(wire.bodies()[1].contains("REMOTE WITH EXISTING PERMISSION"));
+        assert!(!wire.bodies()[1].contains("LOCAL AFTER RESTART"));
+    }
+}
+
+#[test]
+fn local_failure_and_revoked_permission_never_dial_the_remote_binding() {
+    use rc_core::policy::{Grant, Operation, Policy};
+    let remote = ReviewedWire::start(std::time::Duration::ZERO);
+    let (mut model, calls, _profile) = routed_model(true, 100_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.models[0].enabled = false;
+    catalogue
+        .connections
+        .push(rc_core::providers::ProviderConnection::new(
+            "remote-fixture",
+            &remote.url,
+        ));
+    let mut entry = catalogue.models[0].clone();
+    entry.id = "remote".into();
+    entry.connection_id = "remote-fixture".into();
+    entry.model_id = "tiny:cloud".into();
+    entry.enabled = true;
+    catalogue.models.push(entry);
+    catalogue.routes[0].model_ids.push("remote".into());
+    model.settings.agent.allow_remote_models = true;
+    model.chat().input = "Protected question".into();
+    assert!(matches!(model.chat_send(), CommandOutcome::Failed(_)));
+    assert!(model.chat_remote_review().is_none());
+    assert_eq!(remote.count(), 0);
+    assert!(calls.lock().unwrap().is_empty());
+
+    let mut policy = Policy::restrictive();
+    policy.grant(Grant::new("network", "Network access", &[Operation::Network]).any_root());
+    assert!(policy.revoke("network"));
+    model.egress_broker().update_policy(&policy);
+    model.chat().allow_remote_next = true;
+    assert!(matches!(model.chat_send(), CommandOutcome::Failed(_)));
+    assert!(model.chat_remote_review().is_none());
+    assert!(model.egress_broker().grants().is_empty());
+    assert_eq!(model.chat().input, "Protected question");
+    assert_eq!(remote.count(), 0);
+}
+
+#[test]
+fn an_unreachable_local_engine_holds_the_task_for_recovery_without_using_remote() {
+    struct StoppedEngine;
+    impl rc_runtime::Backend for StoppedEngine {
+        fn chat(
+            &self,
+            _: &rc_core::providers::ResolvedModel,
+            _: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            panic!("an unverified local model must never see the prompt");
+        }
+
+        fn verify_local_weights(
+            &self,
+            _: &rc_core::providers::ResolvedModel,
+        ) -> Result<bool, LlmError> {
+            Err(LlmError {
+                transport: Some(rc_llm::http::HttpErrorKind::Connection),
+                ..LlmError::new("fixture local connection refused")
+            })
+        }
+    }
+
+    let remote = ReviewedWire::start(std::time::Duration::ZERO);
+    let (mut model, _, _profile) = routed_model(true, 100_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue
+        .connections
+        .push(rc_core::providers::ProviderConnection::new(
+            "remote-fixture",
+            &remote.url,
+        ));
+    let mut entry = catalogue.models[0].clone();
+    entry.id = "remote".into();
+    entry.connection_id = "remote-fixture".into();
+    entry.model_id = "tiny:cloud".into();
+    catalogue.models.push(entry);
+    catalogue.routes[0].model_ids.push("remote".into());
+    model.settings.agent.allow_remote_models = true;
+    model.ai_backend = Some(Arc::new(StoppedEngine));
+    model.chat().input = "Keep this task on the device".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    let recovery = model
+        .chat_recovery()
+        .expect("the stopped engine can be reviewed and started");
+    assert_eq!(recovery.request.input, "Keep this task on the device");
+    assert!(recovery.request.local_only);
+    assert_eq!(recovery.current.model, "tiny");
+    assert!(model.chat_remote_review().is_none());
+    assert_eq!(booked(&model), 100_000);
+    assert_eq!(remote.count(), 0);
+    model.chat_stop();
+}
+
+#[test]
+fn service_recovery_uses_the_frozen_binding_when_the_next_choice_changes() {
+    use crate::model::{
+        chat_recovery::{ChatRecovery, ModelSelection, RecoveryStage},
+        local_service::PendingRestart,
+    };
+    let (mut model, calls, _profile) = routed_model(true, 100_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    let mut second = catalogue.models[0].clone();
+    second.id = "next-model".into();
+    second.model_id = "next:2b".into();
+    catalogue.models.push(second);
+
+    let attempt = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "The frozen question");
+    request.local_only = true;
+    request.selection = ModelSelection::Only("tiny".into());
+    request.binding.clone_from(&attempt.binding);
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: attempt.clone(),
+        current: attempt,
+        stage: RecoveryStage::Starting,
+        evidence: None,
+        steps: Vec::new(),
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    assert_eq!(
+        model.set_model_selection(ModelSelection::Only("next-model".into())),
+        CommandOutcome::Ok
+    );
+    model.chat().input = "The next draft".into();
+
+    let original = model.settings.agent.model_catalog.connections[0]
+        .base_url
+        .clone();
+    model.settings.agent.model_catalog.connections[0].base_url = "http://127.0.0.1:18435".into();
+    assert!(matches!(
+        model.recovery_service_ready("default"),
+        CommandOutcome::Failed(_)
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+    model.settings.agent.model_catalog.connections[0].base_url = original;
+    assert_eq!(model.recovery_service_ready("default"), CommandOutcome::Ok);
+    settle(&mut model);
+    assert_eq!(model.chat().last_receipt.as_ref().unwrap().model_id, "tiny");
+    assert_eq!(model.chat().input, "The next draft");
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].contains("The frozen question"));
+    assert!(!calls[0].contains("The next draft"));
+}

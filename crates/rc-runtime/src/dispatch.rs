@@ -208,6 +208,11 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Preserve connection failures for callers that can offer a reviewed local-engine start.
+    fn verify_local_weights(&self, resolved: &ResolvedModel) -> Result<bool, LlmError> {
+        Ok(self.has_local_weights(resolved))
+    }
+
     /// Query capability evidence for a resolved binding on an already permitted transport.
     fn generation_capabilities(
         &self,
@@ -256,6 +261,10 @@ impl Backend for std::sync::Arc<dyn Backend> {
 
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
         (**self).has_local_weights(resolved)
+    }
+
+    fn verify_local_weights(&self, resolved: &ResolvedModel) -> Result<bool, LlmError> {
+        (**self).verify_local_weights(resolved)
     }
 
     fn generation_capabilities(
@@ -470,13 +479,17 @@ impl Backend for LlmBackend {
     }
 
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
+        self.verify_local_weights(resolved).unwrap_or(false)
+    }
+
+    fn verify_local_weights(&self, resolved: &ResolvedModel) -> Result<bool, LlmError> {
         Self {
             timeout: Some(std::time::Duration::from_secs(3)),
             ..self.clone()
         }
         .provider(resolved)
         .model_details(&resolved.provider_model)
-        .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+        .map(|details| details.is_some_and(|details| details.local_weights))
     }
 
     fn generation_capabilities(

@@ -135,12 +135,12 @@ selection. Removing a source from Analysis details removes it from future
 requests and document composition. You can still continue the other sources
 from their confirmed byte positions.
 
-Choose **Send** to analyze the selected files. A verified local model can
-start immediately. When the selected model is remote or its location cannot
-be verified, the confirmation shows the destination, selected files and
-question. Choose **Yes** to send them to that destination or **No** to keep
-the selection and question in the draft. You can also choose a specific
-configured destination using **Analyze with a remote model**.
+Choose **Send** to analyze the selected files on this device. To use the
+remembered remote model, check **Allow remote analysis** before sending. The
+confirmation lists the destination, selected files and question. Choose **Yes**
+to send the same task, or **No** to keep the draft. Leave the checkbox clear
+and send again to process it locally. Decline if you are unsure whether the
+material is sensitive.
 
 For original analysis, the provider receives file excerpts and the findings
 needed to continue the same analysis. A small workspace can be sent in one
@@ -205,34 +205,32 @@ review, nothing is overwritten and the review asks again.
 
 ## Models
 
-The status row underneath the draft shows the selected or routed model,
-the responding model when reported, and available token counts.
+Use **Provider** and **Model** under the draft to choose the exact connection
+and model for your next question. The model list follows the provider. Chat
+remembers a local choice and a separate remote choice across conversations
+and restarts. To set the remote choice, check **Allow remote analysis** and
+select the provider and model. The checkbox returns to local after each
+submission. It is also clear when you start a new conversation or relaunch.
+The answer shows the provider and model that responded.
 
-With a configured model catalogue, the chat uses the Chat route (or the
-Default route), independently of the legacy model picker. If no enabled,
-resolvable local text model is listed, the first such configured local model is
-added as an effective fallback, without modifying the saved route. Other
-workloads and the owner's explicit preference order are unchanged. Disabled
-models are not enabled automatically and remote egress still requires permission.
+**Automatic** follows the configured route within the selected locality.
+With a specific local model, **Allow model fallback** lets the application
+try another verified local model when the selected one cannot answer. If the
+stored selection becomes unavailable, choose a replacement. Changes to
+the selection apply to new requests. A pending review or continued analysis
+keeps its task's chosen binding.
 
-When only the earlier single-provider settings are configured for Chat, the
-model picker still controls the conversation. Adding a connection for another
-workload keeps the selected local model in service. A catalogue from before
-the connection registry can adopt its saved local connection and use the
-selected text model in Chat while keeping the earlier model limits and choices.
-RCommander ships with **Ollama** support and defaults to a local endpoint.
-The provider address determines where model requests go. Provider, address and
-model live in the settings file:
+The remote choice is a preference. A new remote text request sends the typed
+question. Prior chat, clipboard imports, local files and derived findings
+are withheld. Sharing files requires the separate confirmation listing those
+files. An existing setting permitting ordinary remote chat can cover a new
+typed question when you check **Allow remote analysis**. One confirmation
+for a file task covers its permitted chunks and synthesis while the grant is
+valid. A denied or revoked transfer cannot proceed under that grant.
 
-```toml
-[agent]
-provider_kind = "ollama"
-provider_url = "http://127.0.0.1:11434"
-model = "qwen3:8b"
-```
-
-When no model is selected the chat says so instead of failing silently; open the
-picker, press *Look for models again* and pick one.
+On a legacy single-provider profile, the **Model** menu can refresh the
+provider's model list. **Model settings** is available from the selectors
+when you need to configure a connection.
 
 ## Optional Strata connection
 

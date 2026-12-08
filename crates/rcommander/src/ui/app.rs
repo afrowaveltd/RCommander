@@ -249,14 +249,17 @@ impl RCommanderApp {
     }
 
     /// Persist the settings if something changed (called once per frame).
-    fn persist_settings(&mut self) {
+    fn persist_settings(&mut self, force: bool) {
         if !self.model.settings_dirty {
             return;
         }
-        match self
-            .settings_writer
-            .maybe_save(&self.model.settings, std::time::Instant::now())
-        {
+        let now = std::time::Instant::now();
+        let outcome = if force {
+            self.settings_writer.force_save(&self.model.settings, now)
+        } else {
+            self.settings_writer.maybe_save(&self.model.settings, now)
+        };
+        match outcome {
             SaveOutcome::Saved | SaveOutcome::Unchanged => {
                 self.model.settings_dirty = false;
             }
@@ -1589,12 +1592,16 @@ fn modifiers_are_plain(ctx: &Context) -> bool {
 }
 
 impl eframe::App for RCommanderApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_settings(true);
+    }
+
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
         self.apply_theme(ctx);
         self.pending_command = None;
-        self.persist_settings();
+        self.persist_settings(ctx.input(|input| input.viewport().close_requested()));
         // Text requested by the clipboard commands goes to the system clipboard.
         if !self.model.clipboard.is_empty() {
             let parts = std::mem::take(&mut self.model.clipboard);

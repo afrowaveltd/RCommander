@@ -219,6 +219,20 @@ pub(super) fn direct_binding(provider: &dyn Provider, model: &str) -> Option<Gen
     GenerationBinding::new(None, provider.kind(), provider.base_url(), model).ok()
 }
 
+pub(super) fn direct_locality(provider: &dyn Provider, model: &str) -> rc_core::locality::Locality {
+    let Some(kind) = rc_core::providers::ProviderKind::parse(provider.kind()) else {
+        return rc_core::locality::Locality::Unknown;
+    };
+    rc_core::locality::classify(&rc_core::locality::Facts {
+        kind,
+        base_url: provider.base_url(),
+        provider_model: model,
+        owner: None,
+        runtime: None,
+    })
+    .locality
+}
+
 pub(super) fn is_loopback(resolved: &ResolvedModel) -> bool {
     ProviderConnection::new("context", &resolved.base_url).looks_local()
 }

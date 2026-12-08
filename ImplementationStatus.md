@@ -11331,3 +11331,39 @@ focused run, 255 passed and one opt-in local Ollama edit ignored. The new
 CM.2a fixture failed separately while its harness needed to settle a stream.
 CM.2a, workspace gates and same-revision hosted/native acceptance are pending
 at this checkpoint.
+
+### CM.2a — Local and remote preferences with inline disclosure review
+
+This slice stores the local and remote choices independently, including each
+explicit Automatic choice. The composer captures the checked or unchecked
+state for Send and Enter and clears the checkbox on submission. A local
+task requires verified on-device inference, and its route, reviewed
+startup, fallback and resumed work stay on-device. Recovery records the
+exact binding. Anchored workspace checkpoints persist the selected
+binding, including remote destination identity without a reusable grant.
+A fresh task cannot inherit a prior task's grant.
+
+The existing inference broker reviews the typed question or the selected
+sources. Approval resumes the held input automatically and uses the
+existing admission and token ledger. Decline preserves the draft and
+offers local Send. Only typed text is eligible for the already-authorized
+ordinary remote-chat setting. Source transfers retain their separate
+review, scope checks, cancellation and revocation. A reviewed remote
+request drops prior chat and custom system input. Clipboard drafts are
+kept on-device. In-flight local weights checks preserve connection errors
+so an unavailable local engine can still enter the reviewed startup path.
+
+Focused Linux x86_64 evidence with Rust/Cargo 1.97.1 and isolated profiles
+reached **259 passed, 0 failed, 1 opt-in live test ignored** before the final
+integration pass. The new EN/CS/AR composer fixture first failed on the
+missing checkbox. After the change, recording traffic verified local →
+remote → local, No with zero requests, Enter and Yes with one exact
+remote exchange and a 65-token charge, no private history in the body,
+and verified settings reload with existing permission. Other fixtures
+cover an unavailable local engine, revoked network permission, recovery
+while the next model changes, an interrupted workspace with its original
+binding and a stopped progressive remote task continuing under the same
+grant. An initial workspace build caught an integration fixture using
+the previous selector API, and initial Clippy caught a nested condition.
+The integration fixture and condition were updated. The final matrix and
+hosted results will be recorded against the tested implementation commit.

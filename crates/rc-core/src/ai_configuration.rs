@@ -103,16 +103,7 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
     }
     // A disabled connection or an existing binding for the prior model is authoritative,
     // even when it cannot serve the Chat workload. The legacy path must not bypass it.
-    catalog.connections.iter().any(|connection| {
-        same_endpoint(connection, &legacy)
-            && (!connection.enabled
-                || catalog.models.iter().any(|model| {
-                    model.connection_id == connection.id
-                        && connection
-                            .kind
-                            .matches_model_id(&model.model_id, agent.model.trim())
-                }))
-    })
+    catalogue_controls_legacy_model(catalog, &legacy, agent.model.trim())
 }
 
 /// Effective Chat preferences for a profile or its advanced options draft.
@@ -129,6 +120,22 @@ pub fn effective_chat_catalogue(agent: &Agent, catalog: &ModelCatalog) -> ModelC
         })
     });
     chat_catalogue_with_fallback(catalog, preferred.map(|model| model.id.as_str()))
+}
+
+/// Whether the legacy connection must honour a catalogue entry or an explicitly disabled endpoint.
+pub fn catalogue_controls_legacy_model(
+    catalog: &ModelCatalog,
+    provider: &ProviderConnection,
+    name: &str,
+) -> bool {
+    catalog.connections.iter().any(|connection| {
+        same_endpoint(connection, provider)
+            && (!connection.enabled
+                || catalog.models.iter().any(|model| {
+                    model.connection_id == connection.id
+                        && connection.kind.matches_model_id(&model.model_id, name)
+                }))
+    })
 }
 
 fn same_endpoint(connection: &ProviderConnection, legacy: &ProviderConnection) -> bool {

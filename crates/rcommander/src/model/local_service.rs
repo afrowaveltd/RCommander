@@ -161,6 +161,8 @@ pub struct PendingRestart {
     pub placement: Option<super::Side>,
     /// How the conversation chose its model, so a strict choice is not silently widened.
     pub selection: super::chat_recovery::ModelSelection,
+    /// Keep a private local task on-device during startup and fallback.
+    pub local_only: bool,
     /// Binding first attempted by the frozen turn.
     pub binding: Option<rc_core::generation::GenerationBinding>,
     /// Models this turn has already been sent to, so no provider is tried twice for one question.
@@ -180,6 +182,7 @@ impl PendingRestart {
             local_context: false,
             placement: None,
             selection: super::chat_recovery::ModelSelection::Automatic,
+            local_only: false,
             binding: None,
             tried: Vec::new(),
             prompt_tokens: 0,

@@ -1,7 +1,7 @@
 //! Durable payload for the progressive workspace analysis. The file contains
 //! confirmed evidence and task scope. Provider credentials and grants stay with their owners.
 
-use super::{Model, ProgressiveSession};
+use super::{Model, Pin, ProgressiveSession};
 use rc_core::checksum::{Algorithm, hash_bytes};
 use rc_core::original_text::TextTarget;
 use rc_core::policy::Policy;
@@ -89,6 +89,8 @@ struct PendingRange {
 #[derive(Serialize, Deserialize)]
 struct RemoteSelection {
     model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<Pin>,
 }
 
 impl RemoteSelection {
@@ -100,6 +102,7 @@ impl RemoteSelection {
                 .resolved
                 .as_ref()
                 .map(|model| model.model_id.clone()),
+            binding: run.composer_binding(),
         })
     }
 }
@@ -122,6 +125,8 @@ struct Record {
     pending: Option<PendingRange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote: Option<RemoteSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_binding: Option<Pin>,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -364,6 +369,10 @@ impl LiveCheckpoint {
         Some(self.record.remote.as_ref()?.model_id.as_deref())
     }
 
+    pub(super) fn remote_binding(&self) -> Option<&Pin> {
+        self.record.remote.as_ref()?.binding.as_ref()
+    }
+
     pub(super) fn matches_versions(&self, digests: &[String]) -> bool {
         self.record.sources.len() == digests.len()
             && self
@@ -527,6 +536,7 @@ impl LiveCheckpoint {
             sources,
             pending: None,
             remote: RemoteSelection::for_pass(progress),
+            local_binding: None,
         };
         let checkpoint = Self { store, record };
         checkpoint.check_remote_versions(progress)?;
@@ -769,6 +779,21 @@ impl Model {
         if let Some(message) = self.set_workspace_checkpoint_idle(state) {
             self.report_error(message);
         }
+    }
+
+    pub(super) fn record_workspace_binding(&mut self, pin: &Pin) -> Result<(), String> {
+        let Some(checkpoint) = self.chat_session.workspace_checkpoint.as_mut() else {
+            return Ok(());
+        };
+        if checkpoint.record.local_binding.as_ref() == Some(pin) {
+            return Ok(());
+        }
+        let previous = checkpoint.record.local_binding.replace(pin.clone());
+        if let Err(error) = checkpoint.save() {
+            checkpoint.record.local_binding = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) fn begin_workspace_checkpoint(
@@ -1042,6 +1067,8 @@ impl Model {
             Some(workspace.clone()),
         );
         progress.edits = record.edits;
+        progress.pin.clone_from(&record.local_binding);
+        progress.local_only = record.remote.is_none();
         if progress.sources.len() != record.sources.len() {
             return Err("The saved source set does not match the workspace.".into());
         }
@@ -1117,6 +1144,7 @@ impl Model {
         self.exit_original_analysis();
         self.chat_session.lines.clear();
         self.chat_session.context_free = false;
+        self.chat_session.allow_remote_next = false;
         self.chat_session
             .system
             .clone_from(&checkpoint.record.system);

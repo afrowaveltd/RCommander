@@ -909,7 +909,7 @@ fn the_model_selector_lists_the_route_with_its_providers_and_localities() {
     assert!(listed.iter().all(|entry| entry.enabled));
     assert_eq!(
         fixing.model.model_selection(),
-        &ModelSelection::Automatic,
+        ModelSelection::Automatic,
         "automatic routing is the default"
     );
 }

@@ -131,12 +131,12 @@ jinam. Volba **Ponechat stávající** si posouzený výběr zapamatuje. Odebran
 zdroj se už nepoužije v dalších požadavcích ani při tvorbě dokumentu. V
 analýze ostatních zdrojů můžete pokračovat od potvrzené pozice v bajtech.
 
-Volbou **Odeslat** spustíte analýzu vybraných souborů. Ověřený místní model
-může začít ihned. U vzdáleného modelu nebo modelu, jehož umístění nelze
-ověřit, se v potvrzení zobrazí cíl, vybrané soubory a otázka. Volbou **Ano**
-je odešlete do zobrazeného cíle. Volba **Ne** ponechá výběr a otázku
-v rozepsané zprávě. Konkrétní nastavený cíl lze vybrat také volbou
-**Analyzovat vzdáleným modelem**.
+Volbou **Odeslat** spustíte analýzu vybraných souborů na tomto zařízení.
+Chcete-li použít zapamatovaný vzdálený model, před odesláním zaškrtněte
+**Povolit vzdálenou analýzu**. V potvrzení se zobrazí cíl, vybrané soubory a
+otázka. Volbou **Ano** odešlete tutéž úlohu, volba **Ne** ponechá koncept.
+Chcete-li jej zpracovat místně, odešlete ho s prázdným zaškrtávacím políčkem.
+Pokud si nejste jisti citlivostí údajů, zvolte **Ne**.
 
 Při analýze originálu poskytovatel obdrží úryvky souborů a poznatky potřebné
 k pokračování stejné analýzy. Malý pracovní prostor lze odeslat v jednom
@@ -201,34 +201,30 @@ se nebo zmizel cíl po kontrole, nic se nepřepíše a kontrola se zeptá znovu.
 
 ## Modely
 
-Stavový řádek pod konceptem ukazuje přímo vybraný nebo směrovaný model,
-model, který odpověděl, pokud jej poskytovatel uvede, a dostupné počty tokenů.
+V nabídkách **Poskytovatel** a **Model** pod konceptem vyberte připojení a
+model pro příští otázku. Seznam modelů odpovídá zvolenému poskytovateli.
+Chat si nezávisle pamatuje místní a vzdálený model i při změně konverzace nebo
+po restartu. Vzdálený model vyberete po zaškrtnutí **Povolit vzdálenou
+analýzu**. Po odeslání se políčko opět vyprázdní. Nová konverzace i nový
+start aplikace začínají v místním režimu. U odpovědi je uveden poskytovatel
+a model, který skutečně odpověděl.
 
-Při nastaveném katalogu modelů chat používá trasu Chat (nebo Default) nezávisle
-na původní nabídce jediného modelu. Pokud trasa neobsahuje povolený místní
-textový model s použitelným připojením, první takový model z katalogu se
-přidá jako záložní kandidát bez změny uložené trasy. Ostatní úlohy i pořadí
-výslovně uvedených modelů zůstávají beze změny. Zakázané modely se nezapínají
-a odesílání vzdáleným modelům stále vyžaduje povolení.
+**Automaticky** používá nastavené směrování v rámci zvoleného režimu.
+U konkrétního místního modelu volba **Povolit náhradní model** dovolí zkusit
+jiný ověřený místní model, pokud vybraný nemůže odpovědět. Nedostupný model
+můžete nahradit výběrem jiného. Změny výběru platí pro nové požadavky.
+Rozpracovaná úloha při potvrzení nebo pokračování zachová vybraný model.
 
-Pokud jsou pro chat k dispozici jen původní nastavení jediného poskytovatele,
-konverzace používá model vybraný v nabídce. Přidáním připojení pro jinou úlohu
-zůstává vybraný místní model v provozu. Starší katalog může převzít uložené
-místní připojení a používat vybraný textový model v chatu při zachování limitů
-a dřívějších voleb. RCommander podporuje **Ollamu** a ve výchozím nastavení
-používá místní adresu.
-Adresa poskytovatele určuje, kam se dotazy posílají. Poskytovatel, adresa a model
-jsou v souboru nastavení:
+Vzdálený model se použije pouze při požadavku, pro který je vzdálená analýza
+povolena. U samostatné otázky se odešle její text. Předchozí konverzace,
+text ze schránky, místní soubory a dřívější poznatky zůstanou v zařízení.
+Soubory lze sdílet po potvrzení, které je výslovně vyjmenuje. Pokud nastavení
+již běžný vzdálený chat umožňuje, u zadané otázky stačí zaškrtnout příslušné
+políčko. Platný souhlas pokryje úseky a syntézu téže analýzy.
 
-```toml
-[agent]
-provider_kind = "ollama"
-provider_url = "http://127.0.0.1:11434"
-model = "qwen3:8b"
-```
+Ve starším profilu s jediným poskytovatelem lze v nabídce **Model** obnovit
+seznam modelů. Nastavení připojení je dostupné z obou nabídek.
 
-Když není vybraný žádný model, chat to řekne místo tichého selhání: otevřete
-nabídku modelů, stiskněte *Znovu vyhledat modely* a nějaký vyberte.
 
 ## Volitelné připojení Strata
 

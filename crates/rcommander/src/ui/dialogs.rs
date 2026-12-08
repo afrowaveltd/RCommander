@@ -3662,6 +3662,11 @@ fn options(
             .agent
             .chat_model
             .clone_from(&model.settings.agent.chat_model);
+        state
+            .draft
+            .agent
+            .remote_chat_model
+            .clone_from(&model.settings.agent.remote_chat_model);
         model.settings = state.draft.clone();
         // The ledger holds the limits it was loaded with and the catalogue just changed, so it is
         // re-read — in place. Dropping the handle instead would leave a worker settling into an old

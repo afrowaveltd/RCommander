@@ -288,7 +288,7 @@ fn body(
         || (model.has_workspace() && !model.chat_workspace_is_progressive())
         || model.chat_remote_review().is_some()
     {
-        analysis::remote(ui, model, palette, running);
+        analysis::remote(ui, model, ui_state, palette, running);
     }
     if model.chat_session.read_original
         || (model.chat_workspace_is_progressive() && !model.chat_session.context_free)
@@ -366,6 +366,10 @@ fn body(
                 .show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut model.chat().input)
+                            .return_key(egui::KeyboardShortcut::new(
+                                egui::Modifiers::SHIFT,
+                                egui::Key::Enter,
+                            ))
                             .desired_rows(rows as usize)
                             .desired_width(width)
                             .align(if rtl {
@@ -381,8 +385,8 @@ fn body(
                 ui_state.clipboard_feedback = None;
             }
             let awaiting_disclosure = model.chat_remote_review().is_some();
-            if !running
-                && !awaiting_disclosure
+            let can_send = !running && !awaiting_disclosure && ui_state.empty_provider.is_none();
+            if can_send
                 && input.has_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter) && !input.modifiers.shift)
             {
@@ -390,11 +394,21 @@ fn body(
             }
             row(ui, rtl, |ui| {
                 let button = ui.add_enabled(
-                    !running && !awaiting_disclosure && !model.chat().input.trim().is_empty(),
+                    can_send && !model.chat().input.trim().is_empty(),
                     egui::Button::new(&label_send),
                 );
                 if button.clicked() {
                     send = true;
+                }
+                let label = model.t("ai.chat.allow_remote");
+                if ui
+                    .add_enabled(
+                        !awaiting_disclosure,
+                        egui::Checkbox::new(&mut model.chat().allow_remote_next, label),
+                    )
+                    .changed()
+                {
+                    ui_state.empty_provider = None;
                 }
                 if ui
                     .add_enabled(!running, egui::Button::new(&label_prompts))
@@ -629,6 +643,9 @@ fn chat_status(
             let label = model.tf("ai.chat.answering_model", &[("model", &actual)]);
             ui.add(egui::Label::new(RichText::new(label).small().strong()).wrap());
         }
+        if let Some(reason) = model.chat_session.fallback_notice() {
+            ui.add(egui::Label::new(RichText::new(reason).small()).wrap());
+        }
         // Where the model that answers actually runs. Derived from evidence, never from the owner's
         // global permission: the setting says what is allowed in general, this says what happens here.
         if let Some((locality, evidence, provider)) = model.chat_locality() {
@@ -670,12 +687,19 @@ fn model_selector(
     empty_provider: &mut Option<Option<String>>,
 ) {
     use crate::model::chat_recovery::{ModelSelection, connection_label, engine_label};
+    let remote = model.chat_session.allow_remote_next;
     let selection = model.model_selection();
-    let listed = model.selectable_models();
+    let listed: Vec<_> = model
+        .selectable_models()
+        .into_iter()
+        .filter(|item| item.local != remote)
+        .collect();
     let chosen = selection
         .named()
         .and_then(|id| listed.iter().find(|item| item.model == id));
-    let legacy_default = model.settings.agent.chat_model.is_none() && !model.routing_enabled();
+    let legacy_default = model.chat_preference(remote).is_none()
+        && !model.routing_enabled()
+        && (listed.iter().any(|entry| entry.connection.is_none()) || model.ai_model().is_none());
     let mut providers: Vec<_> = model
         .settings
         .agent
@@ -733,6 +757,7 @@ fn model_selector(
                 if ui
                     .selectable_label(active.as_ref() == Some(id), label)
                     .clicked()
+                    && active.as_ref() != Some(id)
                 {
                     active = Some(id.clone());
                     let first = listed
@@ -780,6 +805,7 @@ fn model_selector(
                         item.enabled,
                         egui::Button::selectable(displayed == Some(item), &item.name),
                     )
+                    .on_hover_text(&item.label)
                     .on_disabled_hover_text(reason)
                     .clicked()
                 {
@@ -795,7 +821,8 @@ fn model_selector(
                 let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
             }
         });
-    if let Some(id) = selection.named()
+    if !remote
+        && let Some(id) = selection.named()
         && displayed.is_some_and(|item| item.connection.is_some() && item.enabled)
     {
         let mut fallback = selection.allows_fallback();

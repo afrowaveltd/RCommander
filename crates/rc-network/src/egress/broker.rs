@@ -1249,6 +1249,16 @@ impl EgressBroker {
         CallerSession { handle }
     }
 
+    /// Check whether an exact inference destination may be offered for owner approval.
+    pub fn check_inference(&self, destination: &LogicalDestination) -> Result<(), EgressError> {
+        validate_inference_destination(destination)?;
+        let inner = lock(&self.inner);
+        let request = inference_policy_request(destination);
+        inference_policy(&inner.policy, request, (inner.clock)())
+            .map(|_| ())
+            .map_err(|reason| EgressError::Unavailable(reason.to_string()))
+    }
+
     /// Register the owner's explicit approval of one inference endpoint.
     /// The caller must display and bind the model, input and purpose before invoking this.
     pub fn approve_inference(
@@ -1257,11 +1267,7 @@ impl EgressBroker {
         model: &str,
         requests: u64,
     ) -> Result<InferenceAccess, EgressError> {
-        if destination.query().is_some()
-            || (!destination.is_tls() && !destination.host().is_localhost())
-        {
-            return Err(EgressError::Unavailable("inference requires HTTPS outside loopback and an endpoint without query parameters".into()));
-        }
+        validate_inference_destination(&destination)?;
         let mut inner = lock(&self.inner);
         let handle = inner.next_handle();
         let grant = format!("inference-{handle}");
@@ -1273,7 +1279,7 @@ impl EgressBroker {
         };
         let permission = EgressGrant::new(
             &grant,
-            "owner reviewed selected originals",
+            "owner approved scoped chat inference",
             &[WebOperation::Inference],
         )
         .origin_url(&destination.normalized())
@@ -1596,6 +1602,52 @@ impl EgressBroker {
     }
 }
 
+fn validate_inference_destination(destination: &LogicalDestination) -> Result<(), EgressError> {
+    if destination.query().is_some()
+        || (!destination.is_tls() && !destination.host().is_localhost())
+    {
+        return Err(EgressError::Unavailable(
+            "inference requires HTTPS outside loopback and an endpoint without query parameters"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn inference_policy_request(destination: &LogicalDestination) -> Request {
+    Request {
+        operation: Operation::Network,
+        resource: Some(PathBuf::from(WebOperation::Inference.name())),
+        destination: Some(Destination::Remote {
+            host: destination.host().as_str(),
+            path: destination.request_target(),
+        }),
+        origin: "chat:original-analysis".into(),
+    }
+}
+
+fn inference_policy(
+    policy: &Policy,
+    mut request: Request,
+    now: i64,
+) -> Result<String, DenialReason> {
+    request.operation = Operation::Network;
+    // The scoped approval can answer a Network or Publish question. A denial still applies.
+    let network = match policy_grant(policy, &request, now) {
+        Ok(network) => network,
+        Err(DenialReason::ApprovalRequired { .. }) => "scoped owner network approval".into(),
+        Err(error) => return Err(error),
+    };
+    request.operation = Operation::Publish;
+    match policy_grant(policy, &request, now) {
+        Ok(publish) => Ok(format!("{network} + {publish}")),
+        Err(DenialReason::ApprovalRequired { .. }) => {
+            Ok(format!("{network} + scoped owner approval"))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn check_caller_policy(
     inner: &Inner,
     session: &CallerSession,
@@ -1638,23 +1690,7 @@ fn check_caller_policy(
                 origin: request.destination.origin(),
             });
         }
-        policy_request.operation = Operation::Network;
-        // This session exists only after the owner approved the exact inference
-        // destination. That answer satisfies a Network question as well as a
-        // Publish question; it never overrides an explicit policy denial.
-        let network = match policy_grant(&inner.policy, &policy_request, now) {
-            Ok(network) => network,
-            Err(DenialReason::ApprovalRequired { .. }) => "scoped owner network approval".into(),
-            Err(error) => return Err(error),
-        };
-        policy_request.operation = Operation::Publish;
-        return match policy_grant(&inner.policy, &policy_request, now) {
-            Ok(publish) => Ok(format!("{network} + {publish}")),
-            Err(DenialReason::ApprovalRequired { .. }) => {
-                Ok(format!("{network} + scoped owner approval"))
-            }
-            Err(error) => Err(error),
-        };
+        return inference_policy(&inner.policy, policy_request, now);
     }
     let grant = policy_grant(&inner.policy, &policy_request, now)?;
     if request.operation == WebOperation::Mcp && !request.destination.host().is_localhost() {
