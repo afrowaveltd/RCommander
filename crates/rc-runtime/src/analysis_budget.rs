@@ -23,7 +23,7 @@
 //!   tool read ([`MAX_TEXT_BYTES`]) is deliberately not one of them — progressive analysis
 //!   reads through its own validated entry point.
 
-use rc_core::original_text::MAX_TEXT_BYTES;
+use rc_core::original_text::MAX_ANALYSIS_RANGE_BYTES;
 
 /// The output reserve a range request starts with.
 pub const OUTPUT_RESERVE: u64 = 768;
@@ -57,7 +57,14 @@ pub const DEFAULT_CONTINUITY_BYTES: usize = 768;
 /// A range larger than this is refused rather than read, whatever the window says: the bound
 /// is the point at which one request stops being a useful unit of work, not a statement about
 /// any particular model.
-pub const HARD_MAX_RANGE_BYTES: usize = 128 * 1024;
+pub const HARD_MAX_RANGE_BYTES: usize = MAX_ANALYSIS_RANGE_BYTES;
+
+/// Largest generation allowance one range report may ask for.
+///
+/// A range report is durable evidence rather than an answer, so its allowance is bounded well below
+/// the synthesis allowances below: above this a range is better split than described at greater
+/// length.
+pub const MAX_RANGE_OUTPUT_TOKENS: u64 = 4_096;
 
 /// Hard safety bound on the generation allowance of one analysis request.
 ///
@@ -65,6 +72,14 @@ pub const HARD_MAX_RANGE_BYTES: usize = 128 * 1024;
 /// an unbounded allowance, so a mistaken measurement can waste one request but cannot
 /// authorize an arbitrary one.
 pub const HARD_MAX_OUTPUT_TOKENS: u64 = 16_384;
+
+/// Characters a detailed technical answer reaches per generated token.
+///
+/// Measured conservatively over English, Czech, Arabic and source code: an answer that stays under
+/// `tokens × 3` characters is satisfiable inside that many tokens. The instruction the model
+/// receives and the ceiling its report is validated against are both derived from this one number,
+/// so they cannot disagree.
+pub const CHARS_PER_TOKEN: u64 = 3;
 
 /// Widest UTF-8 encoding of one character.
 ///
@@ -148,8 +163,8 @@ impl AnalysisBudget {
         .unwrap_or(HARD_MAX_OUTPUT_TOKENS)
         .min(window_ceiling);
         let range_bytes = range_bytes_for(context).min(HARD_MAX_RANGE_BYTES);
-        let range_output = range_output_for(context, output_cap);
-        let report_bytes = report_bytes_for(context, range_bytes);
+        let range_output = range_output_for(context, range_bytes, output_cap);
+        let report_bytes = report_bytes_for(range_output);
         Self {
             context,
             output_cap,
@@ -205,40 +220,73 @@ impl AnalysisBudget {
 
 /// Source bytes one range request asks for, before the window has its say.
 ///
-/// The ordinary bounded tool read caps at 8 KiB because it is one payload the owner asked to
-/// see. A progressive analysis is a schedule of requests, so its ceiling is not the same
-/// question; it stays bounded all the same, and [`AnalysisBudget::range_room`] reduces this
-/// value to whatever the window can actually hold.
+/// The ordinary bounded tool read caps at 8 KiB because it is one payload the owner asked to see.
+/// A progressive analysis is a schedule of requests, so the same number is the wrong question: a
+/// model with a large usable window should not be made to re-read its own instructions once per
+/// 8 KiB merely because that is what a single tool payload may carry.
+///
+/// These are starting ceilings from the plan's tuning table, not a promise that the window fills:
+/// [`AnalysisBudget::source_room`] reduces them to what actually fits, and a smaller window keeps a
+/// smaller range. The 8 KiB band deliberately survives at the 8–16K window sizes, where the fixed
+/// instructions and the carried notes are a real fraction of the window.
 fn range_bytes_for(context: u64) -> usize {
-    let _ = context;
-    MAX_TEXT_BYTES
+    // The 8 KiB band is the ordinary tool read's own ceiling
+    // (`rc_core::original_text::MAX_TEXT_BYTES`, pinned by a test below).
+    match context {
+        0..=4_096 => 2 * 1024,
+        4_097..=16_384 => 8 * 1024,
+        16_385..=32_768 => 16 * 1024,
+        32_769..=65_536 => 32 * 1024,
+        65_537..=262_144 => 64 * 1024,
+        _ => HARD_MAX_RANGE_BYTES,
+    }
 }
 
 /// Bytes repeated from the previous range, so a record split by the boundary can be joined.
+///
+/// Scaled from a sixteenth of the range up to 2 KiB: a bigger range needs a bigger bridge to
+/// recognise a function or sentence that continues past the boundary, and a small one cannot afford
+/// the 8 KiB range becoming mostly repeated text.
 fn overlap_bytes_for(context: u64, range_bytes: usize) -> usize {
-    let _ = (context, range_bytes);
-    256
+    let _ = context;
+    (range_bytes / 16).clamp(256, 2 * 1024)
 }
 
 /// Bytes of the previous report carried into the next request as continuity notes.
+///
+/// A quarter of the range, so a range that grew eightfold also carries eight times the note that
+/// keeps the earlier findings in view, bounded at 4 KiB: the note is a reminder of what was already
+/// established, not a second copy of the evidence.
 fn continuity_bytes_for(context: u64, range_bytes: usize) -> usize {
-    let _ = (context, range_bytes);
-    DEFAULT_CONTINUITY_BYTES
+    let _ = context;
+    (range_bytes / 4).clamp(DEFAULT_CONTINUITY_BYTES, 4 * 1024)
 }
 
 /// The report ceiling accepted for one range, and the one stated to the model.
-fn report_bytes_for(context: u64, range_bytes: usize) -> usize {
-    let _ = (context, range_bytes);
-    4_096
+///
+/// Derived from the allowance that has to produce the report rather than chosen separately, so the
+/// instruction the model reads and the ceiling it is validated against cannot disagree: a model told
+/// to keep under N characters always fits the N x 4 byte ceiling it is checked against, and a model
+/// given a wider allowance is not told to write less than it could.
+///
+/// The clamp is a runaway guard, not a working limit. A model that ignores the instruction cannot
+/// flood the evidence carried forward, but a model that follows it is never refused.
+fn report_bytes_for(range_output: u64) -> usize {
+    let bytes = (range_output * CHARS_PER_TOKEN * BYTES_PER_CHAR) as usize;
+    bytes.clamp(4 * 1024, 64 * 1024)
 }
 
 /// The generation allowance a range request starts with.
 ///
-/// At most the ordinary reserve, and never more than half the window: the other half is the
-/// source the report is about.
-fn range_output_for(context: u64, output_cap: u64) -> u64 {
-    let ceiling = (context / 2).max(64);
-    OUTPUT_RESERVE.min(ceiling).min(output_cap)
+/// At least the ordinary reserve, growing with the range so that a report about 32 KiB of source is
+/// not squeezed into the same 768 tokens as a report about 8 KiB. Never more than half the window:
+/// the other half is the source the report is about.
+fn range_output_for(context: u64, range_bytes: usize, output_cap: u64) -> u64 {
+    let scaled = (range_bytes as u64 / 8).max(OUTPUT_RESERVE);
+    scaled
+        .min(MAX_RANGE_OUTPUT_TOKENS)
+        .min((context / 2).max(64))
+        .min(output_cap)
 }
 
 /// The generation allowance for an intermediate consolidation stage.
@@ -262,32 +310,134 @@ mod tests {
         })
     }
 
-    /// The numbers this module was extracted from. While these hold, PA.1 changed no request
-    /// size: it only made one owner responsible for the numbers and made them reportable.
+    /// The 8 KiB band is the ordinary tool read's own ceiling: an analysis at these window sizes
+    /// asks for exactly the payload a single tool read may carry, and no more.
     #[test]
-    fn the_extracted_budget_reproduces_the_limits_it_replaced() {
-        let budget = budget(16_384);
-        assert_eq!(budget.range_bytes, MAX_TEXT_BYTES);
-        assert_eq!(budget.overlap_bytes, 256);
-        assert_eq!(budget.continuity_bytes, 768);
-        assert_eq!(budget.range_output, OUTPUT_RESERVE);
-        assert_eq!(budget.intermediate_output, 768);
-        // `(context / 4).clamp(128, 4_096)` — the ceiling the owner's sustained failure hit.
-        assert_eq!(budget.final_output, 4_096);
-        assert_eq!(budget.report_bytes, 4_096);
-        assert_eq!(budget.report_characters, 1_024);
+    fn the_middle_band_is_the_ordinary_tool_read_ceiling() {
+        let ordinary = rc_core::original_text::MAX_TEXT_BYTES;
+        assert_eq!(budget(8_192).range_bytes, ordinary);
+        assert_eq!(budget(16_384).range_bytes, ordinary);
     }
 
-    /// A range reserve never takes more than half the window, and never none of it.
+    /// A small window keeps the conservative shape the reader was verified with: an 8 KiB cap that
+    /// the window then reduces, 256-byte overlap, a 768-byte continuity note and the 768-token reserve.
+    #[test]
+    fn a_small_window_keeps_the_conservative_shape() {
+        let budget = budget(4_096);
+        assert_eq!(budget.range_bytes, 2 * 1024);
+        assert_eq!(budget.overlap_bytes, 256);
+        assert_eq!(budget.continuity_bytes, DEFAULT_CONTINUITY_BYTES);
+        assert_eq!(budget.range_output, OUTPUT_RESERVE);
+        // And the window, not the ceiling, decides what a 4K model can actually carry: the range
+        // plus its two carried notes do not fit, so the room function reduces the range.
+        assert!(
+            budget.source_room(budget.range_output, 300) < budget.planned_input_bytes() as u64,
+            "a 4 KiB window cannot hold the whole plan"
+        );
+    }
+
+    /// PA.2's point: a larger usable window buys a larger range, more overlap, a longer continuity
+    /// note and a bigger report, together. A model with room to work is not made to re-read every
+    /// 8 KiB merely because that is what one tool payload may carry.
+    #[test]
+    fn a_capable_window_scales_every_reader_allowance_together() {
+        let long = budget(32_768);
+        let short = budget(8_192);
+        assert!(
+            long.range_bytes > short.range_bytes,
+            "{} is not larger than {}",
+            long.range_bytes,
+            short.range_bytes
+        );
+        assert!(long.overlap_bytes > short.overlap_bytes);
+        assert!(long.continuity_bytes > short.continuity_bytes);
+        assert!(long.report_bytes > short.report_bytes);
+        assert!(long.range_output > short.range_output);
+
+        // The plan's tuning table, band by band, so a future change is a deliberate one.
+        for (context, range) in [
+            (4_096u64, 2 * 1024),
+            (8_192, 8 * 1024),
+            (16_384, 8 * 1024),
+            (32_768, 16 * 1024),
+            (65_536, 32 * 1024),
+            (131_072, 64 * 1024),
+            (262_144, 64 * 1024),
+            (1_048_576, 128 * 1024),
+        ] {
+            assert_eq!(budget(context).range_bytes, range, "context {context}");
+        }
+
+        // Each allowance stays inside the band the plan set.
+        for context in [1_024u64, 8_192, 32_768, 262_144, 1_048_576] {
+            let budget = budget(context);
+            assert!((256..=2 * 1024).contains(&budget.overlap_bytes));
+            assert!((768..=4 * 1024).contains(&budget.continuity_bytes));
+            assert!(
+                (4 * 1024..=64 * 1024).contains(&budget.report_bytes),
+                "{}",
+                budget.report_bytes
+            );
+            assert!(budget.report_bytes >= budget.report_characters);
+        }
+    }
+
+    /// The report ceiling follows the allowance that has to produce it, in both directions: a model
+    /// told 1,024 characters for a 768-token allowance was being asked to compress itself, and one
+    /// told 49,152 characters could not possibly fill them.
+    #[test]
+    fn the_report_ceiling_follows_the_allowance_that_produces_it() {
+        for context in [4_096u64, 8_192, 32_768, 1_048_576] {
+            let budget = budget(context);
+            let writable = budget.range_output * CHARS_PER_TOKEN * BYTES_PER_CHAR;
+            assert!(
+                budget.report_bytes as u64 == writable.clamp(4 * 1024, 64 * 1024),
+                "context {context}: {} for an allowance of {} tokens",
+                budget.report_bytes,
+                budget.range_output
+            );
+            // A model that writes at the stated character count is always accepted.
+            assert_eq!(
+                budget.report_bytes,
+                budget.report_characters * BYTES_PER_CHAR as usize
+            );
+        }
+    }
+
+    /// A range reserve grows with the range it has to report on, and never takes more than half the
+    /// window it shares with the source.
     #[test]
     fn a_range_reserve_is_bounded_by_the_window_it_shares() {
-        assert_eq!(budget(1_024).range_output, 512);
+        // A 2 KiB range keeps the ordinary reserve: 768 tokens already covers it.
+        assert_eq!(
+            budget(1_024).range_output,
+            512,
+            "half the window, not the reserve"
+        );
         assert_eq!(budget(4_096).range_output, OUTPUT_RESERVE);
-        assert_eq!(budget(65_536).range_output, OUTPUT_RESERVE);
+        // An 8 KiB range gets an eighth of its own size as allowance: 1,024 tokens.
+        assert_eq!(budget(8_192).range_output, 1_024);
+        // A 32 KiB range gets a bigger report allowance, without exceeding half the window, and no
+        // range asks for more than the report ceiling can express.
+        assert_eq!(budget(65_536).range_output, MAX_RANGE_OUTPUT_TOKENS);
+        assert_eq!(budget(1_048_576).range_output, MAX_RANGE_OUTPUT_TOKENS);
+        assert!(budget(65_536).range_output <= 65_536 / 2);
         // A window that cannot hold the framing leaves an allowance of one token: the request is
         // refused by `prepare` rather than admitted with no room to answer.
         assert_eq!(budget(128).range_output, 1);
-        assert_eq!(budget(1_024).range_output, (1_024u64 / 2));
+    }
+
+    /// An explicit cap still wins over the range scaling: a provider or owner ceiling is not
+    /// something a bigger window may overrule.
+    #[test]
+    fn a_range_reserve_never_exceeds_an_explicit_cap() {
+        let capped = AnalysisBudget::new(AnalysisBudgetRequest {
+            context: Some(1_048_576),
+            user_output_cap: Some(300),
+            ..AnalysisBudgetRequest::default()
+        });
+        assert_eq!(capped.range_output, 300);
+        assert_eq!(capped.output_cap, 300);
     }
 
     /// A small window keeps the conservative allowances instead of collapsing or unbounded.
@@ -365,7 +515,7 @@ mod tests {
         let room = small.source_room(small.range_output, 300);
         assert!(room > 0, "a small window must still progress");
         assert!(
-            room < small.range_bytes as u64,
+            room < small.planned_input_bytes() as u64,
             "the ceiling must not be claimed as room: {room}"
         );
 

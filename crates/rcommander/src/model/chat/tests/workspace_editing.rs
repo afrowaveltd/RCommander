@@ -309,7 +309,13 @@ fn a_reasoning_only_length_stop_can_recover_within_the_context_window() {
         "the report should fit after reasoning uses the initial allowances: {budgets:?}"
     );
     assert!(budgets.len() <= 3, "{budgets:?}");
-    assert!(budgets[0] <= 768);
+    // The first attempt is the budget's own allowance for this window, and every later attempt is
+    // larger: the recovery is a request for more room, which is the property under test.
+    let reported = model
+        .chat_analysis_budget()
+        .expect("the running analysis reported its budget")
+        .range_output;
+    assert_eq!(budgets[0], reported, "{budgets:?}");
     assert!(
         budgets.last().unwrap() > budgets.first().unwrap(),
         "the retry asked for more room than the first attempt: {budgets:?}"

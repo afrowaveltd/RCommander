@@ -120,8 +120,18 @@ impl GenerationPlan {
         let limits = GenerationLimits {
             max_working_context: self.configured_context,
             max_generated: self.hard_output,
-            default_working_context: original
-                .then(|| NonZeroU64::new(PREFERRED_WORKING_CONTEXT).unwrap()),
+            // An analysis gets the window the model actually has. `PREFERRED_WORKING_CONTEXT` is
+            // the chat default, where a larger window buys nothing but cost; for a progressive
+            // analysis it decided how many 8 KiB fragments a document was cut into, and a model
+            // with a large usable window was being made to work in the smallest one. An owner's
+            // explicit `working_context` still wins, and an unreported window still falls back to
+            // the conservative preferred value.
+            default_working_context: original.then(|| {
+                capabilities.effective_context.map_or_else(
+                    || NonZeroU64::new(PREFERRED_WORKING_CONTEXT).unwrap(),
+                    |cap| cap.tokens,
+                )
+            }),
             unknown_context_budget: (original || self.requested_working_context().is_some())
                 .then(|| NonZeroU64::new(rc_runtime::original_analysis::FALLBACK_CONTEXT).unwrap()),
             default_max_generated: (!original)
@@ -195,7 +205,6 @@ impl GenerationDiagnostics {
         pass.constrain_context(self.resolved.working_context.map(NonZeroU64::get));
         pass.effective_context = self.resolved.effective_context.map(|cap| cap.tokens.get());
         if let Some(output) = self.resolved.max_generated {
-            pass.output_tokens = pass.output_tokens.min(output.get());
             pass.retry_output_tokens = pass.retry_output_tokens.min(output.get());
         }
         let budget = match self.resolved.reasoning {

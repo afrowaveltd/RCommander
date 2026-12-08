@@ -425,7 +425,11 @@ mod tests {
     type SeenRequest = (String, String);
 
     /// The outcome of a recorded run, the requests it made and the stage each belonged to.
-    type RecordedRun = (Result<String, LlmError>, Vec<SeenRequest>, Vec<(SynthesisStage, u64)>);
+    type RecordedRun = (
+        Result<String, LlmError>,
+        Vec<SeenRequest>,
+        Vec<(SynthesisStage, u64)>,
+    );
 
     /// The same, keeping each request's stage so a test can assert which stage asked what.
     fn run_with_stages(

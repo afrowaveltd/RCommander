@@ -691,7 +691,16 @@ mod tests {
                         input.overlap,
                         "the overlap must repeat the source exactly"
                     );
-                    assert!(input.overlap.len() <= MAX_OVERLAP);
+                    assert!(
+                        input.overlap.len()
+                            <= crate::analysis_budget::AnalysisBudget::new(
+                                crate::analysis_budget::AnalysisBudgetRequest {
+                                    context: Some(context),
+                                    ..Default::default()
+                                }
+                            )
+                            .overlap_bytes
+                    );
                     assert!(input.maximum_bytes >= 4, "a read must be able to progress");
                     let request_bytes: usize = input
                         .messages

@@ -209,7 +209,6 @@ pub(super) struct ProgressivePass {
     pub operation: AnalysisOperation,
     pub session: ProgressiveSession,
     pub context_tokens: Option<u64>,
-    pub output_tokens: u64,
     pub retry_output_tokens: u64,
     pub minimum_output_tokens: u64,
     pub effective_context: Option<u64>,
@@ -241,7 +240,6 @@ impl ProgressivePass {
 }
 
 pub(super) const MAX_RETRY_OUTPUT: u64 = 8192;
-const ORDINARY_RETRY_OUTPUT: u64 = 4096;
 
 impl ProgressivePass {
     pub fn constrain_context(&mut self, runtime_context: Option<u64>) {
@@ -293,18 +291,20 @@ impl ProgressivePass {
         // measured against the same budget the request was assembled within.
         emit(ChatEvent::AnalysisBudget(budget));
         let effective_context = budget.context;
-        let max_range_output = self
-            .retry_output_tokens
-            .min(effective_context.saturating_sub(1));
-        let ordinary_ceiling = max_range_output
-            .min(ORDINARY_RETRY_OUTPUT)
-            .min(effective_context / 2);
+        // Every allowance this pass may ask for, from the budget: the widest is what the provider,
+        // the owner and this workload's ceiling leave, and half the window is kept for the source
+        // the report is about.
+        let max_range_output = budget.output_cap;
+        let ordinary_ceiling = max_range_output.min((effective_context / 2).max(64));
         if self.minimum_output_tokens > max_range_output {
             emit(ChatEvent::AnalysisError(AnalysisError::ContextTooSmall));
             return Err(RoundError::Reported);
         }
-        let initial_output = self
-            .output_tokens
+        // The first range starts at the budget's own allowance, so a capable model reads a large
+        // range and writes a proportionate report on the first attempt instead of being capped at
+        // the reserve that was tuned for the 8 KiB tool payload.
+        let initial_output = budget
+            .range_output
             .min(ordinary_ceiling)
             .max(self.minimum_output_tokens);
         let mut output_tokens = self
@@ -371,6 +371,7 @@ impl ProgressivePass {
                     &source.target,
                     source.checkpoint.next_offset(),
                     input.maximum_bytes,
+                    budget.range_bytes,
                     self.connection.as_deref(),
                     control,
                 ) {

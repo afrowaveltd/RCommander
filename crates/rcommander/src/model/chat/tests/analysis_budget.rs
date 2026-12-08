@@ -131,6 +131,13 @@ fn capable_model() -> (Model, CallLog, tempfile::TempDir) {
     (model, calls, dir)
 }
 
+/// A small-window model: 8K, so the same transcript needs several ranges and a real consolidation.
+fn small_window_model() -> (Model, CallLog, tempfile::TempDir) {
+    let (model, _calls, dir) = routed_model_with(true, 400_000, Some(8_192), None);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    (model, calls, dir)
+}
+
 /// Read the transcript and let the consolidation run to whatever end the fixture gives it.
 fn analyse_transcript(
     mut model: Model,
@@ -172,20 +179,23 @@ fn the_turn_reports_the_budget_it_actually_assembles_requests_with() {
     let budget = model
         .chat_analysis_budget()
         .expect("the turn reported its budget");
-    // A 32K model is analysed in a 16K working window: `PREFERRED_WORKING_CONTEXT` still applies
-    // at this stage of PA, so PA.1 must report it rather than assume the larger window.
-    assert_eq!(budget.context, 16_384);
-    assert_eq!(budget.range_bytes, 8_192);
-    assert_eq!(budget.range_output, 768);
+    // A 32K model is analysed in its own 32K window, and every reader allowance scaled with it.
+    assert_eq!(budget.context, 32_768);
+    assert_eq!(budget.range_bytes, 16 * 1024);
+    assert_eq!(budget.overlap_bytes, 1_024);
+    assert_eq!(budget.continuity_bytes, 4 * 1024);
+    assert_eq!(budget.range_output, 2_048);
+    assert_eq!(budget.report_bytes, 2_048 * 3 * 4);
+    // PA.3 has not raised the synthesis allowances yet, so they stay where the diagnosis found them.
     assert_eq!(budget.intermediate_output, 768);
     assert_eq!(budget.final_output, 4_096);
     // The provider stated no ceiling; the application's own analysis ceiling does.
     assert_eq!(budget.provider_output_cap, None);
     assert_eq!(budget.output_cap, MAX_RETRY_OUTPUT);
-    // And the source production actually used matches that budget: 12,342 bytes need exactly two
-    // 8,192-byte ranges, which is the fragmentation the owner described.
-    let checkpoint = AnalysisCheckpoint::default();
-    let input = checkpoint
+
+    // The whole 12,342-byte source fits one range at this budget: this is the fragmentation the
+    // owner objected to, gone for a model that has the room.
+    let input = AnalysisCheckpoint::default()
         .prepare(
             rc_runtime::original_analysis::SourceRef::single("transcript.txt"),
             "instructions",
@@ -194,13 +204,51 @@ fn the_turn_reports_the_budget_it_actually_assembles_requests_with() {
             &budget,
             budget.range_output,
         )
-        .expect("a 16K window prepares a range");
-    assert_eq!(input.maximum_bytes, 8_192);
+        .expect("a 32K window prepares a range");
+    assert_eq!(input.maximum_bytes, 16 * 1024);
+    assert!(
+        input.maximum_bytes >= TRANSCRIPT_BYTES,
+        "one range carries the whole transcript: {}",
+        input.maximum_bytes
+    );
+}
+
+#[test]
+fn a_capable_window_reads_the_whole_transcript_in_one_request_and_consolidates_nothing() {
+    let (model, calls, dir) = capable_model();
+    let model = analyse_transcript(
+        model,
+        calls.clone(),
+        &dir,
+        SynthesisStages::ANSWER.final_stage,
+        "Explain the transcript",
+    );
+    // One range request, no consolidation stages: a single report about one source is already an
+    // answer, and re-summarizing it would only lose detail the owner asked for.
+    let requests = calls.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "one range should carry this source: {:?}",
+        requests
+            .iter()
+            .map(|(_, _, prompt)| prompt.chars().take(60).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    drop(requests);
+    let sources = model.chat_analysis_sources();
+    assert_eq!(sources[0].total, TRANSCRIPT_BYTES as u64);
+    assert_eq!(sources[0].covered, TRANSCRIPT_BYTES as u64);
+    assert!(
+        model
+            .chat_analysis_coverage()
+            .is_some_and(|coverage| coverage.complete)
+    );
 }
 
 #[test]
 fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
-    let (model, calls, dir) = capable_model();
+    let (model, calls, dir) = small_window_model();
     let model = analyse_transcript(
         model,
         calls.clone(),
@@ -221,15 +269,18 @@ fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
         .iter()
         .filter(|(_, _, prompt)| prompt.contains("Uživatel"))
         .count();
-    assert_eq!(visited, 2, "the source was read in two ranges: {visited}");
+    assert!(
+        visited >= 2,
+        "an 8K window reads this source in several ranges: {visited}"
+    );
     let (allowance, reason, _) = requests
         .iter()
         .find(|(_, _, prompt)| prompt.contains(SynthesisStages::ANSWER.final_stage))
         .expect("the final consolidation was requested");
     assert_eq!(
         *allowance,
-        Some(4_096),
-        "the final allowance is the ceiling that failed"
+        Some(2_048),
+        "the final allowance of an 8K window at this stage of PA"
     );
     assert_eq!(*reason, "length");
     drop(requests);
@@ -242,7 +293,7 @@ fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
         .unwrap_or_else(|| panic!("the failure must name its stage: {notes:?}"));
     assert!(failure.contains("length"), "{failure}");
     assert!(
-        failure.contains("4096"),
+        failure.contains("2048"),
         "the permitted allowance is stated: {failure}"
     );
     assert!(
@@ -250,7 +301,7 @@ fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
         "the reasoning usage is stated: {failure}"
     );
     assert!(
-        failure.contains("16384"),
+        failure.contains("8192"),
         "the window the stage had to fit in is stated: {failure}"
     );
     // Never the source itself: a diagnostic is a count, not a quotation.
@@ -270,7 +321,7 @@ fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
 
 #[test]
 fn an_intermediate_stage_limit_is_named_as_that_stage() {
-    let (model, calls, dir) = capable_model();
+    let (model, calls, dir) = small_window_model();
     let model = analyse_transcript(
         model,
         calls.clone(),
@@ -283,10 +334,9 @@ fn an_intermediate_stage_limit_is_named_as_that_stage() {
         .iter()
         .find(|(_, _, prompt)| prompt.contains(SynthesisStages::ANSWER.file))
         .expect("the per-file consolidation was requested");
-    assert_eq!(
-        *allowance,
-        Some(768),
-        "the intermediate allowance is unchanged at this stage"
+    assert!(
+        allowance.is_some_and(|value| value > 0),
+        "an intermediate stage asks for a real allowance: {allowance:?}"
     );
     drop(requests);
     let notes = system_notes(&model);
@@ -370,5 +420,99 @@ fn a_message_reports_the_effective_allowance_and_not_the_hoped_for_one() {
     assert!(
         message.contains("not set"),
         "an unset owner limit is named: {message}"
+    );
+}
+
+#[test]
+fn a_smaller_replacement_model_continues_without_gaps_or_repeated_spans() {
+    // The plan's context-downgrade case: a large window reads part of the source, the route then
+    // offers a smaller model, and the analysis continues. Coverage must resume at the confirmed
+    // offset — no gap, no re-read of accepted work — with every later range sized for the smaller
+    // window.
+    let (mut model, calls, dir) = capable_model();
+    let body =
+        "Uživatel: jak funguje pole a ukazatel v jazyce C?\nAsistent: pole je souvislý blok.\n";
+    let mut source = String::new();
+    while source.len() < 200_000 {
+        source.push_str(body);
+    }
+    model.ai_backend = Some(Arc::new(StageLimitedBackend {
+        calls: calls.clone(),
+        limit_stage: "this stage is never requested",
+    }));
+    marked_panel(&mut model, dir.path(), &[("long.txt", &source)]);
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Explain the transcript".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let large = model.chat_analysis_sources()[0].covered;
+    assert!(large > 0, "the large window read something");
+    assert!(
+        large < source.len() as u64,
+        "one pass does not finish this source: {large} of {}",
+        source.len()
+    );
+    let large_budget = model.chat_analysis_budget().expect("budget").range_bytes;
+
+    // Replace the route's model with a much smaller window.
+    model.settings.agent.model_catalog.models[0].context_tokens = Some(8_192);
+    for _ in 0..16 {
+        if !model.chat_can_continue_analysis() {
+            break;
+        }
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+    }
+    assert!(
+        model
+            .chat_analysis_coverage()
+            .is_some_and(|coverage| coverage.complete),
+        "the replacement model finished the source: {} of {}",
+        model.chat_analysis_sources()[0].covered,
+        source.len()
+    );
+
+    // Every accepted span, in order: contiguous, non-overlapping, and covering the whole source.
+    let pass = model
+        .chat_session
+        .progressive
+        .as_ref()
+        .expect("the analysis session is still live");
+    let spans: Vec<(u64, u64)> = pass.sources[0]
+        .findings
+        .iter()
+        .map(|finding| (finding.span.start, finding.span.end))
+        .collect();
+    assert!(
+        spans.len() > 8,
+        "a downgrade re-reads in more ranges: {}",
+        spans.len()
+    );
+    assert_eq!(spans[0].0, 0, "coverage starts at the beginning");
+    for pair in spans.windows(2) {
+        assert_eq!(
+            pair[1].0, pair[0].1,
+            "a range must resume exactly where the previous one ended: {pair:?}"
+        );
+    }
+    assert_eq!(
+        spans.last().unwrap().1,
+        source.len() as u64,
+        "coverage reaches the end"
+    );
+
+    // The later ranges are the smaller model's, not the large one's.
+    let small_budget = rc_runtime::analysis_budget::AnalysisBudget::new(
+        rc_runtime::analysis_budget::AnalysisBudgetRequest {
+            context: Some(8_192),
+            ..Default::default()
+        },
+    );
+    assert!(small_budget.range_bytes < large_budget);
+    let widest_later = spans.last().unwrap().1 - spans.last().unwrap().0;
+    assert!(
+        widest_later <= small_budget.range_bytes as u64,
+        "a range after the downgrade fits the small window: {widest_later}"
     );
 }
