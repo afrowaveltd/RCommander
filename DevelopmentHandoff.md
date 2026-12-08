@@ -3262,7 +3262,21 @@ of the intended behaviour. Full commands and counts:
 - PA.4, Phase 43.7 recovery, clipboard integration and drag-and-drop were not
   touched.
 
-**Next recommended step.** Run the opt-in live acceptance against a real local
-model and then the owner's Strata transcript, comparing the recorded allowance and
-finish reason against the table in `ImplementationStatus.md`; only then start PA.4
-with the deterministic source inventory the plan requires.
+**Hosted gates and the Windows test build.** [Quality gates run
+48157271952](https://github.com/afrowaveltd/RCommander/actions/runs/48157271952)
+completed `success` on `2ae93a8b90ab8d4a01b49bf1a16bf1907b25b0ac`: the Linux
+workspace job (3,769 tests passed, 0 failed, 28 ignored across its steps), the
+native Windows authentication guard and the downloadable Windows test build all
+succeeded; the two opt-in jobs (real SFTP, headless snapshots) were skipped as
+designed. The artifact `rcommander-windows-test-build` (13,958,358 bytes zipped) was
+downloaded and checked — `BUILD.txt` names that SHA and states it is a test build,
+and the archive holds a 34,603,520-byte x86-64 PE `rcommander.exe` plus `LICENSE`.
+Nothing was published as a release and no tag was created.
+
+**Next recommended step.** Run
+`RCOMMANDER_LIVE_ANALYSIS=1 RCOMMANDER_LIVE_ANALYSIS_MODEL=<model>
+cargo test --locked -p rc-runtime --test analysis_live -- --ignored --nocapture`
+against a real local model, then repeat the owner's Strata transcript, and compare
+the recorded allowance and finish reason against the table in
+`ImplementationStatus.md`. Only then start PA.4, with the deterministic source
+inventory the plan requires.

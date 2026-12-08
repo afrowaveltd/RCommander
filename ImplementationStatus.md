@@ -11601,6 +11601,33 @@ New and changed tests, by area:
   deliberately changed and now assert the budget's own allowance and the single
   direct request instead.
 
+#### Hosted gates and the downloadable Windows test build
+
+[Quality gates run 48157271952](https://github.com/afrowaveltd/RCommander/actions/runs/48157271952)
+completed with `success` on `2ae93a8b90ab8d4a01b49bf1a16bf1907b25b0ac`
+(workflow_dispatch on `feature/pa-adaptive-analysis-budgets`).
+
+| Hosted job | Result |
+| --- | --- |
+| Linux workspace (fmt, focused contracts, workspace tests, Clippy, release build) | success — 3,769 tests passed, 0 failed, 28 ignored across its steps |
+| Windows authentication guard (native Windows, including `original_text` and chat) | success |
+| Windows test build (downloadable artifact) | success |
+| Headless UI snapshots (opt-in) | skipped |
+| Real SFTP (opt-in) | skipped |
+
+The Windows artifact is `rcommander-windows-test-build` on that run
+(13,958,358 bytes zipped, 14-day retention). It was downloaded and checked:
+`BUILD.txt` names `rcommander 0.1.0 (2ae93a8…)` and states that it is a test
+build, not a release; the archive holds `rcommander.exe`
+(34,603,520 bytes, `PE32+ executable for MS Windows 6.00 (GUI), x86-64`), `LICENSE`
+and `BUILD.txt`. **This is a downloadable test build, not a published release**,
+and no release tag was created for it.
+
+The two opt-in jobs remain unexecuted, as designed: the real SFTP round trip and
+the headless screenshot rendering are separate evidence and neither was requested
+here. Windows *native test execution* is the hosted Windows job above; the owner's
+own desktop acceptance on a Windows machine is still outstanding.
+
 #### Not verified, and known limitations
 
 - **No real-provider acceptance was run in this session.** The recorded evidence
