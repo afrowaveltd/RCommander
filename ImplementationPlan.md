@@ -132,6 +132,71 @@ reproduced. Do not repair by clearing all quotas or bypassing the ledger.
   actual recording-provider request identity, in-flight work and recovery.
   Coordinate with current recovery work; do not reopen completed slices.
 
+#### CM.2a — Remember local and remote models; authorize remote analysis per task (owner direction, 2026-12-08)
+
+Refine CM.1–CM.2 with two independently remembered chat bindings rather than
+one choice that must be repeatedly overwritten. This is part of the immediate
+CM.1–CM.2 usability slice, not a new routing subsystem.
+
+- Remember a preferred on-device provider/model and a preferred remote
+  provider/model independently in the existing profile settings, with their
+  stable connection/model identities. Editing or selecting one must not erase
+  the other. Offer their ordinary provider/model selectors directly in both
+  chat surfaces and retain explicit Automatic as an optional advanced mode.
+  The two remembered bindings are preferences, never authorization to disclose.
+  Migrate earlier chat preferences by verified locality; unknown locality is
+  not on-device. A loopback endpoint serving a cloud-tagged model is not
+  automatically local. Preserve per-workload routing, configured permissions,
+  and any explicit local-only constraints.
+- Make the everyday switch a clearly labelled **Allow remote analysis**
+  checkbox (CS: **Povolit vzdálenou analýzu**) near Send. Unchecked: use the
+  remembered on-device binding for the next task and forbid remote inference
+  and remote disclosure by its route, fallback or recovery. Checked: use the
+  remembered remote binding for the next task, subject to current policy,
+  explicit source/transfer consent where required, privacy restrictions,
+  readiness and quota/cost admission. Show which provider/model the next
+  task is intended to use before sending and which actually answered afterward.
+  If a binding is unavailable, explain and offer an explicit choice; do not
+  silently substitute another model. The remote checkbox must not weaken
+  any source-specific local-only restriction.
+- Check and capture the checkbox state for **every** accepted chat Send/task,
+  including keyboard submission and both embedded/detached surfaces, before
+  preparing or sending remote requests. Default unchecked for a fresh chat
+  or restart. Proposed safe interaction default: consume the check on an
+  accepted new task and return the next-task control to local/unchecked,
+  while keeping the current task's mode and actual model visible. A rejected
+  Send must not accidentally authorize another task. Validate this interaction
+  with the owner; do not persist a blanket remote-transfer grant. Selecting
+  the remote preference alone is not consent.
+- Keep the captured task mode, authorized source set, destination/binding,
+  input and policy evidence with the existing frozen request. All subsequent
+  chunks, synthesis, tool-driven inference, retries and recovery must inherit
+  that task's authorized scope and revalidate current permissions before each
+  external effect. No unapproved destination switch, expansion of source
+  scope or conversion of an earlier local task into a remote task. Stop or
+  revocation remains effective. Existing explicitly authorized continuation
+  of the same task may retain its scope; a fresh user task receives a fresh
+  checkbox decision. A new task's UI toggle must not silently mutate an
+  in-flight task.
+- Keep local-only conversation history, clipboard material, private source
+  contents, derived reports and tool results out of a subsequent remote
+  request unless a separate applicable explicit transfer authorization covers
+  them. A public file selected for a remote task does not make earlier private
+  context public. Reuse existing consent, provenance, admission and egress
+  broker contracts, including the simple file-transfer confirmation where
+  required; do not build a parallel authorization engine. Show which data
+  must be excluded or separately reviewed if necessary.
+- Acceptance: remember local A and remote B across restart/new chat; alternate
+  local/remote/local Sends without reconfiguring either; assert actual provider
+  and model identity, zero remote calls for unchecked tasks even on local
+  failure, explicit checked remote task with appropriate consent, no stale
+  selection, no silent fallback, blocked/unavailable/unknown-locality cases,
+  remote permission revoked during progressive reading, recovery and synthesis,
+  and a remote request after a private local turn with no unintended history
+  or source disclosure. Exercise actual Send and Enter controls and persisted
+  settings reload in recording-provider application fixtures. Verify the
+  localized next-task mode and actual answer provenance on both chat surfaces.
+
 #### CM.3 — Make Models and Routing readable and safe to edit
 
 - Separate ordinary connection/model management (provider name, endpoint,
