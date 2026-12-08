@@ -634,6 +634,12 @@ fn a_length_failure_recovers_inside_one_turn_with_a_bounded_larger_attempt() {
         .filter(|(_, _, prompt)| prompt.contains("Uživatel:"))
         .count();
     assert!(readings <= source.len().div_ceil(1_000) + 2, "{readings}");
+    let charged = 400_000u64.saturating_sub(booked(&model));
+    assert!(
+        charged >= requests.len() as u64 * 300,
+        "{} requests but only {charged} tokens were charged",
+        requests.len()
+    );
     drop(requests);
 
     // And the answer is a completed synthesis, not a truncated one.
