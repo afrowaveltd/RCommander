@@ -11375,3 +11375,23 @@ loopback and verified local weights for its synthetic model. Its existing
 question, streamed output and two-line transcript assertions all pass.
 The isolated focused smoke run passed 1, failed 0, and filtered 122.
 The first hosted runs were cancelled while the fixture was corrected.
+
+#### Local verification at `34101f70806a54558fa8e92b6f00746eeb3b8bf2`
+
+Linux x86_64, Rust/Cargo 1.97.1, with an isolated temporary profile per
+command. The final tree passed all requested local gates.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,284 passed, 0 failed, 15 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,261 passed, 0 failed, 15 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 |
+
+All 13 provider-recovery tests and 122 enabled UI smoke tests passed in the
+workspace suite. The ignored tests include opt-in live providers and CLI,
+real SFTP, live GitHub and screenshot rendering. Recording endpoints and
+scripted recovery are fixture evidence. Hosted Windows native tests,
+portable packaging and the owner's desktop acceptance are tracked separately.

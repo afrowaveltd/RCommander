@@ -3078,3 +3078,76 @@ retirement, shared chat controls, application fixtures, shared composition
 wording, the EN/CS/AR locale packs and the EN/CS chat help. Subsequent
 development-branch commits record evidence only. Practical Windows use
 with the intended local model remains the owner acceptance step.
+
+## 2026-12-08 — Evening stabilization and CM.1–CM.2a
+
+The goal was direct model choice in everyday chat, separate remembered local
+and remote choices, and an inline disclosure question that resumes the same
+request. The development branch is
+`development/saturday-workspace-followup`. It fast-forwarded cleanly to the
+owner's `fd02826ca8b293cf26fb1e22775d8474895b0131`. No unpublished Phase
+43.7 work was found. Phase 43.7 remains a separate pending review; the last
+verified prior Windows package was test 48 at `0a13ef9`.
+
+Implementation commits:
+
+- `41af47239af817e84e6760e773d40f8fd9f386d6` adds direct provider and
+  dependent model selection, exact preference persistence and answer provenance.
+- `0618302eb2f0b193bf25f7634a5ec9faabe2c198` adds the per-task local/remote
+  switch and scoped consent, durable workspace binding, local-start
+  preservation, translations, help and regression fixtures.
+
+The old selector was conditional on routing, kept its choice in the chat
+session, and allowed the earlier legacy picker or a later session choice to
+affect execution. Chat now reads the profile choices without changing workload
+routes or the legacy picker. The next-task checkbox is never persisted. Local
+tasks keep the verified on-device constraint through recovery. For remote
+tasks, the exact approved endpoint, model, input and sources drive the existing
+egress, admission and quota paths. Current-task and answering-model identity
+are separate from the next choice. Updated behavior and controls are described
+in [English help](Docs/Agent%20chat/en.md) and [Czech help](Docs/Agent%20chat/cs.md).
+EN, CS and AR strings are included in both locale packs.
+
+Changed areas include the shared chat surface and recovery, existing Settings
+serialization and writer, progressive workspace checkpoints, the existing
+inference broker, provider verification and the recording and UI fixtures.
+The exact file lists are available with `git show --stat 41af472 0618302`.
+
+Verification uses isolated temporary profiles. The recording cases cover
+duplicate model names on different connections, restart, local → remote →
+local, Yes and No on both chat surfaces, Enter, a valid existing text permission,
+revocation without transfer, and a 65-token remote charge. The remote payload
+contained the held question and excluded prior local chat and local source
+data. The restored workspace reused its original binding after it was
+restored to the profile. A changed or missing binding refused to resume.
+The old provider-recovery integration suite passed 13 tests on Linux x86_64.
+All implementation, tests and review here were done by one coding agent.
+Operating-system UI acceptance and live provider inference are separate
+from the headless and loopback recording evidence.
+
+The source commits were published to the development branch. A third
+commit, `34101f70806a54558fa8e92b6f00746eeb3b8bf2`, supplies locality
+evidence in the existing UI smoke fixture. Both initial workspace test
+commands caught the earlier fixture's non-loopback stub. Its existing
+transcript and answer assertions passed after the fixture was corrected.
+The runs dispatched before the correction were cancelled.
+
+Same-revision verification on `34101f70806a54558fa8e92b6f00746eeb3b8bf2`
+includes [hosted quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/48137011405)
+and the [Windows portable build](https://github.com/afrowaveltd/RCommander/actions/runs/48137010919).
+### Local verification
+
+Linux x86_64 with Rust/Cargo 1.97.1 and isolated temporary profiles.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,284 passed, 0 failed, 15 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,261 passed, 0 failed, 15 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 |
+
+The workspace run includes 13 provider-recovery and 122 enabled UI smoke
+tests. The 15 ignored tests are opt-in live checks and snapshot rendering.
+Hosted build and artifact verification are still pending.
