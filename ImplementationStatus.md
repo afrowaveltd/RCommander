@@ -11367,3 +11367,11 @@ grant. An initial workspace build caught an integration fixture using
 the previous selector API, and initial Clippy caught a nested condition.
 The integration fixture and condition were updated. The final matrix and
 hosted results will be recorded against the tested implementation commit.
+
+The first full Linux runs on `0618302` exposed one smoke fixture that used
+`http://stub` without any locality evidence. The test stopped at the
+on-device guard with zero transcript entries. The fixture now reports
+loopback and verified local weights for its synthetic model. Its existing
+question, streamed output and two-line transcript assertions all pass.
+The isolated focused smoke run passed 1, failed 0, and filtered 122.
+The first hosted runs were cancelled while the fixture was corrected.

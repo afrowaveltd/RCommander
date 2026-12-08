@@ -2283,7 +2283,7 @@ impl rc_llm::Provider for ChatStub {
         "ollama"
     }
     fn base_url(&self) -> &str {
-        "http://stub"
+        "http://127.0.0.1:11434"
     }
     fn list_models(&self) -> Result<Vec<rc_llm::Model>, rc_llm::LlmError> {
         Ok(vec![rc_llm::Model {
@@ -2293,6 +2293,13 @@ impl rc_llm::Provider for ChatStub {
             parameters: None,
             capabilities: vec!["completion".into()],
         }])
+    }
+    fn model_details(&self, model: &str) -> Result<Option<rc_llm::ModelDetails>, rc_llm::LlmError> {
+        assert_eq!(model, "chat:3b");
+        Ok(Some(rc_llm::ModelDetails {
+            capabilities: vec!["completion".into()],
+            local_weights: true,
+        }))
     }
     fn chat(&self, request: &rc_llm::ChatRequest) -> Result<rc_llm::ChatReply, rc_llm::LlmError> {
         Ok(rc_llm::ChatReply {
