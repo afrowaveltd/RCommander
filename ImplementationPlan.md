@@ -246,6 +246,189 @@ acceptance where available. Record exact revisions, limits and remaining
 gaps. Deliver CM.1–CM.2 as a small verified slice before larger CM.3 polish;
 do not delay PA for an extensive configuration redesign.
 
+### UX — Everyday task flows and desktop integration (owner request, 2026-12-08)
+
+**Priority:** ordinary daily use, alongside CM and PA. Use small independent
+verified slices; do not make platform drag-out work a blocker for the model
+selection or analysis fixes. The owner wants fewer manual IDs, hidden
+prerequisites, misleading controls and avoidable permission walls, not
+less protection. Source audit at
+`9f5e0fd6763d63f071c872c31425a5d3f76911d6`; distinguish source-confirmed
+behavior from reported Windows symptoms and proposed improvements.
+
+#### UX.1 — Repairable configuration drafts and structured selectors (extends CM.3)
+
+Source findings: `ui/dialogs.rs::model_rows` and `route_rows` rebuild
+comma-separated model/quota strings from the draft each frame and apply changes
+on each keystroke. `model/routing.rs::edit_catalogue` clones and validates the
+entire catalogue, discarding a candidate on any error. This can reject
+intermediate text or even unrelated valid edits if an existing quota reference
+is invalid. `models_page` displays only a debug-formatted validation error,
+and the model heading is drawn twice. Model locality, context/output and
+feature count are labels; `set_model_limits` exists but is not exposed here.
+`route_rows` adds a route named chat unconditionally (duplicates are refused).
+The actual owner's saved-profile failure is not independently reproduced.
+
+- Use persistent UI draft state, separate from valid applied configuration.
+  Permit incomplete draft editing, validate without resetting the fields,
+  and commit an internally consistent change atomically on Apply/OK. Retain
+  Cancel, last valid live settings and localized field-level issues. A bad
+  existing reference must not trap the user in an impossible repair sequence.
+  Do not relax validation of live settings or admission. Handle concurrent
+  catalogue discovery and in-flight work without overwriting newer edits.
+- Replace route model ID strings with provider -> model dependent selectors,
+  ordered entries with Add/Remove/Up/Down; prevent accidental duplicates,
+  show disabled or missing bindings with a repair action. Offer known workload
+  names and an explicit custom route rather than always attempting to add chat.
+  Replace quota ID strings with a multi-select of configured named quotas.
+  Show existing broken references rather than silently deleting them.
+- Use stable internal IDs, user-facing names, provider grouping and compact
+  ordinary/advanced sections. For editable connection display names do not
+  mutate reference keys; any intentional identity migration is atomic across
+  references. Distinguish derived facts from owner-editable values. Provide
+  Auto/observed and explicitly configured context/output limits where supported,
+  with meaningful units and provenance; do not guess missing capabilities.
+  Price/priority/quota meanings must be clear and distinct.
+- Review automatic assignment against the current draft, not accidentally
+  against stale applied settings; apply a reviewed proposal to that draft
+  without saving behind the user's back. Preserve routing for other tasks.
+  Reuse current catalogue, assignment and options mechanisms.
+
+#### UX.2 — Check settings and guided repair
+
+Add a prominent **Check settings** (CS: **Zkontrolovat nastavení**) action to
+Models and Routing. Reuse catalogue validation, route preview, locality,
+provider diagnostics and the existing assignment proposal where appropriate.
+
+- First run a deterministic, side-effect-free check of the actual draft:
+  invalid/missing/duplicate references, connection and model identities,
+  endpoint syntax, enabled bindings, local/remote chat defaults, route
+  order and eligibility, model capability and context/output constraints,
+  quota references and relevant settings. Report all actionable findings with
+  field/model/route identity, not merely the first enum error.
+- Distinguish blocking errors, warnings, optional unset fields, unavailable
+  live evidence and valid settings. A local unlimited configuration is not
+  inherently invalid; unknown provider limits are not zero, unlimited or
+  verified. A quota exhausted at this moment is not an invalid reference.
+  Show a readable intended-route preview and reasons for skipped candidates.
+- Offer specific fixes with a review: select existing quota, create a quota
+  with explicit allowance, replace missing model, discover models, select a
+  local default, fix URL or configure required credentials via the existing
+  secure storage. Link/focus the actual control. Do not remove quotas, enable
+  cloud, relax restrictions, invent capacity or purchase resources automatically.
+  Keep a repair proposal in the draft; user reviews and applies it.
+- Offer separate explicit live connection/model discovery checks, asynchronous
+  and cancellable with bounded timeouts. Distinguish static validation from
+  endpoint reachability, authentication and real inference readiness. Never
+  send file content or silently spend tokens just to check settings. Provider
+  metadata requests obey existing authorization; any paid inference test is
+  separately explained/authorized. Keep secrets out of diagnostics.
+- Render actionable feedback near the affected control and a summary; invalid
+  Apply retains the draft and explains how to repair. Successful check says
+  what was checked, what remains unverified; closing Cancel does not apply
+  the proposed changes. Test broken quota plus unrelated valid edits, multi-step
+  repairs, draft versus saved state, missing/disabled models, wrong endpoint,
+  authentication failures, no route, empty catalogue, stale results and
+  UI responsiveness. Use actual rendered interaction and recording providers.
+
+#### UX.3 — Audit everyday request flows for unnecessary walls
+
+The existing remote analysis confirmation in `ui/chat_window/analysis.rs`
+already has Yes/No, confirm/cancel and revoke actions; the backend in
+`model/chat/remote.rs` has reviewed destination resolution. Reuse these
+with CM.2a, rather than adding a second consent system. Audit the concrete
+entry -> prerequisites -> review -> effect -> result/recovery paths for chat,
+selected-source analysis, discovery/model switching, local engine startup,
+file copy/move/collision, search/reveal and ordinary preview/edit.
+For each record actual code entry points and tests, what the person must do,
+and the smallest useful simplification; distinguish unavailable evidence from
+a real defect. Do not claim a whole-app runtime audit from static inspection.
+
+- When missing consent, a missing configurable prerequisite, unavailable
+  provider or invalid draft can legitimately be resolved by the owner,
+  offer the relevant action at the point of use; preserve the pending request
+  and resume exactly once when appropriate. No settings scavenger hunt,
+  gratuitous retyping or duplicated approvals. Explicitly prohibited
+  operations remain prohibited; explain why and offer safe alternatives.
+- Use human-readable labels and units, bounded details for advanced users,
+  meaningful pending/progress/error/success states and a visible way to
+  cancel. Do not silently substitute a model, file, path or destination.
+  A read-only derived label must not look like an editable field. Review
+  duplicate controls and dead/ineffective actions against CommandInventory.
+- Add a small workflow audit table to the existing inventory/status, prioritize
+  concrete reproducible defects, and test the actual UI-to-command-to-effect
+  connection. No speculative redesign of every screen or new subsystem.
+
+#### UX.4 — Copy file contents to the system clipboard (native workflow)
+
+`ui/panel_view.rs::row_menu_items` offers copy name/path/details but no
+copy-content command. `model/commands.rs::copy_to_clipboard` already queues
+text for the system clipboard; `ui/app.rs` drains it. Reuse this route and
+existing encoding/text readers. Add a clearly named right-click action
+**Copy file contents to clipboard** (CS: **Zkopírovat obsah do schránky**)
+for readable text files. Bind to the actual clicked/selected file; distinguish
+copy contents, copy path and OS file-object copy. Preserve exact decoded text,
+Unicode, whitespace and line endings where the platform supports them; no
+silent truncation, no automatic AI calls or network disclosure. Do not treat
+arbitrary binaries as text. For huge files, unsupported encoding, multiple
+selection or remote sources, define explicit supported behavior and show the
+reason/appropriate choice rather than secretly copying the wrong data.
+Use bounded reads and cancellation for expensive cases, leave the prior
+clipboard intact on failure. Prefer single-file semantics first; separately
+review any multi-file formatting or binary clipboard format.
+Update command inventory, translations and tests; verify real native clipboard
+on Windows/Linux separately from model queue tests.
+
+#### UX.5 — Native desktop drag-and-drop, both directions
+
+Current source: `ui/app.rs::handle_dropped_files` accepts OS drops into RC
+and chooses a panel (including fallback to focused panel outside both);
+`model/commands.rs::drop_files_into` synchronously copies into that panel's
+current local directory with Rename collision handling and refreshes the
+active panel. No outbound drag source is evident in the inspected panel/app
+paths. Do not claim native drag-out exists based on inbound support.
+
+- First unify internal panel-to-panel and inbound drop handling with existing
+  reviewed background transfer operations where possible: capture exact
+  source selection and destination panel/folder at drop, no focus-based
+  wrong-target fallback, support directory rows and empty panel space.
+  Offer **Copy / Move / Create link / Cancel** where supported; no destructive
+  operation before explicit selection. Reuse conflict, progress, cancellation
+  and verification, refresh the correct destination and source as needed.
+  No writes on canceled drop; reject invalid/self/descendant destinations
+  and unsupported remote/archive paths with an explanation.
+- Implement real outbound OS file drag from RC to desktop, Explorer/file
+  manager and supported applications. Investigate existing compatible native
+  drag/drop libraries and OS contracts first (AGENTS.md reuse rule).
+  Provide native file objects/URIs, not merely a text path or an internal
+  egui drag payload. For a desktop/file-manager drop, offer Copy/Move/Link
+  through a supported native negotiation/menu; honor explicit modifiers
+  and the destination's supported actions. If the OS/target owns the menu
+  or does not allow the source to force one, use the native contract and
+  an explicit safe action-selection workflow where possible; document actual
+  behavior rather than promising a universal post-drop menu. Never delete
+  a source on a guessed move outcome. Windows shell shortcuts and Linux
+  symbolic links are different link types: show which is offered, verify
+  the target and use only supported permissions; never escalate silently.
+- Keep native OS drag lifecycle separate from file-operation policy and
+  ordinary UI event handling; use a thin platform adapter, not a second
+  transfer engine. Avoid staging private remote/archive content without
+  explicit approval. Test multi-select, Unicode/spaces, same/cross-volume,
+  collision, canceled drag, destination refusal, link permissions and copy/
+  move completion; native Windows desktop/Explorer and Linux desktop/file
+  manager acceptance (X11/Wayland as supported) are mandatory evidence for
+  claims of platform support. Do not infer native integration from a mock
+  or cross-compile. Record unsupported environments and retain existing
+  ordinary F5/F6 operations as a usable fallback.
+
+**Delivery order:** CM.1/CM.2/CM.2a and UX.1/UX.2 as coherent small increments;
+UX.4 can proceed independently; UX.3 records concrete findings throughout;
+UX.5 as separate native-platform slices. PA remains a parallel immediate
+stabilization priority. Test first, preserve independent worktrees, run
+app-path tests, workspace/all-targets, fmt, Clippy and Windows portable
+artifact gates as applicable; record real desktop evidence separately.
+No implementation or new dependency is implied by this documentation change.
+
 ### PA — Adaptive progressive analysis and synthesis budgets (owner priority, 2026-12-07)
 
 **Immediate stabilization priority for the next development session (2026-12-08).**
