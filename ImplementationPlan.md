@@ -359,6 +359,45 @@ a real defect. Do not claim a whole-app runtime audit from static inspection.
   concrete reproducible defects, and test the actual UI-to-command-to-effect
   connection. No speculative redesign of every screen or new subsystem.
 
+#### UX.3a — Distinguish generation speed from request latency (owner observation, 2026-12-08)
+
+During real local Strata multi-range analysis, the owner observed that the
+footer's tokens/second falls while the model is thinking without delivering
+answer text. Source confirmed on the PA branch at `4fe4114`:
+`model/chat.rs::ChatUsage::snapshot` divides accumulated output by provider
+call elapsed time, including the active call's time since start; its own
+comment specifies that prefill/load are included. `ui/chat_window.rs::usage_text`
+labels the result as approximate tokens/second. This is a useful end-to-end
+throughput metric, but not the user's intended generation-speed indicator.
+
+- Prefer provider-reported generation token counts and generation duration
+  with matching semantics when available. Reuse `rc_llm::GenerationMetrics`
+  (prompt duration, generation duration, reasoning tokens) and existing stream
+  events rather than creating another metrics subsystem. Distinguish decode
+  speed including reasoning tokens from visible-answer delivery speed; do not
+  pretend the provider exposes a separate reasoning duration if it does not.
+- For providers without comparable timing, show an explicitly estimated
+  visible-answer streaming rate using observed answer events and monotonic
+  timestamps, excluding initial load/prefill and known reasoning/wait phases.
+  Do not assume every interval between buffered chunks is idle inference.
+  Keep the last meaningful estimate or show unavailable during a new waiting
+  phase rather than continuously dividing old tokens by growing idle time.
+  Do not fabricate a live rate before sufficient output samples.
+- Keep the ordinary footer compact: generation rate, actual token usage and
+  current phase where useful. Show end-to-end elapsed time, time to first
+  visible answer, prompt/load timings and reasoning usage separately in
+  existing details, with unknown/estimated states and clear units. Across
+  ranges/stages, use compatible summed token/time pairs (not an arithmetic
+  mean of per-request rates); keep per-model identity and avoid mixing
+  incompatible timing/count evidence. Do not change quota or billing counts.
+- Test deterministic timestamps with long prefill, reasoning-only events,
+  answer chunks, stalled/next-round intervals, multiple stages, provider
+  measurements absent/present, cancellation and completion. Verify the
+  actual footer and details in both chat surfaces, EN/CS/AR. Real Strata
+  acceptance must distinguish generation speed from overall latency;
+  a recording fixture cannot measure hardware speed. Small independent
+  follow-up after the current PA acceptance, not a blocker for it.
+
 #### UX.4 — Native system clipboard for files, images and text (owner correction, 2026-12-08)
 
 The owner expects ordinary desktop file-manager interoperability, not a
