@@ -512,9 +512,18 @@ impl Model {
                         .flatten()
                         .filter(|&value| value > 0)
                         .map_or(context, |actual| actual.min(context));
+                    // The provider's own generation ceiling still applies: a document composer
+                    // asks the same model every stage, and over-asking `max_tokens` is a request
+                    // some servers refuse outright.
+                    let provider_cap = provider
+                        .generation_capabilities(&model)
+                        .ok()
+                        .and_then(|capabilities| capabilities.max_generated)
+                        .map(|value| value.get());
                     let budget = rc_runtime::analysis_budget::AnalysisBudget::new(
                         rc_runtime::analysis_budget::AnalysisBudgetRequest {
                             context: Some(context),
+                            provider_output_cap: provider_cap,
                             ..Default::default()
                         },
                     );
