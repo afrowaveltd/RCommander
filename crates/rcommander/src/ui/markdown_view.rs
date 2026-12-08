@@ -44,7 +44,7 @@ pub(super) fn render_blocks_with_copy(
                     _ => 13.0,
                 };
                 ui.add_space(6.0);
-                ui.label(RichText::new(text).size(size).strong());
+                ui.add(egui::Label::new(RichText::new(text).size(size).strong()).wrap());
             }
             Block::Paragraph(spans) => {
                 ui.horizontal_wrapped(|ui| render_spans(ui, spans, palette, link_target));
@@ -79,21 +79,39 @@ pub(super) fn render_blocks_with_copy(
                 align,
                 rows,
             } => {
-                egui::Grid::new(format!("help_table_{}", rows.len()))
-                    .striped(true)
+                let columns = header
+                    .len()
+                    .max(rows.iter().map(|row| row.len()).max().unwrap_or(0));
+                let width = table_column_width(
+                    ui.available_width(),
+                    ui.spacing().item_spacing.x,
+                    columns,
+                );
+                // Keep wide tables inside their own scroll area instead of
+                // increasing the minimum width of the entire transcript.
+                let table_id = ui.next_auto_id();
+                egui::ScrollArea::horizontal()
+                    .id_salt(table_id)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for cell in header {
-                            let text = plain(cell);
-                            ui.label(RichText::new(text).strong());
-                        }
-                        ui.end_row();
-                        for row in rows {
-                            for (index, cell) in row.iter().enumerate() {
-                                let _ = align.get(index);
-                                ui.label(plain(cell));
-                            }
-                            ui.end_row();
-                        }
+                        egui::Grid::new(table_id.with("grid"))
+                            .striped(true)
+                            .max_col_width(width)
+                            .show(ui, |ui| {
+                                for cell in header {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(plain(cell)).strong()).wrap(),
+                                    );
+                                }
+                                ui.end_row();
+                                for row in rows {
+                                    for (index, cell) in row.iter().enumerate() {
+                                        let _ = align.get(index);
+                                        ui.add(egui::Label::new(plain(cell)).wrap());
+                                    }
+                                    ui.end_row();
+                                }
+                            });
                     });
                 ui.add_space(4.0);
             }
@@ -146,6 +164,13 @@ pub(super) fn render_blocks_with_copy(
     }
 }
 
+/// Use the actual viewport width, keeping a readable minimum for narrow tables.
+/// The table's local scroll area handles the overflow when those minima do not fit.
+fn table_column_width(viewport: f32, spacing: f32, columns: usize) -> f32 {
+    let columns = columns.max(1);
+    ((viewport - spacing * columns.saturating_sub(1) as f32) / columns as f32).max(96.0)
+}
+
 fn has_hidden_controls(code: &str) -> bool {
     let mut chars = code.chars().peekable();
     while let Some(character) = chars.next() {
@@ -175,21 +200,24 @@ pub fn render_spans(
     for span in spans {
         match span {
             Span::Text(text) => {
-                ui.label(RichText::new(text));
+                ui.add(egui::Label::new(RichText::new(text)).wrap());
             }
             Span::Bold(inner) => {
                 let text = plain(inner);
-                ui.label(RichText::new(text).strong());
+                ui.add(egui::Label::new(RichText::new(text).strong()).wrap());
             }
             Span::Italic(inner) => {
                 let text = plain(inner);
-                ui.label(RichText::new(text).italics());
+                ui.add(egui::Label::new(RichText::new(text).italics()).wrap());
             }
             Span::Code(text) => {
-                ui.label(
-                    RichText::new(text)
-                        .monospace()
-                        .background_color(palette.header_background),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(text)
+                            .monospace()
+                            .background_color(palette.header_background),
+                    )
+                    .wrap(),
                 );
             }
             Span::Link { text, target } => {
@@ -338,6 +366,13 @@ mod tests {
         let plain = source_layout("file.txt", text, &palette, font, true);
         assert_eq!(plain.text, text);
         assert_eq!(plain.sections.len(), 1);
+    }
+
+    #[test]
+    fn table_columns_fit_wide_viewports_and_keep_a_readable_minimum() {
+        assert_eq!(table_column_width(620.0, 10.0, 3), 200.0);
+        assert_eq!(table_column_width(200.0, 10.0, 3), 96.0);
+        assert_eq!(table_column_width(150.0, 10.0, 0), 150.0);
     }
 
     #[test]
