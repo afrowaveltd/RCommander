@@ -11515,9 +11515,10 @@ every ceiling: window, range, overlap, continuity, report, three output
 allowances, and the provider/owner/workload caps that bound them. `AnalysisBudget`
 is derived once per turn from the facts that apply, `AnalysisRequest` measures
 what a range request actually carried, and the analysis details surface shows the
-live budget and the last measured request. A consolidation failure now names its
-stage (`SynthesisStage`), the allowance it asked for, the allowance the limits
-left, generated and reasoning tokens, the window and the provider's own reason —
+live budget, the last measured request and the last stage that stopped with its
+provider reason. A consolidation failure now names its stage (`SynthesisStage`),
+the allowance it asked for, the allowance the limits left, generated and reasoning
+tokens, the window and the provider's own reason —
 counts only, never source text — and that specific message is no longer
 overwritten by the generic worker failure. PA.1 was deliberately
 behaviour-preserving for every request; a unit test pinned it.
