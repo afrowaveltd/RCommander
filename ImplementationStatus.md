@@ -11395,3 +11395,25 @@ workspace suite. The ignored tests include opt-in live providers and CLI,
 real SFTP, live GitHub and screenshot rendering. Recording endpoints and
 scripted recovery are fixture evidence. Hosted Windows native tests,
 portable packaging and the owner's desktop acceptance are tracked separately.
+
+Windows portable workflow
+[48137010919](https://github.com/afrowaveltd/RCommander/actions/runs/48137010919)
+passed on `34101f70806a54558fa8e92b6f00746eeb3b8bf2` and published
+[Windows test 50](https://github.com/afrowaveltd/RCommander/releases/tag/windows-test-50).
+The release tag resolves to that exact revision. The downloaded ZIP passed
+`unzip -tq`, contains an AMD64 PE executable, and its EN, CS and AR locale
+packs match the tagged source after line-ending normalization. ZIP SHA-256
+`f3e5213c584b353b1e86de9f2819d95092766c36eb67a3deaac2a2b31b809f5b`.
+
+Hosted [Quality gates run 48137011405](https://github.com/afrowaveltd/RCommander/actions/runs/48137011405)
+passed at the same revision. Linux workspace tests passed 3,284, failed 0
+and ignored 15. The native Windows chat group passed 135, failed 0 and
+ignored its opt-in Ollama case. Both the Windows authentication and
+regression job and the Windows downloadable test-build job succeeded.
+The hosted live SFTP and headless screenshot jobs were skipped. The final
+focused Linux chat rerun passed 259, failed 0 and ignored its one opt-in
+live edit. All code and evidence were authored by one coding agent.
+Manual Windows and Linux desktop acceptance and paid-provider acceptance
+remain outside this evidence. CM.1–CM.2a are implemented with automated
+verification. Phase 43.7, PA.1–PA.4 and UX.1–UX.5 retain their separate
+roadmap scope.

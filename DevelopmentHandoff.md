@@ -3150,4 +3150,29 @@ Linux x86_64 with Rust/Cargo 1.97.1 and isolated temporary profiles.
 
 The workspace run includes 13 provider-recovery and 122 enabled UI smoke
 tests. The 15 ignored tests are opt-in live checks and snapshot rendering.
-Hosted build and artifact verification are still pending.
+### Windows portable test build
+
+[Windows test 50 ZIP](https://github.com/afrowaveltd/RCommander/releases/download/windows-test-50/RCommander-Windows-x64.zip)
+was built and published by
+[run 48137010919](https://github.com/afrowaveltd/RCommander/actions/runs/48137010919)
+from `34101f70806a54558fa8e92b6f00746eeb3b8bf2`. The tag points to the same
+revision. The download passed its ZIP integrity test and contains an AMD64
+PE executable. EN, CS and AR localization files match the tagged source
+after line-ending normalization. Download SHA-256
+`f3e5213c584b353b1e86de9f2819d95092766c36eb67a3deaac2a2b31b809f5b`.
+### Hosted quality gates and remaining acceptance
+
+[Quality gates run 48137011405](https://github.com/afrowaveltd/RCommander/actions/runs/48137011405)
+is green on the same revision. The hosted Linux workspace suite passed
+3,284 tests with 15 ignored. Native Windows model chat passed 135 with
+one opt-in live edit ignored in both the quality gate and portable runs.
+The Windows authentication and regression job and the Windows downloadable
+test build succeeded. The optional live SFTP and screenshot jobs were
+skipped. The final focused Linux chat rerun passed 259 with one ignore.
+There were zero failures in these completed runs.
+
+The development branch contains the implementation and verification
+records. Owner desktop acceptance is still open. No paid inference was
+used. The first recommended follow-up is PA.1, a reproducible effective
+budget baseline for the progressive analysis report, after the owner has
+checked the new controls on Windows test 50 and Linux.
