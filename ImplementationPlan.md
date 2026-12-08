@@ -151,14 +151,25 @@ CM.1–CM.2 usability slice, not a new routing subsystem.
 - Make the everyday switch a clearly labelled **Allow remote analysis**
   checkbox (CS: **Povolit vzdálenou analýzu**) near Send. Unchecked: use the
   remembered on-device binding for the next task and forbid remote inference
-  and remote disclosure by its route, fallback or recovery. Checked: use the
-  remembered remote binding for the next task, subject to current policy,
-  explicit source/transfer consent where required, privacy restrictions,
-  readiness and quota/cost admission. Show which provider/model the next
-  task is intended to use before sending and which actually answered afterward.
-  If a binding is unavailable, explain and offer an explicit choice; do not
-  silently substitute another model. The remote checkbox must not weaken
-  any source-specific local-only restriction.
+  and remote disclosure by its route, fallback or recovery. Checked: the
+  owner intends to use the remembered remote binding for this task. Use it
+  directly when the necessary transfer permission already exists. If an
+  otherwise permissible transfer lacks consent, pause the same Send and ask
+  for it immediately in the chat (or its existing confirmation dialog).
+  **Do not turn a missing consent into an error or send the owner to Settings.**
+  Explain in plain language what data will be sent over the network and to
+  which provider, with a simple Yes/No choice (localized EN/CS/AR). Yes grants
+  the required scoped transfer permission through the existing broker and
+  automatically resumes this exact pending task; no second Send, retyping,
+  manual policy editing or redundant confirmation for that approved scope.
+  No sends nothing remotely, retains the draft and offers local processing
+  without starting it automatically. Continue to enforce explicit local-only
+  restrictions, revocation, provider readiness and quota/cost admission;
+  distinguish a missing grant the user can approve from a real prohibition.
+  Where a real prohibition applies, explain it and offer legitimate alternatives
+  rather than looping on confirmation or bypassing policy. Show the intended
+  and actually answering provider/model. If a binding is unavailable, offer
+  an explicit choice; never silently substitute another model.
 - Check and capture the checkbox state for **every** accepted chat Send/task,
   including keyboard submission and both embedded/detached surfaces, before
   preparing or sending remote requests. Default unchecked for a fresh chat
@@ -189,8 +200,12 @@ CM.1–CM.2 usability slice, not a new routing subsystem.
 - Acceptance: remember local A and remote B across restart/new chat; alternate
   local/remote/local Sends without reconfiguring either; assert actual provider
   and model identity, zero remote calls for unchecked tasks even on local
-  failure, explicit checked remote task with appropriate consent, no stale
-  selection, no silent fallback, blocked/unavailable/unknown-locality cases,
+  failure, checked remote task with an existing valid grant (no redundant
+  question), missing grant -> Yes -> the original task automatically sends
+  exactly once to the chosen provider without another Send, missing grant ->
+  No -> zero outbound inference/source disclosure and intact draft, revoked
+  consent and genuinely prohibited source -> no bypass or prompt loop,
+  no stale selection, no silent fallback, blocked/unavailable/unknown-locality cases,
   remote permission revoked during progressive reading, recovery and synthesis,
   and a remote request after a private local turn with no unintended history
   or source disclosure. Exercise actual Send and Enter controls and persisted
