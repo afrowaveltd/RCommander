@@ -11618,5 +11618,16 @@ New and changed tests, by area:
   unmeasured; the plan's tuning values are starting ceilings, not measured optima.
 - The reasoning share of a request is reported from the provider's own metrics and
   is `?` when a provider reports none.
+- The application's analysis ceiling is now the budget's 16,384-token hard bound
+  rather than a separate 8,192 constant. That also raises the ceiling of the
+  legacy single-request original read for a model whose window allows it (always
+  bounded by the provider's stated output limit, by the window and by admission);
+  the progressive path is the one PA.2/PA.3 tuned, and the legacy path was checked
+  only by its existing tests.
+- A reviewed remote analysis keeps its reviewed per-request ceiling, because the
+  budget's cap includes it, but the bounded retry can add a small number of
+  additional requests inside that same grant. Each attempt is admitted and
+  metered, so a limited pool refuses rather than overspends; the number of extra
+  requests is not separately approved and should be reviewed with the grant terms.
 - Windows native test execution and the owner's desktop acceptance are separate
   evidence; the cross-build above is not native runtime verification.
