@@ -64,6 +64,108 @@ vertical slice before broad expansion. These entries are planned work, not
 claims of implementation. No roadmap entry implicitly expands an approved
 workload or authorizes external or privileged operations.
 
+### CM — Direct chat model choice and durable preference (owner acceptance, 2026-12-08)
+
+**Immediate everyday usability correction, alongside PA stabilization, before
+optional capabilities.** The owner testing the Windows application reports
+that choosing another model is difficult, the previous model keeps returning,
+and the chat does not clearly expose which model will answer. Screenshots show
+a dense Models and Routing page with connection IDs, price/priority controls,
+quota references, unknown context/output metadata, duplicate catalogue headings,
+and "Catalogue unchanged: UnknownQuota". The chat shows an automatic-routing
+label rather than an obvious provider/model control. Record the exact tested
+Windows revision before claiming the screenshots reproduce current source.
+
+**Current-source review:** `ui/chat_window.rs::chat_status` renders its model
+selector only when `routing_enabled()`; the existing selector combines
+provider/model labels and defaults a click to Prefer, with a separate Only
+checkbox. `model/chat_recovery.rs::set_model_selection` changes the session
+only and never persists settings. The legacy `model/ai.rs::select_ai_model`
+writes a different setting; `rc_core::ai_configuration` can still derive a
+route from the prior legacy model. These are separate selection paths requiring
+reconciliation, not proof of the particular Windows failure. `UnknownQuota`
+is a catalogue validation error for references to missing quota IDs; the exact
+offending profile field and the cause of the owner's stale model remain to be
+reproduced. Do not repair by clearing all quotas or bypassing the ledger.
+
+#### CM.1 — A simple direct choice, always visible
+
+- Reuse the shared embedded/detached chat status controls. Show two compact
+  clearly labelled selectors: Provider (configured connection, human-readable
+  name and locality) and Model (models belonging to that connection).
+  Identical model names on different connections must remain distinct. Show
+  Automatic as a deliberate selectable mode and preserve an explicit
+  allow-fallback option. A manual selection means use that exact binding by
+  default; no silent return to an earlier model. If the owner explicitly
+  permits fallback, distinguish the requested, planned (if resolvable) and
+  actually answering provider/model, and state why a different one was used.
+  Do not label an unadmitted prediction as the actual answering model.
+- Always make model selection accessible, including legacy/single-provider,
+  no-route, empty-catalogue and fresh-profile cases. An empty list offers
+  configuration or refresh, not an invisible selector. Disabled/unavailable
+  models show a human-readable reason; do not silently enable them. Preserve
+  local/cloud disclosure and consent, accounting and reviewed startup.
+  Keep keyboard, narrow-window, embedded, detached and EN/CS/AR usability.
+  Reuse existing model selection and generation controls; do not create a
+  second parallel chat implementation or require a route/price/quota tutorial.
+
+#### CM.2 — Persist the choice and make execution agree with it
+
+- Save the last explicitly chosen provider connection + model identity and
+  selection mode (including Automatic) as the profile's default for future
+  chat/new conversations and restart, via the existing settings lifecycle.
+  Changing the idle chat applies immediately to its next new request and
+  updates that default. Keep the saved routing preferences for other workloads
+  intact. Avoid conflicting legacy and catalogue defaults; use one authoritative
+  resolution path with explicit migration and backward compatibility.
+- Selecting A then B must actually send the next fresh request to B, not A.
+  Reopening options, refreshing/discovering models, loading settings or opening
+  a new chat must not restore a superseded choice. Preserve historical
+  answering-model provenance. Do not silently change a running/frozen turn,
+  its progressive analysis or recovery target: show the next-request choice
+  separately and preserve source authorization and existing recovery rules.
+  If B is missing/disabled, explain and allow a new choice; do not silently
+  substitute A. Save failures must be visible. No bypass of policy or ledger.
+- Test restart and new-chat persistence, legacy profiles, one and several
+  connections, duplicate model names, switching A->B->A, explicit Automatic,
+  fallback on/off, stale/deleted bindings, discovery, cancelled options,
+  actual recording-provider request identity, in-flight work and recovery.
+  Coordinate with current recovery work; do not reopen completed slices.
+
+#### CM.3 — Make Models and Routing readable and safe to edit
+
+- Separate ordinary connection/model management (provider name, endpoint,
+  model list, enabled/available/locality, context/output when known) from
+  advanced routing, capacity, price and quota assignment. Use readable
+  provider-grouped lists or detail views, sensible labels, spacing, scroll
+  and concise status. Hide internal IDs and advanced controls behind details;
+  preserve them for diagnostics. Remove duplicate headings. Show unknown
+  metadata as unknown, not zero or guessed.
+- Replace free-text quota references with a validated selection of existing
+  quota IDs (with clear names and an explicit none where valid), or a
+  deliberate advanced edit that validates before commit. Explain missing
+  references by model and quota, allow a reviewed correction, and preserve
+  unrelated data and saved settings. Investigate the observed UnknownQuota
+  and distinguish draft validation, discovery failure and saved-profile
+  validation. Never discard an existing quota, reset the catalogue or
+  treat unknown quota as unlimited merely to restore usability.
+- Reuse existing configuration drafts/apply/cancel, provider discovery,
+  locality, catalogue and routing contracts. Keep discovery asynchronous
+  where it would block the UI; do not perform provider network calls on
+  every frame. Coordinate with the planned discovery responsiveness work.
+
+**Acceptance:** reproduce the Windows owner workflow using a realistic
+Ollama-only profile (local models and a cloud-tagged model), then a mixed
+Strata/Ollama/remote profile, including old configuration and missing quota
+references. Test first; verify the rendered controls and real request binding
+with recording providers, persistence across actual profile reload, no
+unintended outbound call, permissions, quotas, existing recovery, generation
+and progressive-analysis regressions. Run workspace/all-targets, fmt, Clippy
+and hosted Windows portable build, then native Windows and Linux owner
+acceptance where available. Record exact revisions, limits and remaining
+gaps. Deliver CM.1–CM.2 as a small verified slice before larger CM.3 polish;
+do not delay PA for an extensive configuration redesign.
+
 ### PA — Adaptive progressive analysis and synthesis budgets (owner priority, 2026-12-07)
 
 **Immediate stabilization priority for the next development session (2026-12-08).**
