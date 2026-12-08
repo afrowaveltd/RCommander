@@ -7,7 +7,9 @@ use rc_llm::{ChatReply, LlmError, Message, StreamControl, ToolSpec};
 use rc_runtime::{
     analysis_budget::AnalysisBudget,
     document_draft::{DocumentDraft, DraftSource},
-    workspace_synthesis::{SynthesisRequest, SynthesisStage, SynthesisStages, WorkspaceSynthesis},
+    workspace_synthesis::{
+        SynthesisFailure, SynthesisRequest, SynthesisStage, SynthesisStages, WorkspaceSynthesis,
+    },
 };
 
 pub(super) fn needs_synthesis(session: &ProgressiveSession) -> bool {
@@ -57,7 +59,12 @@ impl ProgressivePass {
     {
         emit(ChatEvent::SynthesisStarted);
         self.verify_synthesis_evidence(round, control, emit)?;
-        let budget = self.budget();
+        // A manual retry after a stage ran out of room starts from more room, and the automatic
+        // retry inside the composer may grow it again from there. Both are bounded by the same caps.
+        let budget = match self.session.synthesis_floor {
+            Some(floor) => self.budget().raised_for_retry(floor),
+            None => self.budget(),
+        };
         emit(ChatEvent::AnalysisBudget(budget));
         let draft = DocumentDraft {
             objective: self.session.objective.clone(),
@@ -98,7 +105,9 @@ impl ProgressivePass {
             SynthesisStages::ANSWER,
             |request: SynthesisRequest| {
                 if control.is_cancelled() {
-                    return Err(LlmError::new("Synthesis was cancelled."));
+                    return Err(SynthesisFailure::other(LlmError::new(
+                        "Synthesis was cancelled.",
+                    )));
                 }
                 // Recheck identity and access between stages. The surrounding
                 // fingerprint checks also cover rewrites that metadata can miss.
@@ -108,7 +117,9 @@ impl ProgressivePass {
                         && source.target.validate(&round.policy, now).is_err()
                 }) {
                     source.invalidate(emit);
-                    return Err(LlmError::new("A source changed during synthesis."));
+                    return Err(SynthesisFailure::other(LlmError::new(
+                        "A source changed during synthesis.",
+                    )));
                 }
                 // Every ceiling that applies to this stage, in one place: the stage's own
                 // allowance, the analysis ceiling the owner authorized, and the window.
@@ -122,22 +133,26 @@ impl ProgressivePass {
                         reasoning: None,
                         reason: None,
                     });
-                    return Err(LlmError::new(
+                    return Err(SynthesisFailure::other(LlmError::new(
                         "The synthesis output budget cannot fit the configured generation settings.",
-                    ));
+                    )));
                 }
                 let RoundReply { reply, metrics, .. } =
                     match call_once(&request.messages, &[], Some(effective)) {
                         Ok(round) => round.into(),
                         Err(error) => {
                             dispatch_error = Some(error);
-                            return Err(LlmError::new("Synthesis dispatch failed."));
+                            return Err(SynthesisFailure::other(LlmError::new(
+                                "Synthesis dispatch failed.",
+                            )));
                         }
                     };
                 if control.is_cancelled() {
-                    return Err(LlmError::new("Synthesis was cancelled."));
+                    return Err(SynthesisFailure::other(LlmError::new(
+                        "Synthesis was cancelled.",
+                    )));
                 }
-                if let Err(error) = validate_stage(&reply, effective) {
+                if let Some(rejection) = stage_rejection(&reply, effective) {
                     // Recorded before the error leaves this closure: the composer reports one
                     // failure, and the owner needs to know which stage produced it.
                     stage_failure = Some(StageFailure {
@@ -148,7 +163,11 @@ impl ProgressivePass {
                         reasoning: metrics.reasoning_tokens,
                         reason: reply.done_reason.clone(),
                     });
-                    return Err(error);
+                    return Err(if rejection.output_limited {
+                        SynthesisFailure::output_limited(rejection.error)
+                    } else {
+                        SynthesisFailure::other(rejection.error)
+                    });
                 }
                 let content = reply.content.clone();
                 last_reply = Some(reply);
@@ -223,33 +242,69 @@ fn failure_view(
         context: budget.context,
         provider_output_cap: budget.provider_output_cap,
         user_output_cap: budget.user_output_cap,
+        next_allowance: crate::model::chat::Model::next_synthesis_allowance(
+            failure.effective,
+            budget.output_cap,
+            budget.context,
+        ),
     }
 }
 
-fn validate_stage(reply: &ChatReply, output: u64) -> Result<(), LlmError> {
+/// Why a stage's reply may not be used, and whether more room could change that.
+pub(super) struct StageRejection {
+    pub error: LlmError,
+    /// True when the stage stopped at its allowance rather than for any other reason.
+    ///
+    /// This is what makes a bounded retry possible. It is decided from the provider's own finish
+    /// reason and its reported usage — the reason is never reinterpreted as success, and a reply
+    /// that merely looks complete is never promoted because the allowance ran out.
+    pub output_limited: bool,
+}
+
+/// Reject anything that is not a complete text answer, naming the provider's own reason.
+pub(super) fn stage_rejection(reply: &ChatReply, output: u64) -> Option<StageRejection> {
+    let limited = |error: LlmError| {
+        Some(StageRejection {
+            error,
+            output_limited: true,
+        })
+    };
+    let other = |error: LlmError| {
+        Some(StageRejection {
+            error,
+            output_limited: false,
+        })
+    };
     // Ollama can finish its stream with done=true and no reason. The OpenAI-style
     // adapters require a finish reason for a completed stream and pass it through.
     match reply.done_reason.as_deref() {
         Some("stop") => {}
-        Some(reason) => {
-            return Err(LlmError::new(format!(
+        Some(reason @ ("length" | "max_tokens" | "max_output_tokens")) => {
+            return limited(LlmError::new(format!(
                 "Synthesis stopped with the provider reason {reason}."
             )));
         }
+        Some(reason) => {
+            return other(LlmError::new(format!(
+                "Synthesis stopped with the provider reason {reason}."
+            )));
+        }
+        // No reason at all, but the whole allowance was used: the adapter could not tell us why,
+        // and the one explanation the numbers support is the allowance.
         None if reply.answer_tokens.is_some_and(|tokens| tokens >= output) => {
-            return Err(LlmError::new("Synthesis reached its output limit."));
+            return limited(LlmError::new("Synthesis reached its output limit."));
         }
         None => {}
     }
     if reply.wants_tools() {
-        return Err(LlmError::new(
+        return other(LlmError::new(
             "Synthesis requested an unexpected tool call.",
         ));
     }
     if reply.content.trim().is_empty() {
-        return Err(LlmError::new("The model returned an empty synthesis."));
+        return other(LlmError::new("The model returned an empty synthesis."));
     }
-    Ok(())
+    None
 }
 
 #[cfg(test)]
@@ -271,7 +326,7 @@ mod tests {
     #[test]
     fn only_a_complete_text_stage_can_feed_the_next_stage() {
         for reason in [None, Some("stop")] {
-            assert!(validate_stage(&reply(reason), 300).is_ok());
+            assert!(stage_rejection(&reply(reason), 300).is_none());
         }
         for reason in [
             "length",
@@ -284,23 +339,39 @@ mod tests {
             "incomplete",
             "unknown",
         ] {
-            let error = validate_stage(&reply(Some(reason)), 300).unwrap_err();
-            assert!(error.message.contains(reason));
+            let rejection = stage_rejection(&reply(Some(reason)), 300).expect(reason);
+            assert!(rejection.error.message.contains(reason));
+            // Only the allowance reasons may be retried with more room; the rest would fail the
+            // same way however much room they were given.
+            let limited = matches!(reason, "length" | "max_tokens" | "max_output_tokens");
+            assert_eq!(rejection.output_limited, limited, "{reason}");
         }
 
         let mut exhausted = reply(None);
         exhausted.answer_tokens = Some(300);
-        assert!(validate_stage(&exhausted, 300).is_err());
+        let rejection = stage_rejection(&exhausted, 300).expect("an unreported stop at the limit");
+        assert!(rejection.output_limited);
         exhausted.answer_tokens = Some(299);
-        assert!(validate_stage(&exhausted, 300).is_ok());
+        assert!(stage_rejection(&exhausted, 300).is_none());
 
         let mut empty = reply(Some("stop"));
         empty.content = " \n".into();
-        assert!(validate_stage(&empty, 300).is_err());
+        let rejection = stage_rejection(&empty, 300).expect("an empty answer is not an answer");
+        assert!(!rejection.output_limited);
 
         let mut tool = reply(Some("stop"));
         tool.tool_calls
             .push(rc_llm::ToolCall::new("unexpected", serde_json::json!({})));
-        assert!(validate_stage(&tool, 300).is_err());
+        let rejection = stage_rejection(&tool, 300).expect("an unexpected tool call is refused");
+        assert!(!rejection.output_limited);
+
+        // A reasoning-only stop is still a length stop: it is the case a bigger allowance fixes.
+        let mut reasoning_only = reply(Some("length"));
+        reasoning_only.content.clear();
+        assert!(
+            stage_rejection(&reasoning_only, 300)
+                .expect("a reasoning-only stop")
+                .output_limited
+        );
     }
 }

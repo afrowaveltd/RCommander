@@ -124,6 +124,11 @@ pub(super) struct ProgressiveSession {
     /// Ending the analysis releases further inference while retaining the accepted checkpoint.
     pub ended: bool,
     pub synthesis_failed: bool,
+    /// The allowance a manual retry must reach after a consolidation ran out of room.
+    ///
+    /// The Retry synthesis action reuses the accepted evidence; without this it would also reuse
+    /// the allowance that was already proved insufficient and fail in exactly the same place.
+    pub synthesis_floor: Option<u64>,
     /// Full saved versions to recheck before a continued workspace pass.
     pub resume_fingerprints: Option<Vec<String>>,
 }
@@ -176,6 +181,7 @@ impl ProgressiveSession {
             response_id,
             ended: false,
             synthesis_failed: false,
+            synthesis_floor: None,
             resume_fingerprints: None,
         }
     }
@@ -239,7 +245,12 @@ impl ProgressivePass {
     }
 }
 
-pub(super) const MAX_RETRY_OUTPUT: u64 = 8192;
+/// The widest generation allowance one analysis request may ask for.
+///
+/// It is the analysis budget's own hard bound rather than a second, smaller number: PA.1 found a
+/// 4,096-token final stage failing on a model that could generate four times that, and a ceiling
+/// tuned for a retry of an 8 KiB range is not a ceiling for a detailed answer.
+pub(super) const MAX_RETRY_OUTPUT: u64 = rc_runtime::analysis_budget::HARD_MAX_OUTPUT_TOKENS;
 
 impl ProgressivePass {
     pub fn constrain_context(&mut self, runtime_context: Option<u64>) {

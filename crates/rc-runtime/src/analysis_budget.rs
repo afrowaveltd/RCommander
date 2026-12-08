@@ -66,6 +66,12 @@ pub const HARD_MAX_RANGE_BYTES: usize = MAX_ANALYSIS_RANGE_BYTES;
 /// length.
 pub const MAX_RANGE_OUTPUT_TOKENS: u64 = 4_096;
 
+/// Largest generation allowance one intermediate consolidation stage may ask for.
+pub const MAX_CONSOLIDATION_OUTPUT_TOKENS: u64 = 4_096;
+
+/// Smallest final-answer allowance, before any cap: even a narrow window is asked for a real answer.
+pub const MIN_FINAL_OUTPUT_TOKENS: u64 = 1_024;
+
 /// Hard safety bound on the generation allowance of one analysis request.
 ///
 /// Finite on purpose. An unreported provider capability resolves to this ceiling instead of to
@@ -210,6 +216,23 @@ impl AnalysisBudget {
             .saturating_add(self.continuity_bytes)
     }
 
+    /// The same budget with more room for one more attempt at the answer.
+    ///
+    /// Used after a consolidation ran out of output room: the retry reuses the accepted evidence, and
+    /// this is what stops it reusing the allowance that was already proved insufficient. Every cap
+    /// that applied the first time still applies — provider, owner, workload and window — so the
+    /// retry asks for room that exists rather than room it wishes existed.
+    pub fn raised_for_retry(&self, floor: u64) -> Self {
+        let mut raised = *self;
+        raised.final_output = self.final_output.max(floor.min(self.output_cap));
+        raised.intermediate_output = self.intermediate_output.max(
+            floor
+                .min(self.output_cap)
+                .min(MAX_CONSOLIDATION_OUTPUT_TOKENS),
+        );
+        raised
+    }
+
     /// The largest generation allowance this turn will hand to any request.
     pub fn widest_output(&self) -> u64 {
         self.range_output
@@ -290,13 +313,27 @@ fn range_output_for(context: u64, range_bytes: usize, output_cap: u64) -> u64 {
 }
 
 /// The generation allowance for an intermediate consolidation stage.
+///
+/// A consolidation that is allowed only 768 tokens has to *lose* the detail it was asked to
+/// consolidate, which is how a capable model produced an over-compressed summary. An eighth of the
+/// window, floored at the previous allowance and bounded at 4,096 tokens, gives a reduction stage
+/// room to keep what it reduces.
 fn intermediate_output_for(context: u64, output_cap: u64) -> u64 {
-    (context / 10).clamp(64, 768).min(output_cap)
+    (context / 8)
+        .clamp(OUTPUT_RESERVE, MAX_CONSOLIDATION_OUTPUT_TOKENS)
+        .min(output_cap)
 }
 
 /// The generation allowance for the request that produces the final answer.
+///
+/// This is the request the owner actually reads, so it is the most generous one: a quarter of the
+/// window from 8,192 tokens upward, which is what a detailed analysis of a large source needs. A
+/// small window still keeps a proportionate allowance rather than being refused, and every
+/// applicable cap — provider, owner, analysis ceiling — still applies.
 fn final_output_for(context: u64, output_cap: u64) -> u64 {
-    (context / 4).clamp(128, 4_096).min(output_cap)
+    (context / 4)
+        .clamp(MIN_FINAL_OUTPUT_TOKENS, HARD_MAX_OUTPUT_TOKENS)
+        .min(output_cap)
 }
 
 #[cfg(test)]
@@ -440,13 +477,37 @@ mod tests {
         assert_eq!(capped.output_cap, 300);
     }
 
-    /// A small window keeps the conservative allowances instead of collapsing or unbounded.
+    /// A small window keeps proportionate allowances instead of collapsing or going unbounded.
     #[test]
-    fn a_small_window_keeps_conservative_allowances() {
+    fn a_small_window_keeps_proportionate_allowances() {
+        // The window ceiling (`context - framing - one minimum range`) is what binds here, not any
+        // stage's own preference: a 1 KiB window cannot give a stage 768 tokens and still hold the
+        // instructions that stage reads.
         let budget = budget(1_024);
-        assert_eq!(budget.intermediate_output, 102);
-        assert_eq!(budget.final_output, 256);
+        assert_eq!(budget.output_cap, 576);
+        assert_eq!(budget.intermediate_output, 576);
+        assert_eq!(budget.final_output, 576);
+        assert!(budget.range_output > 0 && budget.range_output <= 512);
         assert!(budget.report_bytes >= 1_024, "{}", budget.report_bytes);
+    }
+
+    /// The synthesis allowances the owner actually reads, at the window sizes the plan names.
+    #[test]
+    fn the_synthesis_allowances_reach_the_plan_targets_on_a_capable_model() {
+        for (context, intermediate, answer) in [
+            (8_192u64, 1_024, 2_048),
+            (16_384, 2_048, 4_096),
+            (32_768, 4_096, 8_192),
+            (65_536, 4_096, 16_384),
+            (1_048_576, 4_096, 16_384),
+        ] {
+            let budget = budget(context);
+            assert_eq!(
+                budget.intermediate_output, intermediate,
+                "context {context}"
+            );
+            assert_eq!(budget.final_output, answer, "context {context}");
+        }
     }
 
     /// An unknown window falls back to the conservative constant rather than to no bound.
@@ -469,7 +530,8 @@ mod tests {
         });
         assert_eq!(provider.output_cap, 2_048);
         assert_eq!(provider.final_output, 2_048);
-        assert_eq!(provider.intermediate_output, 768);
+        // The intermediate stage wants more than this provider allows; the cap wins.
+        assert_eq!(provider.intermediate_output, 2_048);
 
         let owner = AnalysisBudget::new(AnalysisBudgetRequest {
             context: Some(65_536),
@@ -485,10 +547,11 @@ mod tests {
             narrow.output_cap < 1_000,
             "an allowance cannot fill the window"
         );
-        // The widest allowance a narrow window will ever ask for is its range reserve: half the
-        // window is left for the source the report is about.
-        assert_eq!(narrow.widest_output(), narrow.range_output);
-        assert_eq!(narrow.final_output, 250);
+        // A narrow window's range reserve keeps half the window for the source it describes; the
+        // consolidation allowances are bounded by the same window ceiling, which is what binds.
+        assert_eq!(narrow.widest_output(), narrow.output_cap);
+        assert!(narrow.range_output <= narrow.output_cap);
+        assert_eq!(narrow.final_output, narrow.output_cap);
     }
 
     /// The stated character ceiling is still satisfiable inside the accepted byte ceiling at the
@@ -528,17 +591,20 @@ mod tests {
             wide.planned_input_bytes()
         );
 
-        // Every allowance the budget will actually ask for leaves a usable range behind it.
+        // A range allowance always leaves a usable range behind it: that request carries the
+        // source. A consolidation allowance carries no source, so it only has to leave room for
+        // the material it consolidates and for its own instructions.
         for context in [1_024u64, 4_096, 16_384, 65_536, 262_144] {
             let budget = budget(context);
-            for output in [
-                budget.range_output,
-                budget.intermediate_output,
-                budget.final_output,
-            ] {
+            assert!(
+                budget.source_room(budget.range_output, 0) >= MIN_RANGE_BYTES as u64,
+                "{context}: a range allowance leaves no usable source room"
+            );
+            for output in [budget.intermediate_output, budget.final_output] {
+                assert!(output > 0 && output < context, "{context}: {output}");
                 assert!(
-                    budget.source_room(output, 0) >= MIN_RANGE_BYTES as u64,
-                    "{context}: an allowance of {output} leaves no usable source room"
+                    budget.room(0) > output,
+                    "{context}: a consolidation allowance of {output} leaves no input room"
                 );
             }
         }

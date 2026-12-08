@@ -519,17 +519,32 @@ impl Model {
                         },
                     );
                     synthesis.compose(&instructions, &budget, |request| {
+                        use rc_runtime::workspace_synthesis::SynthesisFailure;
                         if worker_control.is_cancelled() {
-                            return Err(rc_llm::LlmError::new("Workspace composition was cancelled."));
+                            return Err(SynthesisFailure::other(rc_llm::LlmError::new(
+                                "Workspace composition was cancelled.",
+                            )));
                         }
                         let reply = ask(
                             ChatRequest::new(&model, request.messages)
                                 .max_output_tokens(request.output_tokens),
-                        )?;
-                        if matches!(reply.done_reason.as_deref(), Some("length" | "max_tokens" | "max_output_tokens"))
-                            || reply.wants_tools()
-                        {
-                            return Err(rc_llm::LlmError::new("The model stopped before completing the workspace synthesis stage."));
+                        )
+                        .map_err(SynthesisFailure::other)?;
+                        // A stage that ran out of room may finish with more of it; anything else
+                        // would fail the same way, so only the first is retryable.
+                        let limited = matches!(
+                            reply.done_reason.as_deref(),
+                            Some("length" | "max_tokens" | "max_output_tokens")
+                        );
+                        if limited {
+                            return Err(SynthesisFailure::output_limited(rc_llm::LlmError::new(
+                                "The model stopped before completing the workspace synthesis stage.",
+                            )));
+                        }
+                        if reply.wants_tools() {
+                            return Err(SynthesisFailure::other(rc_llm::LlmError::new(
+                                "The model stopped before completing the workspace synthesis stage.",
+                            )));
                         }
                         Ok(reply.content)
                     }).map_err(|error| error.to_string())

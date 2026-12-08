@@ -980,6 +980,9 @@ pub(crate) struct SynthesisLimit {
     pub context: u64,
     pub provider_output_cap: Option<u64>,
     pub user_output_cap: Option<u64>,
+    /// The allowance a manual retry must reach, so the Retry synthesis action does not repeat the
+    /// budget that was already proved insufficient.
+    pub next_allowance: u64,
 }
 
 pub(crate) enum ChatEvent {
@@ -1542,6 +1545,20 @@ impl Model {
     ///
     /// It names counts and the provider's own reason, never source text: the same record is what a
     /// log or a support report may carry.
+    /// The allowance the next attempt should reach, from the one that was not enough.
+    ///
+    /// Doubling is the same step the composer takes, and it is bounded twice: by the ceiling that
+    /// applied, and by half the window — a consolidation stage that takes more than half the window
+    /// has no room left for the findings it is consolidating. A retry therefore asks for room that
+    /// exists, never for room the provider or the owner ruled out.
+    pub(crate) fn next_synthesis_allowance(effective: u64, ceiling: u64, context: u64) -> u64 {
+        effective
+            .saturating_mul(2)
+            .min(ceiling)
+            .min((context / 2).max(effective))
+            .max(effective)
+    }
+
     fn synthesis_limit_message(&self, limit: &SynthesisLimit) -> String {
         let number = |value: Option<u64>| value.map_or_else(|| "?".to_string(), |n| n.to_string());
         let stage = self.t(limit.stage.key());
@@ -1571,6 +1588,15 @@ impl Model {
                 ("owner", &cap(limit.user_output_cap, &unset)),
             ],
         ));
+        message.push(' ');
+        if limit.next_allowance > limit.effective {
+            message.push_str(&self.tf(
+                "workspace.synthesis.output_next",
+                &[("tokens", &limit.next_allowance.to_string())],
+            ));
+        } else {
+            message.push_str(&self.t("workspace.synthesis.output_no_room"));
+        }
         message
     }
 
@@ -4272,6 +4298,11 @@ impl Model {
                     // the provider's own reason. A later generic failure must not replace it.
                     failure = Some(self.synthesis_limit_message(&limit));
                     synthesis_limit_reported = true;
+                    // The evidence is kept and the Retry synthesis action is offered: it must ask
+                    // for the room this stage proved it needed, not for the room it just used up.
+                    if let Some(progress) = &mut self.chat_session.progressive {
+                        progress.synthesis_floor = Some(limit.next_allowance);
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::SynthesisStarted) => {
@@ -4285,6 +4316,7 @@ impl Model {
                     self.finish_chat_fragment();
                     if let Some(pass) = self.chat_session.progressive.as_mut() {
                         pass.synthesis_failed = false;
+                        pass.synthesis_floor = None;
                     }
                     let text = if partial
                         && let Some((_, covered, total)) = self.chat_original_progress()

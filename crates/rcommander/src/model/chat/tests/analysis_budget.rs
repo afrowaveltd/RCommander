@@ -22,13 +22,19 @@ const TRANSCRIPT_BYTES: usize = 12_342;
 
 /// The source the owner analysed, reconstructed at the same size and language.
 fn transcript() -> String {
+    transcript_of(TRANSCRIPT_BYTES)
+}
+
+/// The same source at another size, for a window where the findings genuinely cannot share one
+/// request.
+fn transcript_of(bytes: usize) -> String {
     let line =
         "Uživatel: jak funguje pole a ukazatel v jazyce C?\nAsistent: pole je souvislý blok.\n";
     let mut text = String::new();
-    while text.len() + line.len() <= TRANSCRIPT_BYTES {
+    while text.len() + line.len() <= bytes {
         text.push_str(line);
     }
-    text.push_str(&" ".repeat(TRANSCRIPT_BYTES - text.len()));
+    text.push_str(&" ".repeat(bytes - text.len()));
     text
 }
 
@@ -45,6 +51,30 @@ struct StageLimitedBackend {
     calls: CallLog,
     /// A phrase present only in the stage instruction that must fail.
     limit_stage: &'static str,
+    /// How many times that stage reports `length` before it answers. `u32::MAX` never answers,
+    /// which is the exhausted-allowance case; a small number is the bounded-retry case.
+    limit_attempts: u32,
+    /// How many of those limited attempts have been served.
+    limited_so_far: Arc<Mutex<u32>>,
+}
+
+impl StageLimitedBackend {
+    fn new(calls: CallLog, limit_stage: &'static str) -> Self {
+        Self {
+            calls,
+            limit_stage,
+            limit_attempts: u32::MAX,
+            limited_so_far: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    /// The same fixture, but the limited stage answers after `attempts` refusals.
+    fn answering_after(calls: CallLog, limit_stage: &'static str, attempts: u32) -> Self {
+        Self {
+            limit_attempts: attempts,
+            ..Self::new(calls, limit_stage)
+        }
+    }
 }
 
 impl std::fmt::Debug for StageLimitedBackend {
@@ -86,14 +116,24 @@ impl rc_runtime::Backend for StageLimitedBackend {
             .map(|message| message.content.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let limited = joined.contains(self.limit_stage);
+        let limited = joined.contains(self.limit_stage) && {
+            let mut served = self.limited_so_far.lock().unwrap();
+            let limited = *served < self.limit_attempts;
+            if limited {
+                *served += 1;
+            }
+            limited
+        };
+        // A detailed report, long enough that four of them cannot share one final request in an 8K
+        // window: the staged reduction is then a real path rather than an assumption.
+        let report = format!(
+            "Range findings: the array is a contiguous block and the pointer walks it. {}",
+            "The transcript explains indexing, pointer arithmetic and bounds. ".repeat(20)
+        );
         let (content, reason) = if limited {
             ("A partial consolidation that stops mid-answer.", "length")
         } else {
-            (
-                "Range findings: the array is a contiguous block and the pointer walks it.",
-                "stop",
-            )
+            (report.as_str(), "stop")
         };
         self.calls
             .lock()
@@ -140,18 +180,39 @@ fn small_window_model() -> (Model, CallLog, tempfile::TempDir) {
 
 /// Read the transcript and let the consolidation run to whatever end the fixture gives it.
 fn analyse_transcript(
-    mut model: Model,
+    model: Model,
     calls: CallLog,
     dir: &tempfile::TempDir,
     limit_stage: &'static str,
     objective: &str,
 ) -> Model {
-    model.ai_backend = Some(Arc::new(StageLimitedBackend { calls, limit_stage }));
-    marked_panel(&mut model, dir.path(), &[("transcript.txt", &transcript())]);
+    analyse_source(model, calls, dir, limit_stage, objective, &transcript())
+}
+
+/// The same, with the source spelled out.
+fn analyse_source(
+    mut model: Model,
+    calls: CallLog,
+    dir: &tempfile::TempDir,
+    limit_stage: &'static str,
+    objective: &str,
+    source: &str,
+) -> Model {
+    model.ai_backend = Some(Arc::new(StageLimitedBackend::new(calls, limit_stage)));
+    marked_panel(&mut model, dir.path(), &[("transcript.txt", source)]);
     assert_eq!(model.analyze_original(), CommandOutcome::Ok);
     model.chat().input = objective.into();
     assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
     settle(&mut model);
+    // A source needing more than one pass is read pass by pass; the consolidation runs at the end
+    // of the pass that completes it.
+    for _ in 0..8 {
+        if !model.chat_can_continue_analysis() {
+            break;
+        }
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+    }
     model
 }
 
@@ -186,9 +247,10 @@ fn the_turn_reports_the_budget_it_actually_assembles_requests_with() {
     assert_eq!(budget.continuity_bytes, 4 * 1024);
     assert_eq!(budget.range_output, 2_048);
     assert_eq!(budget.report_bytes, 2_048 * 3 * 4);
-    // PA.3 has not raised the synthesis allowances yet, so they stay where the diagnosis found them.
-    assert_eq!(budget.intermediate_output, 768);
-    assert_eq!(budget.final_output, 4_096);
+    // PA.3's allowances: a consolidation stage keeps a quarter of the window's eighth, and the
+    // answer the owner reads gets a quarter of the window — up to 16K on a wider one.
+    assert_eq!(budget.intermediate_output, 4_096);
+    assert_eq!(budget.final_output, 8_192);
     // The provider stated no ceiling; the application's own analysis ceiling does.
     assert_eq!(budget.provider_output_cap, None);
     assert_eq!(budget.output_cap, MAX_RETRY_OUTPUT);
@@ -322,12 +384,16 @@ fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
 #[test]
 fn an_intermediate_stage_limit_is_named_as_that_stage() {
     let (model, calls, dir) = small_window_model();
-    let model = analyse_transcript(
+    // Large enough that the accepted reports cannot share one final request: the per-file stage is
+    // then a real stage, which is the stage this test is about.
+    let source = transcript_of(60_000);
+    let model = analyse_source(
         model,
         calls.clone(),
         &dir,
         SynthesisStages::ANSWER.file,
         "Explain the transcript",
+        &source,
     );
     let requests = calls.lock().unwrap();
     let (allowance, _, _) = requests
@@ -365,10 +431,10 @@ fn an_explicit_owner_generation_ceiling_is_respected_by_every_request() {
             ..Default::default()
         },
     );
-    model.ai_backend = Some(Arc::new(StageLimitedBackend {
-        calls: calls.clone(),
-        limit_stage: "this stage is never requested",
-    }));
+    model.ai_backend = Some(Arc::new(StageLimitedBackend::new(
+        calls.clone(),
+        "this stage is never requested",
+    )));
     marked_panel(&mut model, dir.path(), &[("transcript.txt", &transcript())]);
     assert_eq!(model.analyze_original(), CommandOutcome::Ok);
     model.chat().input = "Explain the transcript".into();
@@ -411,6 +477,7 @@ fn a_message_reports_the_effective_allowance_and_not_the_hoped_for_one() {
         context: 16_384,
         provider_output_cap: Some(4_096),
         user_output_cap: None,
+        next_allowance: 8_192,
     };
     let (model, _calls, _dir) = capable_model();
     let message = model.synthesis_limit_message(&failure);
@@ -436,10 +503,10 @@ fn a_smaller_replacement_model_continues_without_gaps_or_repeated_spans() {
     while source.len() < 200_000 {
         source.push_str(body);
     }
-    model.ai_backend = Some(Arc::new(StageLimitedBackend {
-        calls: calls.clone(),
-        limit_stage: "this stage is never requested",
-    }));
+    model.ai_backend = Some(Arc::new(StageLimitedBackend::new(
+        calls.clone(),
+        "this stage is never requested",
+    )));
     marked_panel(&mut model, dir.path(), &[("long.txt", &source)]);
     assert_eq!(model.analyze_original(), CommandOutcome::Ok);
     model.chat().input = "Explain the transcript".into();
@@ -515,4 +582,137 @@ fn a_smaller_replacement_model_continues_without_gaps_or_repeated_spans() {
         widest_later <= small_budget.range_bytes as u64,
         "a range after the downgrade fits the small window: {widest_later}"
     );
+}
+
+#[test]
+fn a_length_failure_recovers_inside_one_turn_with_a_bounded_larger_attempt() {
+    // The owner's failure, with a provider that answers once it has room: the turn completes, the
+    // answer is the synthesis, and the recovery is visible as a larger allowance rather than as a
+    // restart of the reading.
+    let (model, calls, dir) = small_window_model();
+    let calls_for_backend = calls.clone();
+    let mut model = model;
+    let source = transcript_of(40_000);
+    model.ai_backend = Some(Arc::new(StageLimitedBackend::answering_after(
+        calls_for_backend,
+        SynthesisStages::ANSWER.final_stage,
+        1,
+    )));
+    marked_panel(&mut model, dir.path(), &[("transcript.txt", &source)]);
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Explain the transcript".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    for _ in 0..8 {
+        if !model.chat_can_continue_analysis() {
+            break;
+        }
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+    }
+
+    // The source was read once, completely, and never restarted because a stage ran out of room.
+    let sources = model.chat_analysis_sources();
+    assert_eq!(sources[0].covered, source.len() as u64);
+    assert!(
+        !model.chat_can_retry_analysis_synthesis(),
+        "the recovery succeeded"
+    );
+
+    // The final stage was asked twice, the second time with more room.
+    let requests = calls.lock().unwrap();
+    let finals: Vec<u64> = requests
+        .iter()
+        .filter(|(_, _, prompt)| prompt.contains(SynthesisStages::ANSWER.final_stage))
+        .filter_map(|(allowance, _, _)| *allowance)
+        .collect();
+    assert_eq!(finals.len(), 2, "one bounded retry: {finals:?}");
+    assert!(finals[1] > finals[0], "{finals:?}");
+    // The reading was not repeated: every range request carries a different offset.
+    let readings = requests
+        .iter()
+        .filter(|(_, _, prompt)| prompt.contains("Uživatel:"))
+        .count();
+    assert!(readings <= source.len().div_ceil(1_000) + 2, "{readings}");
+    drop(requests);
+
+    // And the answer is a completed synthesis, not a truncated one.
+    assert!(
+        model
+            .chat_analysis_coverage()
+            .is_some_and(|coverage| coverage.complete)
+    );
+    assert!(!model.chat_session.response_is_incomplete());
+}
+
+#[test]
+fn a_manual_retry_reuses_the_accepted_findings_and_the_largest_allowance_available() {
+    // The Retry synthesis action must not repeat a smaller budget than the failure recorded, and it
+    // must not re-read the source to get there.
+    let (model, calls, dir) = capable_model();
+    let mut model = model;
+    let source = transcript_of(40_000);
+    // The final stage never gets enough room, so the turn ends in an output-limited synthesis.
+    model.ai_backend = Some(Arc::new(StageLimitedBackend::new(
+        calls.clone(),
+        SynthesisStages::ANSWER.final_stage,
+    )));
+    marked_panel(&mut model, dir.path(), &[("transcript.txt", &source)]);
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Explain the transcript".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    for _ in 0..8 {
+        if !model.chat_can_continue_analysis() {
+            break;
+        }
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+    }
+    assert!(
+        model.chat_can_retry_analysis_synthesis(),
+        "the failed consolidation keeps its evidence and offers the retry"
+    );
+    let floor = model
+        .chat_session
+        .progressive
+        .as_ref()
+        .and_then(|pass| pass.synthesis_floor)
+        .expect("a failed synthesis records the room the next attempt needs");
+    let readings_before = calls.lock().unwrap().len();
+
+    // The owner retries, and this time the provider has room for the answer.
+    model.ai_backend = Some(Arc::new(StageLimitedBackend::new(
+        calls.clone(),
+        "this stage is never limited",
+    )));
+    assert_eq!(model.chat_retry_analysis_synthesis(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let requests = calls.lock().unwrap();
+    let after: Vec<&(Option<u64>, &'static str, String)> =
+        requests.iter().skip(readings_before).collect();
+    assert!(!after.is_empty(), "the manual retry asked the model");
+    // Every retry request is a consolidation request: the source is not read again.
+    assert!(
+        after
+            .iter()
+            .all(|(_, _, prompt)| !prompt.contains("Uživatel: jak funguje")),
+        "the retry re-read the source"
+    );
+    let last = after
+        .iter()
+        .find(|(_, _, prompt)| prompt.contains(SynthesisStages::ANSWER.final_stage))
+        .and_then(|(allowance, _, _)| *allowance)
+        .expect("the retry asked the final stage");
+    assert!(
+        last >= floor,
+        "the manual retry asked for at least the recorded room: {last} < {floor}"
+    );
+    drop(requests);
+    assert!(
+        !model.chat_can_retry_analysis_synthesis(),
+        "the retry completed"
+    );
+    assert!(!model.chat_session.response_is_incomplete());
 }
