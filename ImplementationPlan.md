@@ -376,6 +376,21 @@ throughput metric, but not the user's intended generation-speed indicator.
   events rather than creating another metrics subsystem. Distinguish decode
   speed including reasoning tokens from visible-answer delivery speed; do not
   pretend the provider exposes a separate reasoning duration if it does not.
+- Also distinguish input processing (prefill) throughput from output generation:
+  use the provider-reported processed input tokens and matching prompt duration
+  where available; do not divide billed input tokens by prefill time when cache
+  hits or other accounting semantics make those counts incomparable. Show
+  input, cached input if reported, generated output, and reasoning tokens
+  separately where supported, without double-counting reasoning included in
+  output. Reuse existing Capacity & Billing receipts and price/usage logic to
+  show input/output cost separately where known; clearly label estimates,
+  unknown pricing, and local inference without a provider token charge. Keep
+  measured performance distinct from provider billing, and do not invent
+  prices, cache counts or timing. Distinguish filesystem read time from model
+  prompt processing when both are measured. Add deterministic tests for input
+  and output rates with different durations, cached/unknown usage, and
+  multi-stage aggregation without double billing. The owner's approximately
+  20 output tokens/s on Strata is an informal observation, not a benchmark.
 - For providers without comparable timing, show an explicitly estimated
   visible-answer streaming rate using observed answer events and monotonic
   timestamps, excluding initial load/prefill and known reasoning/wait phases.
