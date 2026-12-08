@@ -306,6 +306,7 @@ pub(super) fn details(
                     ],
                 ));
             }
+            budget(ui, model);
             row(ui, rtl, |ui| {
                 if model.chat_session.read_original
                     && ui
@@ -330,6 +331,97 @@ pub(super) fn details(
                 .wrap(),
             );
         });
+}
+
+/// The limits the current analysis turn is actually working within.
+///
+/// This is the answer to "why did it stop": the window, the range it may carry, what it may
+/// generate, which provider or owner limit set that, and what the last request measured. Every
+/// number is a count, so nothing about the source's contents reaches this surface.
+fn budget(ui: &mut egui::Ui, model: &Model) {
+    let Some(budget) = model.chat_analysis_budget() else {
+        return;
+    };
+    let unreported = model.t("workspace.budget.unreported");
+    let unset = model.t("workspace.budget.unset");
+    let number = |value: Option<u64>, fallback: &str| {
+        value.map_or_else(|| fallback.to_string(), |n| n.to_string())
+    };
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.t("workspace.budget.heading"))
+                .strong()
+                .small(),
+        )
+        .wrap(),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.tf(
+                "workspace.budget.context",
+                &[("tokens", &budget.context.to_string())],
+            ))
+            .small(),
+        )
+        .wrap(),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.tf(
+                "workspace.budget.range",
+                &[
+                    ("bytes", &budget.range_bytes.to_string()),
+                    ("overlap", &budget.overlap_bytes.to_string()),
+                    ("continuity", &budget.continuity_bytes.to_string()),
+                ],
+            ))
+            .small(),
+        )
+        .wrap(),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.tf(
+                "workspace.budget.output",
+                &[
+                    ("range", &budget.range_output.to_string()),
+                    ("intermediate", &budget.intermediate_output.to_string()),
+                    ("final", &budget.final_output.to_string()),
+                ],
+            ))
+            .small(),
+        )
+        .wrap(),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.tf(
+                "workspace.budget.limits",
+                &[
+                    ("provider", &number(budget.provider_output_cap, &unreported)),
+                    ("owner", &number(budget.user_output_cap, &unset)),
+                    ("ceiling", &budget.output_cap.to_string()),
+                ],
+            ))
+            .small(),
+        )
+        .wrap(),
+    );
+    if let Some((range_bytes, input_bytes)) = model.chat_analysis_request() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.budget.request",
+                    &[
+                        ("range", &range_bytes.to_string()),
+                        ("input", &input_bytes.to_string()),
+                    ],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+    }
 }
 
 /// The approved sources, one row each: name, encoding, original-byte progress and

@@ -28,6 +28,11 @@ pub(crate) struct GenerationDiagnostics {
     pub capabilities: GenerationCapabilities,
     pub resolved: ResolvedGeneration,
     pub requested_output: Option<u64>,
+    /// The owner's configured generation ceiling, before any provider or workload limit applied.
+    ///
+    /// Kept separately from [`Self::resolved`] because a diagnostic that reports one number for
+    /// "the limit" cannot say which limit stopped the request.
+    pub requested_output_cap: Option<u64>,
     pub legacy_direct: bool,
 }
 
@@ -96,6 +101,7 @@ impl GenerationPlan {
         if !original && self.model.is_none() && self.model_task.is_none() && self.next.is_none() {
             return Ok(None);
         }
+        let requested_output_cap = self.requested_output();
         let mut capabilities = discover().unwrap_or_default();
         if capabilities.effective_context.is_none() {
             capabilities.effective_context = measured()
@@ -141,6 +147,7 @@ impl GenerationPlan {
             capabilities,
             resolved,
             requested_output: None,
+            requested_output_cap,
             legacy_direct,
         }))
     }
@@ -200,6 +207,11 @@ impl GenerationDiagnostics {
                 .answer_reserve
                 .map_or(u64::from(budget > 0), NonZeroU64::get),
         );
+        // The two caps a report has to distinguish, and the share of the allowance reasoning
+        // takes before any visible answer appears.
+        pass.provider_output_cap = self.capabilities.max_generated.map(NonZeroU64::get);
+        pass.user_output_cap = self.requested_output_cap;
+        pass.reasoning_reserve = budget;
     }
 }
 

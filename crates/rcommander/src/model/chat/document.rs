@@ -512,11 +512,20 @@ impl Model {
                         .flatten()
                         .filter(|&value| value > 0)
                         .map_or(context, |actual| actual.min(context));
-                    synthesis.compose(&instructions, context, |messages, output| {
+                    let budget = rc_runtime::analysis_budget::AnalysisBudget::new(
+                        rc_runtime::analysis_budget::AnalysisBudgetRequest {
+                            context: Some(context),
+                            ..Default::default()
+                        },
+                    );
+                    synthesis.compose(&instructions, &budget, |request| {
                         if worker_control.is_cancelled() {
                             return Err(rc_llm::LlmError::new("Workspace composition was cancelled."));
                         }
-                        let reply = ask(ChatRequest::new(&model, messages).max_output_tokens(output))?;
+                        let reply = ask(
+                            ChatRequest::new(&model, request.messages)
+                                .max_output_tokens(request.output_tokens),
+                        )?;
                         if matches!(reply.done_reason.as_deref(), Some("length" | "max_tokens" | "max_output_tokens"))
                             || reply.wants_tools()
                         {

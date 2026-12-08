@@ -1,10 +1,49 @@
 //! Compose workspace findings in stages without dropping reports at context boundaries.
 
+use crate::analysis_budget::AnalysisBudget;
 use crate::document_draft::{DocumentDraft, provenance};
 use rc_llm::{LlmError, Message};
 use std::fmt::Write as _;
 
 const FRAMING_BYTES: u64 = 64;
+
+/// Where a request sits in the consolidation, so a failure can name the stage that stopped.
+///
+/// Without this the owner was told "synthesis stopped with the provider reason length" and had no
+/// way to know whether the answer, a per-file reduction or the cross-file pass had run out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SynthesisStage {
+    /// Reports from one source, consolidated.
+    File,
+    /// Summaries of several sources, reconciled.
+    CrossSource,
+    /// The whole set, organized around the objective.
+    Project,
+    /// The last stage: what the owner receives.
+    Final,
+}
+
+impl SynthesisStage {
+    /// Localisation key naming the stage, for a surface that reports one.
+    pub fn key(self) -> &'static str {
+        match self {
+            SynthesisStage::File => "workspace.synthesis.stage.file",
+            SynthesisStage::CrossSource => "workspace.synthesis.stage.cross_source",
+            SynthesisStage::Project => "workspace.synthesis.stage.project",
+            SynthesisStage::Final => "workspace.synthesis.stage.final",
+        }
+    }
+}
+
+/// One consolidation request, with the stage and allowance it was assembled for.
+pub struct SynthesisRequest {
+    pub messages: Vec<Message>,
+    pub stage: SynthesisStage,
+    /// Output allowance for this request, in tokens.
+    pub output_tokens: u64,
+    /// Ceiling for the accepted reply, in characters, stated to the model.
+    pub reply_characters: usize,
+}
 /// The stage instructions for each level of consolidation.
 ///
 /// They are data rather than constants because the *last* one is what the result is for: a workspace
@@ -111,10 +150,10 @@ impl WorkspaceSynthesis {
     pub fn compose(
         &self,
         instructions: &str,
-        context: u64,
-        infer: impl FnMut(Vec<Message>, u64) -> Result<String, LlmError>,
+        budget: &AnalysisBudget,
+        infer: impl FnMut(SynthesisRequest) -> Result<String, LlmError>,
     ) -> Result<String, LlmError> {
-        self.compose_in_stages(instructions, context, SynthesisStages::DOCUMENT, infer)
+        self.compose_in_stages(instructions, budget, SynthesisStages::DOCUMENT, infer)
     }
 
     /// The same consolidation, with the last stage supplied by the caller.
@@ -125,9 +164,9 @@ impl WorkspaceSynthesis {
     pub fn compose_in_stages(
         &self,
         instructions: &str,
-        context: u64,
+        budget: &AnalysisBudget,
         stages: SynthesisStages,
-        mut infer: impl FnMut(Vec<Message>, u64) -> Result<String, LlmError>,
+        mut infer: impl FnMut(SynthesisRequest) -> Result<String, LlmError>,
     ) -> Result<String, LlmError> {
         let mut composer = Composer {
             instructions,
@@ -137,11 +176,14 @@ impl WorkspaceSynthesis {
             } else {
                 "All selected sources have confirmed range coverage."
             },
-            context,
+            budget: *budget,
             infer: &mut infer,
         };
-        let output = (context / 10).clamp(64, 768);
-        let final_output = (context / 4).clamp(128, 4_096);
+        // The two allowances are the budget's, not this module's: PA.2 and PA.3 changed a model's
+        // usable room in one place, and a consolidation stage that restated the number would keep
+        // the old ceiling no matter what the window offered.
+        let output = budget.intermediate_output;
+        let final_output = budget.final_output;
         let allowance = [stages.file, stages.cross_source, stages.project]
             .into_iter()
             .map(|stage| composer.capacity(stage, output))
@@ -181,14 +223,38 @@ impl WorkspaceSynthesis {
                 files.push(format!("{heading}: No confirmed report."));
                 continue;
             }
-            let summary =
-                composer.reduce(stages.file, reports, allowance, output, summary_limit)?;
+            let summary = composer.reduce(
+                SynthesisStage::File,
+                stages.file,
+                reports,
+                allowance,
+                output,
+                summary_limit,
+            )?;
             files.push(format!("{heading}:\n{summary}"));
         }
-        let relationships =
-            composer.reduce(stages.cross_source, files, allowance, output, summary_limit)?;
-        let project = composer.send(stages.project, &relationships, output, summary_limit)?;
-        composer.send(stages.final_stage, &project, final_output, 24_000)
+        let relationships = composer.reduce(
+            SynthesisStage::CrossSource,
+            stages.cross_source,
+            files,
+            allowance,
+            output,
+            summary_limit,
+        )?;
+        let project = composer.send(
+            SynthesisStage::Project,
+            stages.project,
+            &relationships,
+            output,
+            summary_limit,
+        )?;
+        composer.send(
+            SynthesisStage::Final,
+            stages.final_stage,
+            &project,
+            final_output,
+            24_000,
+        )
     }
 }
 
@@ -196,13 +262,13 @@ struct Composer<'a, F> {
     instructions: &'a str,
     objective: &'a str,
     coverage: &'a str,
-    context: u64,
+    budget: AnalysisBudget,
     infer: F,
 }
 
 impl<F> Composer<'_, F>
 where
-    F: FnMut(Vec<Message>, u64) -> Result<String, LlmError>,
+    F: FnMut(SynthesisRequest) -> Result<String, LlmError>,
 {
     fn messages(&self, stage: &str, payload: &str, limit: usize) -> [Message; 2] {
         [
@@ -228,23 +294,31 @@ where
             .iter()
             .map(|msg| msg.content.len() as u64)
             .sum();
-        self.context
+        self.budget
+            .context
             .saturating_sub(overhead + output + FRAMING_BYTES)
             .min(64 * 1024) as usize
     }
 
     fn send(
         &mut self,
-        stage: &str,
+        stage: SynthesisStage,
+        instructions: &str,
         input: &str,
         output: u64,
         limit: usize,
     ) -> Result<String, LlmError> {
-        if input.len() > self.capacity(stage, output) {
+        if input.len() > self.capacity(instructions, output) {
             return Err(context_error());
         }
-        let messages = self.messages(stage, input, limit);
-        let reply = (self.infer)(messages.into(), output)?;
+        let messages = self.messages(instructions, input, limit);
+        let request = SynthesisRequest {
+            messages: messages.into(),
+            stage,
+            output_tokens: output,
+            reply_characters: limit / 4,
+        };
+        let reply = (self.infer)(request)?;
         if reply.trim().is_empty() || reply.len() > limit {
             return Err(LlmError::new(
                 "The model did not return a complete bounded synthesis.",
@@ -255,7 +329,8 @@ where
 
     fn reduce(
         &mut self,
-        stage: &str,
+        stage: SynthesisStage,
+        instructions: &str,
         mut inputs: Vec<String>,
         allowance: usize,
         output: u64,
@@ -278,7 +353,7 @@ where
             }
             inputs = groups
                 .into_iter()
-                .map(|group| self.send(stage, &group, output, summary_limit))
+                .map(|group| self.send(stage, instructions, &group, output, summary_limit))
                 .collect::<Result<Vec<_>, _>>()?;
             if inputs.len() <= 1 {
                 return inputs.pop().ok_or_else(context_error);
@@ -328,24 +403,53 @@ mod tests {
         (draft, ranges)
     }
 
+    /// The conservative budget a test means when it says nothing about the window.
+    fn budget(context: u64) -> AnalysisBudget {
+        AnalysisBudget::new(crate::analysis_budget::AnalysisBudgetRequest {
+            context: Some(context),
+            ..crate::analysis_budget::AnalysisBudgetRequest::default()
+        })
+    }
+
     /// Every request a composer makes, as `(system, user)` pairs.
     fn run(
         draft: DocumentDraft,
         ranges: Vec<Vec<RangeSpan>>,
         context: u64,
     ) -> (Result<String, LlmError>, Vec<(String, String)>) {
+        let (outcome, seen, _stages) = run_with_stages(draft, ranges, context);
+        (outcome, seen)
+    }
+
+    /// What one recorded request looked like: its system and user text.
+    type SeenRequest = (String, String);
+
+    /// The outcome of a recorded run, the requests it made and the stage each belonged to.
+    type RecordedRun = (Result<String, LlmError>, Vec<SeenRequest>, Vec<(SynthesisStage, u64)>);
+
+    /// The same, keeping each request's stage so a test can assert which stage asked what.
+    fn run_with_stages(
+        draft: DocumentDraft,
+        ranges: Vec<Vec<RangeSpan>>,
+        context: u64,
+    ) -> RecordedRun {
         let synthesis = WorkspaceSynthesis::new(draft, ranges).unwrap();
         let mut seen = Vec::new();
+        let mut stages = Vec::new();
         let outcome = synthesis.compose_in_stages(
             "You assist in RCommander.",
-            context,
+            &budget(context),
             SynthesisStages::ANSWER,
-            |messages, _output| {
-                seen.push((messages[0].content.clone(), messages[1].content.clone()));
+            |request| {
+                seen.push((
+                    request.messages[0].content.clone(),
+                    request.messages[1].content.clone(),
+                ));
+                stages.push((request.stage, request.output_tokens));
                 Ok(format!("answer {}", seen.len()))
             },
         );
-        (outcome, seen)
+        (outcome, seen, stages)
     }
 
     #[test]

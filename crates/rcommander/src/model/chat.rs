@@ -200,6 +200,13 @@ pub struct ChatSession {
     latest_response: Option<ChatResponse>,
     generation_override: Option<GenerationOverride>,
     generation_diagnostics: Option<GenerationDiagnostics>,
+    /// The budget the running (or last) analysis turn works within.
+    ///
+    /// Reported by the worker before its first request and kept for the analysis details, so the
+    /// numbers the owner sees are the ones the requests were assembled with.
+    analysis_budget: Option<rc_runtime::analysis_budget::AnalysisBudget>,
+    /// Range bytes and measured request bytes of the last range request.
+    analysis_request: Option<(usize, usize)>,
     pub(crate) provider_metrics: rc_llm::GenerationMetrics,
     /// Text arriving for the range currently being read, before it is committed.
     ///
@@ -955,6 +962,26 @@ pub struct PendingConsent {
     turn: TurnSelection,
 }
 
+/// A consolidation stage that stopped, with the numbers that decided it.
+///
+/// Every field is a count or a provider-supplied reason: no source text, prompt or model output
+/// reaches this record, which is what makes it safe to show and to log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SynthesisLimit {
+    pub stage: rc_runtime::workspace_synthesis::SynthesisStage,
+    /// The allowance the stage asked for, in tokens.
+    pub requested: u64,
+    /// The allowance after every applicable limit, in tokens.
+    pub effective: u64,
+    pub generated: Option<u64>,
+    pub reasoning: Option<u64>,
+    pub reason: Option<String>,
+    /// Usable window the stage had to fit in, in tokens.
+    pub context: u64,
+    pub provider_output_cap: Option<u64>,
+    pub user_output_cap: Option<u64>,
+}
+
 pub(crate) enum ChatEvent {
     Probe(Option<bool>),
     LocalContext,
@@ -964,6 +991,10 @@ pub(crate) enum ChatEvent {
         text: String,
         partial: bool,
     },
+    /// The consolidation budget this turn works within, reported before any stage runs.
+    AnalysisBudget(rc_runtime::analysis_budget::AnalysisBudget),
+    /// One consolidation stage did not finish, named with the limits that were in force.
+    SynthesisOutputLimit(Box<SynthesisLimit>),
     Activity,
     LoadDuration(Duration),
     ProviderMetrics(rc_llm::GenerationMetrics),
@@ -987,6 +1018,10 @@ pub(crate) enum ChatEvent {
         /// cannot disagree.
         finding: crate::model::chat::progressive::RangeFinding,
         output_tokens: u64,
+        /// Bytes the request carried, measured after assembly.
+        input_bytes: usize,
+        /// Source bytes this range carried.
+        range_bytes: usize,
         commit: Option<std::sync::mpsc::Sender<RangeCommit>>,
     },
     WorkspaceRangeStarted {
@@ -1021,6 +1056,10 @@ pub(crate) enum ChatEvent {
         reasoning: Option<u64>,
         visible: usize,
         context: Option<u64>,
+        /// Bytes the request carried, measured after assembly.
+        input_bytes: usize,
+        /// Source bytes this range carried.
+        range_bytes: usize,
     },
     AnalysisRetry {
         output_tokens: u64,
@@ -1485,6 +1524,54 @@ impl Model {
                     .iter()
                     .any(|source| !source.findings.is_empty())
         })
+    }
+
+    /// The budget the current analysis turn works within, when one has reported it.
+    pub(crate) fn chat_analysis_budget(
+        &self,
+    ) -> Option<rc_runtime::analysis_budget::AnalysisBudget> {
+        self.chat_session.analysis_budget
+    }
+
+    /// The source bytes and measured request bytes of the last range request, when one ran.
+    pub(crate) fn chat_analysis_request(&self) -> Option<(usize, usize)> {
+        self.chat_session.analysis_request
+    }
+
+    /// The sentence that says which consolidation stage stopped and what was in force.
+    ///
+    /// It names counts and the provider's own reason, never source text: the same record is what a
+    /// log or a support report may carry.
+    fn synthesis_limit_message(&self, limit: &SynthesisLimit) -> String {
+        let number = |value: Option<u64>| value.map_or_else(|| "?".to_string(), |n| n.to_string());
+        let stage = self.t(limit.stage.key());
+        let reason = limit.reason.as_deref().unwrap_or("no finish reason");
+        let mut message = self.tf(
+            "workspace.synthesis.output_exhausted",
+            &[
+                ("stage", &stage),
+                ("reason", reason),
+                ("requested", &limit.requested.to_string()),
+                ("effective", &limit.effective.to_string()),
+                ("generated", &number(limit.generated)),
+                ("reasoning", &number(limit.reasoning)),
+                ("context", &limit.context.to_string()),
+            ],
+        );
+        message.push(' ');
+        let reported = self.t("workspace.budget.unreported");
+        let unset = self.t("workspace.budget.unset");
+        let cap = |value: Option<u64>, missing: &str| {
+            value.map_or_else(|| missing.to_string(), |n| n.to_string())
+        };
+        message.push_str(&self.tf(
+            "workspace.synthesis.output_limits",
+            &[
+                ("provider", &cap(limit.provider_output_cap, &reported)),
+                ("owner", &cap(limit.user_output_cap, &unset)),
+            ],
+        ));
+        message
     }
 
     pub(crate) fn chat_can_summarize_analysis(&self) -> bool {
@@ -2559,6 +2646,9 @@ impl Model {
                 minimum_output_tokens: 0,
                 effective_context: None,
                 connection: None,
+                provider_output_cap: None,
+                user_output_cap: None,
+                reasoning_reserve: 0,
             });
             let clipboard_local = self.t("ai.chat.clipboard.local_only");
             let private_local = self.t("ai.privacy.local_only");
@@ -3466,6 +3556,9 @@ impl Model {
             minimum_output_tokens: 0,
             effective_context: None,
             connection: Some(entry.connection_id.clone()),
+            provider_output_cap: entry.max_output_tokens,
+            user_output_cap: generation_plan.requested_output(),
+            reasoning_reserve: 0,
         });
         let clipboard_local = self.t("ai.chat.clipboard.local_only");
         let private_local = self.t("ai.privacy.local_only");
@@ -3931,6 +4024,9 @@ impl Model {
         let mut finished = false;
         let mut done = false;
         let mut failure: Option<String> = None;
+        // A synthesis stage already explained itself with its stage and limits; the generic
+        // worker failure that follows must not replace that sentence.
+        let mut synthesis_limit_reported = false;
         // The local engine this round could not reach, when that is why it failed, and the model the
         // router had sent it to.
         let mut unavailable: Option<(String, String)> = None;
@@ -4060,8 +4156,13 @@ impl Model {
                     checkpoint,
                     finding,
                     output_tokens,
+                    input_bytes,
+                    range_bytes,
                     commit,
                 }) => {
+                    // Measured request sizes, kept for the analysis details: a range that was
+                    // smaller than the budget allowed is a fact about the run, not an error.
+                    self.chat_session.analysis_request = Some((range_bytes, input_bytes));
                     let start = finding.span.start;
                     let end = finding.span.end;
                     let report = finding.report.clone();
@@ -4161,6 +4262,19 @@ impl Model {
                         }
                         changed = true;
                     }
+                }
+                Ok(ChatEvent::AnalysisBudget(budget)) => {
+                    // Recorded on the session so the analysis details describe the run in progress
+                    // rather than a value the surface would have to reconstruct.
+                    self.chat_session.analysis_budget = Some(budget);
+                    changed = true;
+                }
+                Ok(ChatEvent::SynthesisOutputLimit(limit)) => {
+                    // The one message that says which stage stopped and why, built from counts and
+                    // the provider's own reason. A later generic failure must not replace it.
+                    failure = Some(self.synthesis_limit_message(&limit));
+                    synthesis_limit_reported = true;
+                    changed = true;
                 }
                 Ok(ChatEvent::SynthesisStarted) => {
                     self.chat_session.clear_analysis_provisional();
@@ -4321,7 +4435,10 @@ impl Model {
                     reasoning,
                     visible,
                     context,
+                    input_bytes,
+                    range_bytes,
                 }) => {
+                    self.chat_session.analysis_request = Some((range_bytes, input_bytes));
                     if let Some(progress) = &mut self.chat_session.progressive {
                         progress.preferred_output_tokens = Some(requested);
                     }
@@ -4336,6 +4453,8 @@ impl Model {
                             ("reasoning", &reasoning),
                             ("visible", &visible.to_string()),
                             ("context", &context),
+                            ("input", &input_bytes.to_string()),
+                            ("range", &range_bytes.to_string()),
                         ],
                     ));
                     finished = true;
@@ -4515,7 +4634,12 @@ impl Model {
                     finished = true;
                 }
                 Ok(ChatEvent::Failed(message)) => {
-                    failure = Some(message);
+                    // A stage-specific synthesis message is more useful than the generic
+                    // "the worker failed" sentence it would replace: the owner already has the
+                    // stage, the limits and the provider's own reason.
+                    if !synthesis_limit_reported {
+                        failure = Some(message);
+                    }
                     changed = true;
                     finished = true;
                 }
@@ -4938,6 +5062,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    mod analysis_budget;
     mod remote_workspace;
     mod selection;
     mod workspace_editing;
@@ -6185,6 +6310,17 @@ mod tests {
     /// loopback endpoint of a local engine kind is correctly classified as on-device now, and a fixture
     /// that relied on the old flag would be asserting against a lie.
     fn routed_model(local: bool, pool: u64) -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
+        routed_model_with(local, pool, Some(8_192), Some(256))
+    }
+
+    /// The same fixture with the model's own capacity stated, so a test can describe a capable
+    /// model instead of the modest one the routing tests need.
+    fn routed_model_with(
+        local: bool,
+        pool: u64,
+        context_tokens: Option<u64>,
+        max_output_tokens: Option<u64>,
+    ) -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         // The real English pack, so the assertions read the sentences a person would see rather
         // than translation keys.
@@ -6227,9 +6363,9 @@ mod tests {
                 enabled: true,
                 local,
                 locality_override: (!local).then_some(rc_core::locality::OwnerLocality::Remote),
-                context_tokens: Some(8_192),
+                context_tokens,
                 // A modest output reserve, so the reservation fits the pool in the tests.
-                max_output_tokens: Some(256),
+                max_output_tokens,
                 capabilities: [rc_core::model_catalog::Capability::Text]
                     .into_iter()
                     .collect(),
@@ -8906,7 +9042,7 @@ mod tests {
                 system,
                 objective,
                 total,
-                None,
+                &rc_runtime::analysis_budget::AnalysisBudget::new(Default::default()),
                 rc_runtime::original_analysis::OUTPUT_RESERVE,
             )
             .unwrap()

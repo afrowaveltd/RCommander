@@ -5,9 +5,9 @@ use crate::model::{
 };
 use rc_llm::{ChatReply, LlmError, Message, StreamControl, ToolSpec};
 use rc_runtime::{
+    analysis_budget::AnalysisBudget,
     document_draft::{DocumentDraft, DraftSource},
-    original_analysis::FALLBACK_CONTEXT,
-    workspace_synthesis::{SynthesisStages, WorkspaceSynthesis},
+    workspace_synthesis::{SynthesisRequest, SynthesisStage, SynthesisStages, WorkspaceSynthesis},
 };
 
 pub(super) fn needs_synthesis(session: &ProgressiveSession) -> bool {
@@ -18,6 +18,27 @@ pub(super) fn needs_synthesis(session: &ProgressiveSession) -> bool {
             .iter()
             .any(|source| !source.findings.is_empty())
         && !matches!(session.sources.as_slice(), [source] if source.completed && source.findings.len() == 1)
+}
+
+/// What one consolidation stage asked for and what came back.
+///
+/// A `length` finish is a fact about the request, not only about the answer: the same provider
+/// reason means a different thing at 4 096 tokens than at 16 384, and an owner looking at a failed
+/// synthesis needs the numbers before deciding whether to retry. This record is what turns
+/// "the provider said length" into a statement about the budget that was actually in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StageFailure {
+    pub stage: SynthesisStage,
+    /// The allowance the stage asked for, in tokens.
+    pub requested: u64,
+    /// The allowance after every applicable limit, in tokens.
+    pub effective: u64,
+    /// Tokens the provider reported generating, when it reported any.
+    pub generated: Option<u64>,
+    /// Reasoning tokens the provider counted inside the same allowance.
+    pub reasoning: Option<u64>,
+    /// The provider's own finish reason, when it gave one.
+    pub reason: Option<String>,
 }
 
 impl ProgressivePass {
@@ -36,6 +57,8 @@ impl ProgressivePass {
     {
         emit(ChatEvent::SynthesisStarted);
         self.verify_synthesis_evidence(round, control, emit)?;
+        let budget = self.budget();
+        emit(ChatEvent::AnalysisBudget(budget));
         let draft = DocumentDraft {
             objective: self.session.objective.clone(),
             suggested_name: String::new(),
@@ -68,11 +91,12 @@ impl ProgressivePass {
             .map_err(|error| RoundError::Message(error.to_string()))?;
         let mut last_reply = None;
         let mut dispatch_error = None;
+        let mut stage_failure: Option<StageFailure> = None;
         let answer = synthesis.compose_in_stages(
             instructions,
-            self.context_tokens.unwrap_or(FALLBACK_CONTEXT),
+            &budget,
             SynthesisStages::ANSWER,
-            |messages, output| {
+            |request: SynthesisRequest| {
                 if control.is_cancelled() {
                     return Err(LlmError::new("Synthesis was cancelled."));
                 }
@@ -86,21 +110,46 @@ impl ProgressivePass {
                     source.invalidate(emit);
                     return Err(LlmError::new("A source changed during synthesis."));
                 }
-                let output = output.min(self.retry_output_tokens);
-                if output < self.minimum_output_tokens {
-                    return Err(LlmError::new("The synthesis output budget cannot fit the configured generation settings."));
+                // Every ceiling that applies to this stage, in one place: the stage's own
+                // allowance, the analysis ceiling the owner authorized, and the window.
+                let effective = request.output_tokens.min(self.retry_output_tokens);
+                if effective < self.minimum_output_tokens {
+                    stage_failure = Some(StageFailure {
+                        stage: request.stage,
+                        requested: request.output_tokens,
+                        effective,
+                        generated: None,
+                        reasoning: None,
+                        reason: None,
+                    });
+                    return Err(LlmError::new(
+                        "The synthesis output budget cannot fit the configured generation settings.",
+                    ));
                 }
-                let reply = match call_once(&messages, &[], Some(output)) {
-                    Ok(round) => round.into().reply,
-                    Err(error) => {
-                        dispatch_error = Some(error);
-                        return Err(LlmError::new("Synthesis dispatch failed."));
-                    }
-                };
+                let RoundReply { reply, metrics, .. } =
+                    match call_once(&request.messages, &[], Some(effective)) {
+                        Ok(round) => round.into(),
+                        Err(error) => {
+                            dispatch_error = Some(error);
+                            return Err(LlmError::new("Synthesis dispatch failed."));
+                        }
+                    };
                 if control.is_cancelled() {
                     return Err(LlmError::new("Synthesis was cancelled."));
                 }
-                validate_stage(&reply, output)?;
+                if let Err(error) = validate_stage(&reply, effective) {
+                    // Recorded before the error leaves this closure: the composer reports one
+                    // failure, and the owner needs to know which stage produced it.
+                    stage_failure = Some(StageFailure {
+                        stage: request.stage,
+                        requested: request.output_tokens,
+                        effective,
+                        generated: reply.answer_tokens,
+                        reasoning: metrics.reasoning_tokens,
+                        reason: reply.done_reason.clone(),
+                    });
+                    return Err(error);
+                }
                 let content = reply.content.clone();
                 last_reply = Some(reply);
                 Ok(content)
@@ -110,6 +159,13 @@ impl ProgressivePass {
             return Err(RoundError::Message("Synthesis was cancelled.".into()));
         }
         let verification = self.verify_synthesis_evidence(round, control, emit);
+        if let Some(failure) = stage_failure {
+            // The findings stay exactly as they were; this only says what stopped and what the
+            // application measured while it did.
+            emit(ChatEvent::SynthesisOutputLimit(Box::new(failure_view(
+                &failure, &budget,
+            ))));
+        }
         let content = answer.map_err(|error| {
             dispatch_error.unwrap_or_else(|| RoundError::Message(error.to_string()))
         })?;
@@ -146,6 +202,27 @@ impl ProgressivePass {
             return Err(RoundError::Message("Synthesis was cancelled.".into()));
         }
         Ok(())
+    }
+}
+
+/// The owner-facing numbers behind a stage that did not finish.
+///
+/// The stage's own attempt is paired with the turn's budget here rather than in the surface that
+/// renders it, so a message can never quote an allowance the request did not use.
+fn failure_view(
+    failure: &StageFailure,
+    budget: &AnalysisBudget,
+) -> crate::model::chat::SynthesisLimit {
+    crate::model::chat::SynthesisLimit {
+        stage: failure.stage,
+        requested: failure.requested,
+        effective: failure.effective,
+        generated: failure.generated,
+        reasoning: failure.reasoning,
+        reason: failure.reason.clone(),
+        context: budget.context,
+        provider_output_cap: budget.provider_output_cap,
+        user_output_cap: budget.user_output_cap,
     }
 }
 

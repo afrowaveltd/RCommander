@@ -596,12 +596,15 @@ impl AnalysisSourceSet {
         id: SourceId,
         range: &rc_core::original_text::TextRead,
         report: &str,
+        budget: &crate::analysis_budget::AnalysisBudget,
     ) -> Result<(), crate::original_analysis::AnalysisError> {
         let source = self
             .source_mut(id)
             .ok_or(crate::original_analysis::AnalysisError::InvalidRange)?;
         let total = source.total_bytes;
-        source.checkpoint_mut().accept(range, total, report)?;
+        source
+            .checkpoint_mut()
+            .accept(range, total, report, budget)?;
         source.state = if source.covered_bytes() >= total {
             SourceState::Complete
         } else {
@@ -680,6 +683,11 @@ mod tests {
     use super::*;
     use rc_core::policy::Policy;
     use std::io::Write;
+
+    /// The fallback budget: these tests are about coverage accounting, not window sizing.
+    fn budget() -> crate::analysis_budget::AnalysisBudget {
+        crate::analysis_budget::AnalysisBudget::new(Default::default())
+    }
 
     /// One synthetic source file in a temporary directory.
     struct Fixture {
@@ -774,7 +782,8 @@ mod tests {
             fixture.range(source, 1024)
         };
         let covered = range.next_offset;
-        set.commit(ids[0], &range, "first batch finding").unwrap();
+        set.commit(ids[0], &range, "first batch finding", &budget())
+            .unwrap();
         let first = set.source(ids[0]).unwrap();
         assert_eq!(first.covered_bytes(), covered);
         assert_eq!(first.state(), SourceState::Reading);
@@ -790,7 +799,7 @@ mod tests {
         );
 
         // The same range cannot be booked twice: coverage is monotonic per source.
-        assert!(set.commit(ids[0], &range, "duplicate").is_err());
+        assert!(set.commit(ids[0], &range, "duplicate", &budget()).is_err());
     }
 
     #[test]
@@ -804,7 +813,7 @@ mod tests {
             let source = set.source(ids[0]).unwrap();
             fixture.range(source, 256)
         };
-        set.commit(ids[0], &range, "finding about the old file")
+        set.commit(ids[0], &range, "finding about the old file", &budget())
             .unwrap();
         assert!(set.source(ids[0]).unwrap().covered_bytes() > 0);
 
@@ -973,7 +982,8 @@ mod tests {
             let source = set.source(ids[0]).unwrap();
             fixture.range(source, 512)
         };
-        set.commit(ids[0], &range, "partial finding").unwrap();
+        set.commit(ids[0], &range, "partial finding", &budget())
+            .unwrap();
         set.mark_partial(ids[0]);
         let source = set.source(ids[0]).unwrap();
         assert_eq!(source.state(), SourceState::Partial);
