@@ -465,6 +465,28 @@ paths. Do not claim native drag-out exists based on inbound support.
   a source on a guessed move outcome. Windows shell shortcuts and Linux
   symbolic links are different link types: show which is offered, verify
   the target and use only supported permissions; never escalate silently.
+- Treat dropping into an application content/attachment surface differently
+  from dropping into a filesystem destination. Drag a selected local image,
+  video, document or other file directly from an RC panel into a browser
+  chat composer, email composer or another application accepting files.
+  Export the same native file identities and useful representations as UX.4;
+  let the receiving application negotiate its supported formats and actions.
+  For an attachment target use the native copy/import effect, not an RC
+  Copy/Move/Link dialog: the original remains untouched. Do not send a message,
+  initiate an extra upload, insert a mere pathname, or delete a source on an
+  attachment drop. A filesystem target retains the native operation-selection
+  behavior above. RC must not assume it can identify every external target
+  or force an unsupported drop action; follow the OS negotiation.
+- Explicit owner acceptance scenario, paired with UX.4: select an image in
+  RC, drag it with the mouse directly into the WhatsApp Web message composer,
+  and verify that the attachment preview appears just as it does when using
+  the system file manager, without pressing Send. Verify a video/document
+  and multiple attachments where the target supports them, and cancellation
+  or rejection with the original intact. Use a controlled local browser
+  drop target for automated checks of actual file payloads, and owner-driven
+  native desktop/browser checks for real WhatsApp Web interoperability.
+  Record unsupported receivers and platform limitations separately; no
+  real-message or upload test without explicit authorization.
 - Keep native OS drag lifecycle separate from file-operation policy and
   ordinary UI event handling; use a thin platform adapter, not a second
   transfer engine. Avoid staging private remote/archive content without
