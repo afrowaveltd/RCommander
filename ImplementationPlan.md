@@ -359,25 +359,80 @@ a real defect. Do not claim a whole-app runtime audit from static inspection.
   concrete reproducible defects, and test the actual UI-to-command-to-effect
   connection. No speculative redesign of every screen or new subsystem.
 
-#### UX.4 — Copy file contents to the system clipboard (native workflow)
+#### UX.4 — Native system clipboard for files, images and text (owner correction, 2026-12-08)
 
-`ui/panel_view.rs::row_menu_items` offers copy name/path/details but no
-copy-content command. `model/commands.rs::copy_to_clipboard` already queues
-text for the system clipboard; `ui/app.rs` drains it. Reuse this route and
-existing encoding/text readers. Add a clearly named right-click action
-**Copy file contents to clipboard** (CS: **Zkopírovat obsah do schránky**)
-for readable text files. Bind to the actual clicked/selected file; distinguish
-copy contents, copy path and OS file-object copy. Preserve exact decoded text,
-Unicode, whitespace and line endings where the platform supports them; no
-silent truncation, no automatic AI calls or network disclosure. Do not treat
-arbitrary binaries as text. For huge files, unsupported encoding, multiple
-selection or remote sources, define explicit supported behavior and show the
-reason/appropriate choice rather than secretly copying the wrong data.
-Use bounded reads and cancellation for expensive cases, leave the prior
-clipboard intact on failure. Prefer single-file semantics first; separately
-review any multi-file formatting or binary clipboard format.
-Update command inventory, translations and tests; verify real native clipboard
-on Windows/Linux separately from model queue tests.
+The owner expects ordinary desktop file-manager interoperability, not a
+text-only clipboard command. In particular, copying an image in RC and
+pasting it into WhatsApp Web should be as convenient as copying it in
+Explorer. Copying videos, documents, archives, folders and arbitrary local
+files must also be possible without opening another file manager.
+Supersedes the previous text-only scope of UX.4.
+
+Current source: `ui/panel_view.rs::row_menu_items` offers copy name/path/details
+but no native file-object or copy-content command in the inspected menu.
+`model/commands.rs::copy_to_clipboard` queues strings and `ui/app.rs` drains
+that queue. Reuse this integration boundary and the existing file/encoding
+readers, but support typed native clipboard payloads rather than encoding
+all content as text. Share the platform file-transfer adapter with UX.5
+where appropriate; do not make clipboard support wait for outbound drag.
+
+- Add familiar **Copy to clipboard** (CS: **Zkopírovat do schránky**) for
+  actual selected file objects, including arbitrary file types, folders and
+  multiple selections. Support native Ctrl+C on file-panel focus and
+  Ctrl+V into a local destination, retaining standard text shortcuts in
+  editor/chat/input controls. Provide the right-click action **Copy contents
+  to clipboard** (CS: **Zkopírovat obsah do schránky**) with useful native
+  representations: actual decoded text for text files, image data for
+  supported images, original file objects for videos/documents/other
+  binaries. Offer native image data alongside file objects when supported,
+  so one copy can be useful in both a file manager and an image-paste
+  target. Keep Copy name/path/details distinct. Do not copy binary bytes as
+  text or base64. Make actual supported formats clear; never silently copy
+  a path string instead of the selected file.
+- Reuse established compatible native clipboard APIs/libraries after
+  checking licenses, supported platforms and ownership/lifetime semantics.
+  Windows candidate formats: Shell file-list data (CF_HDROP) and appropriate
+  copy effect, Unicode text, DIB/DIBV5 and/or supported PNG representation.
+  Linux: investigate desktop-specific file clipboard conventions including
+  text/uri-list, GNOME copied-files and KDE conventions, image MIME targets,
+  actual X11/Wayland support and portals where needed. These are investigation
+  candidates, not a promise of universal compatibility. References:
+  https://learn.microsoft.com/en-us/windows/win32/shell/clipboard ,
+  https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats ,
+  https://sources.debian.org/src/thunar/4.18.4-1/thunar/thunar-clipboard-manager.c .
+- Avoid loading an entire large video/archive into RAM just to copy a file:
+  use the native file reference representation and defer actual transfer to
+  the receiver. Bound image decoding and text reads; no silent truncation,
+  destructive source actions, background upload, AI call or secret temporary
+  staging. Preserve original bytes for file transfers and exact decoded
+  text/Unicode/whitespace/line endings where supported for text content.
+  Preserve image dimensions and alpha where the chosen representation allows;
+  do not imply that bitmap paste preserves original encoding or metadata.
+  Respect OS permissions, source identity and existing file-operation review
+  for inbound paste collisions, cancellation and move intent. Cut/move
+  support must never delete files on a guessed result; implement separately
+  if necessary. Explain unsupported virtual/remote/archive entries and offer
+  explicitly reviewed local extraction where appropriate. No automatic
+  extraction or remote disclosure.
+- Verify actual native clipboard interoperability, not merely a model queue:
+  RC -> Explorer/desktop and Explorer -> RC, RC -> Linux file manager and
+  reverse on supported X11/Wayland environments; single/multiple files,
+  folders, Unicode/spaces, zero-byte files, large video without full RAM
+  allocation, conflict and canceled paste, focus isolation, image paste to
+  an editor and browser file/image paste. The owner's explicit acceptance
+  scenario is RC -> WhatsApp Web: select image, copy, paste into message
+  composer and verify the attachment preview without sending any message.
+  Test video/document attachment paste where the receiver supports it.
+  The receiving application chooses accepted clipboard formats; document
+  unsupported formats/targets rather than promising every web app accepts
+  every file type. Use a local test page or other controlled target for
+  automated browser tests; real WhatsApp Web acceptance is owner-driven,
+  no messaging or upload without explicit authorization.
+- Update command inventory, translations, native platform support matrix
+  and tests. Preserve existing chat clipboard/privacy and native text
+  behavior. Keep the prior clipboard when preparation fails where the
+  platform permits; report actual publication failures honestly. Deliver
+  native file copy/paste and image paste as small verified increments.
 
 #### UX.5 — Native desktop drag-and-drop, both directions
 
