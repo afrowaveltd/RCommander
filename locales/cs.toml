@@ -2262,5 +2262,6 @@ authors = ["RCommander contributors"]
 "workspace.budget.request" = "Poslední požadavek na rozsah: {range} bajtů zdroje v {input} bajtech vstupu"
 "workspace.budget.unreported" = "neuvedeno"
 "workspace.budget.unset" = "nenastaveno"
+"workspace.budget.stage_failure" = "Poslední selhání sloučení: {stage} — důvod poskytovatele {reason}, {generated} z {effective} povolených výstupních tokenů ({reasoning} z nich úvaha)"
 "workspace.synthesis.output_next" = "Opakovaná syntéza si vyžádá {tokens} výstupních tokenů."
 "workspace.synthesis.output_no_room" = "Do tohoto okna se větší limit nevejde."

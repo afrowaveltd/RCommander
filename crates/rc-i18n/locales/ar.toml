@@ -2209,5 +2209,6 @@ authors = ["RCommander contributors"]
 "workspace.budget.request" = "آخر طلب نطاق: {range} بايت من المصدر ضمن {input} بايت من المدخلات"
 "workspace.budget.unreported" = "غير مُبلَّغ عنه"
 "workspace.budget.unset" = "غير محدد"
+"workspace.budget.stage_failure" = "آخر إخفاق في التوحيد: {stage} — سبب المزوّد {reason}، {generated} من {effective} رمزًا مسموحًا للإخراج ({reasoning} منها استدلال)"
 "workspace.synthesis.output_next" = "ستطلب إعادة التوليد {tokens} رمزًا للإخراج."
 "workspace.synthesis.output_no_room" = "لا يتّسع هذا السياق لحدّ أكبر."

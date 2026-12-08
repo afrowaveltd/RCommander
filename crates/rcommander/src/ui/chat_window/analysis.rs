@@ -407,6 +407,25 @@ fn budget(ui: &mut egui::Ui, model: &Model) {
         )
         .wrap(),
     );
+    if let Some(failure) = model.chat_analysis_stage_failure() {
+        let number = |value: Option<u64>| value.map_or_else(|| "?".to_string(), |n| n.to_string());
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.budget.stage_failure",
+                    &[
+                        ("stage", &model.t(failure.stage.key())),
+                        ("reason", failure.reason.as_deref().unwrap_or("?")),
+                        ("generated", &number(failure.generated)),
+                        ("effective", &failure.effective.to_string()),
+                        ("reasoning", &number(failure.reasoning)),
+                    ],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+    }
     if let Some((range_bytes, input_bytes)) = model.chat_analysis_request() {
         ui.add(
             egui::Label::new(

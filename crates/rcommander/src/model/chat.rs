@@ -207,6 +207,8 @@ pub struct ChatSession {
     analysis_budget: Option<rc_runtime::analysis_budget::AnalysisBudget>,
     /// Range bytes and measured request bytes of the last range request.
     analysis_request: Option<(usize, usize)>,
+    /// The last consolidation stage that stopped, kept so the analysis details can name it.
+    analysis_stage_failure: Option<SynthesisLimit>,
     pub(crate) provider_metrics: rc_llm::GenerationMetrics,
     /// Text arriving for the range currently being read, before it is committed.
     ///
@@ -1539,6 +1541,11 @@ impl Model {
     /// The source bytes and measured request bytes of the last range request, when one ran.
     pub(crate) fn chat_analysis_request(&self) -> Option<(usize, usize)> {
         self.chat_session.analysis_request
+    }
+
+    /// The last consolidation stage that stopped, when one did.
+    pub(crate) fn chat_analysis_stage_failure(&self) -> Option<&SynthesisLimit> {
+        self.chat_session.analysis_stage_failure.as_ref()
     }
 
     /// The sentence that says which consolidation stage stopped and what was in force.
@@ -4303,6 +4310,7 @@ impl Model {
                     if let Some(progress) = &mut self.chat_session.progressive {
                         progress.synthesis_floor = Some(limit.next_allowance);
                     }
+                    self.chat_session.analysis_stage_failure = Some((*limit).clone());
                     changed = true;
                 }
                 Ok(ChatEvent::SynthesisStarted) => {
@@ -4318,6 +4326,7 @@ impl Model {
                         pass.synthesis_failed = false;
                         pass.synthesis_floor = None;
                     }
+                    self.chat_session.analysis_stage_failure = None;
                     let text = if partial
                         && let Some((_, covered, total)) = self.chat_original_progress()
                     {

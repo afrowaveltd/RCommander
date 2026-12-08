@@ -2265,5 +2265,6 @@ authors = ["RCommander contributors"]
 "workspace.budget.request" = "Last range request: {range} source bytes in {input} bytes of input"
 "workspace.budget.unreported" = "not reported"
 "workspace.budget.unset" = "not set"
+"workspace.budget.stage_failure" = "Last consolidation failure: {stage} — provider reason {reason}, {generated} of {effective} permitted output tokens ({reasoning} of them reasoning)"
 "workspace.synthesis.output_next" = "Retry synthesis will ask for {tokens} output tokens."
 "workspace.synthesis.output_no_room" = "No larger allowance fits this window."

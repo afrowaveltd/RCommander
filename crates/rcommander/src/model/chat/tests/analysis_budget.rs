@@ -370,6 +370,16 @@ fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
     assert!(!failure.contains("Uživatel"), "{failure}");
     assert!(!failure.contains("pointer walks it"), "{failure}");
 
+    // The analysis details name the failed stage too, not only the transcript message.
+    let staged = model
+        .chat_analysis_stage_failure()
+        .expect("the details surface has the failed stage");
+    assert_eq!(
+        staged.stage,
+        rc_runtime::workspace_synthesis::SynthesisStage::Final
+    );
+    assert_eq!(staged.reason.as_deref(), Some("length"));
+
     // The confirmed findings survive, and the owner is offered the retry.
     assert!(model.chat_can_retry_analysis_synthesis());
     let fragments: Vec<&str> = model.chat_session.response_fragments().collect();
