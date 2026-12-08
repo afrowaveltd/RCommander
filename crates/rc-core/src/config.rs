@@ -1023,6 +1023,9 @@ pub struct Agent {
         skip_serializing_if = "crate::model_catalog::ModelCatalog::is_empty"
     )]
     pub model_catalog: crate::model_catalog::ModelCatalog,
+    /// An explicit default for new chat requests. Older profiles use their existing configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_model: Option<crate::ai_configuration::ChatPreference>,
     /// Pause a provider-backed workload at a safe point at or below this percentage.
     pub capacity_warning_percent: crate::provider_capacity::WarningThreshold,
     /// The catalogue model id used as the optional local rescue worker (Phase 25.11.4).
@@ -1107,6 +1110,7 @@ impl Default for Agent {
             response_wait_seconds: 120,
             model_load_seconds: BTreeMap::new(),
             model_catalog: crate::model_catalog::ModelCatalog::default(),
+            chat_model: None,
             capacity_warning_percent: Default::default(),
             rescue_model: None,
             generation_profiles: Default::default(),

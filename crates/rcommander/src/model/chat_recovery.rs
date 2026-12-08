@@ -23,12 +23,11 @@
 
 use super::local_service::{PendingRestart, ServiceFailure};
 use super::{CommandOutcome, Model};
+use rc_core::ai_configuration::ChatPreference;
+use rc_core::generation::GenerationBinding;
 use rc_core::providers::ProviderKind;
 
-/// How the owner wants a conversation's model chosen.
-///
-/// Session-scoped on purpose: a quick choice for this question must not rewrite the saved provider
-/// priorities, and a saved priority must not be overridden by a choice the owner forgot about.
+/// How the owner wants chat to choose a model, independently of saved route priorities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ModelSelection {
     /// The configured route decides, in the owner's own order.
@@ -66,6 +65,8 @@ pub struct Attempt {
     pub engine: &'static str,
     /// Whether inference would run on this machine.
     pub local: bool,
+    /// Exact endpoint and model, captured when the candidate was chosen.
+    pub binding: Option<GenerationBinding>,
 }
 
 impl Attempt {
@@ -179,12 +180,19 @@ impl ChatRecovery {
 pub struct SelectableModel {
     /// The catalogue model id.
     pub model: String,
+    /// Name used in inference requests.
+    pub name: String,
+    /// Exact provider and model, when the connection can be resolved.
+    pub binding: Option<GenerationBinding>,
+    /// The connection whose models appear together. None is the legacy provider.
+    pub connection: Option<String>,
     /// What the owner reads: `Strata — qwen3:8b — Local`.
     pub label: String,
     /// The provider's own name.
     pub engine: String,
     /// Whether inference runs on this machine.
     pub local: bool,
+    pub locality: rc_core::locality::Locality,
     /// False when the model is disabled or its connection is not resolvable.
     pub enabled: bool,
     /// What this session knows about the connection's engine, when it knows anything.
@@ -199,30 +207,54 @@ impl Model {
         self.chat_recovery.as_ref()
     }
 
-    /// The session's model selection.
-    pub fn model_selection(&self) -> &ModelSelection {
-        &self.chat_session.selection
+    /// The profile's choice for the next new chat request.
+    pub fn model_selection(&self) -> ModelSelection {
+        match &self.settings.agent.chat_model {
+            Some(ChatPreference::Manual { id, fallback, .. }) if *fallback => {
+                ModelSelection::Prefer(id.clone())
+            }
+            Some(ChatPreference::Manual { id, .. }) => ModelSelection::Only(id.clone()),
+            _ => ModelSelection::Automatic,
+        }
     }
 
-    /// Choose how this conversation picks its model. Never writes settings.
+    /// Choose the profile default without rewriting any workload route.
     pub fn set_model_selection(&mut self, selection: ModelSelection) -> CommandOutcome {
         if self.chat_is_running() {
             let text = self.t("ai.chat.busy");
             self.report_error(text.clone());
             return CommandOutcome::Failed(text);
         }
-        if self.chat_session.selection == selection {
+        let preference = match selection.named() {
+            None => ChatPreference::Automatic,
+            Some(id) => {
+                let Some(binding) = self
+                    .selectable_models()
+                    .into_iter()
+                    .find(|entry| entry.model == id && entry.enabled)
+                    .and_then(|entry| entry.binding)
+                else {
+                    return self.chat_binding_unavailable();
+                };
+                ChatPreference::Manual {
+                    id: id.into(),
+                    fallback: selection.allows_fallback(),
+                    binding,
+                }
+            }
+        };
+        if self.settings.agent.chat_model.as_ref() == Some(&preference) {
             return CommandOutcome::None;
         }
-        // The model in the transcript is the one that answered; a new choice applies to the next
-        // question, so the conversation itself is untouched.
-        self.chat_session.selection = selection;
-        let text = match self.model_selection().named() {
-            Some(model) => self.tf("ai.model.selected", &[("model", model)]),
-            None => self.t("ai.model.automatic"),
-        };
-        self.report(text);
+        self.settings.agent.chat_model = Some(preference);
+        self.mark_settings_dirty();
         CommandOutcome::Ok
+    }
+
+    pub(super) fn chat_binding_unavailable(&mut self) -> CommandOutcome {
+        let message = self.t("ai.chat.binding_unavailable");
+        self.report_error(&message);
+        CommandOutcome::Failed(message)
     }
 
     /// The catalogue models the selector offers, in the owner's route order.
@@ -251,9 +283,59 @@ impl Model {
                 ordered.push(model.id.clone());
             }
         }
-        ordered
+        let mut models: Vec<_> = ordered
             .into_iter()
             .filter_map(|id| self.selectable_model(&catalogue, &id))
+            .collect();
+        if !self.routing_enabled() {
+            models.extend(self.legacy_chat_models());
+        }
+        models
+    }
+
+    fn legacy_chat_models(&self) -> Vec<SelectableModel> {
+        let agent = &self.settings.agent;
+        let Some(kind) = ProviderKind::parse(&agent.provider_kind) else {
+            return Vec::new();
+        };
+        let mut names = std::collections::BTreeSet::new();
+        if self.ai_models.url == agent.provider_url {
+            names.extend(self.ai_models.models.iter().map(|model| model.id.as_str()));
+        }
+        names.extend(self.ai_model());
+        if let Some(ChatPreference::Manual { binding, .. }) = &agent.chat_model
+            && binding.connection().is_none()
+        {
+            names.insert(binding.name());
+        }
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let binding =
+                    GenerationBinding::new(None, kind.label(), &agent.provider_url, name).ok()?;
+                let locality = rc_core::locality::classify(&rc_core::locality::Facts {
+                    kind,
+                    base_url: &agent.provider_url,
+                    provider_model: name,
+                    owner: None,
+                    runtime: None,
+                })
+                .locality;
+                let engine = engine_label(kind).to_string();
+                Some(SelectableModel {
+                    model: format!("legacy:{name}"),
+                    name: name.into(),
+                    binding: Some(binding),
+                    connection: None,
+                    label: format!("{engine} — {name} — {}", self.t(locality.label_key())),
+                    engine,
+                    local: locality.is_on_device(),
+                    locality,
+                    enabled: true,
+                    state: None,
+                    reason: None,
+                })
+            })
             .collect()
     }
 
@@ -271,29 +353,36 @@ impl Model {
             .map(|connection| engine_label(connection.kind).to_string())
             .unwrap_or_else(|| self.t("ai.model.unknown_provider"));
         let resolved = rc_core::providers::resolve(catalogue, id);
-        let local = rc_core::providers::model_locality(catalogue, entry)
-            .locality
-            .is_on_device();
+        let locality = rc_core::providers::model_locality(catalogue, entry).locality;
         let state = connection
             .and_then(|connection| self.service_state(&connection.id))
             .map(rc_runtime::local_service::ServiceState::label_key);
         let reason = match &resolved {
-            Ok(_) if entry.enabled => None,
+            Ok(_)
+                if entry.enabled
+                    && entry
+                        .effective_capabilities()
+                        .contains(&rc_core::model_catalog::Capability::Text) =>
+            {
+                None
+            }
+            Ok(_) if entry.enabled => Some(self.t("ai.quick.no_text")),
             Ok(_) => Some(self.t("ai.model.disabled")),
             Err(error) => Some(error.to_string()),
         };
-        let locality = if local {
-            self.t("ai.model.local")
-        } else {
-            self.t("ai.model.remote")
-        };
         Some(SelectableModel {
             model: id.to_string(),
-            // Engine, model, locality — the three facts that decide whether this is the entry the
-            // owner wants. The model's own name is the engine's, not the catalogue's internal id.
-            label: format!("{engine} — {} — {locality}", entry.model_id),
+            name: entry.model_id.clone(),
+            binding: resolved.as_ref().ok().map(GenerationBinding::routed),
+            connection: Some(entry.connection_id.clone()),
+            label: format!(
+                "{engine} — {} — {}",
+                entry.model_id,
+                self.t(locality.label_key())
+            ),
             engine,
-            local,
+            local: locality.is_on_device(),
+            locality,
             enabled: reason.is_none(),
             state,
             reason,
@@ -590,6 +679,10 @@ impl Model {
             local: rc_core::providers::model_locality(&catalogue, entry)
                 .locality
                 .is_on_device(),
+            binding: rc_core::providers::resolve(&catalogue, model)
+                .ok()
+                .as_ref()
+                .map(GenerationBinding::routed),
         })
     }
 
@@ -609,6 +702,10 @@ impl Model {
             return CommandOutcome::None;
         }
         let mut request = recovery.request.clone();
+        if self.attempt_for(target).and_then(|attempt| attempt.binding) != recovery.current.binding
+        {
+            return self.chat_binding_unavailable();
+        }
         if !request.tried.iter().any(|id| id == target) {
             request.tried.push(target.to_string());
         }
@@ -629,6 +726,15 @@ pub(crate) fn engine_label(kind: ProviderKind) -> &'static str {
         ProviderKind::DeepSeek => "DeepSeek",
         ProviderKind::OllamaCloud => "Ollama Cloud",
     }
+}
+
+pub(crate) fn connection_label(connection: &rc_core::providers::ProviderConnection) -> String {
+    let account = connection
+        .account
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&connection.id);
+    format!("{} · {account}", engine_label(connection.kind))
 }
 
 impl Model {

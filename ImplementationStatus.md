@@ -11307,3 +11307,27 @@ Actions artifact, passed ZIP integrity checks and contains a PE x64
 executable with the expected runtime files. The checksum, exact commands
 and remaining practical Windows acceptance are in
 [DevelopmentHandoff.md](DevelopmentHandoff.md).
+
+## 2026-12-08 — CM.1–CM.2 direct model choice checkpoint
+
+The evening branch fast-forwarded from `683d630` to owner roadmap revision
+`fd02826ca8b293cf26fb1e22775d8474895b0131`. The checkout was clean. No
+unpublished 43.7 implementation was found in the worktree, stash, or local
+history. Phase 43.7 remains pending. The last verified implementation baseline
+is `0a13ef9` (Windows test 48).
+
+Both chat surfaces now use the same provider and dependent model controls,
+including a legacy provider and an empty-catalogue configuration path. Manual
+selections persist through the settings writer and pin the catalogue binding
+or the legacy endpoint/model. Automatic and fallback are explicit choices.
+The receipt and answer status identify the provider separately from the next
+selection. Recovery and progressive reads use their captured binding.
+
+Regression evidence on Linux x86_64 with Rust/Cargo 1.97.1 and separate
+temporary profiles: the switch-and-restart recording fixture failed before the
+fix (exit 101, request used connection `default` instead of `second` after
+reload). The direct choice and existing chat fixtures passed in the last
+focused run, 255 passed and one opt-in local Ollama edit ignored. The new
+CM.2a fixture failed separately while its harness needed to settle a stream.
+CM.2a, workspace gates and same-revision hosted/native acceptance are pending
+at this checkpoint.

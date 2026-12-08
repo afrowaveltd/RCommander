@@ -87,7 +87,7 @@ fn the_chat_surface_offers_the_route_and_the_catalogue_with_their_providers() {
         ui.run();
         // The selector is on the surface and names itself, so it can be reached by a screen reader and
         // by the keyboard rather than only by the pointer.
-        let caption = ui.state().0.t("ai.model.caption");
+        let caption = ui.state().0.t("ai.chat.provider");
         ui.get_by_label(&caption).click();
         ui.run();
         // It opens onto the owner's own order, and the route itself is always the first entry.
@@ -102,9 +102,10 @@ fn the_chat_surface_offers_the_route_and_the_catalogue_with_their_providers() {
             ["strata-model", "ollama-model"],
             "{language}: the route order, as the selector shows it"
         );
-        let first = listed[0].label.clone();
-        assert!(first.contains("Strata"), "{language}: {first}");
-        ui.get_by_label(&first);
+        assert!(
+            ui.query_all_by_label_contains("Strata").next().is_some(),
+            "{language}"
+        );
     }
 }
 
@@ -112,25 +113,26 @@ fn the_chat_surface_offers_the_route_and_the_catalogue_with_their_providers() {
 fn choosing_a_model_in_the_chat_surface_binds_the_conversation_to_it() {
     let (_dir, mut ui) = harness("en", false);
     ui.run();
-    let caption = ui.state().0.t("ai.model.caption");
+    let caption = ui.state().0.t("ai.chat.provider");
     ui.get_by_label(&caption).click();
     ui.run();
-    let entry = ui.state_mut().0.selectable_models()[1].label.clone();
-    ui.get_by_label(&entry).click();
+    ui.query_all_by_label_contains("Ollama")
+        .next()
+        .unwrap()
+        .click();
     ui.run();
     assert_eq!(
         ui.state().0.model_selection(),
-        &ModelSelection::Prefer("ollama-model".into()),
+        ModelSelection::Only("ollama-model".into()),
         "the selector chose the second model of the route"
     );
-    // A preference is not a requirement until the owner says so.
-    let strict = ui.state().0.t("ai.model.strict");
-    ui.get_by_label(&strict).click();
+    let fallback = ui.state().0.t("ai.chat.allow_fallback");
+    ui.get_by_label(&fallback).click();
     ui.run();
     assert_eq!(
         ui.state().0.model_selection(),
-        &ModelSelection::Only("ollama-model".into()),
-        "the checkbox turns the preference into a requirement"
+        ModelSelection::Prefer("ollama-model".into()),
+        "fallback is opt-in"
     );
     // And the saved route is untouched: this is a choice about the conversation.
     assert_eq!(
@@ -157,7 +159,7 @@ fn automatic_puts_the_route_back() {
         .set_model_selection(ModelSelection::Only("ollama-model".into()));
     ui.run();
     // The first entry of the popup is the route itself, and it is always available.
-    let caption = ui.state().0.t("ai.model.caption");
+    let caption = ui.state().0.t("ai.chat.provider");
     ui.get_by_label(&caption).click();
     ui.run();
     let automatic = ui.state().0.t("ai.model.automatic");
@@ -165,7 +167,7 @@ fn automatic_puts_the_route_back() {
     ui.run();
     assert_eq!(
         ui.state().0.model_selection(),
-        &ModelSelection::Automatic,
+        ModelSelection::Automatic,
         "automatic is always available, and is what the route means"
     );
 }

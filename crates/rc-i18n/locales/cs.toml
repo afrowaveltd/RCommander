@@ -2206,6 +2206,10 @@ authors = ["RCommander contributors"]
 "ai.model.unknown_provider" = "neznámý poskytovatel"
 "ai.model.settings" = "Poskytovatelé, kapacita a trasy…"
 "ai.model.selected" = "Tato konverzace nyní používá {model}."
+"ai.chat.provider" = "Poskytovatel"
+"ai.chat.allow_fallback" = "Povolit náhradní model"
+"ai.chat.refresh_models" = "Obnovit seznam modelů"
+"ai.chat.binding_unavailable" = "Vybraný poskytovatel nebo model je nedostupný. Vyberte poskytovatele a model."
 "ai.model.caption" = "Model"
 
 # Route previews while a model is answering (Phase 43.2)

@@ -837,10 +837,10 @@ fn footer_copies_exact_latest_markdown_and_names_the_answering_model() {
 
         click(&mut harness, "ai.chat.send");
         settle(&mut harness);
-        let actual = harness
-            .state()
-            .0
-            .tf("ai.chat.answering_model", &[("model", "actual:2b")]);
+        let actual = harness.state().0.tf(
+            "ai.chat.answering_model",
+            &[("model", "Ollama · actual:2b")],
+        );
         let paste = harness.get_by_label("Paste clipboard text").rect();
         let footer = harness.get_by_label(&actual).rect();
         assert!(footer.min.y > paste.max.y);

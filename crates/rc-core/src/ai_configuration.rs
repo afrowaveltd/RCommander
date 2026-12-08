@@ -7,6 +7,19 @@ use crate::config::Agent;
 use crate::model_catalog::{Capability, ModelCatalog};
 use crate::providers::{ProviderConnection, normalize_base_url};
 use crate::routing::{chat_catalogue_with_fallback, is_local_chat_candidate};
+use serde::{Deserialize, Serialize};
+
+/// The chat default can follow the existing route or name an exact provider binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ChatPreference {
+    Automatic,
+    Manual {
+        id: String,
+        binding: crate::generation::GenerationBinding,
+        fallback: bool,
+    },
+}
 
 fn legacy_connection(agent: &Agent) -> Option<ProviderConnection> {
     if agent.model.trim().is_empty() || agent.provider_url.trim().is_empty() {
@@ -71,6 +84,14 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
     let catalog = &agent.model_catalog;
     if catalog.connections.is_empty() {
         return false;
+    }
+    if matches!(&agent.chat_model, Some(ChatPreference::Automatic))
+        || matches!(
+            &agent.chat_model,
+            Some(ChatPreference::Manual { binding, .. }) if binding.connection().is_some()
+        )
+    {
+        return true;
     }
     let Some(legacy) = legacy_connection(agent) else {
         return true;

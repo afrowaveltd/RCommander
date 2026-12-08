@@ -161,6 +161,8 @@ pub struct PendingRestart {
     pub placement: Option<super::Side>,
     /// How the conversation chose its model, so a strict choice is not silently widened.
     pub selection: super::chat_recovery::ModelSelection,
+    /// Binding first attempted by the frozen turn.
+    pub binding: Option<rc_core::generation::GenerationBinding>,
     /// Models this turn has already been sent to, so no provider is tried twice for one question.
     pub tried: Vec<String>,
     /// The prompt size the request was routed with, so the fallback is admitted against the same need.
@@ -178,6 +180,7 @@ impl PendingRestart {
             local_context: false,
             placement: None,
             selection: super::chat_recovery::ModelSelection::Automatic,
+            binding: None,
             tried: Vec::new(),
             prompt_tokens: 0,
             max_output_tokens: 0,
@@ -1430,6 +1433,7 @@ mod automatic_tests {
             connection: "engine".into(),
             engine: "Ollama",
             local: true,
+            binding: None,
         }
     }
 

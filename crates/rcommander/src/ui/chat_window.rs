@@ -42,6 +42,7 @@ pub struct ChatUi {
     reasoning_open: bool,
     generation: generation::GenerationUi,
     dispatch_error: Option<String>,
+    empty_provider: Option<Option<String>>,
     #[cfg(test)]
     clipboard_reader: Option<Box<dyn FnMut() -> ClipboardSnapshot>>,
 }
@@ -440,7 +441,7 @@ fn body(
             });
             provisional_analysis(ui, model, palette, rtl);
             reasoning(ui, model, ui_state, palette, rtl);
-            chat_status(ui, model, palette, rtl, wait_status.as_deref());
+            chat_status(ui, model, ui_state, palette, rtl, wait_status.as_deref());
         });
 
     // The transcript takes whatever the bottom panel left, and scrolls on its own.
@@ -614,25 +615,18 @@ fn reasoning(
 fn chat_status(
     ui: &mut egui::Ui,
     model: &mut Model,
+    ui_state: &mut ChatUi,
     palette: &Palette,
     rtl: bool,
     wait: Option<&str>,
 ) {
     row(ui, rtl, |ui| {
-        let actual = model.chat_session.answering_model().map(str::to_string);
-        if model.routing_enabled() {
-            model_selector(ui, model, palette);
-        }
-        if !model.routing_enabled() && model.ai_model() != actual.as_deref() {
-            let selected = model
-                .ai_model()
-                .map(str::to_string)
-                .unwrap_or_else(|| model.t("ai.model.none"));
-            let label = model.tf("ai.chat.selected_model", &[("model", &selected)]);
-            ui.add(egui::Label::new(RichText::new(label).small()).wrap());
-        }
-        if let Some(actual) = &actual {
-            let label = model.tf("ai.chat.answering_model", &[("model", actual)]);
+        model_selector(ui, model, &mut ui_state.empty_provider);
+    });
+    recovery_line(ui, model, palette);
+    row(ui, rtl, |ui| {
+        if let Some(actual) = model.chat_session.answering_binding_label() {
+            let label = model.tf("ai.chat.answering_model", &[("model", &actual)]);
             ui.add(egui::Label::new(RichText::new(label).small().strong()).wrap());
         }
         // Where the model that answers actually runs. Derived from evidence, never from the owner's
@@ -669,111 +663,156 @@ fn chat_status(
     });
 }
 
-/// The model this conversation uses, chosen right here (Phase 43.1).
-///
-/// A conversation's model is usually "whatever the route says", which is right and also the reason the
-/// owner could not tell which provider was about to answer. This shows the route's choice as a value and
-/// lets them name another one for this conversation — without opening Providers, Capacity or Routing.
-///
-/// It never writes settings: a choice here is about these questions, and the saved priority order is
-/// still the saved priority order.
-fn model_selector(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
-    use crate::model::chat_recovery::ModelSelection;
-    let selection = model.model_selection().clone();
+/// Shared by the embedded and detached composer.
+fn model_selector(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    empty_provider: &mut Option<Option<String>>,
+) {
+    use crate::model::chat_recovery::{ModelSelection, connection_label, engine_label};
+    let selection = model.model_selection();
     let listed = model.selectable_models();
-    // What the button says: the chosen model, or the route itself.
-    let current = match &selection {
-        ModelSelection::Automatic => model.t("ai.model.automatic"),
-        ModelSelection::Prefer(id) => {
-            model.tf("ai.model.prefer", &[("model", &model_name(&listed, id))])
+    let chosen = selection
+        .named()
+        .and_then(|id| listed.iter().find(|item| item.model == id));
+    let legacy_default = model.settings.agent.chat_model.is_none() && !model.routing_enabled();
+    let mut providers: Vec<_> = model
+        .settings
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .map(|connection| (Some(connection.id.clone()), connection_label(connection)))
+        .collect();
+    if legacy_default || listed.iter().any(|entry| entry.connection.is_none()) {
+        let kind = crate::model::ai::configured_provider(&model.settings.agent);
+        providers.push((None, engine_label(kind).into()));
+    }
+    for (id, label) in &mut providers {
+        let localities: std::collections::BTreeSet<_> = listed
+            .iter()
+            .filter(|item| &item.connection == id)
+            .map(|item| item.locality)
+            .collect();
+        for locality in localities {
+            label.push_str(" · ");
+            label.push_str(&model.t(locality.label_key()));
         }
-        ModelSelection::Only(id) => {
-            model.tf("ai.model.only", &[("model", &model_name(&listed, id))])
-        }
-    };
-    let caption = model.t("ai.model.caption");
-    let mut next: Option<ModelSelection> = None;
-    egui::ComboBox::new("chat-model-selection", RichText::new(caption).small())
-        .selected_text(RichText::new(current).small())
-        .width(220.0)
+    }
+    let automatic = model.t("ai.model.automatic");
+    let mut active = empty_provider
+        .clone()
+        .or_else(|| chosen.map(|item| item.connection.clone()))
+        .or_else(|| legacy_default.then_some(None));
+    let provider_label = active
+        .as_ref()
+        .and_then(|id| {
+            providers
+                .iter()
+                .find(|(connection, _)| connection == id)
+                .map(|(_, label)| label.clone())
+        })
+        .unwrap_or_else(|| {
+            if selection.named().is_some() {
+                model.t("ai.chat.binding_unavailable")
+            } else {
+                automatic.clone()
+            }
+        });
+    let mut next = None;
+    egui::ComboBox::new("chat-provider-selection", model.t("ai.chat.provider"))
+        .selected_text(provider_label)
+        .width(125.0)
         .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(
-                    selection == ModelSelection::Automatic,
-                    model.t("ai.model.automatic"),
-                )
-                .on_hover_text(model.t("ai.model.automatic.hint"))
-                .clicked()
-            {
+            if ui.selectable_label(active.is_none(), &automatic).clicked() {
+                *empty_provider = None;
+                active = None;
                 next = Some(ModelSelection::Automatic);
             }
-            for entry in &listed {
-                let chosen = match &selection {
-                    ModelSelection::Prefer(id) | ModelSelection::Only(id) => id == &entry.model,
-                    ModelSelection::Automatic => false,
-                };
-                let mut label = entry.label.clone();
-                if let Some(state) = entry.state {
-                    label.push_str(" — ");
-                    label.push_str(&model.t(state));
-                }
-                let response = if chosen {
-                    ui.selectable_label(true, label)
-                } else {
-                    ui.add_enabled(entry.enabled, egui::Button::new(label).frame(false))
-                };
-                // A model that cannot be used says why, rather than being silently absent.
-                let response = match &entry.reason {
-                    Some(reason) => response.on_disabled_hover_text(reason.clone()),
-                    None => response.on_hover_text(model.t("ai.model.entry.hint")),
-                };
-                if response.clicked() {
-                    // Choosing from the list always means "prefer this one". Requiring it is the
-                    // separate decision below, so a click here never takes a choice away.
-                    next = Some(ModelSelection::Prefer(entry.model.clone()));
+            for (id, label) in &providers {
+                if ui
+                    .selectable_label(active.as_ref() == Some(id), label)
+                    .clicked()
+                {
+                    active = Some(id.clone());
+                    let first = listed
+                        .iter()
+                        .find(|item| &item.connection == id && item.enabled);
+                    if let Some(entry) = first {
+                        *empty_provider = None;
+                        next = Some(ModelSelection::Only(entry.model.clone()));
+                    } else {
+                        *empty_provider = active.clone();
+                    }
                 }
             }
-            ui.separator();
             if ui.button(model.t("ai.model.settings")).clicked() {
                 ui.close();
                 let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
             }
         });
-    // "Use only this model" is a second, explicit decision: a preference may fall back, a
-    // requirement may not. It appears only when a model is actually chosen.
-    if let ModelSelection::Prefer(id) | ModelSelection::Only(id) = &selection {
-        let id = id.clone();
-        let mut only = matches!(selection, ModelSelection::Only(_));
+    let displayed = chosen.filter(|item| active.as_ref() == Some(&item.connection));
+    let legacy_name = (legacy_default && active == Some(None))
+        .then(|| model.ai_model())
+        .flatten();
+    let model_label = displayed
+        .map(|item| item.name.as_str())
+        .or(legacy_name)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if active.is_none() && selection.named().is_none() {
+                automatic
+            } else {
+                model.t("ai.model.none")
+            }
+        });
+    egui::ComboBox::new("chat-model-selection", model.t("ai.model.caption"))
+        .selected_text(model_label)
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            for item in listed
+                .iter()
+                .filter(|item| active.as_ref() == Some(&item.connection))
+            {
+                let reason = item.reason.clone().unwrap_or_default();
+                if ui
+                    .add_enabled(
+                        item.enabled,
+                        egui::Button::selectable(displayed == Some(item), &item.name),
+                    )
+                    .on_disabled_hover_text(reason)
+                    .clicked()
+                {
+                    *empty_provider = None;
+                    next = Some(ModelSelection::Only(item.model.clone()));
+                }
+            }
+            if active == Some(None) && ui.button(model.t("ai.chat.refresh_models")).clicked() {
+                let _ = model.refresh_ai_models();
+            }
+            if ui.button(model.t("ai.model.settings")).clicked() {
+                ui.close();
+                let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
+            }
+        });
+    if let Some(id) = selection.named()
+        && displayed.is_some_and(|item| item.connection.is_some() && item.enabled)
+    {
+        let mut fallback = selection.allows_fallback();
         if ui
-            .add(egui::Checkbox::new(
-                &mut only,
-                RichText::new(model.t("ai.model.strict")).small(),
-            ))
-            .on_hover_text(model.t("ai.model.strict.hint"))
+            .checkbox(&mut fallback, model.t("ai.chat.allow_fallback"))
             .changed()
         {
-            next = Some(if only {
-                ModelSelection::Only(id)
+            next = Some(if fallback {
+                ModelSelection::Prefer(id.into())
             } else {
-                ModelSelection::Prefer(id)
+                ModelSelection::Only(id.into())
             });
         }
     }
     if let Some(next) = next {
         let _ = model.set_model_selection(next);
     }
-    // The provider that failed, and what is being done about it, belong right here — the owner should
-    // not have to open a settings page to find out which service is being started.
-    recovery_line(ui, model, palette);
-}
-
-/// The name to show for a catalogue id, from the list the selector already built.
-fn model_name(listed: &[crate::model::chat_recovery::SelectableModel], id: &str) -> String {
-    listed
-        .iter()
-        .find(|entry| entry.model == id)
-        .map(|entry| entry.label.clone())
-        .unwrap_or_else(|| id.to_string())
 }
 
 /// What provider recovery is doing, in one sentence, while it is doing it.

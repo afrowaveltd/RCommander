@@ -190,11 +190,6 @@ pub struct ChatSession {
     /// Filled by the routing decision and consumed by the job that runs it, because the decision knows
     /// the provider and the worker only knows the request.
     pending_turn: Option<TurnRoute>,
-    /// How this conversation picks its model (Phase 43.1).
-    ///
-    /// Session-scoped: it is a choice about these questions, not a rewrite of the owner's saved
-    /// provider priorities.
-    pub selection: crate::model::chat_recovery::ModelSelection,
     /// What the last routed answer cost and which connection produced it (Phase 16.20).
     pub last_receipt: Option<Receipt>,
     last_usage: Option<ChatUsageSnapshot>,
@@ -216,17 +211,25 @@ pub struct ChatSession {
     next_seq: u64,
 }
 
-/// How a conversation limits which model may answer it.
-///
-/// Kept deliberately small: it is a per-request constraint applied to a copy of the catalogue, never a
-/// rewrite of the stored route, so a choice made for one question cannot become a saved preference by
-/// accident.
+/// A named binding captured before the request can pause or start a worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pin {
-    /// First in the route; the owner's other candidates remain behind it.
-    First(String),
-    /// The only model that may answer.
-    Only(String),
+    Routed {
+        id: String,
+        binding: GenerationBinding,
+        fallback: bool,
+    },
+    Direct(GenerationBinding),
+}
+
+impl Pin {
+    fn routed(model: &rc_core::providers::ResolvedModel, fallback: bool) -> Self {
+        Self::Routed {
+            id: model.model_id.clone(),
+            binding: GenerationBinding::routed(model),
+            fallback,
+        }
+    }
 }
 
 /// Where a turn was asked and which model it is pinned to.
@@ -239,6 +242,7 @@ struct RoutedTurn {
 /// What the routing decision settled about a turn before it ran.
 struct TurnRoute {
     attempt: super::chat_recovery::Attempt,
+    pin: Pin,
     prompt_tokens: u64,
     max_output: u64,
 }
@@ -247,6 +251,7 @@ struct ChatResponse {
     id: u64,
     complete: bool,
     answering_model: String,
+    provider_label: String,
     target: ResponseTarget,
 }
 
@@ -376,6 +381,16 @@ impl ChatSession {
     pub(crate) fn answering_model(&self) -> Option<&str> {
         let name = &self.latest_response.as_ref()?.answering_model;
         (!name.is_empty()).then_some(name)
+    }
+
+    pub(crate) fn answering_binding_label(&self) -> Option<String> {
+        let name = self.answering_model()?;
+        let provider = &self.latest_response.as_ref()?.provider_label;
+        Some(if provider.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{provider} · {name}")
+        })
     }
 
     fn record_answering_model(&mut self, model: &str) {
@@ -797,6 +812,7 @@ struct ChatJob {
     turn_lines: usize,
     /// The provider this turn was sent to, so a failure can name it and recovery can replace it.
     attempt: Option<super::chat_recovery::Attempt>,
+    selection: super::chat_recovery::ModelSelection,
     /// The size the request was routed with, so a retry is admitted against the same need.
     prompt_tokens: u64,
     /// The output allowance it asked for, for the same reason.
@@ -923,6 +939,7 @@ pub struct PendingConsent {
     /// The question exactly as the owner typed it. It is not sent until they choose.
     pub input: String,
     pub placement: Option<Side>,
+    pin: Option<Pin>,
 }
 
 pub(crate) enum ChatEvent {
@@ -1334,17 +1351,38 @@ impl Model {
             return CommandOutcome::None;
         }
         self.chat_cancel_remote_review();
-        let pin = self.session_pin();
+        let pin = match self.session_pin() {
+            Ok(pin) => pin,
+            Err(outcome) => return outcome,
+        };
         self.chat_send_request(placement, input, None, false, None, pin)
     }
 
-    /// How this conversation's own choice constrains the router, before any recovery decides.
-    fn session_pin(&self) -> Option<Pin> {
-        match &self.chat_session.selection {
-            super::chat_recovery::ModelSelection::Automatic => None,
-            super::chat_recovery::ModelSelection::Prefer(id) => Some(Pin::First(id.clone())),
-            super::chat_recovery::ModelSelection::Only(id) => Some(Pin::Only(id.clone())),
+    /// Check the saved identity before using it. Reusing an ID for another endpoint cannot retarget it.
+    fn session_pin(&mut self) -> Result<Option<Pin>, CommandOutcome> {
+        use rc_core::ai_configuration::ChatPreference;
+        let Some(ChatPreference::Manual {
+            id,
+            binding,
+            fallback,
+        }) = self.settings.agent.chat_model.clone()
+        else {
+            return Ok(None);
+        };
+        if binding.connection().is_none() {
+            return Ok(Some(Pin::Direct(binding)));
         }
+        let catalogue = self.effective_catalogue();
+        let matches = rc_core::providers::resolve(&catalogue, &id)
+            .is_ok_and(|resolved| GenerationBinding::routed(&resolved) == binding);
+        if !matches {
+            return Err(self.chat_binding_unavailable());
+        }
+        Ok(Some(Pin::Routed {
+            id,
+            binding,
+            fallback,
+        }))
     }
 
     /// Send the frozen request again, pinned to the provider the recovery chose.
@@ -1357,12 +1395,17 @@ impl Model {
         request: super::local_service::PendingRestart,
         target: String,
     ) -> CommandOutcome {
-        // The chosen provider is the attempt; a strict session choice still outranks it, because the
-        // owner's "only this model" is a decision the recovery may not quietly widen.
-        let pin = match self.session_pin() {
-            Some(strict @ Pin::Only(_)) => Some(strict),
-            _ => Some(Pin::Only(target)),
+        let Ok(current) = rc_core::providers::resolve(&self.effective_catalogue(), &target) else {
+            return self.chat_binding_unavailable();
         };
+        if request.binding.as_ref().is_some_and(|binding| {
+            target == request.selection.named().unwrap_or(&target)
+                && request.connection == current.connection_id
+                && GenerationBinding::routed(&current) != *binding
+        }) {
+            return self.chat_binding_unavailable();
+        }
+        let pin = Some(Pin::routed(&current, false));
         // The owner may be typing while the service starts. A recovery sends the frozen question and
         // puts the draft back untouched: their next question is not the answer to their last one.
         let draft = self.chat_session.input.clone();
@@ -1473,7 +1516,7 @@ impl Model {
             Some((pass, AnalysisOperation::Synthesise)),
             false,
             None,
-            self.session_pin(),
+            None,
         )
     }
 
@@ -1569,6 +1612,7 @@ impl Model {
         &self,
         input: String,
         placement: Option<Side>,
+        pin: Option<Pin>,
     ) -> Option<PendingConsent> {
         let live = self.selected_original_paths(placement);
         match self.chat_session.sources.reconcile(&live) {
@@ -1584,6 +1628,7 @@ impl Model {
                 selection: live,
                 input,
                 placement,
+                pin,
             }),
         }
     }
@@ -1638,7 +1683,14 @@ impl Model {
         }
         self.chat_session.sources.keep(&pending.selection);
         // The question was held back intact; send it against the set the owner chose.
-        self.chat_send_request(pending.placement, pending.input, None, true, None, None)
+        self.chat_send_request(
+            pending.placement,
+            pending.input,
+            None,
+            true,
+            None,
+            pending.pin,
+        )
     }
 
     /// The original chosen when the user explicitly opened analysis.
@@ -1904,6 +1956,20 @@ impl Model {
             pass.synthesis_failed = false;
         }
         let remote = approved_remote.or_else(|| progressive.as_ref()?.remote.clone());
+        let pin = if remote.is_some() {
+            None
+        } else {
+            progressive
+                .as_ref()
+                .and_then(|pass| pass.pin.clone())
+                .or(pin)
+        };
+        if let Some(Pin::Routed { id, binding, .. }) = &pin
+            && !rc_core::providers::resolve(&self.effective_catalogue(), id)
+                .is_ok_and(|model| GenerationBinding::routed(&model) == *binding)
+        {
+            return self.chat_binding_unavailable();
+        }
         let clipboard_turn = self.chat_session.has_clipboard_draft();
         if remote
             .as_ref()
@@ -1930,7 +1996,8 @@ impl Model {
             && !selection_reviewed
             && self.chat_session.read_original
             && !self.chat_session.sources.is_empty()
-            && let Some(consent) = self.pending_source_consent(input.clone(), placement)
+            && let Some(consent) =
+                self.pending_source_consent(input.clone(), placement, pin.clone())
         {
             // The draft stays exactly as the owner typed it until they choose.
             self.chat_session.pending_consent = Some(consent);
@@ -2123,7 +2190,20 @@ impl Model {
         let private_conversation = self.chat_is_private();
         let private_turn =
             private_conversation || clipboard_turn || original_round.is_some() || workspace_turn;
-        let routed = self.routing_enabled();
+        let direct = match &pin {
+            Some(Pin::Direct(binding)) => Some(binding),
+            _ => None,
+        };
+        if let Some(binding) = direct
+            && self
+                .ai_provider()
+                .and_then(|provider| generation::direct_binding(provider.as_ref(), binding.name()))
+                .as_ref()
+                != Some(binding)
+        {
+            return self.chat_binding_unavailable();
+        }
+        let routed = direct.is_none() && (pin.is_some() || self.routing_enabled());
         let panel_aware = !clipboard_turn
             && ((!self.chat_session.context_free && !self.has_workspace())
                 || original_round.is_some());
@@ -2171,6 +2251,8 @@ impl Model {
             String::new()
         } else if let Some(remote) = &remote {
             remote.target.model.clone()
+        } else if let Some(binding) = direct {
+            binding.name().to_owned()
         } else {
             match self.chat_model() {
                 Ok(model) => model,
@@ -2256,6 +2338,7 @@ impl Model {
                 .map_or(self.chat_session.next_seq, |pass| pass.response_id),
             complete: false,
             answering_model: String::new(),
+            provider_label: String::new(),
             target: if analysis_operation == AnalysisOperation::Synthesise {
                 ResponseTarget::Synthesising
             } else if progressive
@@ -2362,6 +2445,12 @@ impl Model {
                 self.abort_chat_request(&provider_message);
                 return CommandOutcome::Failed(provider_message);
             };
+            if let Some(response) = self.chat_session.latest_response.as_mut() {
+                response.provider_label = rc_core::providers::ProviderKind::parse(provider.kind())
+                    .map(super::chat_recovery::engine_label)
+                    .unwrap_or(provider.kind())
+                    .to_owned();
+            }
             let loopback =
                 rc_core::providers::ProviderConnection::new("legacy", provider.base_url())
                     .looks_local();
@@ -2718,8 +2807,13 @@ impl Model {
             self.chat_session.sources.clear();
             self.chat_session.progressive = None;
         }
-        if progressive.is_some() {
-            self.chat_session.progressive = progressive;
+        if let Some(mut pass) = progressive {
+            if let Some(turn) = &self.chat_session.pending_turn {
+                pass.pin = Some(turn.pin.clone());
+            } else if let Some(provider) = self.ai_provider() {
+                pass.pin = generation::direct_binding(provider.as_ref(), &model).map(Pin::Direct);
+            }
+            self.chat_session.progressive = Some(pass);
         }
         let active_workspace = workspace_turn
             && self.chat_workspace_is_progressive()
@@ -2750,6 +2844,17 @@ impl Model {
             clipboard_turn,
             turn_lines: turn_start,
             attempt: routed_turn.as_ref().map(|turn| turn.attempt.clone()),
+            selection: match pin {
+                Some(Pin::Routed {
+                    id,
+                    fallback: false,
+                    ..
+                }) => super::chat_recovery::ModelSelection::Only(id),
+                Some(Pin::Routed {
+                    id, fallback: true, ..
+                }) => super::chat_recovery::ModelSelection::Prefer(id),
+                _ => Default::default(),
+            },
             prompt_tokens: routed_turn.as_ref().map_or(0, |turn| turn.prompt_tokens),
             max_output: routed_turn.as_ref().map_or(0, |turn| turn.max_output),
             produced_output: false,
@@ -2956,10 +3061,14 @@ impl Model {
         let generation_task = generation::task(read_original);
         let mut routing_catalogue = catalogue.clone();
         match pin {
-            None => {}
+            None | Some(Pin::Direct(_)) => {}
             // Strict: this model or nothing. A strict choice is the owner's, so a route that lists
             // others must not quietly answer instead.
-            Some(Pin::Only(selected)) => {
+            Some(Pin::Routed {
+                id: selected,
+                fallback: false,
+                ..
+            }) => {
                 for candidate in &mut routing_catalogue.models {
                     if &candidate.id != selected {
                         candidate.enabled = false;
@@ -2978,7 +3087,11 @@ impl Model {
             }
             // Preferred: this model first, the owner's own order behind it. That is what makes a
             // preferred choice a preference rather than a restriction.
-            Some(Pin::First(selected)) => {
+            Some(Pin::Routed {
+                id: selected,
+                fallback: true,
+                ..
+            }) => {
                 let mut route = routing_catalogue
                     .routes
                     .iter()
@@ -3081,12 +3194,7 @@ impl Model {
         // A reviewed remote send is carried by its binding (`as_reviewed_remote`), not by rewriting the
         // catalogue: locality is derived from evidence, and a per-request authorization is not a
         // reclassification of the owner's model.
-        let ledger = match self.quota_ledger()? {
-            Some(ledger) => ledger,
-            // `routing_enabled()` was true a moment ago, so this is a contradiction worth naming
-            // rather than silently falling back to unmetered sending.
-            None => return Err(self.t("ai.ledger.unavailable")),
-        };
+        let ledger = self.load_quota_ledger()?;
         let read_original = original_round.is_some();
         let clipboard_turn = history.clipboard_turn;
         let workspace_turn = history.workspace_turn;
@@ -3116,8 +3224,8 @@ impl Model {
         let pinned = reviewed
             .as_ref()
             .and_then(|run| run.target.resolved.as_ref())
-            .map(|selected| selected.model_id.clone());
-        let pin = pinned.map(Pin::Only).or(pin);
+            .map(|selected| Pin::routed(selected, false));
+        let pin = pinned.or(pin);
         let decision = self.choose_routed_chat(
             &catalogue,
             &ledger,
@@ -3193,10 +3301,19 @@ impl Model {
         }
         // The transcript says which model answered, before the request leaves.
         self.chat_session.model = entry.model_id.clone();
+        if let Some(response) = self.chat_session.latest_response.as_mut()
+            && let Some(connection) = catalogue
+                .connections
+                .iter()
+                .find(|item| item.id == entry.connection_id)
+        {
+            response.provider_label = super::chat_recovery::connection_label(connection);
+        }
         // What this turn is and where it goes, recorded before the worker starts: the recovery needs
         // the provider that was actually chosen, not the one the settings happen to name now.
         self.chat_session.pending_turn = self.attempt_for(&chosen).map(|attempt| TurnRoute {
             attempt,
+            pin: Pin::routed(&resolved, false),
             prompt_tokens,
             max_output,
         });
@@ -4426,7 +4543,8 @@ impl Model {
             input: self.chat_session.turn_input.clone(),
             local_context: job.local_context,
             placement: self.chat_session.turn_placement,
-            selection: self.chat_session.selection.clone(),
+            selection: job.selection.clone(),
+            binding: attempt.binding.clone(),
             tried: vec![attempt.model.clone()],
             prompt_tokens: job.prompt_tokens,
             max_output_tokens: job.max_output,
@@ -6317,6 +6435,65 @@ mod tests {
             error.contains("newer ledger"),
             "the reason is the ledger: {error}"
         );
+    }
+
+    #[test]
+    fn direct_chat_choice_reaches_the_selected_connection_after_restart() {
+        use super::*;
+        use crate::model::chat_recovery::ModelSelection;
+        let (mut model, calls, dir) = routed_model(true, 100_000);
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut connection = catalogue.connections[0].clone();
+        connection.id = "second".into();
+        catalogue.connections.push(connection);
+        let mut other = catalogue.models[0].clone();
+        other.id = "other".into();
+        other.connection_id = "second".into();
+        catalogue.models.push(other);
+
+        assert_eq!(
+            model.set_model_selection(ModelSelection::Only("tiny".into())),
+            CommandOutcome::Ok
+        );
+        model.chat().input = "first question".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(
+            model.chat().last_receipt.as_ref().unwrap().connection_id,
+            "default"
+        );
+
+        assert_eq!(
+            model.set_model_selection(ModelSelection::Only("other".into())),
+            CommandOutcome::Ok
+        );
+        model.chat_clear();
+        model.chat().input = "second question".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(
+            model.chat().last_receipt.as_ref().unwrap().connection_id,
+            "second"
+        );
+
+        let saved = dir.path().join("settings.toml");
+        model.settings.save(&saved).unwrap();
+        let saved = Settings::load(&saved).unwrap();
+        let mut reopened = Model::for_test(
+            saved,
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        reopened.config_dir_override = Some(dir.path().to_path_buf());
+        reopened.ai_backend = model.ai_backend.clone();
+        reopened.chat().input = "after restarting".into();
+        assert_eq!(reopened.chat_send(), CommandOutcome::Ok);
+        settle(&mut reopened);
+        assert_eq!(
+            reopened.chat().last_receipt.as_ref().unwrap().connection_id,
+            "second"
+        );
+        assert_eq!(calls.lock().unwrap().len(), 3);
     }
 
     #[test]
@@ -9696,6 +9873,7 @@ mod tests {
                 clipboard_turn: false,
                 turn_lines: 0,
                 attempt: None,
+                selection: Default::default(),
                 prompt_tokens: 0,
                 max_output: 0,
                 produced_output: false,
@@ -9755,6 +9933,7 @@ mod tests {
             clipboard_turn: false,
             turn_lines: 0,
             attempt: None,
+            selection: Default::default(),
             prompt_tokens: 0,
             max_output: 0,
             produced_output: false,

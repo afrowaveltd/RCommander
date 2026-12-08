@@ -2209,6 +2209,10 @@ authors = ["RCommander contributors"]
 "ai.model.unknown_provider" = "unknown provider"
 "ai.model.settings" = "Providers, capacity and routing…"
 "ai.model.selected" = "This conversation now uses {model}."
+"ai.chat.provider" = "Provider"
+"ai.chat.allow_fallback" = "Allow model fallback"
+"ai.chat.refresh_models" = "Refresh models"
+"ai.chat.binding_unavailable" = "The selected provider or model is unavailable. Choose a provider and model."
 "ai.model.caption" = "Model"
 
 # Route previews while a model is answering (Phase 43.2)

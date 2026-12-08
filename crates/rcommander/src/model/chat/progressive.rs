@@ -107,6 +107,7 @@ impl ProgressiveSource {
 
 #[derive(Clone)]
 pub(super) struct ProgressiveSession {
+    pub pin: Option<super::Pin>,
     pub remote: Option<Arc<super::remote::RemoteRun>>,
     pub workspace: Option<rc_core::workspace::Workspace>,
     /// Frozen at the explicit action that started this turn. A later selection change
@@ -161,6 +162,7 @@ impl ProgressiveSession {
             })
             .collect();
         Self {
+            pin: None,
             remote,
             workspace,
             sources,
