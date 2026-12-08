@@ -413,6 +413,37 @@ throughput metric, but not the user's intended generation-speed indicator.
   a recording fixture cannot measure hardware speed. Small independent
   follow-up after the current PA acceptance, not a blocker for it.
 
+#### UX.3b — Responsive Markdown transcript without clipped text (owner acceptance, 2026-12-08)
+
+Real Strata detailed analysis of dialogs.rs produced long formatted paragraphs,
+an ASCII call graph and a wide risk table; in the integrated narrow chat
+panel the prose extended beyond the visible right edge. On PA branch 4fe4114,
+ui/chat_window.rs uses a vertical ScrollArea; ui/markdown_view.rs renders
+individual spans as labels inside horizontal_wrapped layouts and tables as an
+egui Grid without explicit column width constraints. These are concrete
+layout candidates, not a proven complete diagnosis.
+
+- Reproduce at the actual chat surface with a long mixed-format paragraph,
+  lists, inline code, long paths/URLs and long unbroken words; wrap to the
+  actual remaining viewport width, including resize, indentation and RTL.
+  Preserve styling, link targets, selection, and semantic line breaks.
+- Give tables bounded columns with wrapped cells; if a readable minimum width
+  cannot fit, use a local horizontal scrollbar for that table rather than
+  widening/clipping the whole transcript. Keep code/ASCII diagrams readable
+  with local horizontal scrolling and optional visual wrapping; preserve
+  original whitespace and exact copied content. No inserted hard breaks in
+  the stored response, prompt, or clipboard.
+- Reuse the shared Markdown renderer and existing egui layout facilities;
+  check other callers (help/preview) for regressions. Cache parsing separately
+  from width-sensitive layout; do not make a streaming frame or a long
+  response cause unbounded layout work. Keep footer and input visible.
+- Test both chat surfaces at narrow/wide and changing widths, scaling, Czech,
+  English and Arabic, Markdown tables/code/links, streaming and completed
+  content, exact copy and scrolling. Verify geometry against actual viewport
+  with a deterministic UI fixture and owner Linux/Windows visual acceptance.
+  Small independent stabilization increment, no new renderer dependency
+  unless existing facilities demonstrably cannot meet the requirements.
+
 #### UX.4 — Native system clipboard for files, images and text (owner correction, 2026-12-08)
 
 The owner expects ordinary desktop file-manager interoperability, not a
@@ -679,6 +710,65 @@ results separately. Keep the last known-good artifact and do not claim native
 Windows acceptance from cross-compilation. Record evidence and actual selected
 budget defaults in status/handoff. This is stabilization of existing behavior,
 not authorization for new unrelated features.
+
+#### PA.3a — Model-led completion, no arbitrary response length (owner correction, 2026-12-08)
+
+Owner live acceptance on Strata qwen3.8-flash-next-iq3_s: 12,342-byte
+transcript and 43,143-byte chat_window.rs were read in one range; 245,353-byte
+dialogs.rs produced four contiguous confirmed-looking range reports (65,536
+bytes each, except last), with continuity across boundaries. Detailed
+dialogs.rs task produced a data-flow diagram, validation/error analysis,
+call graph and risk table, then visibly stopped mid-row with the localized
+provider length-limit message. Evidence establishes real useful output and
+a remaining length failure, not independently verified semantic correctness
+or a successful complete final synthesis. The exact limiting request/stage
+and effective generation settings are not known from the screenshot/paste.
+
+Owner direction: let the model decide how detailed/long its answer needs to
+be; do not impose an arbitrary RC answer-length ceiling by default. This
+supersedes the previous proposed numerical ceilings as default targets,
+not actual provider/context constraints, user-selected limits or authorized
+resource/cost budgets.
+
+- First reproduce this exact ordinary/detailed task and identify request
+  type, stage, effective context, actual input occupancy, requested/effective
+  max_tokens or equivalent, reasoning and output counts, finish reason,
+  any user override, provider ceiling, RC ceiling and dispatch admission.
+  Check ordinary chat/follow-up as well as range/intermediate/final synthesis:
+  rc-runtime dispatch DEFAULT_MAX_OUTPUT_TOKENS is 1024, generation.rs uses
+  a non-original default, analysis_budget.rs has hard 16384, range and
+  consolidation 4096 and fractional final allowance; progressive MAX_RETRY_OUTPUT
+  aliases the hard cap. These are verified candidate constraints at 4fe4114,
+  not proof of which stopped this particular run.
+- Introduce/reuse explicit Auto (model-led) versus owner-defined max output
+  setting with durable model/task profiles. Auto should omit an artificial
+  request cap where the provider's documented defaults safely permit normal
+  completion; otherwise use the largest appropriate known remaining capacity
+  and authorized budget with provider-specific semantics. Do not send an
+  undocumented unlimited sentinel or assume omitted max_tokens is unlimited.
+  Avoid hidden byte/character/report/retention ceilings that contradict the
+  allowed answer. Preserve genuine limits and show their source.
+- On a real length finish, preserve the partial answer and confirmed source
+  evidence. Prefer an existing continuation/resume path that extends the
+  same answer from its actual boundary without rereading or losing findings;
+  use a controlled next request or segmented document when a single response
+  cannot fit. Never silently present a truncated answer as complete. Make
+  continuation available at the point of use; in Auto allow bounded
+  automatically admitted continuation when safe/authorized, otherwise offer
+  Continue with the reason and any extra cost/permission review. Stop must
+  remain responsive; guard no-progress/repetition, stale sources, revoked
+  consent and exhausted budget. No silent remote/model switch, unlimited
+  metered loops or duplicate quota/billing. Genuine end-of-answer ends normally.
+- Tests: detailed output above old limits on capable fixtures, normal short
+  answer without forced verbosity, provider omitted/default vs explicit cap,
+  true context exhaustion, reasoning consuming output allowance, user low
+  limit, multi-range and ordinary follow-up, length mid-table/code/UTF-8
+  boundary, continuation with correct join/copy, repeated non-progress,
+  cancellation, local-only and remote admission. Reuse existing PA.1–3
+  evidence and recovery, do not redesign unrelated orchestration. Repeat
+  the owner's detailed dialogs.rs test locally; verify complete conclusion
+  and compare to source (risk hypotheses are not verified defects). Then
+  proceed to PA.4. No automatic refactor of dialogs.rs based on model claims.
 
 #### PA.4 — Large real-source acceptance: detailed code comprehension (owner request, 2026-12-07)
 
