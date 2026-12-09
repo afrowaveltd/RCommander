@@ -1508,9 +1508,9 @@ impl OllamaProvider {
         };
         let mut failure = None;
         let mut complete = false;
-        let mut on_line = |line: &str| {
+        let mut on_line = |line: &str| -> http::LineAction {
             if failure.is_some() || control.is_some_and(StreamControl::is_cancelled) {
-                return;
+                return http::LineAction::Stop;
             }
             match parse_stream_line(line) {
                 Ok(chunk) => {
@@ -1524,7 +1524,7 @@ impl OllamaProvider {
                                 &request.model,
                                 model,
                             ));
-                            return;
+                            return http::LineAction::Stop;
                         }
                         on_event(StreamEvent::Activity);
                         complete |= value.get("done").and_then(|v| v.as_bool()) == Some(true);
@@ -1561,6 +1561,11 @@ impl OllamaProvider {
                 }
                 Err(error) => failure = Some(error),
             }
+            if failure.is_some() {
+                http::LineAction::Stop
+            } else {
+                http::LineAction::Continue
+            }
         };
         let timeout = self.generation_timeout.unwrap_or(self.timeout);
         let mut budget = http::Budget::new(timeout);
@@ -1584,8 +1589,7 @@ impl OllamaProvider {
                 control,
             )?
             .for_each_line(&mut |line| {
-                on_line(line);
-                Ok(http::LineAction::Continue)
+                Ok(on_line(line))
             })
             .map_err(|error| LlmError::new(error.to_string()))?;
         } else {
@@ -1603,8 +1607,7 @@ impl OllamaProvider {
             }
             response
                 .for_each_line(limit, &mut |line| {
-                    on_line(line);
-                    Ok(http::LineAction::Continue)
+                    Ok(on_line(line))
                 })
                 .map_err(LlmError::from_http)?;
         }
