@@ -11789,7 +11789,10 @@ ignores and no failures. The provider timing fixture confirms the units
 and keeps reported token counts intact.
 
 A separate bounded loopback run used GGUF Gemma 9B Q4_0 at 8,192 effective
-context, with zero GPU bytes reported by Ollama. With the opt-in
+context. Ollama reported zero GPU bytes immediately after warmup. A later
+run showed that Ollama can reload with default GPU placement when per-call
+options differ, so the warmup alone does not establish placement for all
+analysis calls. With the opt-in
 `rc-runtime --test analysis_live` harness and a 512-token cap per call,
 three ranges covered 12,420 synthetic Czech bytes and one final stage
 finished with `stop`. The provider counted 5,563 input and 166 generated
@@ -11800,6 +11803,19 @@ The per-range log provides the three verified spans. The harness now reports
 the actual range count, rejects non-loopback or nonlocal models and records
 per-call generation time and time to first visible text. The 36,352-byte
 C# scenario and resource measurements on the reference notebook remain open.
+
+The final CPU-only run used the `3e0a426` workspace test executable and an
+isolated loopback wrapper that fixed 8,192 context, four CPU threads and
+zero GPU layers on each request. Ollama reported zero VRAM after every
+exchange. With a 512-token cap per request, three ranges covered all
+12,420 bytes, followed by one final stage with `stop`. The test passed in
+226.3 seconds. Ollama reported 5,656 input and 205 generated tokens. First
+visible text took 12.9–79.5 seconds per call and active generation was
+5.13–6.33 tokens per second. The Gemma runner peaked at approximately
+10.9 GiB resident memory and averaged about four CPU cores on the Ryzen 9
+5950X host. This measures the pinned local configuration and synthetic
+transcript. The detailed 36,352-byte C# workload and older notebook
+remain separate acceptance checks.
 
 ### PA.3a direct chat Auto mode
 
@@ -11871,8 +11887,9 @@ Closing the native window during the delay restored the embedded Stop
 control, and the same request completed there with answering identity
 `Canonical-Fixture`, 12 input tokens, 9 generated tokens and 1.5 tok/s.
 A second fresh Send opened a new disclosure review. Declining it kept the
-draft and did not add a request. Native Windows and native multi-monitor
-and maximize behavior remain open.
+draft and did not add a request. KWin on the isolated Linux X11 display
+maximized the native window to 1600 × 976 and restored it to 850 × 620.
+Native Windows and physical multi-monitor and mixed-DPI acceptance remain open.
 
 The initial workspace and all-target suites at `72905dc` each stopped on
 the same Markdown smoke test (3,297 passed, one failed, 16 ignored before
@@ -11913,3 +11930,16 @@ verification host. The next document slice still needs a source-versioned
 page-text contract shared with progressive analysis, including encrypted
 and scanned documents. The Craft connector, install flow, and synthetic
 invoice-to-report acceptance remain planned.
+
+### Same-revision local matrix
+
+The corrected tree at `3e0a4265d0ade00a43358243e48879935a081d0e` passed
+the requested local gates on Linux x86_64 with Rust/Cargo 1.97.1 and separate
+temporary test profiles. Workspace tests passed 3,321, all-targets tests
+passed 3,298, both with zero failures and 16 opt-in ignores. Formatting,
+workspace Clippy with warnings denied, Linux release build and Windows GNU
+workspace cross-check and release build all exited zero. The locale crate
+passed 83 tests and the application key validator passed five, with no
+failures or ignores. All three top-level locale packs match their crate
+copies. See [the evening handoff](DevelopmentHandoff.md) for precise
+commands, executable paths and owner acceptance still pending.

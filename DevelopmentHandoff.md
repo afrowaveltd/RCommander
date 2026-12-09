@@ -3280,3 +3280,100 @@ against a real local model, then repeat the owner's Strata transcript, and compa
 the recorded allowance and finish reason against the table in
 `ImplementationStatus.md`. Only then start PA.4, with the deterministic source
 inventory the plan requires.
+
+## 2026-12-09 — Evening development handoff
+
+The session prioritized reviewed Ollama inference, sticky composer selection,
+responsive Markdown, adaptive analysis and native chat. The local
+`development/saturday-workspace-followup` branch started clean at
+`55150f9` and fast-forwarded to the remote `0bff0b5`. PR #73 is already in
+this branch's history. PR #75 and PR #77 supplied candidate changes that
+were reviewed and adapted here. PR #76 supplied the roadmap. The PA branch
+at `4fe4114` was integrated with a reviewed-transport regression correction.
+The branch has local commits. Its remote remains at `0bff0b5` and `main`
+has not received this session's changes.
+
+| Commit | Scope |
+| --- | --- |
+| `93c34b3` | Ollama response identity, usage and reviewed DeepSeek transport |
+| `f57ab8f` | Composer model selection and recurring disclosure review |
+| `5da97b5` | Shared Markdown renderer, text wrapping and block scrolling |
+| `d897e57` | PR #76 roadmap |
+| `e332e81` | Adaptive analysis merge and reviewed JSON budget guard |
+| `ee8da4e` | Provider timing, chat phase and local model acceptance telemetry |
+| `6f30338` | Provider-default output for Auto in direct chat |
+| `d4c39f4` | Resizable settings dialogs |
+| `72905dc` | Native chat viewport, restore and shared composer state |
+| `3e0a426` | Markdown smoke assertion, native evidence and upstream Craft review |
+
+The changes cover provider adapters in `rc-llm`, the existing inference
+broker in `rc-network`, range budgets in `rc-runtime` and `rc-core`,
+the chat and window surfaces in `rcommander`, EN/CS/AR locale packs and
+EN/CS user help. The full file list is available with
+`git diff --name-status 0bff0b5..3e0a426`.
+
+### Same-revision verification
+
+Linux x86_64, Rust/Cargo 1.97.1, with isolated temporary test profiles.
+The source and tests below are at
+`3e0a4265d0ade00a43358243e48879935a081d0e`.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,321 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,298 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0, Linux x86_64 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0, Windows x64 GNU cross-build |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+| `git diff --check` | Exit 0 |
+
+The two sets of EN/CS/AR packs match byte for byte. The opt-in cases cover
+paid inference, local Strata, local Ollama analysis/edit, SFTP, Codex
+capacity exchange, engine startup, live GitHub and snapshots. The local
+Ollama analysis harness was run separately with a verified on-device model.
+One agent authored and reviewed the work. Test logs and synthetic X11
+screenshots are under `target/gates/evening-2026-12-09/`, with the final
+matrix under `verified/`.
+
+The CPU-only Gemma 9B Q4_0 acceptance pinned 8,192 context and four threads
+on the local Ryzen 9 host. The `analysis_live` binary passed with a
+512-token limit per request. It covered a 12,420-byte synthetic Czech
+transcript in three ranges and completed final synthesis in 226.3 seconds.
+The runner peaked at approximately 10.9 GiB RSS. Active generation was
+5.13–6.33 tokens/s and time to first visible text was 12.9–79.5 seconds.
+Ollama reported zero VRAM after all four calls. See
+`local-gemma-cpu-verified.log` and `local-gemma-cpu-verified-placement.log`.
+
+The Linux debug application created a separate X11 window. Native move,
+resize, KWin maximize and restore, explicit return, and system close passed.
+During a reviewed loopback stream, closing the native window restored the
+original panel with Cancel still accessible. Exactly one request completed,
+retaining both visible fragments and the provider's answering identity. A
+second question required its own review. The verified build produces
+`target/release/rcommander` and
+`target/x86_64-pc-windows-gnu/release/rcommander.exe`. The latter is a
+local cross-build. Hosted gates, Windows desktop use, physical multi-monitor
+and mixed-DPI acceptance remain open. No paid inference or release
+publication was performed.
+
+### Remaining work
+
+Finish PA.3a on the existing admission and ledger path. The current direct
+Auto correction leaves routed and progressive allowances in force. Add
+answer-preserving continuation from a genuine length finish, including
+non-progress and repetition detection, source revalidation, authorization,
+quota and cancellation. The current retries remain bounded stage retries.
+Repeat the owner's detailed long synthesis under the exact provider
+configuration to attribute the limit.
+
+UX.3b still needs Arabic bidirectional layout support and desktop
+acceptance on long, resized transcripts. UX.3c still needs the remaining
+complex dialogs audited and Windows native relocation checked.
+UX.3d and the Craft invoice workflow are pending. The next document step
+is versioned PDF page extraction through the existing preview worker and
+progressive source path. The upstream Craft source findings and community
+MCP references are in [ImplementationStatus.md](ImplementationStatus.md).
