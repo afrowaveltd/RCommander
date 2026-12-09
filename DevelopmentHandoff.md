@@ -3958,3 +3958,49 @@ Two things are true and both are recorded:
    the first challenge (13.2).
 3. Then the remaining order is unchanged: progressive PDF analysis, Office extraction,
    compact Tool Registry discovery, developer tools with task-scoped grants.
+
+### 5. The identity question reaches the window (13.8, second commit)
+
+The first commit left the interactive policy correct but inert in the application:
+`rc-remote` could ask, but nothing asked on its behalf, so an interactive profile refused
+an unknown server with an accurate message instead of a question. That is now closed.
+
+The worker raises `ConnectEvent::Trust(request, reply)` on the channel it already uses for
+progress and then **blocks** on a one-slot reply channel, so the drawing thread is never
+blocked and nothing can reach the server until the human answers. `Dialog::HostTrust`
+shows the endpoint, the key type, the fingerprint in monospace, and — for a changed key —
+the previously trusted fingerprint and algorithm beside it; for a new key type it names
+the types that are already trusted, so "the server added a key" never reads as "the server
+was replaced". Three buttons: *trust and remember*, *trust this connection only* (with a
+hover hint that says plainly that nothing is recorded and a different key will never be
+covered by that answer), and *cancel*.
+
+Three details are worth stating because they are the security-relevant ones:
+
+* **Closing the window is a decision.** The window's × answers `Cancel`, and the worker
+  returns at once; only the 900-second backstop would otherwise resolve it.
+* **The reply slot is consumed on use.** `pending_trust` is `take()`n, so a second click,
+  or an answer arriving after the worker gave up, cannot be delivered to a later attempt.
+* **A changed key is never the default.** `HostTrustSituation::default_decision` returns
+  `Cancel` for a changed key — pinned by test — so a careless Enter cannot replace a
+  verified identity.
+
+Localization was added in EN, CS and AR, in **both** locale trees (`locales/` and
+`crates/rc-i18n/locales/`), which must stay byte-identical because the compiled-in pack and
+the shipped pack are compared by test. That test caught a real mistake here: `trust.once`
+was used for both a button label and a status message, so the status key became
+`trust.once.done`.
+
+Verification for this second commit: `cargo fmt --all --check` clean;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+`cargo test --locked --workspace` **3,453 passed, 0 failed, 21 ignored**;
+`cargo test --locked --workspace --all-targets` **3,430 passed, 0 failed, 21 ignored**;
+`cargo test --locked -p rc-i18n` 68 + 5 + 10 passed; `rcommander --test i18n_keys` 5 passed.
+
+**Honest gap.** No automated test drives a real unknown host from the GUI through the
+dialog: that needs a listening server created inside the UI test process. What is tested is
+the channel contract (a raised question reaches the model, the answer reaches the waiting
+worker, no worker means a discarded no-op), the default-decision rule, and the rendering
+and localisation. The end-to-end confirmation is a manual step for the owner: point an
+interactive profile at the fixture server with an empty trusted-host list and confirm the
+dialog appears before any password prompt does.

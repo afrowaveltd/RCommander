@@ -116,11 +116,17 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
                 ..
             } => confirm(ui, model, message, *confirm_action),
             Dialog::Progress(state) => progress(ui, model, state),
+            Dialog::HostTrust(state) => host_trust(ui, model, state),
         };
     });
     if !open {
         // The window's × was pressed: close this dialog instead of writing the
         // state back (the previous code ignored `open` and the × did nothing).
+        if matches!(dialog, Dialog::HostTrust(_)) {
+            // Closing an identity question is a decision, not silence: the worker is
+            // blocked on the answer, so an unanswered question has to cancel.
+            model.answer_host_trust(rc_remote::HostTrustDecision::Cancel);
+        }
         model.dialogs.pop();
         return DialogAction::Close;
     }
@@ -855,6 +861,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::About => "cmd.about",
         Dialog::Confirm { title_key, .. } => title_key.as_str(),
         Dialog::Progress(state) => state.title_key.as_str(),
+        Dialog::HostTrust(state) => state.title_key(),
     };
     model.t(key)
 }
@@ -6166,6 +6173,89 @@ fn about(ui: &mut egui::Ui, model: &mut Model) -> DialogAction {
         return DialogAction::Close;
     }
     DialogAction::None
+}
+
+/// The server-identity question.
+///
+/// This is the one dialog in the application that a *worker thread is blocked on*, and
+/// it is also the point where the owner's rule applies most directly: the program cannot
+/// know whether a new key belongs to the server the user means to reach, so it explains
+/// what it observed and lets the person decide. Nothing is pre-selected that would
+/// accept a *changed* key, and closing the window answers "cancel" rather than being
+/// silently ignored.
+fn host_trust(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::HostTrustState,
+) -> DialogAction {
+    let request = &state.request;
+    ui.label(model.tf("trust.endpoint", &[("endpoint", &request.endpoint)]));
+    ui.separator();
+    ui.label(model.t(state.body_key()));
+    ui.add_space(4.0);
+    egui::Grid::new("host_trust_facts")
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(model.t("trust.host"));
+            ui.label(format!("{}:{}", request.host, request.port));
+            ui.end_row();
+            ui.label(model.t("trust.algorithm"));
+            ui.label(&request.algorithm);
+            ui.end_row();
+            ui.label(model.t("trust.fingerprint"));
+            // Monospace: a fingerprint is compared character by character.
+            ui.label(RichText::new(&request.fingerprint).monospace());
+            ui.end_row();
+            if let rc_remote::HostTrustSituation::Changed {
+                algorithm,
+                trusted_fingerprint,
+            } = &request.situation
+            {
+                ui.label(model.t("trust.previous_algorithm"));
+                ui.label(algorithm);
+                ui.end_row();
+                ui.label(model.t("trust.previous_fingerprint"));
+                ui.label(RichText::new(trusted_fingerprint).monospace());
+                ui.end_row();
+            }
+            if let rc_remote::HostTrustSituation::NewKeyType { known_algorithms } =
+                &request.situation
+            {
+                ui.label(model.t("trust.known_algorithms"));
+                ui.label(RichText::new(known_algorithms.join(", ")).monospace());
+                ui.end_row();
+            }
+        });
+    ui.add_space(4.0);
+    if request.situation.is_frightening() {
+        ui.label(RichText::new(model.t("trust.warning.changed")).strong());
+    }
+    ui.add_space(8.0);
+
+    let mut result = DialogAction::None;
+    ui.horizontal(|ui| {
+        let remember = model.t("trust.remember");
+        let once = model.t("trust.once");
+        let cancel = model.t("trust.cancel");
+        if ui.button(remember).clicked() {
+            model.answer_host_trust(rc_remote::HostTrustDecision::TrustAndRemember);
+            result = DialogAction::Close;
+        }
+        if ui
+            .button(once)
+            .on_hover_text(model.t("trust.once.hint"))
+            .clicked()
+        {
+            model.answer_host_trust(rc_remote::HostTrustDecision::TrustOnce);
+            result = DialogAction::Close;
+        }
+        if ui.button(cancel).clicked() {
+            model.answer_host_trust(rc_remote::HostTrustDecision::Cancel);
+            result = DialogAction::Close;
+        }
+    });
+    result
 }
 
 fn confirm(

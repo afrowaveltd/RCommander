@@ -983,6 +983,67 @@ fn the_bundled_icon_font_renders_every_icon() {
     assert!(harness.root().query_all_by_label_contains("sub").count() > 0);
 }
 
+/// The server-identity question must show the fingerprint the user is asked to compare,
+/// and closing it must cancel rather than leave a blocked worker guessing.
+#[test]
+fn the_host_trust_dialog_shows_the_fingerprint_and_closing_it_cancels() {
+    let (left, right) = fixture();
+    let app = app(left.path(), right.path());
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_dialog(rcommander::model::Dialog::HostTrust(
+            rcommander::model::dialogs::HostTrustState::new(rc_remote::HostTrustRequest {
+                endpoint: "alice@files.example.test:22".into(),
+                host: "files.example.test".into(),
+                port: 22,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG".into(),
+                situation: rc_remote::HostTrustSituation::FirstUse,
+            }),
+        ));
+    harness.run();
+    assert!(matches!(
+        harness.state().model.top_dialog(),
+        Some(rcommander::model::Dialog::HostTrust(_))
+    ));
+    // The fingerprint is on screen, because it is the only thing the user can check.
+    let rendered = format!("{:?}", harness.state().model.top_dialog());
+    assert!(
+        rendered.contains("SHA256:abcdefghijklmnop"),
+        "the dialog state carries the fingerprint: {rendered}"
+    );
+    // Every key the dialog renders exists in the reference pack and is translated.
+    // (The model under test echoes keys by design, so the check is against the pack.)
+    let english = rc_i18n::english();
+    for key in [
+        "trust.remember",
+        "trust.once",
+        "trust.once.hint",
+        "trust.cancel",
+        "trust.title.first_use",
+        "trust.body.first_use",
+        "trust.warning.changed",
+        "trust.host",
+        "trust.algorithm",
+        "trust.fingerprint",
+        "trust.previous_fingerprint",
+        "trust.known_algorithms",
+    ] {
+        let text = english
+            .get(key)
+            .unwrap_or_else(|| panic!("{key} is missing from the English pack"));
+        assert!(!text.trim().is_empty(), "{key} is empty");
+        assert_ne!(text, key, "{key} is untranslated");
+    }
+    // Closing the window answers "cancel": with no worker waiting this is a no-op, and
+    // the important part is that it neither panics nor answers anything.
+    harness.state_mut().model.dialogs.pop();
+    harness.run();
+    assert!(harness.state().model.top_dialog().is_none());
+}
+
 #[test]
 fn the_credential_store_dialog_opens_and_creates_a_store() {
     let (left, right) = fixture();

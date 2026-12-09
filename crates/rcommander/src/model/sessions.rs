@@ -285,13 +285,19 @@ impl Model {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let stage_sender = sender.clone();
-            let result =
-                super::remote::RcRemoteBackend::connect_reporting_typed(&spec, &mut |stage| {
+            let prompt = ChannelTrustPrompt {
+                events: sender.clone(),
+            };
+            let result = super::remote::RcRemoteBackend::connect_reporting_with_trust(
+                &spec,
+                &mut |stage| {
                     // A closed receiver means the user gave up; the connect then finishes into
                     // nothing, which is fine.
                     let _ = stage_sender.send(ConnectEvent::Stage(stage));
-                })
-                .map(|backend| Box::new(backend) as Box<dyn super::remote::RemoteBackend>);
+                },
+                Some(&prompt),
+            )
+            .map(|backend| Box::new(backend) as Box<dyn super::remote::RemoteBackend>);
             let rejected =
                 password_auth && matches!(&result, Err(rc_remote::RemoteError::Authentication(_)));
             // Persist before sending the event, even if the UI cancelled its
@@ -325,6 +331,39 @@ impl Model {
         CommandOutcome::Ok
     }
 
+    /// Put the server-identity question in front of the user.
+    ///
+    /// Called from `poll_connect` on the window thread, never from the worker: the
+    /// worker is blocked while this is open, and nothing it sends can reach the server
+    /// until the answer is given.
+    pub(crate) fn open_host_trust(&mut self, request: rc_remote::HostTrustRequest) {
+        let summary = request.summary();
+        self.open_dialog(crate::model::Dialog::HostTrust(
+            crate::model::dialogs::HostTrustState::new(request),
+        ));
+        self.report(summary);
+    }
+
+    /// Answer the question a connection worker is waiting on.
+    ///
+    /// Every path that closes the dialog calls this exactly once; with no worker waiting
+    /// it is a no-op, so a stale answer cannot travel to a later attempt.
+    pub fn answer_host_trust(&mut self, decision: rc_remote::HostTrustDecision) -> CommandOutcome {
+        let Some(reply) = self.pending_trust.take() else {
+            return CommandOutcome::Ok;
+        };
+        let message = match decision {
+            rc_remote::HostTrustDecision::TrustAndRemember => self.t("trust.remembered"),
+            rc_remote::HostTrustDecision::TrustOnce => self.t("trust.once.done"),
+            rc_remote::HostTrustDecision::Cancel => self.t("trust.cancelled"),
+        };
+        // A dropped receiver means the worker already gave up; the answer is simply lost,
+        // which is exactly right.
+        let _ = reply.send(decision);
+        self.report(message);
+        CommandOutcome::Ok
+    }
+
     fn auth_guard_message(&self, error: &rc_core::auth_guard::GuardError) -> String {
         use rc_core::auth_guard::GuardError;
         match error {
@@ -352,10 +391,17 @@ impl Model {
         // waits, and a stage alone is a state change worth a repaint.
         let session_name = job.session.name.clone();
         let mut progressed: Option<(String, &'static str)> = None;
+        let mut trust_question: Option<rc_remote::HostTrustRequest> = None;
         let mut outcome: Option<Result<Box<dyn super::remote::RemoteBackend>, ConnectFailure>> =
             None;
         loop {
             match job.receiver.try_recv() {
+                Ok(ConnectEvent::Trust(request, reply)) => {
+                    // The worker is blocked until this is answered. The dialog is the only
+                    // way to answer it, so opening it is what keeps the attempt alive.
+                    self.pending_trust = Some(reply);
+                    trust_question = Some(*request);
+                }
                 Ok(ConnectEvent::Stage(stage)) => {
                     job.stage = Some(stage);
                     // Collected here and reported after the loop: `job` borrows the model
@@ -376,6 +422,16 @@ impl Model {
                     break;
                 }
             }
+        }
+        if let Some(request) = trust_question {
+            // Reported after the loop: the borrow of `job` ends here.
+            self.open_host_trust(request);
+            if let Some((name, key)) = progressed {
+                let stage = self.t(key);
+                let message = self.tf("connect.progress", &[("name", &name), ("stage", &stage)]);
+                self.report(message);
+            }
+            return (true, None);
         }
         let Some(outcome) = outcome else {
             if let Some((name, key)) = progressed {
@@ -521,8 +577,44 @@ pub struct ConnectJob {
 enum ConnectEvent {
     /// A step was reached.
     Stage(rc_remote::ConnectStage),
+    /// The worker needs a decision about the server's identity before it may send a
+    /// credential. It blocks on the reply channel until the window answers or the
+    /// question is dropped.
+    Trust(
+        Box<rc_remote::HostTrustRequest>,
+        std::sync::mpsc::SyncSender<rc_remote::HostTrustDecision>,
+    ),
     /// The attempt finished.
     Done(Result<Box<dyn super::remote::RemoteBackend>, ConnectFailure>),
+}
+
+/// How long a worker waits for a human to answer an identity question.
+///
+/// Long enough that reading a fingerprint through another channel is comfortable, and
+/// finite so a closed window cannot leave a thread blocked for the life of the process.
+const TRUST_PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// The worker half of an interactive host-key question.
+struct ChannelTrustPrompt {
+    events: std::sync::mpsc::Sender<ConnectEvent>,
+}
+
+impl rc_remote::HostTrustPrompt for ChannelTrustPrompt {
+    fn ask(&self, request: &rc_remote::HostTrustRequest) -> rc_remote::HostTrustDecision {
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        if self
+            .events
+            .send(ConnectEvent::Trust(Box::new(request.clone()), reply))
+            .is_err()
+        {
+            // The window is gone, so nobody can answer.
+            return rc_remote::HostTrustDecision::Cancel;
+        }
+        // Uncertainty must never become consent: a timeout cancels the attempt.
+        answer
+            .recv_timeout(TRUST_PROMPT_TIMEOUT)
+            .unwrap_or(rc_remote::HostTrustDecision::Cancel)
+    }
 }
 
 /// Retain the authentication category instead of searching error text.
@@ -566,6 +658,91 @@ mod tests {
         );
         model.config_dir_override = Some(dir.to_path_buf());
         model
+    }
+
+    /// A request as a worker would raise it.
+    fn trust_request(situation: rc_remote::HostTrustSituation) -> rc_remote::HostTrustRequest {
+        rc_remote::HostTrustRequest {
+            endpoint: "alice@files.example.test:22".into(),
+            host: "files.example.test".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: "SHA256:abcdefghijklmnop".into(),
+            situation,
+        }
+    }
+
+    #[test]
+    fn an_identity_question_reaches_the_worker_with_the_answer_given() {
+        // The worker is blocked on a channel; this is the whole contract between the two
+        // threads, so it is worth testing without a socket.
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        model.pending_trust = Some(reply);
+        model.open_host_trust(trust_request(rc_remote::HostTrustSituation::FirstUse));
+
+        assert!(matches!(
+            model.top_dialog(),
+            Some(crate::model::Dialog::HostTrust(_))
+        ));
+        assert!(
+            model.status.contains("files.example.test"),
+            "{}",
+            model.status
+        );
+
+        model.answer_host_trust(rc_remote::HostTrustDecision::TrustOnce);
+        assert_eq!(
+            answer
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .unwrap(),
+            rc_remote::HostTrustDecision::TrustOnce
+        );
+        // The reply slot is consumed, so a second click cannot answer a later attempt.
+        assert!(model.pending_trust.is_none());
+    }
+
+    #[test]
+    fn an_answer_with_no_worker_waiting_is_a_harmless_no_op() {
+        // A dialog closed after its worker gave up must not panic and must not leave an
+        // answer lying around for the next connection.
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        assert!(matches!(
+            model.answer_host_trust(rc_remote::HostTrustDecision::TrustAndRemember),
+            CommandOutcome::Ok
+        ));
+        assert!(model.pending_trust.is_none());
+    }
+
+    #[test]
+    fn the_identity_dialog_words_a_first_use_differently_from_a_changed_key() {
+        let first = crate::model::dialogs::HostTrustState::new(trust_request(
+            rc_remote::HostTrustSituation::FirstUse,
+        ));
+        assert_eq!(
+            first.default,
+            rc_remote::HostTrustDecision::TrustAndRemember
+        );
+        assert_eq!(first.title_key(), "trust.title.first_use");
+
+        let changed = crate::model::dialogs::HostTrustState::new(trust_request(
+            rc_remote::HostTrustSituation::Changed {
+                algorithm: "ssh-ed25519".into(),
+                trusted_fingerprint: "SHA256:old".into(),
+            },
+        ));
+        // A changed key must never be pre-answered with acceptance.
+        assert_eq!(changed.default, rc_remote::HostTrustDecision::Cancel);
+        assert_eq!(changed.title_key(), "trust.title.changed");
+
+        let new_type = crate::model::dialogs::HostTrustState::new(trust_request(
+            rc_remote::HostTrustSituation::NewKeyType {
+                known_algorithms: vec!["rsa-sha2-512".into()],
+            },
+        ));
+        assert_eq!(new_type.title_key(), "trust.title.new_type");
     }
 
     #[test]

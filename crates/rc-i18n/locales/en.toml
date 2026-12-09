@@ -2336,3 +2336,28 @@ authors = ["RCommander contributors"]
 "cmd.parent_row" = "Parent row (..)"
 "cmd.parent_row.on" = "The parent row is shown as the first entry of every file list."
 "cmd.parent_row.off" = "The parent row is hidden; the Up button above each panel remains."
+
+# --- Interactive SSH host trust (13.8). The owner's rule applies here directly: the
+# program cannot know whether a new key belongs to the server the user means, so it
+# states what it observed and lets the person decide.
+"trust.title.first_use" = "First connection to this server"
+"trust.title.new_type" = "This server offered a new key type"
+"trust.title.changed" = "The server's identity has changed"
+"trust.endpoint" = "{endpoint}"
+"trust.body.first_use" = "Nothing is known about this server yet. If you have never connected before, and the fingerprint below matches what the administrator told you, trusting it is normal. If it does not match, cancel and check before continuing."
+"trust.body.new_type" = "You already trust this server with another key type, and that key is unchanged. Servers normally offer several. It is worth confirming the new fingerprint independently, because otherwise a key type that was never trusted could be used to bypass the check on the types that were."
+"trust.body.changed" = "A different key of a type you already trust. That happens after a reinstall or an intentional rotation — and it is also what interception looks like. Verify the new fingerprint below through an independent channel before accepting it."
+"trust.warning.changed" = "Do not accept this key because the connection is easier to make work. Verify the fingerprint first."
+"trust.host" = "Server"
+"trust.algorithm" = "Key type"
+"trust.fingerprint" = "Fingerprint"
+"trust.previous_algorithm" = "Previously trusted type"
+"trust.previous_fingerprint" = "Previously trusted fingerprint"
+"trust.known_algorithms" = "Already trusted types"
+"trust.remember" = "Trust and remember"
+"trust.once" = "Trust this connection only"
+"trust.once.hint" = "Accepts this key for this attempt and records nothing. The next connection asks again, and a different key will never be covered by this answer."
+"trust.cancel" = "Cancel"
+"trust.remembered" = "Server identity trusted and remembered."
+"trust.once.done" = "Server identity accepted for this connection only."
+"trust.cancelled" = "Cancelled. Nothing was sent to the server and nothing was trusted."

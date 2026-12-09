@@ -114,6 +114,47 @@ pub enum Dialog {
     },
     /// Progress of a running transfer (non-modal in spirit, but it blocks input).
     Progress(ProgressState),
+    /// A connection worker is waiting to know whether a server's identity may be trusted.
+    HostTrust(HostTrustState),
+}
+
+/// The question a blocked connection worker is waiting on, and the localisation keys
+/// the view needs to phrase it.
+///
+/// The state deliberately holds no credential: the request carries a host, a port, an
+/// algorithm and a fingerprint, and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostTrustState {
+    /// What exactly is being asked.
+    pub request: rc_remote::HostTrustRequest,
+    /// The decision offered by default, mirroring
+    /// [`rc_remote::HostTrustSituation::default_decision`].
+    pub default: rc_remote::HostTrustDecision,
+}
+
+impl HostTrustState {
+    pub fn new(request: rc_remote::HostTrustRequest) -> Self {
+        let default = request.default_decision();
+        HostTrustState { request, default }
+    }
+
+    /// Localisation key for the heading.
+    pub fn title_key(&self) -> &'static str {
+        match &self.request.situation {
+            rc_remote::HostTrustSituation::FirstUse => "trust.title.first_use",
+            rc_remote::HostTrustSituation::NewKeyType { .. } => "trust.title.new_type",
+            rc_remote::HostTrustSituation::Changed { .. } => "trust.title.changed",
+        }
+    }
+
+    /// Localisation key for the explanation.
+    pub fn body_key(&self) -> &'static str {
+        match &self.request.situation {
+            rc_remote::HostTrustSituation::FirstUse => "trust.body.first_use",
+            rc_remote::HostTrustSituation::NewKeyType { .. } => "trust.body.new_type",
+            rc_remote::HostTrustSituation::Changed { .. } => "trust.body.changed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

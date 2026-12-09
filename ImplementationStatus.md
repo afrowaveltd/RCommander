@@ -12466,12 +12466,16 @@ ed25519-only, ECDSA-only and RSA-only servers.
 * **Keyboard-interactive authentication is not implemented** (13.2). Sending the panel
   password to the first challenge would be wrong — a challenge is not necessarily a
   password prompt — so it is left as stated outstanding work rather than approximated.
-* **The interactive decision has no dialog yet.** `rc-remote` provides and tests the
-  whole path, `HostKeyPolicy::Interactive` is selectable and is the new-profile default,
-  but `rcommander` does not yet pass a prompt, so in the application an interactive
-  profile currently refuses an unknown identity with a clear message instead of asking.
-  This is the next slice and must be closed before an interactive profile is usable in
-  the GUI.
+* **The interactive decision now has a dialog (13.8).** `Dialog::HostTrust` renders the
+  host, port, key type and `SHA256:` fingerprint, the previously trusted fingerprint for a
+  changed key, the already-trusted types for a new one, and three decisions; the worker
+  blocks on a reply channel while it is open, closing the window cancels, and an answer
+  with no worker waiting is discarded rather than carried to a later attempt. What is
+  **not** yet verified is the whole path through a live GUI interaction: the model-level
+  channel contract and the dialog rendering are tested (three model tests, one UI
+  smoke test), but no automated test drives a real unknown-host connection through the
+  dialog, because that needs a listening server started from the UI test process. That
+  end-to-end confirmation is the remaining gap.
 * **The owner's own endpoint is still the acceptance case** and has not been reproduced.
   The fixed Windows build is the test that matters there; the report from
   `SshFailure::report()` is what makes a repeat diagnosable without guessing.

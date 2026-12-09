@@ -713,6 +713,9 @@ pub struct Model {
     pub sessions_dirty: bool,
     /// A connection attempt running on a worker thread.
     pub connect_job: Option<sessions::ConnectJob>,
+    /// Where to send the answer to the host-identity question a connection worker is
+    /// blocked on. `None` when no worker is waiting.
+    pub(crate) pending_trust: Option<std::sync::mpsc::SyncSender<rc_remote::HostTrustDecision>>,
     /// The user's Git configuration, loaded only after approval.
     pub git_config: Option<rc_git::GitConfig>,
     /// Cached model list of the configured provider, for the model picker.
@@ -990,6 +993,7 @@ impl Model {
             sessions_store: rc_core::sessions::SessionStore::new(),
             sessions_dirty: false,
             connect_job: None,
+            pending_trust: None,
             ai_backend: None,
             quota_ledger: None,
             quota_ledger_error: None,
