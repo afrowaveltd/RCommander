@@ -450,6 +450,146 @@ layout candidates, not a proven complete diagnosis.
   Small independent stabilization increment, no new renderer dependency
   unless existing facilities demonstrably cannot meet the requirements.
 
+#### UX.3c — Resizable dialogs and genuine detachable chat (owner direction, 2026-12-08)
+
+Follow UX.3b and PA.3a stabilization; resizing may be an independent small
+increment. Distinguish an egui floating window inside RC from an actual
+native OS viewport. The owner wants to pull chat out of RC, maximize it,
+or move it to another monitor while retaining the same live conversation.
+
+- Inventory current chat placements and shared surface/focus management;
+  reuse the existing session and composer. Offer explicit detach/attach
+  actions (left/right panel, workspace-wide if supported, and native
+  window); dragging out is a convenience where reliable, not a prerequisite.
+  Do not create a second session, provider request or event consumer.
+  The original panel restores its listing, path, cursor, selection and tabs.
+  Preserve unsent text, stream, evidence, analysis/Stop controls and consent;
+  relocation is not a new inference or a new disclosure grant. A detached
+  chat can see both authorized file panels under existing scope rules.
+- Investigate the existing eframe/egui viewport mechanism, including
+  platform support, main-loop event delivery and focus; distinguish actual
+  native window support from embedded fallback. Maximize, restore, move
+  between monitors, resize, DPI changes, and return to panel. Closing
+  the native window returns the chat to its prior placement (proposed
+  default), rather than cancelling active work or losing the draft.
+  No separate process or duplicate runtime required for this feature.
+- Audit resizable windows across settings, provider/model management,
+  workspace/review, search, F3/F4 and other complex dialogs. Verified
+  at 0bff0b5: dialogs.rs show() uses fixed_size(settings_size(...)) for
+  Options, ButtonBar and ViewModes, with settings_size clamped to
+  960 x 620 logical points; the common window is center-anchored. Other
+  dialogs advertise resizable(true) but actual geometry needs testing.
+  Replace fixed geometry with sensible default/minimum size and
+  viewport-aware bounds, not a new arbitrary maximum. Preserve reachable
+  footers/OK/Cancel and keyboard behavior, scroll only overflowing content,
+  avoid resetting user-resized geometry every frame. Simple confirmation
+  dialogs may remain compact. Persist/restoring geometry per window type
+  is desirable, clamped to current available screen on reopen.
+- Test deterministic resize geometry, settings draft preservation, keyboard
+  focus, panel-to-native-to-panel transitions during streaming, exactly
+  one dispatch and completion, stop after relocation, close/reopen, both
+  panels still usable, localization EN/CS/AR and scaling. Native
+  maximize and multi-monitor behavior require real Linux and Windows
+  runtime acceptance; cross-compilation alone is not evidence.
+
+#### UX.3d — Native document basics and optional Craft MCP depth (owner direction, 2026-12-08)
+
+After chat stabilization, reuse Phase 17 and 31.2 extraction for AI as well
+as preview. Start with local read-only text and structure from PDF,
+DOCX/XLSX/PPTX and ODF, then extend formats according to available
+maintained compatible libraries. Use source-versioned page/section/sheet
+ranges, explicit coverage, bounded extraction and cancellation; no macro
+execution, external-resource loading, or unapproved disclosure. Keep
+scanned pages and unsupported/encrypted documents explicit; OCR is a
+separate capability. Do not equate F3 preview support with verified AI
+tool support.
+
+Simple operations (read, search, metadata, basic table extraction) should
+work locally without a Craft installation. Discover actual installed Craft
+MCP capabilities through the existing registry/broker (18.2b, Phase 18
+reference ecosystem), use specialized PDFCraft/GridCraft/DeckCraft and
+other tools for complex document work when available and authorized.
+Use real tool descriptions, formats and version compatibility; do not
+assume particular endpoints or invent tools. Preserve source evidence,
+permissions, external disclosure checks, cancellation, progress and
+artifact review. Explain missing capability or offer a native fallback
+when possible. Native and MCP routes share the same policy and source
+references, not a parallel extraction/authorization architecture. No
+mandatory external app, cloud dependency or automatic document mutation.
+
+##### Craft suite discovery and optional installation (owner-approved, 2026-12-08)
+
+Reuse upstream rather than building one hard-coded connector per application.
+The verified upstream gateway is `craft-ai-mcp --stdio` from
+[craft-ai-integrations](https://github.com/storytold/craft-ai-integrations),
+with definitions in `crates/app/ai-mcp/src/apps/tools.rs` and tool names in
+`crates/app/ai-mcp/src/apps/mod.rs`:
+`craft_list_apps`, `craft_find_tools`, `craft_describe_tool`, `craft_call_tool`.
+The launcher maintains the allowed-app list under ArtCraft/mcp/apps.json;
+the gateway checks the global AI-agent switch before calls. The gateway's
+generic call is marked destructive, and its documented timeout can stop a
+child server and lose unsaved headless work. These are source/documentation
+findings, not runtime acceptance on the owner's installed versions.
+
+- Add an optional Craft integration to existing MCP discovery/configuration,
+  detecting the launcher/gateway and standalone app CLI installations on
+  supported platforms; use trusted configured absolute executable paths,
+  never execute an arbitrary PATH match or model-suggested download.
+  Do not silently enable the upstream agent switch or modify its allowed list.
+- Distinguish known/catalogued, installed, reachable, allowed, compatible,
+  and currently usable apps. Maintain a small versioned local capability
+  catalogue for missing apps (official upstream links, purpose, supported
+  platform and verified capability references, no fabricated tool schema).
+  Discover live apps and tool schemas on demand via the gateway; refresh
+  after installation/update/revocation. Only offer confirmed live tools as
+  callable. A disabled or missing app is not a failed inference.
+- Give models concise capability hints for relevant installed and optional
+  apps, not thousands of command schemas in every prompt. For missing
+  functionality, prefer a suitable native tool when sufficient; otherwise
+  explain why an optional app is useful and offer installation or opening
+  the official ArtCraft Launcher. User can decline and continue with a
+  fallback, or explicitly install later. Never demand the whole suite.
+  If launcher install automation is not documented/verified, open the
+  official launcher/release page rather than inventing a CLI endpoint.
+- Installation requires separate explicit user approval specifying app,
+  source, version/platform, expected download and disk size when known,
+  scope, dependencies, and any elevation. Reuse trusted package/install
+  flow; check publisher/release provenance and published hashes where
+  available, surface verification limits, no silent downloads/elevation or
+  arbitrary commands. Do not equate installation approval with permission
+  to access user files or control an open app.
+- Route the nested app/tool/arguments of craft_call_tool through RC's
+  existing authorization and audit, resolve actual target schema and
+  operation, and deny or ask on unknown/ambiguous generic execute/batch
+  commands (validate each nested operation). Never grant all Craft commands
+  by approving the gateway. Restrict paths to approved inputs and workspace
+  outputs; use supported read/write roots for isolated headless jobs.
+  Upstream application-level path checks are not a general OS sandbox;
+  do not claim stronger isolation than verified. Keep external inference
+  disclosure checks, explicit mutation/publication consent, source revision,
+  artifact review, cancellation and non-replay of uncertain writes.
+  Inspect child timeout behavior before allowing long rendering tasks.
+- Initial catalogue: PDFCraft, WordCraft, GridCraft, DeckCraft, DesignCraft,
+  PhotoCraft, LightCraft, VectorCraft, FilmCraft, EffectCraft, AniCraft,
+  SoundCraft, FigCraft, TextureCraft, MaterialCraft, CADCraft, Craft Anything.
+  Community apps SolidCraft, MailCraft and NoteCraft are separate entries;
+  verify actual MCP availability and scope (MailCraft/NoteCraft not yet
+  verified). Upstream references: [launcher](https://github.com/storytold/craft-launcher),
+  [WordCraft MCP](https://github.com/storytold/wordcraft/blob/main/docs/mcp.md),
+  [GridCraft MCP](https://github.com/storytold/gridcraft/blob/main/docs/mcp.md),
+  [FigCraft MCP](https://github.com/storytold/figcraft/blob/main/docs/mcp.md).
+  Craft Anything is an evidence-oriented reverse-engineering toolkit,
+  not simply an interchangeable peer model; no execution of analyzed samples.
+- Acceptance: mock gateway and real opt-in local PDFCraft/WordCraft/GridCraft
+  on Linux and Windows; missing/installed/disabled/incompatible cases,
+  declined install without blocking chat, approved install then rediscovery,
+  no automatic app/network changes, schema changes, nested writes/unknown
+  commands, revocation mid-session, timeout and uncertain mutation handling.
+  End-to-end local document-to-spreadsheet-to-report workflow with reviewed
+  outputs. Test small-model discovery token overhead and native-only fallback.
+  Preserve no mandatory Craft or cloud dependency; complete UX.3b/PA.3a
+  stabilization before expanding this integration.
+
 #### UX.4 — Native system clipboard for files, images and text (owner correction, 2026-12-08)
 
 The owner expects ordinary desktop file-manager interoperability, not a
