@@ -12460,7 +12460,12 @@ ed25519-only, ECDSA-only and RSA-only servers.
 ### Outstanding, stated plainly
 
 * **Native Windows execution is not verified from here.** The MSVC backend change is
-  compiled only by CI. `windows-portable.yml` is the check that would prove it.
+  compiled only by CI; `windows-portable.yml` is the check that proves the build.
+  Selecting the OpenSSL backend has a CI consequence that was found and fixed before
+  dispatching it: only `windows-portable.yml` installed vcpkg OpenSSL, so both
+  `quality-gates.yml` jobs that build a crate depending on `rc-remote` would have failed to
+  find it. They now install it and carry `VCPKG_ROOT` and `VCPKGRS_TRIPLET` in their
+  environment.
 * **Password and keyboard-interactive authentication are not covered by the real-server
   fixture**: `sshd` needs `/etc/shadow` or PAM, which needs root. Unit coverage only.
 * **Keyboard-interactive authentication is not implemented** (13.2). Sending the panel

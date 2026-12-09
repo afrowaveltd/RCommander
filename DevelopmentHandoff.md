@@ -4004,3 +4004,18 @@ worker, no worker means a discarded no-op), the default-decision rule, and the r
 and localisation. The end-to-end confirmation is a manual step for the owner: point an
 interactive profile at the fixture server with an empty trusted-host list and confirm the
 dialog appears before any password prompt does.
+
+### 6. The CI consequence of choosing the OpenSSL backend
+
+Selecting `ssh2/openssl-on-win32` for MSVC made OpenSSL a build dependency of every MSVC
+job that builds a crate depending on `rc-remote` — and a check of the workflows showed that
+only `windows-portable.yml` installed it. The two `quality-gates.yml` Windows jobs
+(`windows-auth-guard`, which tests `model::remote`, and `windows-test-build`, which links the
+application) would have failed to find OpenSSL headers or libraries. Both now install
+`openssl:x64-windows-static-md` and carry `VCPKG_ROOT` and `VCPKGRS_TRIPLET` at job level, so
+every step inherits them; the workflow files are valid YAML and the change is committed
+(`1e71b1a`).
+
+This is worth recording as a lesson rather than a footnote: a dependency change that is
+correct for the code is not necessarily complete, and the workflows are part of the
+verification surface.
