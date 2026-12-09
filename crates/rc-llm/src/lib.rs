@@ -770,10 +770,30 @@ fn reviewed_reply(
     if kind.matches_model_id(&request.model, &reply.model) {
         Ok(reply)
     } else {
-        Err(LlmError::new(
-            "the provider reported a different model from the reviewed selection",
-        ))
+        Err(reviewed_model_mismatch(kind, &request.model, &reply.model))
     }
+}
+
+// Model names are diagnostic identifiers, not provider error bodies or prompts.
+fn reviewed_model_mismatch(kind: ProviderKind, requested: &str, reported: &str) -> LlmError {
+    let safe_id = |id: &str| {
+        id.chars()
+            .take(160)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/') {
+                    c
+                } else {
+                    '?'
+                }
+            })
+            .collect::<String>()
+    };
+    LlmError::new(format!(
+        "the provider reported a different model from the reviewed selection ({}; requested: {}; reported: {})",
+        kind.label(),
+        safe_id(requested),
+        safe_id(reported),
+    ))
 }
 
 fn provider_client(base_url: &str, proxy: &http::ProxySettings) -> Result<http::Client, LlmError> {
@@ -1495,6 +1515,17 @@ impl OllamaProvider {
             match parse_stream_line(line) {
                 Ok(chunk) => {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                        if access.is_some()
+                            && let Some(model) = value.get("model").and_then(|v| v.as_str())
+                            && !ProviderKind::Ollama.matches_model_id(&request.model, model)
+                        {
+                            failure = Some(reviewed_model_mismatch(
+                                ProviderKind::Ollama,
+                                &request.model,
+                                model,
+                            ));
+                            return;
+                        }
                         on_event(StreamEvent::Activity);
                         complete |= value.get("done").and_then(|v| v.as_bool()) == Some(true);
                         if let Some(ns) = value.get("load_duration").and_then(|v| v.as_u64()) {
