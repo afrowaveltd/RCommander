@@ -539,6 +539,13 @@ pub struct Model {
     pub quit_requested: bool,
     /// Free space of the active panel's volume, refreshed by the view.
     pub free_space: Option<Space>,
+    /// The volume selector's last reading, shared by both panels.
+    ///
+    /// The selector's rows carry free space, and asking a network mount for it can block until the
+    /// mount answers or times out. Measuring once every few seconds instead of once per rendered
+    /// frame is what keeps one unreachable share from stalling the window; asking for a fresh
+    /// reading on an explicit refresh or after a volume is opened keeps it current.
+    pub volumes: rc_core::drive::VolumeCache,
     /// Files marked in the *inactive* panel are the default copy targets.
     pub last_error: Option<String>,
     /// Connected remote panels, indexed by [`Side`].
@@ -909,6 +916,7 @@ impl Model {
             help: None,
             quit_requested: false,
             free_space: None,
+            volumes: rc_core::drive::VolumeCache::default(),
             last_error: None,
             remote_sessions: [None, None],
             quick_view: false,
@@ -1303,6 +1311,29 @@ impl Model {
     /// Volumes the panel selector offers (system and virtual ones excluded).
     pub fn selectable_volumes(&self) -> Vec<rc_core::drive::Volume> {
         rc_core::drive::pickable_volumes()
+    }
+
+    /// The selector rows for a rendering pass, measuring again only when the reading is stale.
+    ///
+    /// A rendering pass must never block on a filesystem: one unreachable network share would stop
+    /// the window repainting. This measures at most once per interval and otherwise shows the
+    /// previous reading, which is the difference the user cannot see.
+    pub fn volume_selector_entries(&mut self) -> Vec<(rc_core::drive::Volume, String)> {
+        self.volumes.get(std::time::Instant::now()).to_vec()
+    }
+
+    /// The rows already measured, for a pass that must not measure at all.
+    pub fn volume_selector_rows(&self) -> &[(rc_core::drive::Volume, String)] {
+        self.volumes.peek()
+    }
+
+    /// Forget the volume reading, so the next selector opens on fresh facts.
+    ///
+    /// Called when a volume is opened and on an explicit refresh: those are the moments a user has
+    /// just changed something and would notice a stale list.
+    pub fn refresh_volumes(&mut self) {
+        self.volumes.invalidate();
+        self.volumes.get(std::time::Instant::now());
     }
 
     /// The volume the panel's directory sits on, for the selector's current value.

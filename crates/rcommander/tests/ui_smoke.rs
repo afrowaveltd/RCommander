@@ -2048,17 +2048,54 @@ fn the_panel_offers_a_volume_selector() {
     if pickable.is_empty() {
         return;
     }
-    // The list hides the system volume, snap images and pseudo file systems.
+    // The list hides the machine's plumbing — snap images, firmware and pseudo filesystems — and
+    // offers real storage, including the root filesystem and unlabelled mounted disks.
     for volume in &pickable {
         let root = volume.root.to_string_lossy().to_string();
         assert!(
-            !root.starts_with("/snap/") && root != "/" && !root.starts_with("/boot/"),
+            !root.starts_with("/snap/")
+                && !root.starts_with("/run/user/")
+                && !root.starts_with("/boot/")
+                && !matches!(root.as_str(), "/proc" | "/sys" | "/dev" | "/run"),
             "the selector shows {root:?}"
+        );
+        assert_ne!(volume.kind, rc_core::drive::VolumeKind::Virtual);
+    }
+    #[cfg(not(target_os = "windows"))]
+    assert!(
+        pickable
+            .iter()
+            .any(|volume| volume.root == std::path::Path::new("/")),
+        "the root filesystem is a volume the owner asked to see: {pickable:?}"
+    );
+    // Every row is identifiable: a label with its mount, or the mount itself.
+    for volume in &pickable {
+        let label = rc_core::drive::selector_label(volume);
+        assert!(!label.is_empty(), "{volume:?} shows nothing");
+        assert!(
+            label.contains(&volume.root.display().to_string()),
+            "{label} must name where it goes"
         );
     }
     // The panel knows which volume it is on.
     let current = harness.state().model.current_volume(rcommander::Side::Left);
     assert!(current.is_some(), "the panel reports its volume");
+    // A rendering pass reads the shared volume reading rather than measuring again, so an
+    // unreachable network share cannot stall a frame. After a pass, rows exist and are stable.
+    harness.run();
+    let first = harness.state().model.volume_selector_rows().len();
+    assert!(first > 0, "a rendering pass leaves rows to draw");
+    harness.run();
+    assert_eq!(
+        harness.state().model.volume_selector_rows().len(),
+        first,
+        "a second pass reuses the reading"
+    );
+    assert_eq!(
+        harness.state_mut().model.volume_selector_entries().len(),
+        first
+    );
+
     // And the model can move a panel there without a dialog.
     let root = pickable[0].root.clone();
     harness

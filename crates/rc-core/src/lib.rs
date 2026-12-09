@@ -49,6 +49,7 @@ pub mod mask;
 pub mod mcptools;
 pub mod model_assignment;
 pub mod model_catalog;
+pub mod mounts;
 pub mod network;
 pub mod ops;
 pub mod original_text;

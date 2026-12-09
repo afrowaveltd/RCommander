@@ -216,7 +216,11 @@ fn path_row(
     let mut submitted = false;
     // Volume selector: `C: System` on Windows, `DATA (/mnt/data)` elsewhere.
     if !editing {
-        let volumes = rc_core::drive::selector_entries();
+        // Rows carry free space, so they come from the shared reading rather than from a fresh
+        // measure: a network share that has stopped answering must not stall the frame it appears
+        // in. The reading is refreshed on an explicit refresh and when a volume is opened, which are
+        // the moments a changed list is expected.
+        let volumes = model.volume_selector_entries();
         if !volumes.is_empty() {
             let current = model.current_volume(side);
             let current_label = current
@@ -236,6 +240,8 @@ fn path_row(
                     }
                 });
             if let Some(root) = chosen {
+                // The choice itself is the clearest signal that the list may have changed.
+                model.refresh_volumes();
                 actions.push(PanelAction::Volume(root));
             }
         }
@@ -258,10 +264,13 @@ fn path_row(
                 format!("{} {root}", model.t("panel.drives"))
             };
             ui.menu_button(drive_caption, |ui| {
-                #[cfg(target_os = "linux")]
-                let volumes = rc_core::drive::pickable_volumes();
-                #[cfg(not(target_os = "linux"))]
-                let volumes = rc_core::drive::volumes();
+                // One policy for both selectors: the same rows the combo shows, so a volume cannot
+                // be reachable from one control and missing from the other.
+                let volumes: Vec<rc_core::drive::Volume> = model
+                    .volume_selector_rows()
+                    .iter()
+                    .map(|(volume, _)| volume.clone())
+                    .collect();
                 if volumes.is_empty() {
                     ui.label(model.t("panel.no_drives"));
                 }
