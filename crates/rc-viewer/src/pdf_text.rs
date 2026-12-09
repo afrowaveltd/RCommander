@@ -60,7 +60,9 @@ impl PdfText {
     /// nothing at all was read, and it needs different advice from a malformed file.
     pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Self, DocumentError> {
         let source = Source::read(path, DocumentFormat::Pdf, MAX_DOCUMENT_BYTES, cancel)?;
-        let extractor = program("pdftotext").ok_or(DocumentError::MissingTool)?;
+        let extractor = program("pdftotext").ok_or(DocumentError::MissingTool {
+            component: crate::Component::Poppler,
+        })?;
         let _ = extractor;
         let stamp = Stamp::of(&source.path)?;
         let info = info_text(&source.path, cancel)?;
@@ -93,7 +95,9 @@ impl PdfText {
         if !self.stamp.unchanged(&self.source.path) {
             return Err(DocumentError::Changed);
         }
-        let extractor = program("pdftotext").ok_or(DocumentError::MissingTool)?;
+        let extractor = program("pdftotext").ok_or(DocumentError::MissingTool {
+            component: crate::Component::Poppler,
+        })?;
         let dir = tempfile::tempdir().map_err(|_| DocumentError::Input)?;
         let out = dir.path().join("page.txt");
         run(
@@ -180,7 +184,9 @@ impl PdfText {
 
 fn classify(error: crate::PdfError) -> DocumentError {
     match error {
-        crate::PdfError::MissingRenderer => DocumentError::MissingTool,
+        crate::PdfError::MissingRenderer => DocumentError::MissingTool {
+            component: crate::Component::Poppler,
+        },
         crate::PdfError::Input => DocumentError::Input,
         crate::PdfError::Render => DocumentError::Malformed,
         crate::PdfError::Timeout => DocumentError::Timeout,
@@ -193,7 +199,9 @@ fn classify(error: crate::PdfError) -> DocumentError {
 /// `pdfinfo` writes to standard output and takes only the document, so the output is redirected to
 /// a file rather than requested as an argument — the same discipline the renderer uses.
 fn info_text(path: &Path, cancel: &AtomicBool) -> Result<String, DocumentError> {
-    let program = program("pdfinfo").ok_or(DocumentError::MissingTool)?;
+    let program = program("pdfinfo").ok_or(DocumentError::MissingTool {
+        component: crate::Component::Poppler,
+    })?;
     let dir = tempfile::tempdir().map_err(|_| DocumentError::Input)?;
     let out = dir.path().join("info.txt");
     let sink = std::fs::File::create(&out).map_err(|_| DocumentError::Input)?;

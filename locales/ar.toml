@@ -2256,3 +2256,14 @@ authors = ["RCommander contributors"]
 "viewer.document.timeout" = "استغرقت قراءة هذا المستند وقتًا طويلًا فأُوقفت."
 "viewer.document.cancelled" = "أُلغيت قراءة هذا المستند."
 "viewer.document.changed" = "تغيّر هذا المستند أثناء قراءته."
+
+# ثغرات القدرات في مسار المستندات. تسمّي الثغرة ما هو غائب وكيف يُحصل عليه، لأن «قراءة هذا
+# المستند غير متاحة» طريق مسدود، بينما اسم الحزمة إرشاد.
+"viewer.gap.poppler" = "قارئ نص PDF الاختياري (poppler-utils)"
+"viewer.gap.office" = "قارئ مستندات Office الاختياري"
+"viewer.gap.ocr" = "محرّك التعرّف الضوئي على الحروف"
+"viewer.gap.poppler.obtain.unix" = "ثبّت poppler-utils بمدير حزم توزيعتك؛ فهو يوفّر pdftotext وpdfinfo."
+"viewer.gap.poppler.obtain.windows" = "ثبّت Poppler for Windows وأضف مجلد bin إلى PATH؛ فهو يوفّر pdftotext وpdfinfo."
+"viewer.gap.office.obtain" = "لا يتوفّر مستخرج Office في هذا الإصدار بعد."
+"viewer.gap.ocr.obtain" = "التعرّف الضوئي قدرة اختيارية منفصلة وغير مثبّتة."
+"viewer.gap.capability.document_text" = "قراءة نص مستند"

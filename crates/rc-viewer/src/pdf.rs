@@ -32,13 +32,26 @@ pub enum PdfError {
 }
 
 pub(crate) fn program(name: &str) -> Option<PathBuf> {
+    resolve(name, std::env::var_os("PATH").as_deref())
+}
+
+/// Resolve an optional program against an explicit search path.
+///
+/// Split out from [`program`] so the rule can be tested without changing the process's own `PATH`,
+/// which every other test in this crate reads at the same time.
+///
+/// Only absolute directories are searched. A relative entry lets whoever controls the working
+/// directory choose the executable that reads the owner's document, which is exactly the
+/// substitution this refuses. The name is never model-supplied: the callers name the program they
+/// need, and this decides only whether it exists.
+pub(crate) fn resolve(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.to_owned()
     };
-    std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
+    path.and_then(|path| {
+        std::env::split_paths(path)
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(&file))
             .find(|path| path.is_file())
@@ -169,6 +182,42 @@ mod tests {
         assert_eq!(page_count("Title: Pages: 99\nPages: 12\n"), Some(12));
         assert_eq!(page_count("Pages: 0\n"), None);
         assert_eq!(page_count("Pages: invalid\n"), None);
+    }
+
+    /// The optional program is found by an absolute directory on `PATH`, never by a relative entry.
+    ///
+    /// A relative entry lets whoever controls the working directory choose the executable that
+    /// reads the owner's document. The model never supplies a program name here, and this is the
+    /// other half of that guarantee: even a search path that contains a planted binary cannot
+    /// substitute one.
+    #[test]
+    fn a_program_is_never_found_through_a_relative_path_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let planted = dir.path().join(if cfg!(windows) {
+            "pdftotext.exe"
+        } else {
+            "pdftotext"
+        });
+        std::fs::write(&planted, b"planted").unwrap();
+        let absolute = dir.path().to_string_lossy().into_owned();
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let both = std::ffi::OsString::from(format!(".{separator}{absolute}"));
+        assert_eq!(
+            resolve("pdftotext", Some(&both)).as_deref(),
+            Some(planted.as_path()),
+            "an absolute entry is honoured"
+        );
+        let relative_only = std::ffi::OsString::from(".");
+        assert_eq!(
+            resolve("pdftotext", Some(&relative_only)),
+            None,
+            "a relative entry must never provide the executable that reads a document"
+        );
+        assert_eq!(
+            resolve("pdftotext", None),
+            None,
+            "no search path, no program"
+        );
     }
 
     #[test]

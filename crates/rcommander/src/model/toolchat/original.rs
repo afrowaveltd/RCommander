@@ -19,6 +19,13 @@ struct OriginalReadTransport {
     /// The approved set, by the path spelling the model was given. A path that is not
     /// in this map is refused: the model never gets to name a file it was not given.
     targets: BTreeMap<String, Arc<TextTarget>>,
+    /// The approved sources that are documents rather than text.
+    ///
+    /// A PDF is not text: decoding its container and handing the model object syntax is not reading
+    /// the document. They are held here so one transport can serve both vocabularies — bytes for a
+    /// text file, pages for a document — without either reader being offered something it cannot
+    /// honestly read.
+    documents: super::document::ApprovedDocuments,
     policy: Policy,
     include_source_bytes: bool,
     /// The largest single range this caller may ask for.
@@ -41,6 +48,7 @@ impl OriginalReadTransport {
         targets.insert(target.path().to_string_lossy().into_owned(), target);
         Self {
             targets,
+            documents: super::document::ApprovedDocuments::default(),
             policy,
             include_source_bytes,
             max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
@@ -53,6 +61,9 @@ impl ToolTransport for OriginalReadTransport {
         let args = arguments
             .as_object()
             .ok_or("Expected an object for selected original reading.")?;
+        if server == SERVER && tool == super::document::TOOL {
+            return self.documents.call(tool, arguments);
+        }
         if server != SERVER || tool != TOOL {
             return Err("Only the exact selected original may be read.".into());
         }
@@ -114,6 +125,37 @@ impl ToolRound {
     /// enum is the whole vocabulary the model may mention, and the transport refuses
     /// anything outside it.
     pub(in crate::model) fn with_original_readers(mut self, targets: Vec<Arc<TextTarget>>) -> Self {
+        // Split by what each file's own bytes are, before either reader is offered. A document must
+        // never reach the byte reader: decoding a PDF's container is not reading the document, and a
+        // model given object syntax will reason about the container instead of its content.
+        let approved: Vec<(String, std::path::PathBuf)> = targets
+            .iter()
+            .map(|target| {
+                (
+                    target.path().to_string_lossy().into_owned(),
+                    target.path().to_path_buf(),
+                )
+            })
+            .collect();
+        let documents = super::document::ApprovedDocuments::classify(&approved);
+        let document_tool = documents.offered();
+        let targets: Vec<Arc<TextTarget>> = targets
+            .into_iter()
+            .filter(|target| super::document::document_format(target.path()).is_none())
+            .collect();
+        // Nothing this reader can honestly serve. The document tool, if there is one, is the whole
+        // answer for this turn.
+        if targets.is_empty() {
+            self.tools = document_tool.into_iter().collect();
+            self.transport = Arc::new(OriginalReadTransport {
+                targets: BTreeMap::new(),
+                documents,
+                policy: self.policy.clone(),
+                include_source_bytes: false,
+                max_bytes: MAX_TEXT_BYTES,
+            });
+            return self;
+        }
         let paths: Vec<String> = targets
             .iter()
             .map(|target| target.path().to_string_lossy().into_owned())
@@ -153,7 +195,7 @@ impl ToolRound {
             .to_string(),
             fingerprint: "builtin-original-text-v2".into(),
         };
-        self.tools = vec![OfferedTool {
+        let mut tools = vec![OfferedTool {
             offered_name: format!("{SERVER}__{TOOL}"),
             server: SERVER.into(),
             tool: TOOL.into(),
@@ -166,8 +208,13 @@ impl ToolRound {
             definition,
             configuration: None,
         }];
+        // A set of sources can hold a PDF and a text file. Both readers are offered, each naming
+        // only its own spellings, so neither can be asked for a file it cannot honestly read.
+        tools.extend(document_tool);
+        self.tools = tools;
         self.transport = Arc::new(OriginalReadTransport {
             targets: by_path,
+            documents,
             policy: self.policy.clone(),
             include_source_bytes: false,
             max_bytes: MAX_TEXT_BYTES,
@@ -229,6 +276,116 @@ impl ToolRound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The production offer: a selected PDF reaches the agent as a page reader, and the byte reader
+    /// is not offered for it.
+    ///
+    /// This is the wiring the document extraction exists for. It is asserted at the level the turn
+    /// actually uses — the offered tool list and the transport behind it — rather than at the
+    /// extractor, because an extractor that passes its own tests but is never offered reads nothing.
+    #[test]
+    fn a_selected_pdf_is_offered_as_pages_and_never_as_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("report.pdf");
+        std::fs::write(
+            &pdf,
+            super::super::document::pdf_fixture_for_tests(Some("page one text"), 2),
+        )
+        .unwrap();
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "plain text\n").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let targets = vec![
+            Arc::new(TextTarget::capture(&pdf, &policy, 0).unwrap()),
+            Arc::new(TextTarget::capture(&text, &policy, 0).unwrap()),
+        ];
+        let round = round_with(&policy, targets);
+        let offered: Vec<&str> = round.tools.iter().map(|tool| tool.tool.as_str()).collect();
+        assert_eq!(
+            offered,
+            vec!["read_selected_text", "read_document_pages"],
+            "one reader per vocabulary"
+        );
+        // The byte reader names only the text file; the page reader names only the PDF.
+        for tool in &round.tools {
+            let schema: Value = serde_json::from_str(&tool.definition.input_schema).unwrap();
+            let paths: Vec<&str> = schema["properties"]["path"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            match tool.tool.as_str() {
+                "read_selected_text" => {
+                    assert_eq!(paths, vec![text.to_string_lossy()], "{}", tool.tool);
+                }
+                "read_document_pages" => {
+                    assert_eq!(paths, vec![pdf.to_string_lossy()], "{}", tool.tool);
+                }
+                other => panic!("unexpected tool {other}"),
+            }
+        }
+        // And the transport really reads it: page one of the selected document, with its revision.
+        let result = round
+            .transport
+            .call(
+                SERVER,
+                "read_document_pages",
+                &json!({"path": pdf.to_string_lossy(), "first_page": 1}),
+            )
+            .expect("the selected document reads");
+        assert_eq!(result["pages_total"], 2);
+        assert_eq!(result["pages"][0]["page"], 1);
+        assert!(
+            result["pages"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("page one text"),
+            "{}",
+            result["pages"][0]["text"]
+        );
+        // A PDF named through the byte reader is refused, not decoded.
+        assert!(
+            round
+                .transport
+                .call(
+                    SERVER,
+                    "read_selected_text",
+                    &json!({"path": pdf.to_string_lossy()}),
+                )
+                .is_err(),
+            "a document must not be readable as bytes"
+        );
+    }
+
+    /// A selection that holds only a document offers only the page reader.
+    #[test]
+    fn a_document_only_selection_offers_no_byte_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("only.pdf");
+        std::fs::write(&pdf, super::super::document::pdf_fixture_for_tests(None, 1)).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let targets = vec![Arc::new(TextTarget::capture(&pdf, &policy, 0).unwrap())];
+        let round = round_with(&policy, targets);
+        let offered: Vec<&str> = round.tools.iter().map(|tool| tool.tool.as_str()).collect();
+        assert_eq!(offered, vec!["read_document_pages"]);
+    }
+
+    /// A round built the way the worker builds one, for the tests that assert what is offered.
+    fn round_with(policy: &Policy, targets: Vec<Arc<TextTarget>>) -> ToolRound {
+        ToolRound {
+            tools: Vec::new(),
+            policy: policy.clone(),
+            authorization_invalidated: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
+            model: "fixture".into(),
+            audit: super::super::AuditForward::new(std::sync::mpsc::channel().0),
+            approval_timeout: std::time::Duration::from_secs(1),
+            transport: std::sync::Arc::new(rc_runtime::native::NativeTools::builtin()),
+        }
+        .with_original_readers(targets)
+    }
 
     #[test]
     fn exact_selected_range_reports_real_coverage_and_rejects_bad_arguments() {

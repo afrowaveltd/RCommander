@@ -346,7 +346,14 @@ impl Extraction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentError {
     /// A required optional program was not found on this machine.
-    MissingTool,
+    ///
+    /// The program is named because a capability gap that does not say *what* is missing cannot be
+    /// acted on: "reading this document is unavailable" is a dead end, while "the optional PDF text
+    /// reader (poppler-utils) is not installed" tells the owner what to obtain.
+    MissingTool {
+        /// What is absent, which is what a surface reports and what a person has to obtain.
+        component: Component,
+    },
     /// The file was unavailable, not a regular file, or not this format.
     Input,
     /// The document exceeds the bounded input size.
@@ -367,7 +374,7 @@ impl DocumentError {
     /// Localisation key naming the failure.
     pub fn key(&self) -> &'static str {
         match self {
-            DocumentError::MissingTool => "viewer.document.missing_tool",
+            DocumentError::MissingTool { .. } => "viewer.document.missing_tool",
             DocumentError::Input => "viewer.document.input",
             DocumentError::TooLarge => "viewer.document.too_large",
             DocumentError::Encrypted => "viewer.document.encrypted",
@@ -375,6 +382,85 @@ impl DocumentError {
             DocumentError::Timeout => "viewer.document.timeout",
             DocumentError::Cancelled => "viewer.document.cancelled",
             DocumentError::Changed => "viewer.document.changed",
+        }
+    }
+}
+
+/// A capability the document path needs and this machine does not have.
+///
+/// The distinction from [`DocumentError`] is what a surface does with it. An error explains one
+/// failed run; a gap explains *what is missing from the installation*, which is a different
+/// question and the only one the owner can act on. It is reported as a resolved fact — this
+/// component, for this capability, with this remedy — rather than as an unexplained failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityGap {
+    /// What is absent.
+    pub component: Component,
+    /// What cannot be done without it, in a form a surface localizes.
+    pub capability: &'static str,
+}
+
+/// A component the document path can be missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Component {
+    /// Poppler's text extractor and page lister, shipped together as `poppler-utils` on most
+    /// distributions. It is optional: RCommander deliberately does not ship or link it.
+    Poppler,
+    /// The Office and OpenDocument extractors. Recognised as documents, not yet readable: a gap
+    /// this build has, rather than one this machine has.
+    OfficeExtractor,
+    /// Optical character recognition, needed only for documents with no text layer.
+    Ocr,
+}
+
+impl Component {
+    /// Localisation key naming the missing component.
+    pub fn key(self) -> &'static str {
+        match self {
+            Component::Poppler => "viewer.gap.poppler",
+            Component::OfficeExtractor => "viewer.gap.office",
+            Component::Ocr => "viewer.gap.ocr",
+        }
+    }
+
+    /// The package a person installs to obtain this component on each platform family.
+    ///
+    /// Advice, not an action: nothing here installs anything, and an install stays the owner's
+    /// decision through whatever package manager they already use.
+    pub fn obtain(self) -> &'static str {
+        match (self, cfg!(windows)) {
+            (Component::Poppler, true) => "viewer.gap.poppler.obtain.windows",
+            (Component::Poppler, false) => "viewer.gap.poppler.obtain.unix",
+            (Component::OfficeExtractor, _) => "viewer.gap.office.obtain",
+            (Component::Ocr, _) => "viewer.gap.ocr.obtain",
+        }
+    }
+
+    /// The package that provides this component, where there is one to name.
+    ///
+    /// Advice, never an action: nothing here installs anything.
+    pub fn package(self) -> &'static str {
+        match self {
+            Component::Poppler => "poppler-utils",
+            Component::OfficeExtractor => "office-extractor",
+            Component::Ocr => "ocr-engine",
+        }
+    }
+}
+
+impl CapabilityGap {
+    /// The gap a failed document operation implies, when it implies one.
+    ///
+    /// A missing program is a gap; an encrypted file is not, because nothing is missing from the
+    /// installation and installing something would not help. Keeping that distinction here means a
+    /// surface never offers to install software to solve a problem software cannot solve.
+    pub fn of(error: &DocumentError) -> Option<Self> {
+        match error {
+            DocumentError::MissingTool { component } => Some(Self {
+                component: *component,
+                capability: "viewer.gap.capability.document_text",
+            }),
+            _ => None,
         }
     }
 }
@@ -477,7 +563,9 @@ mod tests {
             formats.iter().map(|format| format.key()).collect();
         assert_eq!(format_keys.len(), formats.len());
         let errors = [
-            DocumentError::MissingTool,
+            DocumentError::MissingTool {
+                component: Component::Poppler,
+            },
             DocumentError::Input,
             DocumentError::TooLarge,
             DocumentError::Encrypted,
@@ -637,6 +725,53 @@ mod tests {
             ),
             Err(DocumentError::Input)
         );
+    }
+
+    /// A missing component is a gap in the installation; a damaged or encrypted document is not.
+    ///
+    /// Offering to install software to solve a problem software cannot solve is the failure this
+    /// distinction prevents.
+    #[test]
+    fn only_a_missing_component_is_reported_as_a_capability_gap() {
+        let gap = CapabilityGap::of(&DocumentError::MissingTool {
+            component: Component::Poppler,
+        })
+        .expect("a missing program is a gap");
+        assert_eq!(gap.component, Component::Poppler);
+        // The component travels with the error, so a zipped Office format is never reported as a
+        // missing PDF reader: that would send the owner to install the wrong thing.
+        let office = CapabilityGap::of(&DocumentError::MissingTool {
+            component: Component::OfficeExtractor,
+        })
+        .expect("a gap");
+        assert_eq!(office.component, Component::OfficeExtractor);
+        assert_ne!(office.component.key(), gap.component.key());
+        assert!(gap.capability.starts_with("viewer.gap.capability."));
+        for error in [
+            DocumentError::Encrypted,
+            DocumentError::Malformed,
+            DocumentError::TooLarge,
+            DocumentError::Changed,
+            DocumentError::Cancelled,
+            DocumentError::Timeout,
+            DocumentError::Input,
+        ] {
+            assert!(
+                CapabilityGap::of(&error).is_none(),
+                "{error:?} names no missing component"
+            );
+        }
+        // Every component offers a remedy for this platform, and each names its own key.
+        for component in [
+            Component::Poppler,
+            Component::OfficeExtractor,
+            Component::Ocr,
+        ] {
+            assert!(component.key().starts_with("viewer.gap."));
+            assert!(component.obtain().starts_with("viewer.gap."));
+            assert_ne!(component.key(), component.obtain());
+        }
+        assert_ne!(Component::Poppler.key(), Component::Ocr.key());
     }
 
     /// A change to the file is detected from metadata, without re-reading it.

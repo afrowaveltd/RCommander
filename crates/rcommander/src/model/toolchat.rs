@@ -20,6 +20,7 @@
 //! The loop is bounded in rounds and in calls per round: a model that keeps asking for tools ends
 //! the turn with an explanation instead of running forever.
 
+mod document;
 mod original;
 
 use super::Model;

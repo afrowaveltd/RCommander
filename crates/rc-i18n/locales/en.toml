@@ -2312,3 +2312,14 @@ authors = ["RCommander contributors"]
 "viewer.document.timeout" = "Reading this document took too long and was stopped."
 "viewer.document.cancelled" = "Reading this document was cancelled."
 "viewer.document.changed" = "This document changed while it was being read."
+
+# Capability gaps in the document path. A gap names what is absent and how to obtain it, because
+# "reading this document is unavailable" is a dead end while naming the package is actionable.
+"viewer.gap.poppler" = "the optional PDF text reader (poppler-utils)"
+"viewer.gap.office" = "the optional Office document reader"
+"viewer.gap.ocr" = "an optical character recognition engine"
+"viewer.gap.poppler.obtain.unix" = "Install poppler-utils with your distribution's package manager; it provides pdftotext and pdfinfo."
+"viewer.gap.poppler.obtain.windows" = "Install Poppler for Windows and add its bin directory to PATH; it provides pdftotext and pdfinfo."
+"viewer.gap.office.obtain" = "No Office extractor is available in this build yet."
+"viewer.gap.ocr.obtain" = "OCR is a separate optional capability and is not installed."
+"viewer.gap.capability.document_text" = "reading a document's text"

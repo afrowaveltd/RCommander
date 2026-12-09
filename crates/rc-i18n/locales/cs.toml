@@ -2309,3 +2309,14 @@ authors = ["RCommander contributors"]
 "viewer.document.timeout" = "Čtení tohoto dokumentu trvalo příliš dlouho a bylo zastaveno."
 "viewer.document.cancelled" = "Čtení tohoto dokumentu bylo zrušeno."
 "viewer.document.changed" = "Tento dokument se během čtení změnil."
+
+# Mezery ve schopnostech dokumentové cesty. Mezera pojmenuje, co chybí a jak to získat, protože
+# „čtení tohoto dokumentu není dostupné“ je slepá ulička, kdežto název balíčku je návod.
+"viewer.gap.poppler" = "volitelná čtečka textu PDF (poppler-utils)"
+"viewer.gap.office" = "volitelná čtečka dokumentů Office"
+"viewer.gap.ocr" = "nástroj pro optické rozpoznávání znaků"
+"viewer.gap.poppler.obtain.unix" = "Nainstalujte poppler-utils správcem balíčků své distribuce; poskytuje pdftotext a pdfinfo."
+"viewer.gap.poppler.obtain.windows" = "Nainstalujte Poppler for Windows a přidejte jeho adresář bin do PATH; poskytuje pdftotext a pdfinfo."
+"viewer.gap.office.obtain" = "V tomto sestavení zatím není dostupná čtečka dokumentů Office."
+"viewer.gap.ocr.obtain" = "OCR je samostatná volitelná schopnost a není nainstalováno."
+"viewer.gap.capability.document_text" = "čtení textu dokumentu"
