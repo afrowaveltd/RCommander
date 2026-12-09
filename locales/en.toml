@@ -2329,3 +2329,9 @@ authors = ["RCommander contributors"]
 "viewer.pdf.as_text" = "Text"
 "viewer.document.no_text_page" = "This page has no text layer, so it carries no text to read. Its content may be a picture of a page; reading it would need optical character recognition."
 "viewer.gap.message" = "Reading this document needs {component}, which is not available on this computer."
+
+# The `..` row. On by default for a new profile; a profile written before that default changed keeps
+# its stored value, so the Show menu toggles it in one click.
+"cmd.parent_row" = "Parent row (..)"
+"cmd.parent_row.on" = "The parent row is shown as the first entry of every file list."
+"cmd.parent_row.off" = "The parent row is hidden; the Up button above each panel remains."

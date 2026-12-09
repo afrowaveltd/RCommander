@@ -132,8 +132,30 @@ fn harness_with_max_steps(
 fn the_main_window_renders_both_panels() {
     let (left, right) = fixture();
     let harness = harness(app(left.path(), right.path()));
-    assert_eq!(harness.state().model.left.entries().len(), 3);
-    assert_eq!(harness.state().model.right.entries().len(), 1);
+    // The listing carries the `..` row plus the directory's own entries.
+    assert_eq!(
+        harness
+            .state()
+            .model
+            .left
+            .entries()
+            .iter()
+            .filter(|entry| entry.name != "..")
+            .count(),
+        3
+    );
+    assert_eq!(
+        harness
+            .state()
+            .model
+            .right
+            .entries()
+            .iter()
+            .filter(|entry| entry.name != "..")
+            .count(),
+        1
+    );
+    assert_eq!(harness.state().model.left.entries()[0].name, "..");
     assert!(harness.state().title().contains("RCommander"));
     // The active panel indicator and both panel frames are drawn.
     assert!(
@@ -797,26 +819,71 @@ fn a_settings_change_is_written_to_disk_automatically() {
     );
 }
 
+/// Going up is a row in the list, and the redundant button yields to it.
+///
+/// A commander-style panel navigates upward with the same keyboard and mouse it uses for
+/// everything else, so the row is the primary control. The button is the fallback for a profile
+/// that hides the row, and it must come back when it does — losing both would leave a user with no
+/// mouse-accessible way up.
 #[test]
-fn the_panel_offers_an_explicit_way_to_go_up() {
+fn the_parent_row_replaces_the_up_button_and_the_button_returns_when_the_row_is_hidden() {
     let (left, right) = fixture();
     write(&left.path().join("sub/nested.txt"), "n");
-    let mut harness = harness(app(&left.path().join("sub"), right.path()));
-    // The up button is labelled and reachable without knowing a shortcut.
-    {
-        // Both panels show an up button (icon + localised caption); the left
-        // panel's is the leftmost one.
-        let node = harness
-            .root()
-            .query_all_by_label_contains("cmd.up")
-            .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-            .expect("an up button in the panel");
-        node.click();
-    }
-    harness.run();
-    harness.run();
+    let harness = harness(app(&left.path().join("sub"), right.path()));
+
+    // Default profile: the row exists, so the button is gone.
+    assert!(harness.state().model.settings.display.show_parent_entry);
+    assert_eq!(harness.state().model.left.entries()[0].name, "..");
     assert_eq!(
-        harness.state().model.left.location().as_path().unwrap(),
+        harness.root().query_all_by_label_contains("cmd.up").count(),
+        0,
+        "the up button is redundant while the row is shown"
+    );
+    // And the row itself goes up when clicked.
+    // The row is drawn as a row: labelled, in the list, with the same glyph plumbing as any other.
+    // Its activation is the row handler itself — a double click reaches `ClickKind::Open`, which is
+    // the same `model.enter()` a directory row uses, and the model tests assert that Enter on the
+    // row leaves the directory. A fixture cannot synthesise a double click here, so that gesture is
+    // covered where it happens rather than imitated.
+    let row = harness
+        .root()
+        .query_all_by_label("..")
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("a parent row in the left panel");
+    assert!(
+        row.rect().width() > 0.0,
+        "the row occupies the panel it belongs to"
+    );
+
+    // A profile that hides the row keeps a mouse-accessible way up.
+    let mut hidden = crate::harness(app(&left.path().join("sub"), right.path()));
+    hidden.state_mut().model.settings.display.show_parent_entry = false;
+    hidden
+        .state_mut()
+        .model
+        .navigate(Location::local(left.path().join("sub")))
+        .unwrap();
+    hidden.run();
+    assert!(
+        !hidden
+            .state()
+            .model
+            .left
+            .entries()
+            .iter()
+            .any(|entry| entry.name == ".."),
+        "the row is hidden"
+    );
+    let node = hidden
+        .root()
+        .query_all_by_label_contains("cmd.up")
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("an up button when the row is hidden");
+    node.click();
+    hidden.run();
+    hidden.run();
+    assert_eq!(
+        hidden.state().model.left.location().as_path().unwrap(),
         left.path()
     );
 }
@@ -1825,10 +1892,13 @@ fn the_branch_folder_lists_branches_and_opens_one() {
         .iter()
         .map(|e| e.name.clone())
         .collect();
-    assert_eq!(names, vec!["dev".to_string(), "main".to_string()]);
+    assert_eq!(
+        names,
+        vec!["..".to_string(), "dev".to_string(), "main".to_string()]
+    );
 
     // Opening a branch shows that revision's tree, with a branch label.
-    harness.state_mut().model.left.set_cursor(0);
+    harness.state_mut().model.left.cursor_home();
     harness.state_mut().model.enter();
     harness.run();
     assert_eq!(harness.state().model.left.git_label, "dev");

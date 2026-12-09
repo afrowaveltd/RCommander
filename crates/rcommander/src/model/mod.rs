@@ -343,6 +343,16 @@ impl Panel {
         self.view_mode = ViewMode::from_str(&settings.display.view_mode);
     }
 
+    /// Apply the `..` row setting to this panel.
+    ///
+    /// Used by the Show menu's toggle so the row appears where the user is looking instead of after
+    /// the next re-read. The cursor is clamped rather than reset: removing the row must not also
+    /// move the selection off the entry the user was looking at.
+    pub fn apply_parent_row(&mut self, show: bool) {
+        self.listing.set_show_parent(show);
+        self.listing.set_cursor(self.listing.cursor());
+    }
+
     /// Change the sort order of the panel.
     pub fn set_sort(&mut self, spec: SortSpec) {
         self.listing.resort(spec);
@@ -373,8 +383,19 @@ impl Panel {
     }
 
     /// Jump to the first/last row.
+    /// Move to the top of the list's content.
+    ///
+    /// The `..` row is first in the list but is a navigation action rather than content, so Home
+    /// lands on the first real entry; one step up from there reaches the row, which keeps Home and
+    /// End symmetric about the files the user is actually working with.
     pub fn cursor_home(&mut self) {
-        self.listing.set_cursor(0);
+        let row = self
+            .listing
+            .entries()
+            .iter()
+            .position(|entry| entry.name != "..")
+            .unwrap_or(0);
+        self.listing.set_cursor(row);
     }
 
     pub fn cursor_end(&mut self) {

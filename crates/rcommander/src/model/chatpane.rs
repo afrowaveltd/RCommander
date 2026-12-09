@@ -176,7 +176,15 @@ mod tests {
         assert!(model.panel_shows_chat(Side::Left));
         // The listing is still there underneath, untouched.
         assert_eq!(model.panel(Side::Left).cursor(), cursor_before);
-        assert_eq!(model.panel(Side::Left).entries().len(), 3);
+        assert_eq!(
+            model
+                .panel(Side::Left)
+                .entries()
+                .iter()
+                .filter(|entry| entry.name != "..")
+                .count(),
+            3
+        );
         model.set_panel_chat(Side::Left, false);
         assert!(!model.panel_shows_chat(Side::Left));
         assert_eq!(model.panel(Side::Left).cursor(), cursor_before);

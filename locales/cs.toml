@@ -2326,3 +2326,9 @@ authors = ["RCommander contributors"]
 "viewer.pdf.as_text" = "Text"
 "viewer.document.no_text_page" = "Tato strana nemá textovou vrstvu, takže nenese žádný text ke čtení. Její obsah může být obrázek strany; ke čtení by bylo potřeba optické rozpoznávání znaků."
 "viewer.gap.message" = "Ke čtení tohoto dokumentu je potřeba {component}, což v tomto počítači není k dispozici."
+
+# Řádek `..`. U nového profilu je zapnutý; profil zapsaný před změnou výchozí hodnoty si ponechá
+# uloženou hodnotu, takže jej nabídka Zobrazit přepíná jediným kliknutím.
+"cmd.parent_row" = "Řádek nadřazeného adresáře (..)"
+"cmd.parent_row.on" = "Řádek nadřazeného adresáře se zobrazuje jako první položka každého seznamu."
+"cmd.parent_row.off" = "Řádek nadřazeného adresáře je skrytý; tlačítko nahoru nad panelem zůstává."

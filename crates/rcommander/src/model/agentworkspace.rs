@@ -321,7 +321,7 @@ mod tests {
             .open_in(Side::Left, Location::local(files.path()))
             .unwrap();
         model.focus = Side::Left;
-        model.active_mut().set_cursor(0);
+        model.active_mut().cursor_home();
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         // The workspace exists with a copy, and the original is untouched.
         let workspace = model.workspace().cloned().expect("a workspace");
@@ -363,7 +363,7 @@ mod tests {
             .open_in(Side::Left, Location::local(files.path()))
             .unwrap();
         model.focus = Side::Left;
-        model.active_mut().set_cursor(0);
+        model.active_mut().cursor_home();
         model.process_with_agent();
         let directory = model.workspace().unwrap().directory.clone();
         assert!(directory.exists());
@@ -403,7 +403,7 @@ mod tests {
             .open_in(Side::Left, Location::local(files.path()))
             .unwrap();
         model.focus = Side::Left;
-        model.active_mut().set_cursor(0);
+        model.active_mut().cursor_home();
         model.process_with_agent();
         match model.process_with_agent() {
             CommandOutcome::Failed(_) => {}

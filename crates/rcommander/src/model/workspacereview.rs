@@ -482,7 +482,7 @@ mod tests {
             .open_in(Side::Left, Location::local(files))
             .expect("the fixture directory opens");
         model.focus = Side::Left;
-        model.active_mut().set_cursor(0);
+        model.active_mut().cursor_home();
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         model
     }

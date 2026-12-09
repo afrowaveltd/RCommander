@@ -278,6 +278,12 @@ pub struct Display {
     pub view_mode: String,
     pub show_hidden: bool,
     /// Show a `..` row at the top of every list.
+    ///
+    /// On by default because it is how a commander-style file manager navigates: the first row of a
+    /// list is the way back up, reachable with the same Up/Down and Enter every other row uses.
+    /// A profile written by an earlier version keeps whatever it stored, because that value cannot
+    /// be distinguished from a deliberate choice — see the note on `cm_ParentRow` in the status
+    /// document, and the Show menu, which toggles it in one click.
     pub show_parent_entry: bool,
     /// Only show files matching this mask.
     pub file_mask: String,
@@ -301,7 +307,7 @@ impl Default for Display {
         Display {
             view_mode: "full".to_string(),
             show_hidden: false,
-            show_parent_entry: false,
+            show_parent_entry: true,
             file_mask: "*.*".to_string(),
             show_size_in_bytes: false,
             dirs_first: true,

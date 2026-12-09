@@ -194,6 +194,11 @@ impl Icon {
     /// Icon for a directory entry, derived from the kind and the extension.
     pub fn for_entry(kind: rc_core::entry::EntryKind, name: &str) -> Icon {
         use rc_core::entry::EntryKind;
+        // The `..` row is a navigation action, and drawing it as an ordinary folder makes it look
+        // like one more directory that happens to sort first.
+        if name == ".." {
+            return Icon::Up;
+        }
         match kind {
             EntryKind::Dir | EntryKind::SymlinkToDir => return Icon::Folder,
             _ => {}

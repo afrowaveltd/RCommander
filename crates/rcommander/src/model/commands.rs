@@ -203,6 +203,25 @@ impl Model {
                 Ok(()) => CommandOutcome::Ok,
                 Err(e) => CommandOutcome::Failed(e.to_string()),
             },
+            // The parent row is on by default for a new profile, but a profile written before that
+            // default changed keeps its stored value: an inherited `false` and a deliberate one are
+            // indistinguishable, and silently overriding a choice is worse than making the choice
+            // one click away from wherever the user already is.
+            "cm_parentrow" => {
+                let show = !self.settings.display.show_parent_entry;
+                self.settings.display.show_parent_entry = show;
+                self.left.apply_parent_row(show);
+                self.right.apply_parent_row(show);
+                self.mark_settings_dirty();
+                let key = if show {
+                    "cmd.parent_row.on"
+                } else {
+                    "cmd.parent_row.off"
+                };
+                let note = self.t(key);
+                self.report(note);
+                CommandOutcome::Ok
+            }
             "cm_rereadsource" => {
                 self.refresh_active();
                 CommandOutcome::Ok
