@@ -426,6 +426,20 @@ fn budget(ui: &mut egui::Ui, model: &Model) {
             .wrap(),
         );
     }
+    if let Some(record) = model.chat_continuation_record()
+        && record.continuations > 0
+    {
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.continuation.summary",
+                    &[("count", &record.continuations.to_string())],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+    }
     if let Some((range_bytes, input_bytes)) = model.chat_analysis_request() {
         ui.add(
             egui::Label::new(

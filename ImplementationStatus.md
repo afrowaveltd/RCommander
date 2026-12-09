@@ -11943,3 +11943,133 @@ passed 83 tests and the application key validator passed five, with no
 failures or ignores. All three top-level locale packs match their crate
 copies. See [the evening handoff](DevelopmentHandoff.md) for precise
 commands, executable paths and owner acceptance still pending.
+
+### PA.3a answer-preserving continuation
+
+The previous slice left the failure in place and named it: a stage that reached
+its output allowance kept only a wider allowance and a regeneration, so the two
+different situations — "there is nothing to preserve" and "there is most of an
+answer" — were the same request with a different number. The owner's long
+synthesis produced a detailed answer that stopped mid-row, and the only visible
+outcome was a failure message.
+
+**What changed.** `rc_runtime::answer_continuation` is the shared core: it reads
+a finish reason once (`classify`), reads where an answer stopped from its own
+Markdown (`Boundary`: open fence, table row, trailing character class), joins a
+continuation onto the text already accepted (`append`), and bounds how many
+continuations one answer may have by attempts, progress and repetition.
+`SynthesisFailure::OutputLimited` now carries the text the
+stage wrote, and `ComposedAnswer` reports the text the owner receives plus a
+`ContinuationRecord` saying how it was assembled and, when continuation stopped
+short, why. Both the consolidation composer and an ordinary chat round use that
+same core.
+
+Three decisions were measured rather than assumed.
+
+- *Deduplication is deliberately weak.* An echo that begins a line is treated as
+  a repeat from 8 characters; an inline one must reach 32, because "the
+  document" can end one clause and begin the next and deleting it would lose
+  real text. Below either threshold the answer keeps a visible repeat rather
+  than risk removing content that was meant to be there.
+- *Nothing is inserted at the join.* A model asked to continue at character
+  level emits the boundary space itself, so inventing one would weld a space
+  into the middle of a split word. `Boundary::trailing` reports the case instead
+  of guessing at it.
+- *The repetition guard runs before the join, not after.* A guard that notices a
+  repeat afterwards has already written it, and the owner would read the same
+  sentence twice.
+
+**Order of attempts.** A complete answer is accepted. A stage that stopped at
+its allowance *having written something* keeps that text and is continued at the
+same allowance, carrying the tail of its own answer as an assistant turn. A
+stage that stopped having written nothing — the allowance went to reasoning —
+keeps the previous behaviour, a wider allowance within `SynthesisRetry`, because
+there is nothing to preserve. A provider failure during a continuation keeps
+what arrived and states the reason.
+
+**Bounds.** `MAX_CONTINUATIONS` is three for a synthesis answer and two for an
+ordinary one. These bound *requests*, not answer length: a model that keeps
+stopping is not going to finish, and each attempt is a metered request. Progress
+and repetition end the answer earlier. An explicit generation ceiling the owner
+configured is a decision, so the composer disables continuation under
+`user_output_cap` and an ordinary round returns unchanged — the answer is kept,
+said to be short, and not extended past what the owner authorized.
+
+**What the owner sees.** The transcript line stays one answer. A continued answer
+ends with a sentence saying it was continued after the provider reached its
+output limit, or that the limit was reached again so the end may still be
+missing, plus the reason continuation stopped. Because the note is part of the
+line, a copied answer carries it. When continuation carried the answer to its
+end the limit message is withdrawn — the answer arrived — and `Retry synthesis`
+is not offered; when it did not, both remain and `ProgressiveSession::synthesis_partial`
+keeps the text so `WorkspaceSynthesis::continue_in_stages` finishes *that*
+answer instead of composing the findings again.
+
+**Accounting.** Each continuation is a separate request through the caller's own
+dispatch or round closure, so it is admitted, reserved and settled on its own:
+nothing is billed twice and no continuation skips admission. `Receipt::absorb`
+sums a turn's requests so the metered note reports what the whole answer cost,
+and marks the total as reserved when any request's usage was unstated.
+
+**Supported surfaces.** Progressive analysis and final synthesis; ordinary chat;
+routed chat through the same round closure. A reviewed remote grant and a
+progressive pass are not continued by the ordinary path: each owns its answer
+and the request budget its review approved.
+
+**Tests.** 27 new tests. The shared core covers normal text, a split word, a
+dropped boundary space, a Markdown table (no second header), an open and a
+closed fence, pipes inside a shell block, Czech and Arabic, verbatim repetition,
+two stalls and the attempt bound. The composer covers preservation instead of
+regeneration, an unchanged allowance, a real detail level assembled across
+bounded requests above the old 4,096-token ceiling, a continuation inside a code
+block, cancellation, a provider failure during a continuation, repetition, the
+owner's limit, window fit, and that the accepted findings survive. The
+application covers the ordinary round, the own-limit refusal, the bound, and the
+receipt summation. Two expectations that encoded the old behaviour were replaced
+with assertions of the intended one: the recovery is now a continuation at the
+same allowance rather than a retry with a larger one, and a failed answer is now
+kept rather than discarded.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,365 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,342 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+**Live continuation evidence.** The opt-in harness
+`crates/rc-runtime/tests/analysis_live.rs` was run against an already-installed
+local `gemma:latest` (Gemma 9B Q4_0, reported zero VRAM, effective context 4,096
+tokens) on Linux x86_64 with a 96-token per-request cap, which is small enough
+that the answer cannot finish in one generation. It covered a 12,420-byte
+synthetic Czech transcript in eight contiguous ranges and then consolidated.
+The stage log is the evidence: `stage File attempt 0: output<=96` returned
+`length`, and `stage File attempt 1: output<=96` returned `stop`. The second
+request asked for the **same** allowance, which is what distinguishes a
+continuation from the previous wider-allowance retry; `CrossSource` repeated the
+same pair. The run used 9,430 prompt and 716 answer tokens over 60.9 seconds, and
+active generation measured 5.1–16.6 tokens per second. Two earlier runs of the
+same harness are recorded too: one with a 320-token cap finished inside the cap
+(`Final`, `stop`, 421 answer tokens, 54.2 seconds), and the fixture needed a
+warmup request added because `/api/ps` reports an effective context only for a
+loaded model.
+
+This is a real finish reason and real continuation on a modest local model. It is
+not the owner's own 245,353-byte `dialogs.rs` workload under the exact provider
+configuration, and it is not the reference Core i5 notebook. Both remain open.
+
+**Known limits.**
+
+- The join is a measure, not a proof. It cannot reconstruct a boundary the
+  provider neither echoed nor continued exactly, and a short legitimate repeat
+  is kept.
+- A continuation re-sends the conversation or the evidence tail, so it costs
+  input tokens even though it never regenerates accepted output. The composer
+  drops the stage payload when keeping it would starve the answer's own tail.
+- Ordinary chat does not yet offer a manual Continue action: the automatic bound
+  is the only one, and an answer that reaches it is reported as output-limited
+  with its text intact. The session-level retry exists for a synthesis only.
+- The Arabic bidirectional layout, Windows native acceptance and the reference
+  Core i5 notebook remain untested, as recorded below.

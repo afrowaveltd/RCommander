@@ -1588,6 +1588,13 @@ impl Model {
     }
 
     /// The last consolidation stage that stopped, when one did.
+    /// How the last continued answer was assembled, for the analysis details.
+    pub(crate) fn chat_continuation_record(
+        &self,
+    ) -> Option<&rc_runtime::workspace_synthesis::ContinuationRecord> {
+        self.chat_session.continuation_record.as_ref()
+    }
+
     pub(crate) fn chat_analysis_stage_failure(&self) -> Option<&SynthesisLimit> {
         self.chat_session.analysis_stage_failure.as_ref()
     }

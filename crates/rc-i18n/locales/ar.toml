@@ -2231,3 +2231,4 @@ authors = ["RCommander contributors"]
 "workspace.continuation.stop.repeated" = "كرّر النموذج نفسه بدل أن يتابع."
 "workspace.continuation.stop.context" = "نافذة النموذج المتاحة لا تتّسع للمتابعة."
 "workspace.continuation.stop.unknown" = "لم يُذكر سبب."
+"workspace.continuation.summary" = "المتابعات بعد التوليد الأول: {count}"

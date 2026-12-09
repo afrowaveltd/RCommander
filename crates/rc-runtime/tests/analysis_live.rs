@@ -129,6 +129,12 @@ fn a_real_model_reads_and_consolidates_a_czech_transcript_within_the_budget() {
             .is_ok_and(|details| details.is_some_and(|model| model.local_weights)),
         "this acceptance fixture requires verified local weights"
     );
+    // The effective context is what the provider reports for a *loaded* model, because that is the
+    // window a request actually gets. A cold model therefore reports none at all, so the fixture
+    // loads it with one minimal request before reading the capabilities.
+    provider
+        .chat(&ChatRequest::new(&model, vec![rc_llm::Message::user("ok")]).max_output_tokens(1))
+        .unwrap_or_else(|error| panic!("{url} could not load {model}: {error}"));
     let capabilities = provider
         .generation_capabilities(&model)
         .unwrap_or_else(|error| panic!("{url} could not describe {model}: {error}"));

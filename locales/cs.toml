@@ -2284,3 +2284,4 @@ authors = ["RCommander contributors"]
 "workspace.continuation.stop.repeated" = "model se opakoval místo aby pokračoval."
 "workspace.continuation.stop.context" = "použitelné okno modelu nepojme pokračování."
 "workspace.continuation.stop.unknown" = "důvod nebyl uveden."
+"workspace.continuation.summary" = "Doplnění po prvním generování: {count}"

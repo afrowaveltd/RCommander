@@ -2287,3 +2287,4 @@ authors = ["RCommander contributors"]
 "workspace.continuation.stop.repeated" = "the model repeated itself instead of continuing."
 "workspace.continuation.stop.context" = "the model's usable window cannot carry the continuation."
 "workspace.continuation.stop.unknown" = "no reason was stated."
+"workspace.continuation.summary" = "Continuations after the first generation: {count}"

@@ -3377,3 +3377,148 @@ UX.3d and the Craft invoice workflow are pending. The next document step
 is versioned PDF page extraction through the existing preview worker and
 progressive source path. The upstream Craft source findings and community
 MCP references are in [ImplementationStatus.md](ImplementationStatus.md).
+
+## 2026-12-09 — PA.3a answer-preserving continuation
+
+**Goal.** The previous session ended with the remaining PA.3a items named: "finish
+PA.3a on the existing admission and ledger path… Add answer-preserving
+continuation from a genuine length finish, including non-progress and repetition
+detection, source revalidation, authorization, quota and cancellation. The
+current retries remain bounded stage retries."
+
+That was the state: a stage that reached its output allowance had two options —
+regenerate with a wider allowance, or fail — so the owner's long synthesis
+produced a detailed answer that stopped mid-row and was reported as a failure.
+The text the model had already written was thrown away, and the retry paid for it
+again.
+
+**Starting revision.** `7035f1f8f716c771dd2cfda1be3624ff01da0bc6` on
+`development/saturday-workspace-followup`, clean tree, equal to the verified
+remote head. The recorded baseline was reproduced exactly before any change:
+3,321 workspace tests passed, 0 failed, 16 ignored.
+
+| Step | Commit | Subject |
+| --- | --- | --- |
+| PA.3a.1 | `d342ff5` | Read a finish reason as an answer that can be continued |
+| PA.3a.2 | `f69ea0f` | Continue a synthesis answer instead of regenerating it |
+| PA.3a.3 | `f166eaa` | Continue an ordinary chat answer at its own boundary |
+| PA.3a.4 | `f445d23` | Bound the owner's limit, and test the continuation guarantees |
+
+**What was reused.** Nothing was added as a parallel subsystem. The new
+`rc_runtime::answer_continuation` is a pure module with no I/O that the existing
+consolidation composer and the existing ordinary chat round both call. Admission,
+quota reservation and settlement, disclosure consent, source-version
+verification, cancellation and the audit trail keep their existing owners: every
+continuation is one more request through the caller's own dispatch or round
+closure, so it passes exactly the checks the first request passed and is billed
+exactly once.
+
+**Three decisions, each measured rather than assumed.**
+
+- *Deduplication is deliberately weak.* An echo that begins a line counts as a
+  repeat from 8 characters; an inline one must reach 32. "The document" can end
+  one clause and begin the next, and deleting it would lose real text, so below
+  either threshold the answer keeps a visible repeat instead of risking removal
+  of content that was meant to be there. This is the plan's "deduplicate only
+  when overlap is sufficiently established" made concrete and testable.
+- *Nothing is inserted at the join.* The first implementation added a space when
+  both sides ended and began with word characters. A test caught it corrupting a
+  character-level continuation — "…a continu" plus "ation of…" became "continu
+  ation" — which is the ordinary shape of a token-limit boundary. A model asked
+  to continue at character level emits its own boundary space, so the rule became
+  verbatim joining, with `Boundary::trailing` reporting the ambiguous case
+  instead of guessing at it.
+- *The repetition guard runs before the join.* A test caught the ordering: a
+  guard that notices a repeat after appending has already written it, and the
+  owner reads the same sentence twice. Both paths now ask
+  `Continuation::repeats` first.
+
+**Order of attempts inside one stage.** A complete answer is accepted. A stage
+that stopped at its allowance *having written something* keeps that text and is
+continued at the same allowance. A stage that stopped having written nothing —
+the allowance went to reasoning — keeps the previous behaviour, a wider allowance
+within `SynthesisRetry`. A provider failure during a continuation keeps what
+arrived and states the reason.
+
+**Bounds.** Three continuations for a synthesis answer, two for an ordinary one.
+These bound requests, not answer length: a model that keeps stopping is not going
+to finish, and each attempt is a metered request. Progress and repetition end the
+answer earlier. An explicit owner generation ceiling is a decision, so the
+composer disables continuation under `user_output_cap` and an ordinary round
+returns unchanged.
+
+**What the owner sees.** The transcript line stays one answer, and a continued
+answer ends with a sentence saying it was continued after the provider reached
+its output limit — or that the limit was reached again so the end may still be
+missing — plus the reason continuation stopped. The note is part of the line, so
+a copied answer carries it. A limit that was worked around withdraws the failure
+message and the retry action; one that was not keeps both, and
+`ProgressiveSession::synthesis_partial` keeps the text so the retry action
+finishes *that* answer through the new
+`WorkspaceSynthesis::continue_in_stages` rather than composing the findings
+again.
+
+**Files.** `crates/rc-runtime/src/answer_continuation.rs` (new, the shared core),
+`crates/rc-runtime/src/workspace_synthesis.rs` (the composer),
+`crates/rc-runtime/src/dispatch.rs` (`Receipt::absorb`), and in the application
+`crates/rcommander/src/model/chat/continuation.rs` (new, the ordinary round),
+`chat.rs`, `chat/progressive.rs`, `chat/progressive/synthesis.rs`,
+`chat/document.rs`, `ui/chat_window/analysis.rs`. EN/CS/AR locale packs and their
+`rc-i18n` copies gained the continuation keys. Nothing outside PA.3a was
+refactored.
+
+### Verification
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary test profiles. Full gates are
+recorded in the table below; each slice was run to green before it was committed.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,365 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
+
+The workspace count rose from 3,321 to 3,365: 27 new tests, and two existing
+expectations replaced with assertions of the intended behaviour. Both
+replacements are named in the commit that made them: the recovery of a
+length-limited stage is now a continuation at the same allowance rather than a
+retry with a larger one, and an answer that stopped at its allowance is now kept
+rather than discarded.
+
+**All-targets and live evidence.** `cargo test --locked --workspace --all-targets`
+passed 3,342 with zero failures and 16 ignores. The opt-in analysis harness was
+run against an already-installed local `gemma:latest` (Gemma 9B Q4_0, effective
+context 4,096 tokens, zero VRAM reported) with a 96-token per-request cap chosen
+so the answer could not finish in one generation. It read a 12,420-byte synthetic
+Czech transcript in eight ranges and recorded
+`stage File attempt 0: output<=96` → `length` followed by
+`stage File attempt 1: output<=96` → `stop`: the second request asked for the
+**same** allowance, which is the observable difference between PA.3a's
+continuation and the previous wider-allowance retry. `CrossSource` repeated the
+same pair. The run used 9,430 prompt and 716 answer tokens in 60.9 seconds at
+5.1–16.6 active tokens per second. The fixture gained a warmup request because
+`/api/ps` reports an effective context only for a loaded model. Logs are under
+`target/gates/pa3a/`.
+
+**Not tested.** The owner's own 245,353-byte `dialogs.rs` workload under the
+exact provider configuration, Windows native test execution, the Linux desktop
+acceptance and
+physical multi-monitor/mixed-DPI checks were not re-run for this slice; the
+Windows GNU build is a cross-build and not runtime verification. The reference
+ten-year-old Core i5 notebook was not available. UX.3d (shared native document
+extraction) and the Craft MCP gateway were **not started**: PA.3a was the
+priority and the session budget went to finishing it coherently rather than
+opening a second front.
+
+**Next recommended step.** Repeat the owner's original detailed analysis of the
+245,353-byte `dialogs.rs` under the exact provider configuration — the run that
+produced the interrupted answer this slice exists to preserve — and record the
+assembled answer length, the continuation count and the end of the answer. The
+mechanism is now verified against a real local model with a forced length finish;
+what is still missing is that specific workload and that specific provider. Only
+then start PA.4, and only then UX.3d.
