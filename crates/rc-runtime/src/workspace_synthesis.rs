@@ -375,7 +375,14 @@ impl WorkspaceSynthesis {
             },
             budget: *budget,
             retry: SynthesisRetry::bounded(budget.output_cap),
-            continuations: MAX_CONTINUATIONS,
+            continuations: if budget.user_output_cap.is_some() {
+                // An explicit generation limit the owner configured is a decision. An answer that
+                // reaches it is kept, said to be short and left there: continuing would produce
+                // more output than the owner authorized, quietly and request by request.
+                0
+            } else {
+                MAX_CONTINUATIONS
+            },
             infer: &mut infer,
         };
         // The allowances are the budget's, not this module's: PA.2 and PA.3 changed a model's usable
@@ -1395,6 +1402,172 @@ mod tests {
         }
         // The copied answer is the text, so a copy of it is one coherent table.
         assert_eq!(text.lines().count(), 4, "{text}");
+    }
+
+    /// An explicit owner generation limit is a decision: the answer is kept, said to be short, and
+    /// not continued past what the owner authorized.
+    #[test]
+    fn an_owner_output_limit_is_not_continued_past() {
+        let (draft, ranges) = draft(&["first findings"], 512);
+        let synthesis = WorkspaceSynthesis::new(draft, ranges).unwrap();
+        let mut asked = 0u32;
+        let outcome = synthesis.compose_in_stages(
+            "instructions",
+            &AnalysisBudget::new(crate::analysis_budget::AnalysisBudgetRequest {
+                context: Some(16_384),
+                user_output_cap: Some(256),
+                ..crate::analysis_budget::AnalysisBudgetRequest::default()
+            }),
+            SynthesisStages::ANSWER,
+            |_request| {
+                asked += 1;
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    "Everything the owner's limit allowed",
+                ))
+            },
+        );
+        let answer = outcome.expect("the text within the limit is still the answer");
+        assert_eq!(
+            asked, 1,
+            "the owner's limit is not extended request by request"
+        );
+        assert_eq!(answer.text, "Everything the owner's limit allowed");
+        let record = answer.continuation.as_ref().expect("a record");
+        assert!(record.incomplete);
+        assert_eq!(
+            record.stopped,
+            Some(ContinuationStop::Guard(StopReason::AttemptsUsed.key()))
+        );
+    }
+
+    /// A stage that stopped inside a fenced code block is continued inside it, and the joined answer
+    /// is still one block that ends where the model ended it.
+    #[test]
+    fn a_continuation_inside_a_code_block_stays_in_that_block() {
+        let recorded = scripted(
+            &["first findings"],
+            16_384,
+            vec![
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    "```rust\nfn total(a: u64, b: u64) -> u64 {\n    a +",
+                )),
+                Ok("b\n}\n```\nThe function returns the sum."),
+            ],
+        );
+        let text = &recorded.answer.text;
+        assert_eq!(text.matches("```").count(), 2, "{text}");
+        assert!(text.contains("a +b"), "the code is joined verbatim: {text}");
+        assert!(text.ends_with("The function returns the sum."), "{text}");
+        // The continuation was told it was inside an open block, so it neither restarted nor
+        // closed the block early.
+        let instruction = &recorded.messages[1][3].content;
+        assert!(instruction.contains("open code block"), "{instruction}");
+        assert!(instruction.contains("rust"), "{instruction}");
+    }
+
+    /// A cancelled continuation stops where it is and keeps the text it already has.
+    #[test]
+    fn a_cancelled_continuation_keeps_what_arrived() {
+        let (draft, ranges) = draft(&["first findings"], 512);
+        let synthesis = WorkspaceSynthesis::new(draft, ranges).unwrap();
+        let control = rc_llm::StreamControl::default();
+        let mut asked = 0u32;
+        let outcome = synthesis.compose_in_stages(
+            "instructions",
+            &budget(16_384),
+            SynthesisStages::ANSWER,
+            |_request| {
+                asked += 1;
+                if asked == 1 {
+                    return Err(SynthesisFailure::output_limited_with(
+                        LlmError::new("length"),
+                        "The answer before the owner cancelled",
+                    ));
+                }
+                control.cancel();
+                Err(SynthesisFailure::other(LlmError::new(
+                    "Synthesis was cancelled.",
+                )))
+            },
+        );
+        let answer = outcome.expect("the cancelled answer is still returned");
+        assert_eq!(answer.text, "The answer before the owner cancelled");
+        let record = answer.continuation.as_ref().expect("a record");
+        assert!(record.incomplete);
+        assert_eq!(
+            record.stopped,
+            Some(ContinuationStop::Generation(
+                "Synthesis was cancelled.".to_string()
+            ))
+        );
+    }
+
+    /// A detailed answer longer than the old 4,096-token ceiling is not shortened to fit it: it is
+    /// assembled from bounded requests and every sentence the model wrote is still there.
+    ///
+    /// The bound is on requests, so this fixture supplies exactly as many segments as
+    /// [`MAX_CONTINUATIONS`] permits after the first. What it proves is the property that matters:
+    /// the total answer is far larger than any one request's allowance and nothing in it was
+    /// truncated, reflowed or regenerated.
+    #[test]
+    fn a_detailed_answer_above_the_old_ceiling_is_assembled_not_truncated() {
+        // Fourteen thousand characters per generation, so the assembled answer is several times
+        // the 12,288 characters a 4,096-token allowance could ever express.
+        let segments: Vec<String> = (0..=MAX_CONTINUATIONS as usize)
+            .map(|index| {
+                format!(
+                    "Section {index}. {}",
+                    "The reader validates the target, then commits the finding. ".repeat(235)
+                )
+            })
+            .collect();
+        let mut scripts: Vec<Result<&str, SynthesisFailure>> = Vec::new();
+        for (index, segment) in segments.iter().enumerate() {
+            if index + 1 == segments.len() {
+                // The last generation finishes the answer.
+                scripts.push(Ok(segment.as_str()));
+            } else {
+                scripts.push(Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    segment.clone(),
+                )));
+            }
+        }
+        let recorded = scripted(&["first findings"], 65_536, scripts);
+        assert_eq!(
+            recorded.messages.len(),
+            segments.len(),
+            "one request per generation: {:?}",
+            recorded.allowances
+        );
+        for (index, segment) in segments.iter().enumerate() {
+            assert!(
+                recorded.answer.text.contains(segment.trim()),
+                "section {index} was dropped from the answer"
+            );
+        }
+        let record = recorded.answer.continuation.as_ref().expect("a record");
+        assert!(!record.incomplete, "the answer reached its end: {record:?}");
+        assert_eq!(record.continuations, MAX_CONTINUATIONS);
+        assert_eq!(record.stopped, None);
+        // Nothing was shortened: the answer is the segments themselves, in order, and it is far
+        // larger than the allowance of any single request that produced it.
+        let ceiling = reply_limit(4_096) / BYTES_PER_CHAR as usize;
+        let answer = recorded.answer.text.chars().count();
+        assert!(
+            answer > ceiling * 3,
+            "the answer is {answer} characters, the old 4,096-token ceiling was {ceiling}"
+        );
+        assert!(
+            recorded
+                .allowances
+                .iter()
+                .all(|allowance| *allowance < answer as u64),
+            "no single request could have written this answer: {:?}",
+            recorded.allowances
+        );
     }
 
     /// A continuation request has to fit the window it is sent to, whatever the answer's length.

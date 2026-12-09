@@ -905,3 +905,52 @@ fn a_cloud_connection_is_built_with_its_credential_and_endpoint() {
     assert!(connection.is_hosted_kind());
     assert!(connection.needs_credential());
 }
+
+/// A continued answer is several requests, so its note must report all of them.
+///
+/// This is the accounting half of "no duplicate billing": each continuation is admitted, reserved
+/// and settled on its own, and the receipt that reports what the answer cost is their sum rather
+/// than whichever request happened to be last.
+#[test]
+fn a_continued_answer_reports_the_sum_of_its_requests() {
+    let receipt = |reserved: u64, charged: Option<u64>, reported: Option<u64>| Receipt {
+        request_id: "turn-r1".into(),
+        model_id: "fixture".into(),
+        connection_id: "local".into(),
+        provider_model: "fixture:1b".into(),
+        remote: false,
+        reserved,
+        charged,
+        usage_missing: false,
+        reported_tokens: reported,
+        save_error: None,
+    };
+    let mut total = receipt(100, Some(90), Some(90));
+    total.absorb(&receipt(120, Some(30), Some(30)));
+    assert_eq!(total.reserved, 220);
+    assert_eq!(total.charged, Some(120));
+    assert_eq!(total.reported_tokens, Some(120));
+    assert!(!total.usage_missing);
+    // The identity stays the first round's: that is what the dispatch intent was persisted under.
+    assert_eq!(total.request_id, "turn-r1");
+
+    // One request whose usage the provider did not state makes the whole sum an estimate.
+    total.absorb(&Receipt {
+        usage_missing: true,
+        charged: None,
+        reported_tokens: None,
+        ..receipt(80, None, None)
+    });
+    assert_eq!(total.reserved, 300);
+    assert_eq!(total.charged, None, "an unmeasured request is not guessed");
+    assert!(
+        total.usage_missing,
+        "the note must say the total is reserved"
+    );
+
+    // The first durable-write problem is the one reported; a later success does not hide it.
+    let mut fresh = receipt(10, Some(10), Some(10));
+    fresh.save_error = Some("ledger unavailable".into());
+    fresh.absorb(&receipt(10, Some(10), Some(10)));
+    assert_eq!(fresh.save_error.as_deref(), Some("ledger unavailable"));
+}
