@@ -11771,3 +11771,32 @@ The post-integration `cargo test --locked -p rcommander --lib chat` passed
 269, failed zero and ignored one on Linux and Rust 1.97.1. The wide-context
 fixture reached the final byte via bounded requests. PA.3a model-led
 completion and continuation remain pending.
+
+### Provider generation telemetry and bounded local acceptance
+
+The test-first throughput check reproduced the use of provider-call wall
+time as a generation denominator. Chat now uses provider-reported generation
+duration with reported generated-token counts. Unmeasured speed stays
+unknown while streaming or when a completed round lacks the necessary
+measurement. Ollama supplies separate prompt and generation durations.
+The existing waiting status distinguishes provider activity, reasoning and
+visible text, with inactivity still measured from the last provider event.
+No reasoning-token count is inferred from Ollama's generated-token total.
+
+`cargo test --locked -p rcommander --lib chat` passed 269 with one ignore
+and no failures. `cargo test --locked -p rc-llm` passed 68 with eight live
+ignores and no failures. The provider timing fixture confirms the units
+and keeps reported token counts intact.
+
+A separate bounded loopback run used GGUF Gemma 9B Q4_0 at 8,192 effective
+context, with zero GPU bytes reported by Ollama. With the opt-in
+`rc-runtime --test analysis_live` harness and a 512-token cap per call,
+three ranges covered 12,420 synthetic Czech bytes and one final stage
+finished with `stop`. The provider counted 5,563 input and 166 generated
+tokens in 20.3 seconds wall time. The separate cold-load request reported
+22.99 seconds load and 3 tokens in 0.299 seconds of generation. The original
+harness summary printed the number of synthesis stages as the range count.
+The per-range log provides the three verified spans. The harness now reports
+the actual range count, rejects non-loopback or nonlocal models and records
+per-call generation time and time to first visible text. The 36,352-byte
+C# scenario and resource measurements on the reference notebook remain open.

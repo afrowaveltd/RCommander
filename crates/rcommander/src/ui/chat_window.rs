@@ -313,7 +313,7 @@ fn body(
         let label = model.t(wait.status_key());
         let elapsed = wait.elapsed_label();
         let mut status = format!("{label} · {elapsed}");
-        if !wait.responding
+        if !wait.provider_active()
             && !wait.awaiting_approval
             && wait.loaded != Some(true)
             && let Some(seconds) = wait.estimate
@@ -907,7 +907,7 @@ pub(super) fn usage_text(model: &Model) -> Option<String> {
     );
     let rate = usage
         .rate
-        .map_or_else(|| "—".into(), |rate| format!("≈{rate:.1}"));
+        .map_or_else(|| "—".into(), |rate| format!("{rate:.1}"));
     Some(model.tf(
         "ai.usage.status",
         &[("input", &input), ("output", &output), ("rate", &rate)],

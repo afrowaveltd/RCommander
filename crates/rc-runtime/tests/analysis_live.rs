@@ -30,7 +30,9 @@
 
 use rc_core::original_text::TextTarget;
 use rc_core::policy::Policy;
-use rc_llm::{ChatRequest, OllamaProvider, Provider, StreamControl};
+use rc_llm::{
+    ChatRequest, GenerationMetrics, OllamaProvider, Provider, StreamControl, StreamEvent,
+};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
 use rc_runtime::document_draft::{DocumentDraft, DraftSource};
 use rc_runtime::original_analysis::{AnalysisCheckpoint, SourceRef};
@@ -82,11 +84,32 @@ fn ask(
     control: &StreamControl,
 ) -> Result<rc_llm::ChatReply, String> {
     let request = ChatRequest::new(model, messages).max_output_tokens(output);
-    // The events themselves are not the evidence here: the reply's finish reason and reported usage
-    // are, and they are what the acceptance asserts on.
-    provider
-        .chat_stream_controlled(&request, control, &mut |_event| {})
-        .map_err(|error| error.to_string())
+    let started = Instant::now();
+    let mut first_visible = None;
+    let mut metrics = GenerationMetrics::default();
+    let reply = provider
+        .chat_stream_controlled(&request, control, &mut |event| match event {
+            StreamEvent::Text(_) => {
+                first_visible.get_or_insert_with(|| started.elapsed());
+            }
+            StreamEvent::Metrics(measured) => metrics.merge(measured),
+            _ => {}
+        })
+        .map_err(|error| error.to_string())?;
+    let seconds = |value: std::time::Duration| value.as_secs_f64();
+    let rate = metrics
+        .generation_duration
+        .filter(|value| !value.is_zero())
+        .zip(reply.answer_tokens)
+        .map(|(duration, tokens)| tokens as f64 / seconds(duration));
+    println!(
+        "timing: first_visible_s={:?} prompt_s={:?} generation_s={:?} generation_tok_per_s={rate:?} wall_s={:.3}",
+        first_visible.map(seconds),
+        metrics.prompt_duration.map(seconds),
+        metrics.generation_duration.map(seconds),
+        seconds(started.elapsed())
+    );
+    Ok(reply)
 }
 
 #[test]
@@ -95,7 +118,17 @@ fn a_real_model_reads_and_consolidates_a_czech_transcript_within_the_budget() {
     let Some((model, url, cap)) = configuration() else {
         return;
     };
+    assert!(
+        rc_llm::http::Target::parse(&url).is_ok_and(|target| target.is_loopback()),
+        "this acceptance fixture requires a loopback Ollama endpoint"
+    );
     let provider = OllamaProvider::new(url.clone());
+    assert!(
+        provider
+            .model_details(&model)
+            .is_ok_and(|details| details.is_some_and(|model| model.local_weights)),
+        "this acceptance fixture requires verified local weights"
+    );
     let capabilities = provider
         .generation_capabilities(&model)
         .unwrap_or_else(|error| panic!("{url} could not describe {model}: {error}"));
@@ -189,6 +222,7 @@ fn a_real_model_reads_and_consolidates_a_czech_transcript_within_the_budget() {
         });
     }
     assert_eq!(checkpoint.next_offset(), total, "the whole source is read");
+    let range_count = ranges.len();
 
     let draft = DocumentDraft {
         objective: objective.to_string(),
@@ -239,7 +273,7 @@ fn a_real_model_reads_and_consolidates_a_czech_transcript_within_the_budget() {
     println!(
         "evidence: ranges={} coverage={}/{} bytes stages={:?} prompt_tokens={} answer_tokens={} \
          answer_chars={} elapsed={:.1}s",
-        stages.len(),
+        range_count,
         checkpoint.next_offset(),
         total,
         stages,

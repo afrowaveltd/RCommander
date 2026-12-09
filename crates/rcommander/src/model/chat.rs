@@ -747,9 +747,10 @@ struct ChatUsage {
     input_estimated: bool,
     output_estimated: bool,
     output_unknown: bool,
-    elapsed: Duration,
+    generation_duration: Duration,
+    generation_unknown: bool,
     rounds: u64,
-    active: Option<(u64, u64, Instant)>,
+    active: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -758,23 +759,23 @@ pub struct ChatUsageSnapshot {
     pub output: Option<u64>,
     pub input_estimated: bool,
     pub output_estimated: bool,
-    /// Average output tokens per provider-call second, including prefill/load.
+    /// Generated tokens per measured provider generation second.
     pub rate: Option<f64>,
 }
 
 impl ChatUsage {
-    fn start(&mut self, input: u64, at: Instant) {
-        self.active = Some((input, 0, at));
+    fn start(&mut self, input: u64) {
+        self.active = Some((input, 0));
     }
 
     fn chunk(&mut self, count: usize) {
-        if let Some((_, characters, _)) = &mut self.active {
+        if let Some((_, characters)) = &mut self.active {
             *characters = characters.saturating_add(count as u64);
         }
     }
 
-    fn finish(&mut self, input: Option<u64>, output: Option<u64>, elapsed: Duration) {
-        let Some((estimated_input, characters, _)) = self.active.take() else {
+    fn finish(&mut self, input: Option<u64>, output: Option<u64>, generation: Option<Duration>) {
+        let Some((estimated_input, characters)) = self.active.take() else {
             return;
         };
         self.rounds = self.rounds.saturating_add(1);
@@ -788,26 +789,34 @@ impl ChatUsage {
         } else {
             self.output_unknown = true;
         }
-        self.elapsed = self.elapsed.saturating_add(elapsed);
+        if let Some(duration) = generation.filter(|duration| !duration.is_zero()) {
+            self.generation_duration = self.generation_duration.saturating_add(duration);
+        } else {
+            self.generation_unknown = true;
+        }
     }
 
-    fn snapshot(&self, now: Instant) -> Option<ChatUsageSnapshot> {
+    fn snapshot(&self) -> Option<ChatUsageSnapshot> {
         if self.rounds == 0 && self.active.is_none() {
             return None;
         }
-        let (input, output, elapsed) = match self.active {
-            Some((input, characters, at)) => (
+        let (input, output) = match self.active {
+            Some((input, characters)) => (
                 self.input.saturating_add(input),
                 self.output.saturating_add(characters.div_ceil(4)),
-                self.elapsed
-                    .saturating_add(now.saturating_duration_since(at)),
             ),
-            None => (self.input, self.output, self.elapsed),
+            None => (self.input, self.output),
         };
         let output = (!self.output_unknown).then_some(output);
-        let seconds = elapsed.as_secs_f64();
+        let seconds = self.generation_duration.as_secs_f64();
         let rate = output
-            .filter(|count| *count > 0 && seconds > 0.0)
+            .filter(|count| {
+                *count > 0
+                    && seconds > 0.0
+                    && self.active.is_none()
+                    && !self.output_estimated
+                    && !self.generation_unknown
+            })
             .map(|count| count as f64 / seconds);
         Some(ChatUsageSnapshot {
             input,
@@ -829,7 +838,7 @@ struct ChatJob {
     loaded: Option<bool>,
     cold: bool,
     initial_probe: bool,
-    responding: bool,
+    phase: ChatPhase,
     load_duration: Option<Duration>,
     estimate_key: String,
     estimate: Option<u64>,
@@ -883,24 +892,40 @@ impl ChatJob {
 pub struct ChatWaiting {
     pub elapsed: u64,
     pub loaded: Option<bool>,
-    pub responding: bool,
+    phase: ChatPhase,
     pub awaiting_approval: bool,
     pub estimate: Option<u64>,
     pub ask: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ChatPhase {
+    #[default]
+    Waiting,
+    Active,
+    Reasoning,
+    Output,
+}
+
 impl ChatWaiting {
+    pub fn provider_active(&self) -> bool {
+        self.phase != ChatPhase::Waiting
+    }
+
     /// One authoritative presentation state for every chat surface.
     pub fn status_key(&self) -> &'static str {
         if self.awaiting_approval {
             "ai.wait.approval"
-        } else if self.responding {
-            "ai.wait.responding"
         } else {
-            match self.loaded {
-                Some(true) => "ai.wait.loaded",
-                Some(false) => "ai.wait.loading",
-                None => "ai.wait.unknown",
+            match self.phase {
+                ChatPhase::Active => "ai.wait.responding",
+                ChatPhase::Reasoning => "ai.wait.reasoning",
+                ChatPhase::Output => "ai.wait.output",
+                ChatPhase::Waiting => match self.loaded {
+                    Some(true) => "ai.wait.loaded",
+                    Some(false) => "ai.wait.loading",
+                    None => "ai.wait.unknown",
+                },
             }
         }
     }
@@ -1075,8 +1100,8 @@ pub(crate) enum ChatEvent {
     AnalysisRetry {
         output_tokens: u64,
     },
-    RoundStarted(u64, Instant),
-    RoundUsage(Option<u64>, Option<u64>, Duration),
+    RoundStarted(u64),
+    RoundUsage(Option<u64>, Option<u64>, Option<Duration>),
     /// No file data was sent. An explicit file turn may offer the exact unverified binding
     /// for an owner decision; ordinary private history and clipboard turns cannot.
     PrivateTurnRefused(String, Option<Box<remote::Target>>),
@@ -1359,7 +1384,7 @@ impl Model {
 
     pub fn chat_usage(&self) -> Option<ChatUsageSnapshot> {
         match &self.chat_session.job {
-            Some(job) => job.usage.snapshot(Instant::now()),
+            Some(job) => job.usage.snapshot(),
             None => self.chat_session.last_usage,
         }
     }
@@ -1371,7 +1396,7 @@ impl Model {
         Some(ChatWaiting {
             elapsed: now.saturating_duration_since(job.started).as_secs(),
             loaded: job.loaded,
-            responding: job.responding,
+            phase: job.phase,
             awaiting_approval,
             estimate: job.estimate,
             ask: !awaiting_approval && job.wait_due(now),
@@ -2908,10 +2933,8 @@ impl Model {
                             request = request.tools(tools.to_vec());
                         }
                         let stream_sender = stream_sender.clone();
-                        let started = Instant::now();
                         let _ = stream_sender.send(ChatEvent::RoundStarted(
                             estimate_prompt_tokens(&request.messages),
-                            started,
                         ));
                         let mut metrics = rc_llm::GenerationMetrics::default();
                         let mut on_event = |event: StreamEvent<'_>| {
@@ -2938,7 +2961,7 @@ impl Model {
                                 let _ = stream_sender.send(ChatEvent::RoundUsage(
                                     reply.prompt_tokens,
                                     reply.answer_tokens,
-                                    started.elapsed(),
+                                    metrics.generation_duration,
                                 ));
                             })
                             .map_err(|error| {
@@ -3008,7 +3031,7 @@ impl Model {
             loaded: None,
             cold: false,
             initial_probe: false,
-            responding: false,
+            phase: ChatPhase::Waiting,
             load_duration: None,
             estimate_key,
             estimate,
@@ -3811,8 +3834,7 @@ impl Model {
                         })?;
                     }
                     let now = chrono::Local::now().timestamp();
-                    let started = Instant::now();
-                    let _ = stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens, started));
+                    let _ = stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens));
                     // The ledger is held twice and briefly: once to admit and reserve, once to settle.
                     // It is *not* held while the provider generates, so opening Configuration during a
                     // long answer — or a long progressive analysis — does not wait for the model.
@@ -3838,13 +3860,12 @@ impl Model {
                         }
                         Err(refused) => *refused,
                     };
-                    let elapsed = started.elapsed();
                     match outcome {
                         DispatchOutcome::Answered { reply, receipt } => {
                             let _ = worker_sender.send(ChatEvent::RoundUsage(
                                 reply.prompt_tokens,
                                 reply.answer_tokens,
-                                elapsed,
+                                metrics.generation_duration,
                             ));
                             let _ =
                                 worker_sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
@@ -4095,7 +4116,9 @@ impl Model {
                 }
                 Ok(ChatEvent::Activity) => {
                     job.last_activity = Instant::now();
-                    job.responding = true;
+                    if job.phase == ChatPhase::Waiting {
+                        job.phase = ChatPhase::Active;
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::LoadDuration(duration)) => {
@@ -4105,20 +4128,20 @@ impl Model {
                     self.chat_session.provider_metrics.merge(metrics);
                     changed = true;
                 }
-                Ok(ChatEvent::RoundStarted(input, at)) => {
+                Ok(ChatEvent::RoundStarted(input)) => {
                     self.chat_session.provider_metrics = Default::default();
                     job.last_activity = Instant::now();
-                    job.responding = false;
-                    job.usage.start(input, at);
+                    job.phase = ChatPhase::Waiting;
+                    job.usage.start(input);
                     changed = true;
                 }
-                Ok(ChatEvent::RoundUsage(input, output, elapsed)) => {
-                    job.usage.finish(input, output, elapsed);
+                Ok(ChatEvent::RoundUsage(input, output, generation)) => {
+                    job.usage.finish(input, output, generation);
                     changed = true;
                 }
                 Ok(ChatEvent::Chunk(text)) => {
                     job.last_activity = Instant::now();
-                    job.responding = true;
+                    job.phase = ChatPhase::Output;
                     // The provider produced something. A turn that streamed is never retried against
                     // another provider, because the work it already did would be done twice.
                     job.produced_output = true;
@@ -4132,12 +4155,13 @@ impl Model {
                 }
                 Ok(ChatEvent::ReasoningChunk(text)) => {
                     job.last_activity = Instant::now();
+                    job.phase = ChatPhase::Reasoning;
                     self.chat_session.push_reasoning(&text);
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisOutput { characters, text }) => {
                     job.last_activity = Instant::now();
-                    job.responding = true;
+                    job.phase = ChatPhase::Output;
                     job.usage.chunk(characters);
                     if !text.is_empty() && !self.chat_analysis_synthesising() {
                         self.chat_session.push_analysis_provisional(&text);
@@ -4696,7 +4720,7 @@ impl Model {
             }
         }
         if finished {
-            self.chat_session.last_usage = job.usage.snapshot(Instant::now());
+            self.chat_session.last_usage = job.usage.snapshot();
             let state = if done {
                 workspace_checkpoint::State::Paused
             } else {
@@ -4833,7 +4857,7 @@ impl Model {
         self.chat_authorization_invalidated = Default::default();
         let mut job = self.chat_session.job.take();
         if let Some(job) = &mut job {
-            self.chat_session.last_usage = job.usage.snapshot(Instant::now());
+            self.chat_session.last_usage = job.usage.snapshot();
             if job.workspace.is_some() {
                 self.chat_session.workspace_drain = job.routed_worker.take();
             }
@@ -10107,33 +10131,38 @@ mod tests {
     #[test]
     fn chat_usage_accumulates_rounds_and_replaces_estimates_with_reported_counts() {
         use super::*;
-        let mut usage = ChatUsage::default();
-        let now = Instant::now();
-        usage.start(100, now);
-        usage.chunk(8);
-        let live = usage.snapshot(now + Duration::from_secs(2)).unwrap();
-        assert_eq!((live.input, live.output), (100, Some(2)));
-        assert!(live.input_estimated && live.output_estimated);
-        usage.finish(Some(120), Some(10), Duration::from_secs(2));
-        usage.start(200, now + Duration::from_secs(50));
-        usage.chunk(4);
-        usage.finish(Some(240), Some(20), Duration::from_secs(3));
-        let done = usage.snapshot(now + Duration::from_secs(60)).unwrap();
-        assert_eq!((done.input, done.output), (360, Some(30)));
-        assert!(!done.input_estimated && !done.output_estimated);
-        assert_eq!(done.rate, Some(6.0));
+        for measured in [false, true] {
+            let mut usage = ChatUsage::default();
+            usage.start(100);
+            usage.chunk(8);
+            let live = usage.snapshot().unwrap();
+            assert_eq!((live.input, live.output), (100, Some(2)));
+            assert!(live.input_estimated && live.output_estimated);
+            assert_eq!(live.rate, None);
+            usage.finish(
+                Some(120),
+                Some(10),
+                measured.then_some(Duration::from_secs(2)),
+            );
+            usage.start(200);
+            usage.chunk(4);
+            usage.finish(Some(240), Some(20), Some(Duration::from_secs(3)));
+            let done = usage.snapshot().unwrap();
+            assert_eq!((done.input, done.output), (360, Some(30)));
+            assert!(!done.input_estimated && !done.output_estimated);
+            assert_eq!(done.rate, measured.then_some(6.0));
+        }
     }
 
     #[test]
     fn chat_usage_missing_counts_and_incomplete_rounds_are_not_exact() {
         use super::*;
         let mut usage = ChatUsage::default();
-        let now = Instant::now();
-        assert!(usage.snapshot(now).is_none());
-        usage.start(50, now);
-        assert_eq!(usage.snapshot(now).unwrap().rate, None);
-        usage.finish(None, None, Duration::from_secs(1));
-        let done = usage.snapshot(now).unwrap();
+        assert!(usage.snapshot().is_none());
+        usage.start(50);
+        assert_eq!(usage.snapshot().unwrap().rate, None);
+        usage.finish(None, None, Some(Duration::from_secs(1)));
+        let done = usage.snapshot().unwrap();
         assert_eq!(done.output, None);
         assert!(done.input_estimated);
         assert_eq!(done.rate, None);
@@ -10145,7 +10174,7 @@ mod tests {
         let mut wait = ChatWaiting {
             elapsed: 68,
             loaded: None,
-            responding: false,
+            phase: ChatPhase::Waiting,
             awaiting_approval: false,
             estimate: Some(300),
             ask: false,
@@ -10156,10 +10185,14 @@ mod tests {
         assert_eq!(wait.status_key(), "ai.wait.loading");
         wait.loaded = Some(true);
         assert_eq!(wait.status_key(), "ai.wait.loaded");
-        wait.responding = true;
-        for loaded in [None, Some(false), Some(true)] {
-            wait.loaded = loaded;
-            assert_eq!(wait.status_key(), "ai.wait.responding");
+        for (phase, key) in [
+            (ChatPhase::Active, "ai.wait.responding"),
+            (ChatPhase::Reasoning, "ai.wait.reasoning"),
+            (ChatPhase::Output, "ai.wait.output"),
+        ] {
+            wait.phase = phase;
+            assert!(wait.provider_active());
+            assert_eq!(wait.status_key(), key);
         }
         wait.awaiting_approval = true;
         assert_eq!(wait.status_key(), "ai.wait.approval");
@@ -10183,7 +10216,7 @@ mod tests {
                 loaded: None,
                 cold: false,
                 initial_probe: false,
-                responding: false,
+                phase: ChatPhase::Waiting,
                 load_duration: None,
                 estimate_key: "test".into(),
                 estimate: None,
@@ -10244,7 +10277,7 @@ mod tests {
             loaded: Some(false),
             cold: true,
             initial_probe: true,
-            responding: false,
+            phase: ChatPhase::Waiting,
             load_duration: None,
             estimate_key: "test".into(),
             estimate: Some(300),

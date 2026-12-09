@@ -919,17 +919,21 @@ fn reviewed_ollama_delivers_answers_with_the_identity_the_provider_reports() {
         let response = format!(
             "{frame}\n{}\n{}\n",
             serde_json::json!({"message": {"content": content}, "done": false}),
-            r#"{"done":true,"done_reason":"stop","prompt_eval_count":17,"eval_count":4}"#,
+            r#"{"done":true,"done_reason":"stop","prompt_eval_count":17,"eval_count":4,"prompt_eval_duration":123000000,"eval_duration":4000000000}"#,
         );
         let server = FakeServer::start(vec![("/api/chat".into(), 200, response)]);
         let provider = OllamaProvider::new(&server.base_url).with_api_key("fixture-key");
         let access = approve_fixture_inference(&provider, selected);
         let request = ChatRequest::new(selected, vec![Message::user("approved")]);
         let mut streamed = String::new();
+        let mut metrics = GenerationMetrics::default();
         let reply = provider
             .chat_reviewed(&access, &request, &StreamControl::default(), &mut |event| {
                 if let StreamEvent::Text(piece) = event {
                     streamed.push_str(piece);
+                }
+                if let StreamEvent::Metrics(measured) = event {
+                    metrics.merge(measured);
                 }
             })
             .unwrap();
@@ -941,6 +945,9 @@ fn reviewed_ollama_delivers_answers_with_the_identity_the_provider_reports() {
             (reply.prompt_tokens, reply.answer_tokens),
             (Some(17), Some(4))
         );
+        assert_eq!(metrics.prompt_duration, Some(Duration::from_millis(123)));
+        assert_eq!(metrics.generation_duration, Some(Duration::from_secs(4)));
+        assert_eq!(metrics.reasoning_tokens, None);
         let requests = server.requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
         let (path, body) = requests[0].split_once(' ').unwrap();

@@ -1501,6 +1501,18 @@ impl OllamaProvider {
                     if let Some(ns) = value["load_duration"].as_u64() {
                         on_event(StreamEvent::LoadDuration(Duration::from_nanos(ns)));
                     }
+                    let metrics = GenerationMetrics {
+                        prompt_duration: value["prompt_eval_duration"]
+                            .as_u64()
+                            .map(Duration::from_nanos),
+                        generation_duration: value["eval_duration"]
+                            .as_u64()
+                            .map(Duration::from_nanos),
+                        reasoning_tokens: None,
+                    };
+                    if metrics != GenerationMetrics::default() {
+                        on_event(StreamEvent::Metrics(metrics));
+                    }
                     if let Some(chunk) = stream_chunk(&value) {
                         reply.content.push_str(&chunk.text);
                         reply.tool_calls.extend(chunk.tool_calls);
