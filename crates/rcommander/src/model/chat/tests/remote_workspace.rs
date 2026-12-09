@@ -37,7 +37,7 @@ fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history()
             .push(ChatLine::new(Speaker::User, "PRIVATE WORKSPACE HISTORY"));
         model.chat().system = "PRIVATE WORKSPACE INSTRUCTIONS".into();
 
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         settle(&mut model);
         let review = model
@@ -49,7 +49,7 @@ fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history()
         assert_eq!(model.chat().input, QUESTION);
         assert_eq!(wire.count(), 0);
 
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         settle(&mut model);
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
@@ -103,7 +103,7 @@ fn reviewing_remote_workspace_edits_keeps_the_edit_protocol_behind_approval() {
     let (mut model, profile) = reviewed_model(&wire);
     select_project(&mut model, profile.path());
     model.settings.agent.model = "tiny:cloud".into();
-    model.chat().allow_remote_next = true;
+    model.chat().remote_model_selected = true;
     assert_eq!(model.chat_send_workspace_edits(None), CommandOutcome::Ok);
     settle(&mut model);
     assert!(model.chat_remote_review().is_some());

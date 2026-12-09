@@ -11464,3 +11464,25 @@ upstream identity, identity-only frames, absent and blank identity, successful
 usage, provider errors, cancellation, and exact single-request dispatch.
 The full final matrix and desktop checks are recorded separately. No paid
 inference was run. One coding agent performed the implementation and review.
+
+### Composer selection and scoped disclosure
+
+The composer keeps its local or remote model selection after Send and after
+a declined review. Its model selector, active request target and reported
+answering model are separate. A completed answer without an identity shows
+the requested target and an unknown answering model. Relaunch starts in local
+mode and retains the two saved bindings, as specified by CM.2a.
+
+Each Send still resolves the current binding and applies the existing
+disclosure policy. An ordinary text question can use an applicable standing
+profile permission. A request without an applicable permission opens its own
+review and still excludes unreviewed local context. No approval is persisted
+by switching models. The decline message points to the local selector.
+
+The test-first composer fixture failed because declining a request replaced
+the remote selection with the local binding. After the fix,
+`cargo test --locked -p rcommander --lib chat` passed 259 with zero failures
+and one ignored live edit on Linux, Rust 1.97.1. The fixture exercises the
+floating window and embedded pane in English, Czech and Arabic, with Send
+and Enter, a decline, an approval, a separate review for a second question,
+65 tokens charged on the approved request, and the explicit return to local.

@@ -190,7 +190,7 @@ fn remote_file_confirmation_shows_the_destination_and_preserves_a_declined_draft
         model.settings.agent.provider_url = "https://disclosure.fixture.invalid".into();
         model.settings.agent.model = "fixture:cloud".into();
         harness.run();
-        click(&mut harness, "ai.chat.allow_remote");
+        click(&mut harness, "ai.chat.select_remote");
         harness.run();
         click(&mut harness, "ai.chat.send");
         harness.run();

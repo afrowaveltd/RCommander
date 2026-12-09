@@ -143,8 +143,8 @@ pub struct ChatSession {
     pub lines: Vec<ChatLine>,
     /// Text being typed.
     pub input: String,
-    /// An explicit decision for the next new task. Never written to the profile.
-    pub allow_remote_next: bool,
+    /// Which remembered binding the composer shows. This conveys no disclosure permission.
+    pub remote_model_selected: bool,
     /// Drafts containing an explicit clipboard import stay private through edits.
     clipboard_draft: bool,
     /// The import this draft carries, when it carries one.
@@ -390,6 +390,15 @@ impl ChatSession {
 
     pub(crate) fn answering_binding_label(&self) -> Option<String> {
         let name = self.answering_model()?;
+        self.response_binding_label(name)
+    }
+
+    pub(crate) fn requested_binding_label(&self) -> Option<String> {
+        (!self.model.is_empty()).then_some(())?;
+        self.response_binding_label(&self.model)
+    }
+
+    fn response_binding_label(&self, name: &str) -> Option<String> {
         let provider = &self.latest_response.as_ref()?.provider_label;
         Some(if provider.is_empty() {
             name.to_owned()
@@ -403,10 +412,8 @@ impl ChatSession {
     }
 
     fn record_answering_model(&mut self, model: &str) {
-        if !model.is_empty()
-            && let Some(response) = &mut self.latest_response
-        {
-            response.answering_model = model.to_string();
+        if let Some(response) = &mut self.latest_response {
+            model.clone_into(&mut response.answering_model);
         }
     }
 
@@ -502,7 +509,6 @@ impl ChatSession {
     /// Privacy is a property of what the conversation contains. Once nothing is left, nothing
     /// private is left either.
     pub fn clear_conversation(&mut self) {
-        self.allow_remote_next = false;
         self.lines.clear();
         self.last_usage = None;
         self.last_receipt = None;
@@ -1367,10 +1373,7 @@ impl Model {
         if self.chat_session.pending_remote.is_some() {
             return CommandOutcome::None;
         }
-        let selection = self.composer_selection(&input);
-        // Consume a checked decision even when this Send is refused.
-        self.chat_session.allow_remote_next = false;
-        match selection {
+        match self.composer_selection(&input) {
             Ok(selection) => self.chat_send_request(placement, input, None, false, None, selection),
             Err(outcome) => outcome,
         }
@@ -6147,7 +6150,7 @@ mod tests {
         model.refresh_policy();
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         model.chat().input = "Optimize".into();
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         assert!(model.chat_remote_review().is_some());
         model.chat_cancel_remote_review();
@@ -8076,7 +8079,7 @@ mod tests {
         let fallback = ReviewedWire::start(std::time::Duration::ZERO);
         let (mut model, _root, selected) =
             routed_workspace_disclosure_fixture(&first, &fallback, first_context, first_quota);
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         let review = model.chat_remote_review().unwrap();
         assert!(review.contains(&fallback.url), "{review}");
@@ -8108,7 +8111,7 @@ mod tests {
         let fallback = ReviewedWire::start(std::time::Duration::ZERO);
         let (mut model, _root, _) =
             routed_workspace_disclosure_fixture(&first, &fallback, 8_192, 100_000);
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         assert!(model.chat_remote_review().unwrap().contains(&first.url));
         model.settings.agent.model_catalog.models[0].context_tokens = Some(600);
@@ -8118,7 +8121,7 @@ mod tests {
         ));
         assert_eq!((first.count(), fallback.count()), (0, 0));
         assert_eq!(model.chat().input, "Review the selected file");
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         assert!(model.chat_remote_review().unwrap().contains(&fallback.url));
         assert_eq!((first.count(), fallback.count()), (0, 0));
@@ -8138,7 +8141,7 @@ mod tests {
         marked_panel(&mut model, root.path(), &[("README.md", "PUBLIC-README")]);
         assert_eq!(model.analyze_original(), CommandOutcome::Ok);
         model.chat().input = "Analyze the README".into();
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         assert!(model.chat_remote_review().unwrap().contains(cloud));
         assert_eq!(wire.count(), 0);
@@ -8148,7 +8151,7 @@ mod tests {
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::None);
         assert_eq!(model.chat().input, "Analyze the README");
         assert_eq!(wire.count(), 0);
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
         settle(&mut model);
@@ -8187,7 +8190,7 @@ mod tests {
                 .chat()
                 .push(super::Speaker::Model, "UNREVIEWED-HISTORY");
             model.chat().input = "Review the copy".into();
-            model.chat().allow_remote_next = true;
+            model.chat().remote_model_selected = true;
             assert_eq!(model.chat_send(), CommandOutcome::Ok);
             assert!(model.chat_remote_review().unwrap().contains("README.md"));
             assert_eq!(wire.count(), 0);
@@ -8201,13 +8204,13 @@ mod tests {
             ));
             assert_eq!(wire.count(), 0);
             assert!(model.egress_broker().grants().is_empty());
-            model.chat().allow_remote_next = true;
+            model.chat().remote_model_selected = true;
             assert_eq!(model.chat_send(), CommandOutcome::Ok);
             model.chat_cancel_remote_review();
             assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::None);
             assert_eq!(wire.count(), 0);
 
-            model.chat().allow_remote_next = true;
+            model.chat().remote_model_selected = true;
             assert_eq!(model.chat_send(), CommandOutcome::Ok);
             assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
             settle(&mut model);
@@ -8263,7 +8266,7 @@ mod tests {
         model.left.selection.toggle("selected.log");
         assert_eq!(model.analyze_original(), CommandOutcome::Ok);
         model.chat().input = "Review approved rows".into();
-        model.chat().allow_remote_next = true;
+        model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
         assert!(wire.wait_for(1), "the fixture never saw the first exchange");

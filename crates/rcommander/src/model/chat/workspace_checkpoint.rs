@@ -1144,7 +1144,6 @@ impl Model {
         self.exit_original_analysis();
         self.chat_session.lines.clear();
         self.chat_session.context_free = false;
-        self.chat_session.allow_remote_next = false;
         self.chat_session
             .system
             .clone_from(&checkpoint.record.system);

@@ -400,11 +400,11 @@ fn body(
                 if button.clicked() {
                     send = true;
                 }
-                let label = model.t("ai.chat.allow_remote");
+                let label = model.t("ai.chat.select_remote");
                 if ui
                     .add_enabled(
                         !awaiting_disclosure,
-                        egui::Checkbox::new(&mut model.chat().allow_remote_next, label),
+                        egui::Checkbox::new(&mut model.chat().remote_model_selected, label),
                     )
                     .changed()
                 {
@@ -421,6 +421,14 @@ fn body(
                 }
                 ui.label(RichText::new(send_hint).small().color(palette.hidden));
             });
+            if model.chat_session.remote_model_selected && !awaiting_disclosure {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(model.t("ai.chat.remote_selection_hint")).small(),
+                    )
+                    .wrap(),
+                );
+            }
             row(ui, rtl, |ui| {
                 paste_clipboard = ui.button(model.t("ai.chat.clipboard.paste")).clicked();
                 let incomplete = model.chat_session.response_is_incomplete();
@@ -639,7 +647,23 @@ fn chat_status(
     });
     recovery_line(ui, model, palette);
     row(ui, rtl, |ui| {
-        if let Some(actual) = model.chat_session.answering_binding_label() {
+        let actual = model.chat_session.answering_binding_label();
+        let running = model.chat_is_running();
+        let complete_without_identity =
+            actual.is_none() && !model.chat_session.response_is_incomplete();
+        if (running || complete_without_identity)
+            && let Some(requested) = model.chat_session.requested_binding_label()
+        {
+            let label = model.tf("ai.chat.requested_model", &[("model", &requested)]);
+            ui.add(egui::Label::new(RichText::new(label).small()).wrap());
+            if !running {
+                ui.add(
+                    egui::Label::new(RichText::new(model.t("ai.chat.answering_unknown")).small())
+                        .wrap(),
+                );
+            }
+        }
+        if let Some(actual) = actual {
             let label = model.tf("ai.chat.answering_model", &[("model", &actual)]);
             ui.add(egui::Label::new(RichText::new(label).small().strong()).wrap());
         }
@@ -687,7 +711,7 @@ fn model_selector(
     empty_provider: &mut Option<Option<String>>,
 ) {
     use crate::model::chat_recovery::{ModelSelection, connection_label, engine_label};
-    let remote = model.chat_session.allow_remote_next;
+    let remote = model.chat_session.remote_model_selected;
     let selection = model.model_selection();
     let listed: Vec<_> = model
         .selectable_models()

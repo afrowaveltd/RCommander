@@ -207,7 +207,7 @@ impl Model {
 
     /// The profile's choice for the next new chat request.
     pub fn model_selection(&self) -> ModelSelection {
-        match self.chat_preference(self.chat_session.allow_remote_next) {
+        match self.chat_preference(self.chat_session.remote_model_selected) {
             Some(ChatPreference::Manual { id, fallback, .. }) if *fallback => {
                 ModelSelection::Prefer(id.clone())
             }
@@ -227,7 +227,7 @@ impl Model {
 
     /// Choose the profile default without rewriting any workload route.
     pub fn set_model_selection(&mut self, selection: ModelSelection) -> CommandOutcome {
-        let remote = self.chat_session.allow_remote_next;
+        let remote = self.chat_session.remote_model_selected;
         let preference = match selection.named() {
             None => ChatPreference::Automatic,
             Some(id) => {

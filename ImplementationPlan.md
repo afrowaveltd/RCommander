@@ -134,6 +134,12 @@ reproduced. Do not repair by clearing all quotas or bypassing the ledger.
 
 #### CM.2a — Remember local and remote models; authorize remote analysis per task (owner direction, 2026-12-08)
 
+**Owner correction, 2026-12-09:** Use **Use a remote model** as a model
+selection control. Sending or declining a review keeps that selection.
+Each fresh Send still checks the existing disclosure policy for that exact
+request. RCommander starts in local mode and remembers both model choices.
+This supersedes the proposed consume-and-return interaction below.
+
 Refine CM.1–CM.2 with two independently remembered chat bindings rather than
 one choice that must be repeatedly overwritten. This is part of the immediate
 CM.1–CM.2 usability slice, not a new routing subsystem.

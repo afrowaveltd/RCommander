@@ -133,7 +133,7 @@ analýze ostatních zdrojů můžete pokračovat od potvrzené pozice v bajtech.
 
 Volbou **Odeslat** spustíte analýzu vybraných souborů na tomto zařízení.
 Chcete-li použít zapamatovaný vzdálený model, před odesláním zaškrtněte
-**Povolit vzdálenou analýzu**. V potvrzení se zobrazí cíl, vybrané soubory a
+**Použít vzdálený model**. V potvrzení se zobrazí cíl, vybrané soubory a
 otázka. Volbou **Ano** odešlete tutéž úlohu, volba **Ne** ponechá koncept.
 Chcete-li jej zpracovat místně, odešlete ho s prázdným zaškrtávacím políčkem.
 Pokud si nejste jisti citlivostí údajů, zvolte **Ne**.
@@ -204,10 +204,12 @@ se nebo zmizel cíl po kontrole, nic se nepřepíše a kontrola se zeptá znovu.
 V nabídkách **Poskytovatel** a **Model** pod konceptem vyberte připojení a
 model pro příští otázku. Seznam modelů odpovídá zvolenému poskytovateli.
 Chat si nezávisle pamatuje místní a vzdálený model i při změně konverzace nebo
-po restartu. Vzdálený model vyberete po zaškrtnutí **Povolit vzdálenou
-analýzu**. Po odeslání se políčko opět vyprázdní. Nová konverzace i nový
-start aplikace začínají v místním režimu. U odpovědi je uveden poskytovatel
-a model, který skutečně odpověděl.
+po restartu. Vzdálený model vyberete po zaškrtnutí **Použít vzdálený
+model**. Tato volba zůstává aktivní po odeslání i po odmítnutí souhlasu.
+Po novém spuštění aplikace je aktivní místní režim. Během zpracování chat
+ukazuje požadovaný model. U odpovědi zobrazuje identifikátor oznámený
+službou Ollama. Pokud jej služba neuvede, zobrazí se, že odpovídající
+model není znám.
 
 **Automaticky** používá nastavené směrování v rámci zvoleného režimu.
 U konkrétního místního modelu volba **Povolit náhradní model** dovolí zkusit

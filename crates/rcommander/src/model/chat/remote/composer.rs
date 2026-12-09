@@ -221,8 +221,8 @@ impl Model {
             composer,
         });
         if text_only && self.settings.agent.allow_remote_models {
-            // The profile already authorizes ordinary remote chat. The checked box selects this
-            // task, and the broker still limits it to the typed question and exact destination.
+            // The profile already authorizes ordinary remote chat. The broker still limits
+            // each new request to its typed question and exact destination.
             return self.chat_confirm_remote_review();
         }
         CommandOutcome::Ok

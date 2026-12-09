@@ -11,11 +11,15 @@ fn chat_composer_asks_before_using_the_remembered_remote_model() {
     };
 
     for (language, embedded, checkbox) in [
-        ("en", false, "Allow remote analysis"),
-        ("cs", true, "Povolit vzdálenou analýzu"),
-        ("ar", true, "السماح بالتحليل عن بُعد"),
+        ("en", false, "Use a remote model"),
+        ("cs", true, "Použít vzdálený model"),
+        ("ar", true, "استخدام نموذج بعيد"),
     ] {
-        let wire = ReviewedWire::start_for_model(std::time::Duration::ZERO, "tiny:cloud");
+        let reported_model = (language != "ar").then_some("upstream/DeepSeek-Revision");
+        let wire = ReviewedWire::start_for_model(
+            std::time::Duration::ZERO,
+            reported_model.unwrap_or_default(),
+        );
         let (mut model, local_calls, _profile) = routed_model(true, 100_000);
         let catalogue = &mut model.settings.agent.model_catalog;
         catalogue
@@ -89,9 +93,8 @@ fn chat_composer_asks_before_using_the_remembered_remote_model() {
         ui.run();
         assert_eq!(wire.count(), 0);
         assert_eq!(ui.state_mut().0.chat().input, "ONLY THIS REMOTE QUESTION");
-
-        ui.get_by_label(checkbox).click();
-        ui.run();
+        let selected = ModelSelection::Only("remote-model".into());
+        assert_eq!(ui.state().0.model_selection(), selected);
         let draft = By::new().role(egui::accesskit::Role::MultilineTextInput);
         ui.root().get(draft.clone()).focus();
         ui.step();
@@ -103,6 +106,19 @@ fn chat_composer_asks_before_using_the_remembered_remote_model() {
         ui.get_by_label(&yes).click();
         ui.step();
         settle(&mut ui.state_mut().0);
+        assert_eq!(ui.state().0.model_selection(), selected);
+        assert_eq!(ui.state().0.chat_session.answering_model(), reported_model);
+        ui.run();
+        if reported_model.is_none() {
+            ui.get_by_label(&ui.state().0.t("ai.chat.answering_unknown"));
+            let requested = ui.state().0.chat_session.requested_binding_label().unwrap();
+            assert!(requested.contains("tiny:cloud"));
+            ui.get_by_label(
+                &ui.state()
+                    .0
+                    .tf("ai.chat.requested_model", &[("model", &requested)]),
+            );
+        }
         let bodies = wire.bodies();
         assert_eq!(bodies.len(), 1);
         assert_eq!(booked(&ui.state().0), before_remote - 65);
@@ -120,6 +136,22 @@ fn chat_composer_asks_before_using_the_remembered_remote_model() {
             "remote-fixture"
         );
 
+        ui.state_mut().0.chat().input = "SECOND REMOTE QUESTION NEEDS REVIEW".into();
+        ui.run();
+        ui.get_by_label(&send).click();
+        ui.run();
+        assert!(
+            ui.state()
+                .0
+                .chat_remote_review()
+                .unwrap()
+                .contains(&wire.url)
+        );
+        assert_eq!(wire.count(), 1);
+        ui.get_by_label(&no).click();
+        ui.run();
+        assert_eq!(ui.state().0.model_selection(), selected);
+        ui.get_by_label(checkbox).click();
         ui.state_mut().0.chat().input = "PRIVATE THIRD QUESTION".into();
         ui.run();
         ui.get_by_label(&send).click();
@@ -146,13 +178,13 @@ fn chat_composer_asks_before_using_the_remembered_remote_model() {
         restarted.config_dir_override = Some(profile);
         restarted.refresh_policy();
         restarted.ai_backend = ui.state().0.ai_backend.clone();
-        assert!(!restarted.chat().allow_remote_next);
+        assert!(!restarted.chat().remote_model_selected);
         restarted.chat().input = "LOCAL AFTER RESTART".into();
         assert_eq!(restarted.chat_send(), CommandOutcome::Ok);
         settle(&mut restarted);
         assert_eq!(local_calls.lock().unwrap().len(), 3);
         assert_eq!(wire.count(), 1);
-        restarted.chat().allow_remote_next = true;
+        restarted.chat().remote_model_selected = true;
         restarted.chat().input = "REMOTE WITH EXISTING PERMISSION".into();
         assert_eq!(restarted.chat_send(), CommandOutcome::Ok);
         assert!(restarted.chat_remote_review().is_none());
@@ -194,7 +226,7 @@ fn local_failure_and_revoked_permission_never_dial_the_remote_binding() {
     policy.grant(Grant::new("network", "Network access", &[Operation::Network]).any_root());
     assert!(policy.revoke("network"));
     model.egress_broker().update_policy(&policy);
-    model.chat().allow_remote_next = true;
+    model.chat().remote_model_selected = true;
     assert!(matches!(model.chat_send(), CommandOutcome::Failed(_)));
     assert!(model.chat_remote_review().is_none());
     assert!(model.egress_broker().grants().is_empty());

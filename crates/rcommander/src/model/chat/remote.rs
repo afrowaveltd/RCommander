@@ -729,7 +729,6 @@ impl Model {
             .as_ref()
             .is_some_and(|review| review.composer.is_some());
         self.chat_cancel_remote_review();
-        self.chat_session.allow_remote_next = false;
         simple
     }
 

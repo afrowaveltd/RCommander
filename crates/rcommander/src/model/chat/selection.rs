@@ -36,7 +36,7 @@ impl Model {
         &mut self,
         input: &str,
     ) -> Result<TurnSelection, CommandOutcome> {
-        let remote = self.chat_session.allow_remote_next;
+        let remote = self.chat_session.remote_model_selected;
         let pin = self.preference_pin(remote)?;
         if remote {
             let target = self.next_remote_target(input, pin.as_ref())?;

@@ -136,7 +136,7 @@ requests and document composition. You can still continue the other sources
 from their confirmed byte positions.
 
 Choose **Send** to analyze the selected files on this device. To use the
-remembered remote model, check **Allow remote analysis** before sending. The
+remembered remote model, check **Use a remote model** before sending. The
 confirmation lists the destination, selected files and question. Choose **Yes**
 to send the same task, or **No** to keep the draft. Leave the checkbox clear
 and send again to process it locally. Decline if you are unsure whether the
@@ -208,10 +208,12 @@ review, nothing is overwritten and the review asks again.
 Use **Provider** and **Model** under the draft to choose the exact connection
 and model for your next question. The model list follows the provider. Chat
 remembers a local choice and a separate remote choice across conversations
-and restarts. To set the remote choice, check **Allow remote analysis** and
-select the provider and model. The checkbox returns to local after each
-submission. It is also clear when you start a new conversation or relaunch.
-The answer shows the provider and model that responded.
+and restarts. Check **Use a remote model** to select the remote provider and
+model. That choice stays active while the application is open, including
+after a Send or a declined disclosure. RCommander starts in local mode when
+you relaunch. The chat shows the request's model while it runs, and the
+identity supplied by Ollama when it answers. If Ollama supplies no identity,
+the answering model is shown as unknown.
 
 **Automatic** follows the configured route within the selected locality.
 With a specific local model, **Allow model fallback** lets the application
@@ -224,7 +226,7 @@ The remote choice is a preference. A new remote text request sends the typed
 question. Prior chat, clipboard imports, local files and derived findings
 are withheld. Sharing files requires the separate confirmation listing those
 files. An existing setting permitting ordinary remote chat can cover a new
-typed question when you check **Allow remote analysis**. One confirmation
+typed question while **Use a remote model** is active. One confirmation
 for a file task covers its permitted chunks and synthesis while the grant is
 valid. A denied or revoked transfer cannot proceed under that grant.
 
