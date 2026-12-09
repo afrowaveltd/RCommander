@@ -204,20 +204,16 @@ impl DeepSeekProvider {
         Ok(parse_balance(&value))
     }
 
-    /// Complete one chat request, streaming or not.
-    fn complete(
+    fn chat_payload(
         &self,
         request: &ChatRequest,
         stream: bool,
-        control: &StreamControl,
-        on_event: &mut dyn FnMut(StreamEvent<'_>),
-    ) -> Result<ChatReply, LlmError> {
+    ) -> Result<(String, http::RequestOptions), LlmError> {
         if request.requested_runtime_context.is_some() || request.max_output_tokens == Some(0) {
             return Err(LlmError::new(
                 "invalid DeepSeek generation limit or runtime context",
             ));
         }
-        let client = self.client()?;
         let mut body = openai_chat::request_body(request, stream);
         if stream {
             // The documented streaming shape reports usage in a final chunk when asked for it.
@@ -227,20 +223,26 @@ impl DeepSeekProvider {
             .options(stream)?
             .content_type("application/json")
             .map_err(LlmError::from_http)?;
+        Ok((body.to_string(), options))
+    }
+
+    /// Complete one chat request, streaming or not.
+    fn complete(
+        &self,
+        request: &ChatRequest,
+        stream: bool,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        let (body, options) = self.chat_payload(request, stream)?;
         let mut budget = http::Budget::new(self.generation_timeout.unwrap_or(self.timeout));
         if stream {
             budget.timeout = Duration::from_secs(3_600);
         }
         let limit = budget.response_bytes;
-        let mut response = client
-            .send(
-                "POST",
-                CHAT_PATH,
-                Some(&body.to_string()),
-                &options,
-                budget,
-                control,
-            )
+        let mut response = self
+            .client()?
+            .send("POST", CHAT_PATH, Some(&body), &options, budget, control)
             .map_err(LlmError::from_http)?;
         if !response.is_success() {
             let error = response.complete(limit).map_err(LlmError::from_http)?;
@@ -250,23 +252,36 @@ impl DeepSeekProvider {
             let body = response.complete(limit).map_err(LlmError::from_http)?.body;
             return openai_chat::Completion::new(&request.model).plain(&body);
         }
-        let mut completion = openai_chat::Completion::new(&request.model);
+        Self::collect_stream(&request.model, control, on_event, |sink| {
+            response
+                .for_each_line(limit, sink)
+                .map_err(LlmError::from_http)
+        })
+    }
+
+    fn collect_stream(
+        model: &str,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+        read: impl FnOnce(
+            &mut dyn FnMut(&str) -> Result<http::LineAction, http::HttpError>,
+        ) -> Result<(), LlmError>,
+    ) -> Result<ChatReply, LlmError> {
+        let mut completion = openai_chat::Completion::new(model);
         let mut failure = None;
-        response
-            .for_each_line(limit, &mut |line| {
-                if control.is_cancelled() {
-                    return Ok(http::LineAction::Stop);
+        read(&mut |line| {
+            if control.is_cancelled() {
+                return Ok(http::LineAction::Stop);
+            }
+            match completion.line(line, on_event) {
+                Ok(false) => Ok(http::LineAction::Continue),
+                Ok(true) => Ok(http::LineAction::Stop),
+                Err(error) => {
+                    failure = Some(error);
+                    Ok(http::LineAction::Stop)
                 }
-                match completion.line(line, on_event) {
-                    Ok(false) => Ok(http::LineAction::Continue),
-                    Ok(true) => Ok(http::LineAction::Stop),
-                    Err(error) => {
-                        failure = Some(error);
-                        Ok(http::LineAction::Stop)
-                    }
-                }
-            })
-            .map_err(LlmError::from_http)?;
+            }
+        })?;
         if control.is_cancelled() {
             return Err(LlmError::new("request cancelled"));
         }
@@ -334,6 +349,30 @@ impl Provider for DeepSeekProvider {
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
         self.complete(request, true, control, on_event)
+    }
+
+    fn chat_reviewed(
+        &self,
+        access: &rc_network::egress::InferenceAccess,
+        request: &ChatRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        let (body, options) = self.chat_payload(request, true)?;
+        let response = super::reviewed_stream(
+            access,
+            self,
+            request,
+            &body,
+            self.proxy.clone(),
+            &options,
+            control,
+        )?;
+        Self::collect_stream(&request.model, control, on_event, |sink| {
+            response
+                .for_each_line(sink)
+                .map_err(|error| LlmError::new(error.to_string()))
+        })
     }
 
     fn is_available(&self) -> bool {

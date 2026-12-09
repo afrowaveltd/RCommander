@@ -18,7 +18,8 @@ fn select_project(model: &mut Model, root: &std::path::Path) -> String {
 fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history() {
     for routed in [false, true] {
         let expected_model = if routed { "tiny:1b" } else { "tiny:cloud" };
-        let wire = ReviewedWire::start_for_model(Duration::ZERO, expected_model);
+        let reported_model = "upstream/DeepSeek-Revision";
+        let wire = ReviewedWire::start_for_model(Duration::ZERO, reported_model);
         let (mut model, _, root) = routed_model(false, 100_000);
         if routed {
             let catalogue = &mut model.settings.agent.model_catalog;
@@ -75,12 +76,23 @@ fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history()
         let coverage = model.chat_analysis_coverage().unwrap();
         assert!(coverage.complete, "{coverage:?}");
         assert_eq!(coverage.covered_bytes, body.len() as u64);
+        assert_eq!(model.chat_session.answering_model(), Some(reported_model));
+        let pass = model.chat_session.progressive.as_ref().unwrap();
+        let findings = &pass.sources[0].findings;
+        assert!(!findings.is_empty());
+        assert!(
+            findings
+                .iter()
+                .all(|finding| { finding.model == reported_model && finding.report == "reviewed" })
+        );
         let requests = wire.bodies();
         assert!(requests.len() > rc_runtime::original_analysis::RANGES_PER_PASS);
         assert!(requests.last().unwrap().contains("APPROVED WORKSPACE TAIL"));
         for request in requests {
             assert!(request.contains(QUESTION) && request.contains("APPROVED WORKSPACE"));
             assert!(!request.contains("PRIVATE WORKSPACE"));
+            let payload: serde_json::Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(payload["model"], expected_model);
         }
     }
 }

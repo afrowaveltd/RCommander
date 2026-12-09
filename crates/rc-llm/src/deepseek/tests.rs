@@ -311,3 +311,48 @@ fn a_redirect_is_refused_and_never_carries_the_credential_further() {
     // Only one request left this process: the client did not follow the redirect itself.
     assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn reviewed_deepseek_stream_checks_the_binding_before_sending_credentials() {
+    let server = FakeServer::start(vec![("/chat/completions".into(), 200, STREAM.into())]);
+    let other_server = FakeServer::start(vec![]);
+    let approved = provider(&server, Some("sk-test"));
+    let other = provider(&other_server, Some("sk-other"));
+    let request = request();
+    let substituted = ChatRequest::new("other-model", request.messages.clone());
+    let access = crate::tests::approve_fixture_inference(&approved, &request.model);
+    for (adapter, message) in [(&approved, &substituted), (&other, &request)] {
+        let error = adapter
+            .chat_reviewed(&access, message, &StreamControl::default(), &mut |_| {})
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("reviewed inference scope"),
+            "{error}"
+        );
+    }
+    assert!(server.requests.lock().unwrap().is_empty());
+    assert!(other_server.requests.lock().unwrap().is_empty());
+    let mut streamed = String::new();
+    let reply = approved
+        .chat_reviewed(&access, &request, &StreamControl::default(), &mut |event| {
+            if let StreamEvent::Text(piece) = event {
+                streamed.push_str(piece);
+            }
+        })
+        .unwrap();
+    assert_eq!(streamed, "the answer");
+    assert_eq!(reply.content, streamed);
+    assert_eq!(reply.answer_tokens, Some(11));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let (path, body) = requests[0].split_once(' ').unwrap();
+    assert_eq!(path, "/chat/completions");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["model"], "deepseek-flash");
+    assert_eq!(body["stream_options"]["include_usage"], true);
+    assert!(
+        server.request_headers.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-test")
+    );
+}

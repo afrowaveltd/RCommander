@@ -11417,3 +11417,50 @@ Manual Windows and Linux desktop acceptance and paid-provider acceptance
 remain outside this evidence. CM.1–CM.2a are implemented with automated
 verification. Phase 43.7, PA.1–PA.4 and UX.1–UX.5 retain their separate
 roadmap scope.
+## 2026-12-09 — Evening development evidence
+
+### Repository baseline and reviewed Ollama inference
+
+The clean development checkout fast-forwarded from `55150f9` to `0bff0b5`.
+The change was roadmap-only. PR #73 at `f792719` is already an ancestor
+and needs no separate merge. PR #75 at `1d16571` proposes a Markdown renderer
+patch. PR #76 at `f0941f5` is roadmap-only. The adaptive analysis branch at
+`4fe4114` diverged at `55150f9` and the initial Git merge simulation was
+conflict-free. That result establishes textual compatibility.
+
+The Ollama adapter previously validated the reply identity against the request
+after streaming the answer. This rejected an otherwise successful call and
+dropped its result before settlement. The reviewed adapter now leaves outbound
+model and destination checks at the existing broker boundary and returns the
+identity as supplied by Ollama. A missing or blank identity leaves the existing
+answering-identity field empty. The requested model remains in the selected or
+admitted binding. Identity-only frames participate in attribution. Each line is
+decoded once, and errors stop consumption. Reviewed Ollama requests also use
+the configured bearer credential when applicable under the existing TLS rule.
+No mapping between aliases and model weights is inferred.
+
+PR #77 at `f9879e5` was reviewed as a candidate. Its native Ollama change was
+adapted to handle absent metadata and authenticated Ollama Cloud connections.
+Its direct DeepSeek adapter change was adapted to reuse the existing
+authenticated request framing and strict response parser. The fixture
+verifies that model and destination substitution send neither the question nor
+the credential, then checks the exact approved request and its usage response.
+The progressive workspace fixture runs through both routed and legacy Ollama
+paths and confirms that every accepted finding records the reported identity
+while the wire sends the reviewed model.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profile per test command.
+
+| Command | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| `cargo test --locked --workspace` at `0bff0b5` | 3,284 | 0 | 15 |
+| `cargo test --locked -p rc-llm reviewed_` before production edits | 3 | 2 | 0 |
+| `cargo test --locked -p rc-llm` with the correction | 68 | 0 | 8 |
+| `cargo test --locked -p rcommander --lib model::chat::tests::remote_workspace` | 5 | 0 | 0 |
+
+The test-first failures reproduced the reported Ollama rejection and the
+missing reviewed DeepSeek path. The corrected fixtures cover casing, version,
+upstream identity, identity-only frames, absent and blank identity, successful
+usage, provider errors, cancellation, and exact single-request dispatch.
+The full final matrix and desktop checks are recorded separately. No paid
+inference was run. One coding agent performed the implementation and review.

@@ -364,12 +364,12 @@ fn a_stream_line_is_parsed_or_ignored() {
         .unwrap()
         .unwrap();
     assert_eq!(chunk.text, "x");
-    // A keep-alive without text and without a reason is not an error.
-    assert!(
-        parse_stream_line(r#"{"model":"m","done":false}"#)
-            .unwrap()
-            .is_none()
-    );
+    let identity = parse_stream_line(r#"{"model":"m","done":false}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.model.as_deref(), Some("m"));
+    assert!(identity.text.is_empty());
+    assert!(parse_stream_line(r#"{"done":true}"#).unwrap().is_none());
     assert!(parse_stream_line("not json").is_err());
 }
 
@@ -610,11 +610,7 @@ fn a_streamed_tool_call_reaches_the_reply() {
     assert_eq!(chunk.tool_calls.len(), 1);
     assert_eq!(chunk.tool_calls[0].name, "read_file");
     // A line with neither text, a reason nor a tool call is still skipped.
-    assert!(
-        parse_stream_line(r#"{"model":"tiny:1b","done":false}"#)
-            .unwrap()
-            .is_none()
-    );
+    assert!(parse_stream_line(r#"{"done":false}"#).unwrap().is_none());
 }
 
 #[test]
@@ -881,4 +877,131 @@ fn only_the_kinds_that_implement_model_management_claim_it() {
     }
     assert!(!ProviderKind::OllamaCloud.model_management().storage);
     assert!(ProviderKind::OllamaCloud.model_management().discover);
+}
+
+pub(super) fn approve_fixture_inference(
+    provider: &dyn Provider,
+    model: &str,
+) -> rc_network::egress::InferenceAccess {
+    use rc_core::policy::Policy;
+    use rc_network::{dns::SystemResolver, egress::EgressBroker};
+
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(SystemResolver),
+    ));
+    let kind = ProviderKind::parse(provider.kind()).unwrap();
+    let destination = inference_destination(kind, provider.base_url()).unwrap();
+    broker.approve_inference(destination, model, 1).unwrap()
+}
+
+#[test]
+fn reviewed_ollama_delivers_answers_with_the_identity_the_provider_reports() {
+    let selected = "fixture:latest";
+    for (frame, reported) in [
+        (
+            r#"{"model":"upstream/DeepSeek-Revision","message":{"content":"approved "}}"#,
+            "upstream/DeepSeek-Revision",
+        ),
+        (
+            r#"{"model":"Fixture:latest","message":{"content":"approved "}}"#,
+            "Fixture:latest",
+        ),
+        (r#"{"model":"fixture:v2"}"#, "fixture:v2"),
+        (r#"{"model":"  ","message":{"content":"approved "}}"#, ""),
+        (r#"{"message":{"content":"approved "}}"#, ""),
+    ] {
+        let content = if reported == "fixture:v2" {
+            "approved answer"
+        } else {
+            "answer"
+        };
+        let response = format!(
+            "{frame}\n{}\n{}\n",
+            serde_json::json!({"message": {"content": content}, "done": false}),
+            r#"{"done":true,"done_reason":"stop","prompt_eval_count":17,"eval_count":4}"#,
+        );
+        let server = FakeServer::start(vec![("/api/chat".into(), 200, response)]);
+        let provider = OllamaProvider::new(&server.base_url).with_api_key("fixture-key");
+        let access = approve_fixture_inference(&provider, selected);
+        let request = ChatRequest::new(selected, vec![Message::user("approved")]);
+        let mut streamed = String::new();
+        let reply = provider
+            .chat_reviewed(&access, &request, &StreamControl::default(), &mut |event| {
+                if let StreamEvent::Text(piece) = event {
+                    streamed.push_str(piece);
+                }
+            })
+            .unwrap();
+        assert_eq!(streamed, "approved answer");
+        assert_eq!(reply.content, streamed);
+        assert_eq!(reply.model, reported);
+        assert_eq!(reply.done_reason.as_deref(), Some("stop"));
+        assert_eq!(
+            (reply.prompt_tokens, reply.answer_tokens),
+            (Some(17), Some(4))
+        );
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let (path, body) = requests[0].split_once(' ').unwrap();
+        assert_eq!(path, "/api/chat");
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["model"], selected);
+        assert_eq!(payload["messages"][0]["content"], "approved");
+        assert!(
+            server.request_headers.lock().unwrap()[0]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fixture-key")
+        );
+    }
+}
+
+#[test]
+fn reviewed_ollama_does_not_send_a_substituted_request() {
+    let server = FakeServer::start(vec![]);
+    let other = FakeServer::start(vec![]);
+    let provider = OllamaProvider::new(&server.base_url);
+    let other_provider = OllamaProvider::new(&other.base_url);
+    let selected = ChatRequest::new("fixture:latest", vec![Message::user("approved")]);
+    let substituted = ChatRequest::new("Fixture:latest", selected.messages.clone());
+    let access = approve_fixture_inference(&provider, &selected.model);
+    for (adapter, request) in [(&provider, &substituted), (&other_provider, &selected)] {
+        let error = adapter
+            .chat_reviewed(&access, request, &StreamControl::default(), &mut |_| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("reviewed inference scope"));
+    }
+    assert!(server.requests.lock().unwrap().is_empty());
+    assert!(other.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reviewed_ollama_distinguishes_provider_errors_and_cancellation() {
+    for cancel in [false, true] {
+        let response = concat!(
+            r#"{"model":"upstream","message":{"content":"provisional"}}"#,
+            "\n",
+            r#"{"error":"fixture provider error"}"#,
+            "\n",
+        );
+        let server = FakeServer::start(vec![("/api/chat".into(), 200, response.into())]);
+        let provider = OllamaProvider::new(&server.base_url);
+        let request = ChatRequest::new("fixture", vec![Message::user("approved")]);
+        let access = approve_fixture_inference(&provider, &request.model);
+        let control = StreamControl::default();
+        let error = provider
+            .chat_reviewed(&access, &request, &control, &mut |event| {
+                if cancel && matches!(event, StreamEvent::Text("provisional")) {
+                    control.cancel();
+                }
+            })
+            .unwrap_err();
+        let expected = if cancel {
+            "cancel"
+        } else {
+            "fixture provider error"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+    }
 }

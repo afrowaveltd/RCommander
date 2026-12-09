@@ -420,6 +420,7 @@ impl ChatRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatReply {
     pub content: String,
+    /// Answering model. Ollama leaves this empty when no identity was reported.
     pub model: String,
     /// Why generation stopped (`stop`, `length`, …), when the provider says.
     pub done_reason: Option<String>,
@@ -1419,8 +1420,9 @@ impl Provider for OllamaProvider {
         control: &StreamControl,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        let reply = self.stream_chat(request, Some(control), Some(access), on_event)?;
-        reviewed_reply(ProviderKind::Ollama, request, reply)
+        // The broker checks the exact outbound model. Ollama can report a
+        // different identifier for the completed request.
+        self.stream_chat(request, Some(control), Some(access), on_event)
     }
 }
 
@@ -1479,7 +1481,7 @@ impl OllamaProvider {
         let body = chat_body_streaming(request);
         let mut reply = ChatReply {
             content: String::new(),
-            model: request.model.clone(),
+            model: String::new(),
             done_reason: None,
             prompt_tokens: None,
             answer_tokens: None,
@@ -1489,21 +1491,19 @@ impl OllamaProvider {
         let mut failure = None;
         let mut complete = false;
         let mut on_line = |line: &str| {
-            if failure.is_some() || control.is_some_and(StreamControl::is_cancelled) {
-                return;
+            if control.is_some_and(StreamControl::is_cancelled) {
+                return Ok(http::LineAction::Stop);
             }
-            match parse_stream_line(line) {
-                Ok(chunk) => {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-                        on_event(StreamEvent::Activity);
-                        complete |= value.get("done").and_then(|v| v.as_bool()) == Some(true);
-                        if let Some(ns) = value.get("load_duration").and_then(|v| v.as_u64()) {
-                            on_event(StreamEvent::LoadDuration(Duration::from_nanos(ns)));
-                        }
+            match parse_stream_value(line) {
+                Ok(Some(value)) => {
+                    on_event(StreamEvent::Activity);
+                    complete |= value["done"].as_bool() == Some(true);
+                    if let Some(ns) = value["load_duration"].as_u64() {
+                        on_event(StreamEvent::LoadDuration(Duration::from_nanos(ns)));
                     }
-                    if let Some(chunk) = chunk {
+                    if let Some(chunk) = stream_chunk(&value) {
                         reply.content.push_str(&chunk.text);
-                        reply.tool_calls.extend(chunk.tool_calls.iter().cloned());
+                        reply.tool_calls.extend(chunk.tool_calls);
                         if let Some(model) = chunk.model {
                             reply.model = model;
                         }
@@ -1528,8 +1528,13 @@ impl OllamaProvider {
                         }
                     }
                 }
-                Err(error) => failure = Some(error),
+                Ok(None) => {}
+                Err(error) => {
+                    failure = Some(error);
+                    return Ok(http::LineAction::Stop);
+                }
             }
+            Ok(http::LineAction::Continue)
         };
         let timeout = self.generation_timeout.unwrap_or(self.timeout);
         let mut budget = http::Budget::new(timeout);
@@ -1539,8 +1544,9 @@ impl OllamaProvider {
             budget.timeout = Duration::from_secs(7200);
         }
         let control = control.unwrap_or(&default_control);
+        let options = self.options()?;
         if let Some(access) = access {
-            let options = http::RequestOptions::new()
+            let options = options
                 .content_type("application/json")
                 .map_err(LlmError::from_http)?;
             reviewed_stream(
@@ -1552,15 +1558,11 @@ impl OllamaProvider {
                 &options,
                 control,
             )?
-            .for_each_line(&mut |line| {
-                on_line(line);
-                Ok(http::LineAction::Continue)
-            })
+            .for_each_line(&mut on_line)
             .map_err(|error| LlmError::new(error.to_string()))?;
         } else {
             // The same streaming transport as before, now carrying this client's options so a cloud
             // connection uses its credential on every path and not only on the unary one.
-            let options = self.options()?;
             let limit = budget.response_bytes;
             let mut response = self
                 .client()?
@@ -1571,11 +1573,11 @@ impl OllamaProvider {
                 return Err(LlmError::from_response(error, "/api/chat"));
             }
             response
-                .for_each_line(limit, &mut |line| {
-                    on_line(line);
-                    Ok(http::LineAction::Continue)
-                })
+                .for_each_line(limit, &mut on_line)
                 .map_err(LlmError::from_http)?;
+        }
+        if control.is_cancelled() {
+            return Err(LlmError::new("request cancelled"));
         }
         if let Some(error) = failure {
             return Err(error);
@@ -1602,9 +1604,12 @@ pub struct StreamChunk {
 
 /// Parse one NDJSON line of a `/api/chat` stream.
 ///
-/// Returns `Ok(None)` for a line that carries no text (a keep-alive or a bare `done`), so the
-/// caller can keep streaming without special cases.
+/// Returns `Ok(None)` for a line with no answer data, such as a bare `done`.
 pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
+    Ok(parse_stream_value(line)?.as_ref().and_then(stream_chunk))
+}
+
+fn parse_stream_value(line: &str) -> Result<Option<serde_json::Value>, LlmError> {
     let line = line.trim();
     if line.is_empty() {
         return Ok(None);
@@ -1614,6 +1619,10 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
     if let Some(error) = value.get("error").and_then(|error| error.as_str()) {
         return Err(LlmError::new(error.to_string()));
     }
+    Ok(Some(value))
+}
+
+fn stream_chunk(value: &serde_json::Value) -> Option<StreamChunk> {
     let text = value
         .get("message")
         .and_then(|message| message.get("content"))
@@ -1644,6 +1653,7 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
         model: value
             .get("model")
             .and_then(|model| model.as_str())
+            .filter(|model| !model.trim().is_empty())
             .map(|model| model.to_string()),
         done_reason: value
             .get("done_reason")
@@ -1657,14 +1667,15 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
     };
     if chunk.text.is_empty()
         && chunk.reasoning.is_empty()
+        && chunk.model.is_none()
         && chunk.done_reason.is_none()
         && chunk.prompt_tokens.is_none()
         && chunk.answer_tokens.is_none()
         && chunk.tool_calls.is_empty()
     {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(chunk))
+    Some(chunk)
 }
 
 /// The `/api/chat` body asking for a stream.
