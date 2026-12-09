@@ -26,6 +26,7 @@ pub mod ai_diagnostics;
 pub mod ai_setup;
 pub mod analysis_budget;
 pub mod analysis_sources;
+pub mod answer_continuation;
 pub mod billing_view;
 pub mod broker;
 pub mod capacity;
