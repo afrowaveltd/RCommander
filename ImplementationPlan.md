@@ -64,6 +64,46 @@ vertical slice before broad expansion. These entries are planned work, not
 claims of implementation. No roadmap entry implicitly expands an approved
 workload or authorizes external or privileged operations.
 
+### TR — Tool discovery, scoped task authorization and multimodal capabilities (owner direction, 2026-12-09)
+
+**Owner-approved architecture, additively extending the existing roadmap.** The
+detailed contract is [Docs/ToolRegistry-TaskScopes-Media-2026-12-09.md](Docs/ToolRegistry-TaskScopes-Media-2026-12-09.md);
+it is a specification, not a claim of implementation. This section states where it
+belongs in the dependency order and which existing owner each part extends. It
+introduces no second registry, permission engine, plugin installer or media
+pipeline: every requirement below names the existing mechanism it reuses, and a
+part that cannot be expressed that way is not to be implemented as a parallel
+system.
+
+| Increment | Stable references it extends | Reuses | Exit gate |
+| --- | --- | --- | --- |
+| TR.1 compact capability discovery | 16.31–16.37, 18, 25.12, 27, 42.4–42.8 | `rc-core::mcptools` (ServerRecord, ToolRecord, published schemas, Danger, ToolTrust), `rc-core::runtime_tools`, `rc-runtime::broker`, `rcommander::model::mcptools` | Deterministic search/describe/bind over the existing catalogue, measured against full-schema injection at 100 and 1,000 records; readiness distinguished from authorization; no automatic launch, no mandatory database or embedding model |
+| TR.2 native developer toolkit | 42.1–42.3, 18 | the same broker and policy, the existing range reader, diff and atomic-write and backup mechanisms | Bounded find/search/read/diff and a revision-checked targeted patch; a synthetic project located, read, patched, diffed and tested with unrelated files unchanged; execution as its own effect |
+| Task-scoped authorization | 16.0f–16.32 (broker), 42.8, 25.7–25.8 | `rc-core::policy` grants and canonical roots, broker receipts and audit, existing revocation and safe-point protocol | One scoped approval for a requested multi-file task and zero redundant prompts for a local read task; explicit denies, explicit always-ask, unknown third-party tools, egress, installation and elevation unchanged; the model cannot mint or extend its own grant |
+| TR.3 capability acquisition and Craft | 40.1–40.3, 27, 42.4–42.7 | the Phase 40.1 resolution sequence, the shared `craft-ai-mcp --stdio` gateway, the capability catalogue begun for UX.3d | One missing-application offer with a decline path that changes nothing, and nested gateway operations that pass the broker per operation rather than inheriting the gateway's approval |
+| TR.4 native media and structured graphics | 10.4, 14.8, 42.4 | `rc-viewer` image and media services, the artifact and preview paths, the disclosure broker | Bounded image/audio/video inspection with typed provenance, and a created SVG icon rendered and verified as a real artifact; cancellation and progress; no base64 media in text prompts |
+| TR.5 optional perceptual and generative engines | 39, 40, 42.4 | the provider and model-capability records, the existing optional-dependency handling | Real capability discovery before any claim; a text-only model may orchestrate a modality it does not have; no mandatory GPU, cloud, account or subscription, and no claim of a generated artifact without a verified one |
+
+**Ordering, and why it is not the numbering.** The gate that matters first is
+the one that already has a half-finished vertical: UX.3d document extraction,
+because the shared contract exists and no workflow uses it yet. TR.1 comes next
+because TR.2, TR.3 and TR.4 all need something to discover their capabilities
+through, and task-scoped authorization follows TR.2 because a grant is only
+meaningful once there are scoped operations to grant. Media slices may begin
+independently of Office format coverage, as the owner asked; they must not wait
+for every document format.
+
+**Invariants that every increment inherits.** A capability is a semantic goal and
+a tool is one concrete implementation; discovery never grants execution,
+installation, network access or file access. External manifest descriptions,
+annotations and schemas are untrusted data. A tool's name or `readOnlyHint` is
+not evidence of safe behaviour. A policy scope is not an OS sandbox and no
+surface may describe it as one. Installation consent is not document-access
+consent. A task grant may satisfy a default approval requirement only where the
+effect and its resource confinement are reliably enforceable, and never a
+deliberate user-configured always-ask. Slow local processing is never a reason to
+redirect a user to a paid provider.
+
 ### CM — Direct chat model choice and durable preference (owner acceptance, 2026-12-08)
 
 **Immediate everyday usability correction, alongside PA stabilization, before

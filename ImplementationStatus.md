@@ -12156,3 +12156,112 @@ Poppler as a precondition rather than skipping silently, and they executed here.
   encrypting writer.
 - OCR is not implemented and is not a dependency. A scanned PDF reports that OCR
   is required and stops there.
+
+### UX.3d.2 the shared document extraction reaches a workflow
+
+The previous slice built the extraction and nothing used it, which left a live
+defect rather than merely a missing feature: a selected PDF went to the byte
+reader, so a model was handed a stream of compressed object syntax and invited to
+reason about it. The owner's request — select a PDF, ask the model to read,
+summarize, find, analyze pages and explain it with attributable page references —
+was not answerable at all.
+
+**What changed.** One transport now serves both vocabularies.
+`ToolRound::with_original_readers` splits the turn's approved sources by what
+their own bytes are — magic first, the extension only to name a container that
+has no extractor yet — and offers `read_selected_text` for the text files and
+`read_document_pages` for the documents, each naming only its own spellings. A
+set holding both offers both; a document-only set offers only the page reader.
+`read_selected_text` therefore cannot reach a PDF at all, which is the defect
+that is now closed rather than reported.
+
+`read_document_pages` answers in the document's own vocabulary: 1-based pages, at
+most 32 pages and 8 192 bytes per call, a revision on every result, the page
+numbers covered, whether each page had a text layer, and an explicit `next_page`.
+It opens each document once per turn, so ten page reads hash the file once and
+every page of one turn belongs to one revision or the read fails with
+`viewer.document.changed` rather than silently re-attributing. A page larger than
+one payload is refused instead of being split, because a fragment presented as a
+page is the one thing a page reader must not do.
+
+**Missing dependency handling.** `DocumentError::MissingTool` now carries the
+`Component` that is absent rather than an opaque flag, and `CapabilityGap` turns
+it into what the owner has to obtain. A zipped Office format reports a missing
+Office extractor, not a missing PDF reader. Encrypted and damaged documents are
+deliberately *not* gaps, because installing something would not help them, so no
+surface offers an install to solve them. Advice is a key and a package name;
+nothing installs anything.
+
+**Executable resolution.** `program` was split into a pure `resolve(name, path)`
+pinned by a test: only absolute `PATH` directories are searched, so a relative
+entry cannot substitute the executable that reads the owner's document. The test
+does not mutate the process `PATH`, which would have raced every other test in the
+crate.
+
+**Preview.** The F3 preview now shows the rendered page and, behind a toggle, the
+same page's text layer from the same extraction the agent reads. That is what
+makes an agent's "page 12" finding checkable by the person reading it. The
+document is opened once for the preview and kept; the open and each page read run
+on workers, so a large or slow document never blocks the window.
+
+**Tests.** 14 new tests, all executed against the real Poppler 25.03.0 installed
+on the verification host, on synthetic PDFs the fixtures write themselves.
+Covered: magic-byte classification against the extension (`report.docx` is a
+document, `archive.zip` is not, a PDF named `.txt` still is); the offered tool
+list naming exactly the approved spellings; a real page read carrying its
+revision and page number; a page with no text layer distinguished from an empty
+page, and a text-free range reporting OCR rather than an empty document; a range
+bounded by bytes and by pages with `next_page` continuing immediately after it;
+page order with none invented or filled; every unapproved spelling, argument or
+page refused; an unopenable document reporting its own reason; the gap-versus-error
+distinction; a document that changes mid-turn; the production offer path
+(`with_original_readers`) serving a PDF as pages and refusing it as bytes; a
+document-only selection offering no byte reader; and the executable-resolution
+rule.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,397 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+**Known limits, stated because they are not done.**
+
+- **Progressive analysis still reads text only.** A PDF is readable by the
+  *direct* agent path and by the preview; the progressive scheduler still works on
+  byte ranges through `TextTarget`, and connecting page-based documents to it is
+  the next slice. The mapping that avoids a parallel reader is a derived,
+  app-owned text projection with a page map, so the existing byte-range
+  checkpointing, coverage and synthesis keep working unchanged while a finding
+  still resolves to a page.
+- The remote reviewed grant path (`crates/rcommander/src/model/chat/remote/`) has
+  not been given the document reader, and its request budget still owns its own
+  turn. Same boundary as PA.3a.
+- Office extraction is not started. The contract has the location variants and
+  the reader reports the gap; there is no parser.
+- The preview text view has no automated UI test. It compiles and the extraction
+  under it is tested, but "the toggle shows page N's text" is not asserted by a
+  fixture, and that is recorded rather than implied.
+
+### PA acceptance status after this session
+
+PA.3a remains as verified in the previous session and is unchanged. PA.4 and the
+repeat of the owner's original detailed `dialogs.rs` analysis were **not**
+executed, and the blocker is concrete rather than an omission:
+
+- The configured Strata connection (`strata-local-1`, `http://127.0.0.1:8080`,
+  startup program `/home/sa-admin/.local/bin/strata`) exists in the settings but
+  nothing is listening on that port, so the exact provider configuration the
+  owner's run used is not available in this session.
+- The workload is ~245 KB (`crates/rcommander/src/ui/dialogs.rs`, 245,757 bytes
+  today) or the pinned 449,803-byte
+  `crates/rcommander/src/model/chat.rs` at `fd5695b`, which is available in git
+  history. At the local model speeds measured last session (5–16 generated
+  tokens/s) that is many hours of inference, and no such budget was authorized.
+- Starting the configured engine, or consuming hours of local inference, is not
+  something this session did on its own initiative.
+
+What *is* available for that work and was confirmed: the pinned revision exists
+in the repository, and the byte figures in the plan are reproducible from it.
