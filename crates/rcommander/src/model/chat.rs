@@ -209,6 +209,11 @@ pub struct ChatSession {
     analysis_request: Option<(usize, usize)>,
     /// The last consolidation stage that stopped, kept so the analysis details can name it.
     analysis_stage_failure: Option<SynthesisLimit>,
+    /// How the last answer that stopped at its allowance was carried to its end, when it was.
+    ///
+    /// Kept beside the answer rather than inside it so a surface can report the count and the stop
+    /// reason without re-reading the transcript, and so the transcript line stays one answer.
+    pub(crate) continuation_record: Option<rc_runtime::workspace_synthesis::ContinuationRecord>,
     pub(crate) provider_metrics: rc_llm::GenerationMetrics,
     /// Text arriving for the range currently being read, before it is committed.
     ///
@@ -1026,6 +1031,10 @@ pub(crate) enum ChatEvent {
     SynthesisCompleted {
         text: String,
         partial: bool,
+        /// Present when the answer was assembled from more than one generation because a stage
+        /// stopped at its allowance, so the surface can say how it was completed and whether the
+        /// end is still missing.
+        continued: Option<rc_runtime::workspace_synthesis::ContinuationRecord>,
     },
     /// The consolidation budget this turn works within, reported before any stage runs.
     AnalysisBudget(rc_runtime::analysis_budget::AnalysisBudget),
@@ -1633,6 +1642,36 @@ impl Model {
             message.push_str(&self.t("workspace.synthesis.output_no_room"));
         }
         message
+    }
+
+    /// What a continued answer says about itself, in the reader's language.
+    ///
+    /// Three facts, in the order a reader needs them: that the provider stopped at its allowance and
+    /// the answer was continued; whether the end is still missing; and, when continuation stopped
+    /// short, why. Nothing here claims the answer is complete, and nothing hides that it was
+    /// assembled from more than one generation.
+    fn continuation_note(
+        &self,
+        record: &rc_runtime::workspace_synthesis::ContinuationRecord,
+    ) -> String {
+        let mut note = if record.incomplete {
+            self.t("workspace.continuation.incomplete")
+        } else {
+            self.t("workspace.continuation.continued")
+        };
+        if let Some(stopped) = &record.stopped {
+            use rc_runtime::workspace_synthesis::ContinuationStop;
+            let reason = match stopped {
+                ContinuationStop::Generation(detail) => detail.clone(),
+                other => other.key().map_or_else(
+                    || self.t("workspace.continuation.stop.unknown"),
+                    |key| self.t(key),
+                ),
+            };
+            note.push(' ');
+            note.push_str(&self.tf("workspace.continuation.stopped", &[("reason", &reason)]));
+        }
+        note
     }
 
     pub(crate) fn chat_can_summarize_analysis(&self) -> bool {
@@ -4347,13 +4386,37 @@ impl Model {
                     }
                     changed = true;
                 }
-                Ok(ChatEvent::SynthesisCompleted { text, partial }) => {
+                Ok(ChatEvent::SynthesisCompleted {
+                    text,
+                    partial,
+                    continued,
+                }) => {
                     self.finish_chat_fragment();
-                    if let Some(pass) = self.chat_session.progressive.as_mut() {
-                        pass.synthesis_failed = false;
-                        pass.synthesis_floor = None;
+                    // A stage that reached its allowance and was continued past it is not a failed
+                    // turn: the answer arrived. The limit message is withdrawn here so the owner is
+                    // not told a synthesis failed that they can read in the transcript, and the
+                    // note on the answer says how it was completed.
+                    let incomplete = continued.as_ref().is_some_and(|record| record.incomplete);
+                    if !incomplete && synthesis_limit_reported {
+                        failure = None;
+                        synthesis_limit_reported = false;
                     }
-                    self.chat_session.analysis_stage_failure = None;
+                    if let Some(pass) = self.chat_session.progressive.as_mut() {
+                        // An answer that is still short keeps its Retry action and its diagnosis;
+                        // one that was carried to its end does not need either.
+                        pass.synthesis_failed = incomplete;
+                        if !incomplete {
+                            pass.synthesis_floor = None;
+                        }
+                        // Continue resumes from the answer the owner is reading, not from a new
+                        // composition of the same findings. The status note is appended below and
+                        // is deliberately not part of it: it is the application's sentence, not
+                        // the model's.
+                        pass.synthesis_partial = incomplete.then(|| text.clone());
+                    }
+                    if !incomplete {
+                        self.chat_session.analysis_stage_failure = None;
+                    }
                     let text = if partial
                         && let Some((_, covered, total)) = self.chat_original_progress()
                     {
@@ -4368,6 +4431,17 @@ impl Model {
                     } else {
                         text
                     };
+                    // A continued answer says so, after the answer rather than before it: the text
+                    // is one answer, and its completeness is a statement about it. The note is part
+                    // of the line, so a copy of the transcript carries it.
+                    let (text, incomplete) = match &continued {
+                        Some(record) => (
+                            format!("{text}\n\n{}", self.continuation_note(record)),
+                            record.incomplete,
+                        ),
+                        None => (text, false),
+                    };
+                    self.chat_session.continuation_record = continued;
                     let index = self.chat_session.push_streaming(true);
                     let line = &mut self.chat_session.lines[index];
                     line.text = text;
@@ -4375,7 +4449,7 @@ impl Model {
                     if let Some(response) = self.chat_session.latest_response.as_mut() {
                         response.target = ResponseTarget::Synthesis {
                             line: line.seq,
-                            partial,
+                            partial: partial || incomplete,
                         };
                     }
                     changed = true;

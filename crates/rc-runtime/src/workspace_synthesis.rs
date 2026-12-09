@@ -1,6 +1,7 @@
 //! Compose workspace findings in stages without dropping reports at context boundaries.
 
 use crate::analysis_budget::{AnalysisBudget, BYTES_PER_CHAR, CHARS_PER_TOKEN};
+use crate::answer_continuation::{self, Continuation, StopReason};
 use crate::document_draft::{DocumentDraft, provenance};
 use rc_llm::{LlmError, Message};
 use std::fmt::Write as _;
@@ -44,7 +45,7 @@ pub struct SynthesisRequest {
     /// Ceiling for the accepted reply, in characters, stated to the model.
     pub reply_characters: usize,
     /// Which attempt at this stage this is: 0 for the first, and higher after an output-limited
-    /// retry. A caller that meters work can report or bill it accordingly.
+    /// retry or a continuation. A caller that meters work can report or bill it accordingly.
     pub attempt: u32,
 }
 
@@ -53,21 +54,123 @@ pub struct SynthesisRequest {
 /// The distinction is what makes a bounded retry possible without re-interpreting the provider: a
 /// stage that ran out of room may succeed with more of it, and everything else would fail the same
 /// way however much room it were given.
+///
+/// The allowance variant carries the text the stage did produce. That text is the whole reason
+/// this enum has a payload: a stage that reached its allowance wrote most of an answer, and its
+/// caller continues that answer instead of paying to write it again.
 #[derive(Debug)]
 pub enum SynthesisFailure {
-    /// The stage stopped at its allowance.
-    OutputLimited(LlmError),
+    /// The stage stopped at its allowance, with what it managed to write.
+    OutputLimited {
+        error: LlmError,
+        /// The text produced before the stage stopped. Empty when it produced none, which happens
+        /// when the model spent the whole allowance on reasoning.
+        content: String,
+    },
     /// Anything else: a refusal, a tool call, an empty answer, a changed source.
     Other(LlmError),
 }
 
 impl SynthesisFailure {
+    /// The stage stopped at its allowance and produced no usable text.
     pub fn output_limited(error: LlmError) -> Self {
-        SynthesisFailure::OutputLimited(error)
+        SynthesisFailure::OutputLimited {
+            error,
+            content: String::new(),
+        }
+    }
+
+    /// The stage stopped at its allowance having written `content`, which is kept.
+    pub fn output_limited_with(error: LlmError, content: impl Into<String>) -> Self {
+        SynthesisFailure::OutputLimited {
+            error,
+            content: content.into(),
+        }
     }
 
     pub fn other(error: LlmError) -> Self {
         SynthesisFailure::Other(error)
+    }
+}
+
+/// An answer a composition produced, with what assembling it had to do.
+///
+/// `text` is what the owner receives, whether it arrived in one generation or three. The record
+/// beside it is the difference between an answer that finished and one that was continued to its
+/// end — and, when continuation had to stop, why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComposedAnswer {
+    pub text: String,
+    /// Present when at least one generation stopped at its allowance and the answer was continued
+    /// rather than replaced.
+    pub continuation: Option<ContinuationRecord>,
+}
+
+impl ComposedAnswer {
+    /// One answer that arrived in a single, complete generation.
+    fn whole(text: String) -> Self {
+        Self {
+            text,
+            continuation: None,
+        }
+    }
+
+    /// True when the text is known to be missing its end.
+    pub fn incomplete(&self) -> bool {
+        self.continuation
+            .as_ref()
+            .is_some_and(|record| record.incomplete)
+    }
+
+    /// Fold another answer's continuation record into this one.
+    ///
+    /// A composition is many requests, and the owner needs one statement about the answer: a stage
+    /// that stopped short anywhere makes the whole answer incomplete, and the first stated reason
+    /// is kept rather than overwritten by a later, less specific one.
+    fn absorb(&mut self, other: ComposedAnswer) {
+        let Some(theirs) = other.continuation else {
+            return;
+        };
+        let mine = self.continuation.get_or_insert_with(Default::default);
+        mine.continuations += theirs.continuations;
+        mine.incomplete |= theirs.incomplete;
+        if mine.stopped.is_none() {
+            mine.stopped = theirs.stopped;
+        }
+    }
+}
+
+/// How an answer that stopped at its allowance was carried to its end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContinuationRecord {
+    /// Continuations requested for this answer after its first generation.
+    pub continuations: u32,
+    /// True when the last generation also stopped at its allowance, so the answer may still be
+    /// missing its end.
+    pub incomplete: bool,
+    /// Why continuation stopped short of a normal finish.
+    pub stopped: Option<ContinuationStop>,
+}
+
+/// Why an answer stopped being continued before the provider finished it normally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContinuationStop {
+    /// The bounded guard stopped it. The key names which bound.
+    Guard(&'static str),
+    /// The request that would continue the answer does not fit the model's usable window.
+    Context,
+    /// A later generation failed or stopped for a reason a wider allowance would not change.
+    Generation(String),
+}
+
+impl ContinuationStop {
+    /// Localisation key for a surface that reports one, when the stop is not a provider detail.
+    pub fn key(&self) -> Option<&'static str> {
+        match self {
+            ContinuationStop::Guard(key) => Some(key),
+            ContinuationStop::Context => Some("workspace.continuation.stop.context"),
+            ContinuationStop::Generation(_) => None,
+        }
     }
 }
 
@@ -217,7 +320,7 @@ impl WorkspaceSynthesis {
         instructions: &str,
         budget: &AnalysisBudget,
         infer: impl FnMut(SynthesisRequest) -> Result<String, SynthesisFailure>,
-    ) -> Result<String, LlmError> {
+    ) -> Result<ComposedAnswer, LlmError> {
         self.compose_in_stages(instructions, budget, SynthesisStages::DOCUMENT, infer)
     }
 
@@ -231,8 +334,37 @@ impl WorkspaceSynthesis {
         instructions: &str,
         budget: &AnalysisBudget,
         stages: SynthesisStages,
+        infer: impl FnMut(SynthesisRequest) -> Result<String, SynthesisFailure>,
+    ) -> Result<ComposedAnswer, LlmError> {
+        self.compose_with(instructions, budget, stages, None, infer)
+    }
+
+    /// Continue an answer this synthesis already began, instead of composing it again.
+    ///
+    /// This is what the manual Continue action uses. `prior` is the answer the owner already has —
+    /// possibly already continued to the automatic bound — and the request that follows asks the
+    /// model to finish *that* answer. The accepted findings are not reduced again and the words
+    /// already read are not written a second time, which is the difference between continuing an
+    /// answer and paying for it twice.
+    pub fn continue_in_stages(
+        &self,
+        instructions: &str,
+        budget: &AnalysisBudget,
+        stages: SynthesisStages,
+        prior: &str,
+        infer: impl FnMut(SynthesisRequest) -> Result<String, SynthesisFailure>,
+    ) -> Result<ComposedAnswer, LlmError> {
+        self.compose_with(instructions, budget, stages, Some(prior), infer)
+    }
+
+    fn compose_with(
+        &self,
+        instructions: &str,
+        budget: &AnalysisBudget,
+        stages: SynthesisStages,
+        prior: Option<&str>,
         mut infer: impl FnMut(SynthesisRequest) -> Result<String, SynthesisFailure>,
-    ) -> Result<String, LlmError> {
+    ) -> Result<ComposedAnswer, LlmError> {
         let mut composer = Composer {
             instructions,
             objective: &self.draft.objective,
@@ -243,6 +375,7 @@ impl WorkspaceSynthesis {
             },
             budget: *budget,
             retry: SynthesisRetry::bounded(budget.output_cap),
+            continuations: MAX_CONTINUATIONS,
             infer: &mut infer,
         };
         // The allowances are the budget's, not this module's: PA.2 and PA.3 changed a model's usable
@@ -275,6 +408,7 @@ impl WorkspaceSynthesis {
         }
 
         let mut files = Vec::new();
+        let mut assembled = ComposedAnswer::default();
         for (source, ranges) in self.draft.sources.iter().zip(&self.ranges) {
             let mut reports = Vec::new();
             for (report, range) in source.reports.iter().zip(ranges) {
@@ -309,7 +443,8 @@ impl WorkspaceSynthesis {
                 allowance,
                 output,
             )?;
-            files.push(format!("{heading}:\n{summary}"));
+            files.push(format!("{heading}:\n{}", summary.text));
+            assembled.absorb(summary);
         }
         let relationships = composer.reduce(
             SynthesisStage::CrossSource,
@@ -318,18 +453,23 @@ impl WorkspaceSynthesis {
             allowance,
             output,
         )?;
+        assembled.absorb(relationships.clone());
         let project = composer.send(
             SynthesisStage::Project,
             stages.project,
-            &relationships,
+            &relationships.text,
             output,
         )?;
-        composer.send(
+        assembled.absorb(project.clone());
+        let mut answer = composer.send_seeded(
             SynthesisStage::Final,
             stages.final_stage,
-            &project,
+            &project.text,
             final_output,
-        )
+            prior.unwrap_or_default(),
+        )?;
+        answer.absorb(assembled);
+        Ok(answer)
     }
 
     /// Every report with the span it came from, in source order.
@@ -361,12 +501,31 @@ impl WorkspaceSynthesis {
 /// with a sentence rather than served with a cascade.
 const MIN_STAGE_INPUT_BYTES: usize = 256;
 
+/// Most continuations one answer may be assembled from, after its first generation.
+///
+/// This bounds *requests*, not answer length: a stage that keeps producing a sentence at a time is
+/// a stage that is not going to finish, and each attempt is a real metered request. A provider that
+/// finishes inside this bound ends the answer normally; one that does not is reported as incomplete
+/// with its own stated reason rather than being offered an unbounded loop.
+pub const MAX_CONTINUATIONS: u32 = 3;
+
+/// Smallest tail of an answer worth carrying back as the point to continue from.
+///
+/// Below this the model cannot see enough of its own sentence to finish it, and a continuation would
+/// be a fresh guess rather than a continuation.
+const MIN_CONTINUATION_TAIL_BYTES: usize = 512;
+
+/// Largest tail carried back, so a very long answer does not crowd out the evidence it is about.
+const MAX_CONTINUATION_TAIL_BYTES: usize = 16 * 1024;
+
 struct Composer<'a, F> {
     instructions: &'a str,
     objective: &'a str,
     coverage: &'a str,
     budget: AnalysisBudget,
     retry: SynthesisRetry,
+    /// Most continuations one stage may be assembled from.
+    continuations: u32,
     infer: F,
 }
 
@@ -397,6 +556,11 @@ where
             .iter()
             .map(|msg| msg.content.len() as u64)
             .sum();
+        self.room(overhead, output)
+    }
+
+    /// Bytes of input room left once `overhead` and the answer allowance are taken out.
+    fn room(&self, overhead: u64, output: u64) -> usize {
         self.budget
             .context
             .saturating_sub(overhead)
@@ -405,7 +569,61 @@ where
             .min(64 * 1024) as usize
     }
 
-    /// Ask one stage, growing its allowance at most [`SynthesisRetry::attempts`] times.
+    /// The messages of the request that continues an answer this stage already began, with the tail
+    /// of the answer they carry back.
+    ///
+    /// The evidence the stage ran with is kept whenever it still fits beside a usable tail, because
+    /// that is what the answer is about. When it does not fit, the answer's own tail wins: the model
+    /// has already read the evidence, and what it needs to finish a sentence is the sentence. That
+    /// is also what lets a small window continue an answer it could never have re-sent whole.
+    fn continuation_messages(
+        &self,
+        stage: &str,
+        input: &str,
+        answer: &str,
+        allowance: u64,
+    ) -> Option<(Vec<Message>, usize)> {
+        let characters = reply_limit(allowance) / BYTES_PER_CHAR as usize;
+        let boundary = answer_continuation::Boundary::of(answer);
+        let instruction = answer_continuation::continuation_instruction(&boundary);
+        let system = self.messages(stage, "", characters)[0].content.clone();
+        // The objective and the coverage sentence are fixed; only the payload and the tail share
+        // what is left.
+        let header = format!("{}\n{}\n\n", self.objective, self.coverage);
+        let overhead = system.len() as u64 + header.len() as u64 + instruction.len() as u64;
+        let room = self.room(overhead, allowance);
+        if room < MIN_CONTINUATION_TAIL_BYTES {
+            return None;
+        }
+        let room_for_input = room.saturating_sub(MIN_CONTINUATION_TAIL_BYTES);
+        let carried_input = if input.len() <= room_for_input {
+            input
+        } else {
+            ""
+        };
+        let tail_budget = room
+            .saturating_sub(carried_input.len())
+            .min(MAX_CONTINUATION_TAIL_BYTES);
+        let tail = answer_continuation::tail(answer, tail_budget);
+        let messages = answer_continuation::continuation_messages(
+            system,
+            format!("{header}{carried_input}"),
+            tail,
+            &boundary,
+        );
+        Some((messages, tail.len()))
+    }
+
+    /// Ask one stage, preserving and continuing an answer that stops at its allowance.
+    ///
+    /// The order matters and is the point of this function:
+    ///
+    /// 1. a complete answer is accepted as it is;
+    /// 2. a stage that stopped at its allowance *having written something* keeps that text and is
+    ///    asked to continue it, because regenerating it would pay twice for the same words;
+    /// 3. a stage that stopped at its allowance having written nothing — the allowance went to
+    ///    reasoning, or the model answered with silence — is retried with a wider allowance within
+    ///    [`SynthesisRetry::attempts`], because there is nothing to preserve.
     ///
     /// Growth is only attempted when the larger allowance still leaves the request's own input room,
     /// because asking for more output by evicting the evidence is how a stage "succeeds" with an
@@ -417,46 +635,142 @@ where
         instructions: &str,
         input: &str,
         output: u64,
-    ) -> Result<String, LlmError> {
+    ) -> Result<ComposedAnswer, LlmError> {
+        self.send_seeded(stage, instructions, input, output, "")
+    }
+
+    /// The same, beginning from an answer that already exists, so the first request continues it.
+    ///
+    /// An empty `seed` is exactly [`Self::send`]: there is nothing to continue and the stage asks
+    /// for its answer in the ordinary way.
+    fn send_seeded(
+        &mut self,
+        stage: SynthesisStage,
+        instructions: &str,
+        input: &str,
+        output: u64,
+        seed: &str,
+    ) -> Result<ComposedAnswer, LlmError> {
         let mut allowance = output;
         let mut attempt = 0u32;
+        let mut answer = seed.to_string();
+        let mut record = ContinuationRecord::default();
+        let mut guard = Continuation::new(self.continuations);
+        if !answer.is_empty() {
+            // The owner is looking at this text already, so the record says so from the start.
+            record.continuations = 1;
+        }
         loop {
-            if input.len() > self.capacity(instructions, allowance) {
-                return Err(context_error());
-            }
+            let continuing = !answer.is_empty();
+            let messages = if continuing {
+                let Some((messages, _)) =
+                    self.continuation_messages(instructions, input, &answer, allowance)
+                else {
+                    // The answer so far is still the owner's: it is returned, and said to be short.
+                    record.incomplete = true;
+                    record.stopped = Some(ContinuationStop::Context);
+                    return Ok(ComposedAnswer {
+                        text: answer,
+                        continuation: Some(record),
+                    });
+                };
+                messages
+            } else {
+                if input.len() > self.capacity(instructions, allowance) {
+                    return Err(context_error());
+                }
+                let characters = reply_limit(allowance) / BYTES_PER_CHAR as usize;
+                self.messages(instructions, input, characters).to_vec()
+            };
             let characters = reply_limit(allowance) / BYTES_PER_CHAR as usize;
-            let messages = self.messages(instructions, input, characters);
             let request = SynthesisRequest {
-                messages: messages.into(),
+                messages,
                 stage,
                 output_tokens: allowance,
                 reply_characters: characters,
                 attempt,
             };
+            attempt += 1;
             match (self.infer)(request) {
                 Ok(reply) => {
+                    if continuing {
+                        let joined = answer_continuation::append(&mut answer, &reply);
+                        record.continuations += 1;
+                        // A provider that finished normally ended the answer, whatever the guard
+                        // would have permitted next. The guard only judges whether to ask again.
+                        if joined.repeated > 0 && joined.appended == 0 {
+                            record.incomplete = true;
+                            record.stopped =
+                                Some(ContinuationStop::Guard(StopReason::NoProgress.key()));
+                        }
+                        return Ok(ComposedAnswer {
+                            text: answer,
+                            continuation: Some(record),
+                        });
+                    }
                     if reply.trim().is_empty() || reply.len() > reply_limit(allowance) {
                         return Err(LlmError::new(
                             "The model did not return a complete bounded synthesis.",
                         ));
                     }
-                    return Ok(reply);
+                    return Ok(ComposedAnswer::whole(reply));
                 }
-                Err(SynthesisFailure::OutputLimited(error)) => {
-                    if attempt >= self.retry.attempts {
-                        return Err(error);
+                Err(SynthesisFailure::OutputLimited { error, content }) => {
+                    if continuing {
+                        let joined = answer_continuation::append(&mut answer, &content);
+                        record.continuations += 1;
+                        match guard.observe(joined, &content) {
+                            Ok(()) => continue,
+                            Err(stop) => {
+                                record.incomplete = true;
+                                record.stopped = Some(ContinuationStop::Guard(stop.key()));
+                                return Ok(ComposedAnswer {
+                                    text: answer,
+                                    continuation: Some(record),
+                                });
+                            }
+                        }
                     }
-                    let grown = allowance
-                        .saturating_mul(2)
-                        .min(self.retry.ceiling)
-                        .max(allowance);
-                    if grown == allowance || input.len() > self.capacity(instructions, grown) {
-                        return Err(error);
+                    if content.trim().is_empty() {
+                        // Nothing to preserve, so the only way forward is a wider allowance.
+                        if attempt > self.retry.attempts {
+                            return Err(error);
+                        }
+                        let grown = allowance
+                            .saturating_mul(2)
+                            .min(self.retry.ceiling)
+                            .max(allowance);
+                        if grown == allowance || input.len() > self.capacity(instructions, grown) {
+                            return Err(error);
+                        }
+                        allowance = grown;
+                        continue;
                     }
-                    allowance = grown;
-                    attempt += 1;
+                    // The stage wrote most of an answer before it stopped: keep it and continue.
+                    answer = content;
+                    if !guard.may_continue() {
+                        record.incomplete = true;
+                        record.stopped =
+                            Some(ContinuationStop::Guard(StopReason::AttemptsUsed.key()));
+                        return Ok(ComposedAnswer {
+                            text: answer,
+                            continuation: Some(record),
+                        });
+                    }
                 }
-                Err(SynthesisFailure::Other(error)) => return Err(error),
+                Err(SynthesisFailure::Other(error)) => {
+                    if continuing {
+                        // A real failure during a continuation does not discard the answer: the
+                        // owner keeps what arrived, and the reason it stopped is stated.
+                        record.incomplete = true;
+                        record.stopped = Some(ContinuationStop::Generation(error.message));
+                        return Ok(ComposedAnswer {
+                            text: answer,
+                            continuation: Some(record),
+                        });
+                    }
+                    return Err(error);
+                }
             }
         }
     }
@@ -468,7 +782,8 @@ where
         mut inputs: Vec<String>,
         allowance: usize,
         output: u64,
-    ) -> Result<String, LlmError> {
+    ) -> Result<ComposedAnswer, LlmError> {
+        let mut assembled = ComposedAnswer::default();
         loop {
             let mut groups = Vec::new();
             let mut group = String::new();
@@ -484,12 +799,20 @@ where
             if !group.is_empty() {
                 groups.push(group);
             }
-            inputs = groups
+            let answers = groups
                 .into_iter()
                 .map(|group| self.send(stage, instructions, &group, output))
                 .collect::<Result<Vec<_>, _>>()?;
+            let mut texts = Vec::with_capacity(answers.len());
+            for answer in answers {
+                texts.push(answer.text.clone());
+                assembled.absorb(answer);
+            }
+            inputs = texts;
             if inputs.len() <= 1 {
-                return inputs.pop().ok_or_else(context_error);
+                let text = inputs.pop().ok_or_else(context_error)?;
+                assembled.text = text;
+                return Ok(assembled);
             }
             // After one level, any two summaries fit in the next request.
         }
@@ -549,7 +872,7 @@ mod tests {
         draft: DocumentDraft,
         ranges: Vec<Vec<RangeSpan>>,
         context: u64,
-    ) -> (Result<String, LlmError>, Vec<(String, String)>) {
+    ) -> (Result<ComposedAnswer, LlmError>, Vec<(String, String)>) {
         let (outcome, seen, _stages) = run_with_stages(draft, ranges, context);
         (outcome, seen)
     }
@@ -559,7 +882,7 @@ mod tests {
 
     /// The outcome of a recorded run, the requests it made and the stage each belonged to.
     type RecordedRun = (
-        Result<String, LlmError>,
+        Result<ComposedAnswer, LlmError>,
         Vec<SeenRequest>,
         Vec<(SynthesisStage, u64)>,
     );
@@ -682,7 +1005,7 @@ mod tests {
         let (draft, ranges) = draft(&["first findings", "second findings"], 512);
         let synthesis = WorkspaceSynthesis::new(draft, ranges).unwrap();
         let mut asked = Vec::new();
-        let outcome: Result<String, LlmError> = synthesis.compose_in_stages(
+        let outcome: Result<ComposedAnswer, LlmError> = synthesis.compose_in_stages(
             "instructions",
             &budget(4_096),
             SynthesisStages::ANSWER,
@@ -771,5 +1094,321 @@ mod tests {
             "the refusal must say what is wrong: {}",
             error.message
         );
+    }
+
+    /// Every request one composed answer made, in order.
+    struct Recorded {
+        /// The system instruction of each request.
+        system: Vec<String>,
+        /// The whole conversation of each request.
+        messages: Vec<Vec<rc_llm::Message>>,
+        /// The allowance each request asked for.
+        allowances: Vec<u64>,
+        /// The resolved answer.
+        answer: ComposedAnswer,
+    }
+
+    /// Compose one final answer from one source through a scripted provider.
+    ///
+    /// `scripts` is what the provider answers, request by request: `Ok` is a normal finish with that
+    /// text, `Err` is the failure this stage hands back. A script that runs out answers normally.
+    fn scripted(
+        reports: &[&str],
+        context: u64,
+        scripts: Vec<Result<&str, SynthesisFailure>>,
+    ) -> Recorded {
+        let (draft, ranges) = draft(reports, 512);
+        let synthesis = WorkspaceSynthesis::new(draft, ranges).unwrap();
+        let mut recorded = Recorded {
+            system: Vec::new(),
+            messages: Vec::new(),
+            allowances: Vec::new(),
+            answer: ComposedAnswer::default(),
+        };
+        let mut scripts = scripts.into_iter();
+        let outcome = synthesis.compose_in_stages(
+            "instructions",
+            &budget(context),
+            SynthesisStages::ANSWER,
+            |request| {
+                recorded.system.push(request.messages[0].content.clone());
+                recorded.messages.push(request.messages.clone());
+                recorded.allowances.push(request.output_tokens);
+                scripts
+                    .next()
+                    .unwrap_or(Ok("the rest of the answer."))
+                    .map(str::to_string)
+            },
+        );
+        recorded.answer = outcome.expect("the composition produced an answer");
+        recorded
+    }
+
+    /// The owner's own failure: a detailed answer cut off by the provider's allowance.
+    ///
+    /// The text that did arrive is kept and continued, not thrown away and paid for twice.
+    #[test]
+    fn a_length_limited_answer_is_kept_and_continued_instead_of_regenerated() {
+        let recorded = scripted(
+            &["first findings", "second findings"],
+            16_384,
+            vec![
+                // The provider wrote most of an answer and stopped at its allowance.
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("the provider reported length"),
+                    "The reader validates the target before every read",
+                )),
+                // The continuation finishes the sentence.
+                Ok(", and commits the finding afterward."),
+            ],
+        );
+        assert_eq!(
+            recorded.messages.len(),
+            2,
+            "one continuation, not a regeneration: {:?}",
+            recorded.allowances
+        );
+        assert_eq!(
+            recorded.answer.text,
+            "The reader validates the target before every read, and commits the finding afterward."
+        );
+        let record = recorded
+            .answer
+            .continuation
+            .as_ref()
+            .expect("the answer was continued");
+        assert_eq!(record.continuations, 1);
+        // The continuation finished normally, so the answer is whole.
+        assert!(!record.incomplete, "{record:?}");
+        assert_eq!(record.stopped, None);
+        // The second request carries the answer so far as an assistant turn, which is what makes it
+        // a continuation of that answer rather than a second attempt at the same question.
+        let second = &recorded.messages[1];
+        assert_eq!(second.len(), 4, "system, payload, answer, instruction");
+        assert_eq!(second[2].role, rc_llm::Role::Assistant);
+        assert_eq!(
+            second[2].content,
+            "The reader validates the target before every read"
+        );
+        assert_eq!(second[3].role, rc_llm::Role::User);
+        assert!(
+            second[3]
+                .content
+                .contains("Continue it from exactly the character"),
+            "{}",
+            second[3].content
+        );
+    }
+
+    /// A continuation is not a regeneration: the original evidence is not asked for again in the
+    /// same words, the allowance is not reduced, and no completed request is repeated unchanged.
+    #[test]
+    fn a_continuation_neither_raises_the_allowance_nor_repeats_the_first_request() {
+        let recorded = scripted(
+            &["first findings", "second findings"],
+            16_384,
+            vec![
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    "An answer that stopped",
+                )),
+                Ok(" and finished."),
+            ],
+        );
+        assert_eq!(
+            recorded.allowances[0], recorded.allowances[1],
+            "a continuation continues the same answer at the same allowance: {:?}",
+            recorded.allowances
+        );
+        assert_ne!(
+            recorded.messages[0], recorded.messages[1],
+            "the continuation is a different request, not a replay"
+        );
+    }
+
+    /// A stage that stopped at its allowance having written nothing has nothing to preserve, so the
+    /// established behaviour stands: a wider allowance, once, and then the provider's own reason.
+    #[test]
+    fn a_length_finish_with_no_text_is_still_grown_and_retried() {
+        let recorded = scripted(
+            &["first findings", "second findings"],
+            16_384,
+            vec![
+                Err(SynthesisFailure::output_limited(LlmError::new(
+                    "Synthesis stopped with the provider reason length.",
+                ))),
+                Ok("the detailed answer"),
+            ],
+        );
+        assert_eq!(recorded.answer.text, "the detailed answer");
+        assert!(
+            recorded.allowances[1] > recorded.allowances[0],
+            "the retry asked for more room: {:?}",
+            recorded.allowances
+        );
+        assert_eq!(
+            recorded.answer.continuation, None,
+            "nothing was preserved, so there is no continuation record"
+        );
+    }
+
+    /// A continuation that keeps stopping is bounded, and the owner is told what stopped it.
+    #[test]
+    fn a_continuation_that_never_finishes_is_bounded_and_reported_incomplete() {
+        let mut scripts = Vec::new();
+        for index in 0..MAX_CONTINUATIONS + 4 {
+            scripts.push(Err(SynthesisFailure::output_limited_with(
+                LlmError::new("the provider reported length"),
+                format!(" sentence {index} that keeps going"),
+            )));
+        }
+        let recorded = scripted(&["first findings"], 16_384, scripts);
+        let record = recorded
+            .answer
+            .continuation
+            .as_ref()
+            .expect("a continuation record");
+        assert!(record.incomplete, "the answer is short and says so");
+        assert_eq!(
+            record.continuations, MAX_CONTINUATIONS,
+            "the bound is a number of continuations, not a length"
+        );
+        assert!(
+            matches!(
+                record.stopped,
+                Some(ContinuationStop::Guard(key)) if key == StopReason::AttemptsUsed.key()
+            ),
+            "{:?}",
+            record.stopped
+        );
+        // Every preserved sentence is still in the answer: the bound stops requests, not text.
+        for index in 0..MAX_CONTINUATIONS as usize {
+            assert!(
+                recorded.answer.text.contains(&format!("sentence {index}")),
+                "{}",
+                recorded.answer.text
+            );
+        }
+    }
+
+    /// A model that repeats itself is not paid for indefinitely.
+    #[test]
+    fn a_repeating_continuation_stops_on_repetition() {
+        let repeat = "the same sentence, verbatim, again";
+        let recorded = scripted(
+            &["first findings"],
+            16_384,
+            vec![
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    repeat,
+                )),
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    repeat,
+                )),
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    repeat,
+                )),
+            ],
+        );
+        let record = recorded.answer.continuation.as_ref().expect("a record");
+        assert!(record.incomplete);
+        assert_eq!(
+            record.stopped,
+            Some(ContinuationStop::Guard(StopReason::Repeated.key())),
+            "{record:?}"
+        );
+        assert_eq!(
+            recorded.answer.text, repeat,
+            "the repeated text is not concatenated again"
+        );
+        assert_eq!(
+            record.continuations, 2,
+            "the repeat was accepted once and detected on the next"
+        );
+    }
+
+    /// A provider failure during a continuation keeps the answer that did arrive.
+    #[test]
+    fn a_provider_failure_during_a_continuation_keeps_the_partial_answer() {
+        let recorded = scripted(
+            &["first findings"],
+            16_384,
+            vec![
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    "The answer so far, which is worth keeping",
+                )),
+                Err(SynthesisFailure::other(LlmError::new(
+                    "the connection closed",
+                ))),
+            ],
+        );
+        assert_eq!(
+            recorded.answer.text,
+            "The answer so far, which is worth keeping"
+        );
+        let record = recorded.answer.continuation.as_ref().expect("a record");
+        assert!(record.incomplete);
+        assert_eq!(
+            record.stopped,
+            Some(ContinuationStop::Generation(
+                "the connection closed".to_string()
+            ))
+        );
+    }
+
+    /// The join across a Markdown table boundary keeps exactly one header.
+    #[test]
+    fn a_continuation_in_the_middle_of_a_table_keeps_one_header_and_copies_coherently() {
+        let recorded = scripted(
+            &["first findings"],
+            16_384,
+            vec![
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    "| Risk | Evidence |\n| --- | --- |\n| Silent truncation | The provider reported",
+                )),
+                Ok(" the finish reason length. |\n| Lost findings | None observed. |"),
+            ],
+        );
+        let text = &recorded.answer.text;
+        assert_eq!(text.matches("| Risk |").count(), 1, "{text}");
+        assert_eq!(text.matches("| --- | --- |").count(), 1, "{text}");
+        assert!(text.contains("the finish reason length. |"), "{text}");
+        // Every line of the table is a row, so the joined answer is still one table.
+        for line in text.lines().skip(2) {
+            assert!(line.starts_with('|'), "{line}");
+        }
+        // The copied answer is the text, so a copy of it is one coherent table.
+        assert_eq!(text.lines().count(), 4, "{text}");
+    }
+
+    /// A continuation request has to fit the window it is sent to, whatever the answer's length.
+    #[test]
+    fn every_continuation_request_fits_the_model_window() {
+        let long = "z".repeat(9_000);
+        let recorded = scripted(
+            &["first findings"],
+            4_096,
+            vec![
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("length"),
+                    long.clone(),
+                )),
+                Ok(" and the answer ends."),
+            ],
+        );
+        for (system, messages) in recorded.system.iter().zip(&recorded.messages) {
+            let bytes: usize = messages.iter().map(|message| message.content.len()).sum();
+            assert!(
+                bytes < 4_096,
+                "a continuation outgrew the window: {bytes} bytes with {system}"
+            );
+        }
+        // The answer itself is kept whole even though the request could not carry all of it.
+        assert!(recorded.answer.text.starts_with(&long));
     }
 }

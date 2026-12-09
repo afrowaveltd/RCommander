@@ -257,9 +257,12 @@ fn a_real_model_reads_and_consolidates_a_czech_transcript_within_the_budget() {
             stages.push((request.stage, reply.done_reason.clone()));
             match reply.done_reason.as_deref() {
                 Some("stop") => Ok(reply.content),
+                // A stage that stopped at its allowance keeps what it wrote: PA.3a continues that
+                // text instead of paying for it a second time, so the harness must hand it over.
                 Some("length" | "max_tokens" | "max_output_tokens") => Err(
-                    rc_runtime::workspace_synthesis::SynthesisFailure::output_limited(
+                    rc_runtime::workspace_synthesis::SynthesisFailure::output_limited_with(
                         rc_llm::LlmError::new("the stage stopped at its output allowance"),
+                        reply.content,
                     ),
                 ),
                 other => Err(rc_runtime::workspace_synthesis::SynthesisFailure::other(
@@ -270,6 +273,7 @@ fn a_real_model_reads_and_consolidates_a_czech_transcript_within_the_budget() {
         .unwrap_or_else(|error| panic!("the consolidation finished: {error}"));
 
     let elapsed = started.elapsed();
+    let answer = answer.text;
     println!(
         "evidence: ranges={} coverage={}/{} bytes stages={:?} prompt_tokens={} answer_tokens={} \
          answer_chars={} elapsed={:.1}s",

@@ -2276,3 +2276,14 @@ authors = ["RCommander contributors"]
 "workspace.budget.stage_failure" = "Last consolidation failure: {stage} — provider reason {reason}, {generated} of {effective} permitted output tokens ({reasoning} of them reasoning)"
 "workspace.synthesis.output_next" = "Retry synthesis will ask for {tokens} output tokens."
 "workspace.synthesis.output_no_room" = "No larger allowance fits this window."
+
+# Answer-preserving continuation (PA.3a). A continued answer says so in its own transcript line, so
+# a reader of a copied conversation is never shown a truncated answer as if it were whole.
+"workspace.continuation.continued" = "This answer was continued after the provider reached its output limit."
+"workspace.continuation.incomplete" = "The provider reached its output limit again, so this answer may still be missing its end."
+"workspace.continuation.stopped" = "It was not continued further: {reason}"
+"workspace.continuation.stop.attempts" = "the bounded number of continuations was used."
+"workspace.continuation.stop.no_progress" = "the model stopped adding new text."
+"workspace.continuation.stop.repeated" = "the model repeated itself instead of continuing."
+"workspace.continuation.stop.context" = "the model's usable window cannot carry the continuation."
+"workspace.continuation.stop.unknown" = "no reason was stated."

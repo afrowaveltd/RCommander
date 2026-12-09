@@ -2220,3 +2220,14 @@ authors = ["RCommander contributors"]
 "workspace.budget.stage_failure" = "آخر إخفاق في التوحيد: {stage} — سبب المزوّد {reason}، {generated} من {effective} رمزًا مسموحًا للإخراج ({reasoning} منها استدلال)"
 "workspace.synthesis.output_next" = "ستطلب إعادة التوليد {tokens} رمزًا للإخراج."
 "workspace.synthesis.output_no_room" = "لا يتّسع هذا السياق لحدّ أكبر."
+
+# الحفاظ على الإجابة ومتابعتها (PA.3a). الإجابة المُكمَلة تُصرّح بذلك في سطرها الخاص في النص،
+# حتى لا يرى قارئ محادثة منسوخة إجابةً مقطوعة على أنها كاملة.
+"workspace.continuation.continued" = "أُكمِلت هذه الإجابة بعد أن بلغ المزوّد حدّ طول الإخراج."
+"workspace.continuation.incomplete" = "بلغ المزوّد حدّ طول الإخراج مرة أخرى، لذا قد تكون نهاية هذه الإجابة ناقصة."
+"workspace.continuation.stopped" = "لم تُستكمل أكثر من ذلك: {reason}"
+"workspace.continuation.stop.attempts" = "استُهلك العدد المحدود من المتابعات."
+"workspace.continuation.stop.no_progress" = "توقّف النموذج عن إضافة نص جديد."
+"workspace.continuation.stop.repeated" = "كرّر النموذج نفسه بدل أن يتابع."
+"workspace.continuation.stop.context" = "نافذة النموذج المتاحة لا تتّسع للمتابعة."
+"workspace.continuation.stop.unknown" = "لم يُذكر سبب."

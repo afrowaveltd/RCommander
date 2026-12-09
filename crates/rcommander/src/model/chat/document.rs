@@ -540,15 +540,20 @@ impl Model {
                         )
                         .map_err(SynthesisFailure::other)?;
                         // A stage that ran out of room may finish with more of it; anything else
-                        // would fail the same way, so only the first is retryable.
+                        // would fail the same way, so only the first is retryable. The text the
+                        // stage wrote is handed over with the reason: the composer continues that
+                        // answer rather than paying to write those words a second time.
                         let limited = matches!(
                             reply.done_reason.as_deref(),
                             Some("length" | "max_tokens" | "max_output_tokens")
                         );
                         if limited {
-                            return Err(SynthesisFailure::output_limited(rc_llm::LlmError::new(
-                                "The model stopped before completing the workspace synthesis stage.",
-                            )));
+                            return Err(SynthesisFailure::output_limited_with(
+                                rc_llm::LlmError::new(
+                                    "The model stopped before completing the workspace synthesis stage.",
+                                ),
+                                reply.content,
+                            ));
                         }
                         if reply.wants_tools() {
                             return Err(SynthesisFailure::other(rc_llm::LlmError::new(
@@ -556,7 +561,9 @@ impl Model {
                             )));
                         }
                         Ok(reply.content)
-                    }).map_err(|error| error.to_string())
+                    })
+                    .map(|answer| answer.text)
+                    .map_err(|error| error.to_string())
                 }
             };
             let _ = sender.send(result);

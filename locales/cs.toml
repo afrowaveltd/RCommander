@@ -2273,3 +2273,14 @@ authors = ["RCommander contributors"]
 "workspace.budget.stage_failure" = "Poslední selhání sloučení: {stage} — důvod poskytovatele {reason}, {generated} z {effective} povolených výstupních tokenů ({reasoning} z nich úvaha)"
 "workspace.synthesis.output_next" = "Opakovaná syntéza si vyžádá {tokens} výstupních tokenů."
 "workspace.synthesis.output_no_room" = "Do tohoto okna se větší limit nevejde."
+
+# Zachování a pokračování odpovědi (PA.3a). Pokračovaná odpověď to uvádí ve svém vlastním řádku
+# přepisu, takže čtenář zkopírované konverzace nikdy neuvidí zkrácenou odpověď jako úplnou.
+"workspace.continuation.continued" = "Tato odpověď byla doplněna poté, co poskytovatel dosáhl svého limitu výstupu."
+"workspace.continuation.incomplete" = "Poskytovatel znovu dosáhl svého limitu výstupu, takže tato odpověď může stále postrádat svůj konec."
+"workspace.continuation.stopped" = "Dále se nepokračovalo: {reason}"
+"workspace.continuation.stop.attempts" = "byl vyčerpán omezený počet doplnění."
+"workspace.continuation.stop.no_progress" = "model přestal přidávat nový text."
+"workspace.continuation.stop.repeated" = "model se opakoval místo aby pokračoval."
+"workspace.continuation.stop.context" = "použitelné okno modelu nepojme pokračování."
+"workspace.continuation.stop.unknown" = "důvod nebyl uveden."

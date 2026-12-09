@@ -99,103 +99,137 @@ impl ProgressivePass {
         let mut last_reply = None;
         let mut dispatch_error = None;
         let mut stage_failure: Option<StageFailure> = None;
-        let answer = synthesis.compose_in_stages(
-            instructions,
-            &budget,
-            SynthesisStages::ANSWER,
-            |request: SynthesisRequest| {
-                if control.is_cancelled() {
-                    return Err(SynthesisFailure::other(LlmError::new(
-                        "Synthesis was cancelled.",
-                    )));
-                }
-                // Recheck identity and access between stages. The surrounding
-                // fingerprint checks also cover rewrites that metadata can miss.
-                let now = chrono::Utc::now().timestamp();
-                if let Some(source) = self.session.sources.iter_mut().find(|source| {
-                    !source.findings.is_empty()
-                        && source.target.validate(&round.policy, now).is_err()
-                }) {
-                    source.invalidate(emit);
-                    return Err(SynthesisFailure::other(LlmError::new(
-                        "A source changed during synthesis.",
-                    )));
-                }
-                // Every ceiling that applies to this stage, in one place: the stage's own
-                // allowance, the analysis ceiling the owner authorized, and the window.
-                let effective = request.output_tokens.min(self.retry_output_tokens);
-                if effective < self.minimum_output_tokens {
-                    stage_failure = Some(StageFailure {
-                        stage: request.stage,
-                        requested: request.output_tokens,
-                        effective,
-                        generated: None,
-                        reasoning: None,
-                        reason: None,
-                    });
-                    return Err(SynthesisFailure::other(LlmError::new(
-                        "The synthesis output budget cannot fit the configured generation settings.",
-                    )));
-                }
-                let RoundReply { reply, metrics, .. } =
-                    match call_once(&request.messages, &[], Some(effective)) {
-                        Ok(round) => round.into(),
-                        Err(error) => {
-                            dispatch_error = Some(error);
-                            return Err(SynthesisFailure::other(LlmError::new(
-                                "Synthesis dispatch failed.",
-                            )));
-                        }
-                    };
-                if control.is_cancelled() {
-                    return Err(SynthesisFailure::other(LlmError::new(
-                        "Synthesis was cancelled.",
-                    )));
-                }
-                if let Some(rejection) = stage_rejection(&reply, effective) {
-                    // Recorded before the error leaves this closure: the composer reports one
-                    // failure, and the owner needs to know which stage produced it.
-                    stage_failure = Some(StageFailure {
-                        stage: request.stage,
-                        requested: request.output_tokens,
-                        effective,
-                        generated: reply.answer_tokens,
-                        reasoning: metrics.reasoning_tokens,
-                        reason: reply.done_reason.clone(),
-                    });
-                    return Err(if rejection.output_limited {
-                        SynthesisFailure::output_limited(rejection.error)
-                    } else {
-                        SynthesisFailure::other(rejection.error)
-                    });
-                }
-                let content = reply.content.clone();
-                last_reply = Some(reply);
-                Ok(content)
-            },
-        );
+        // A Continue action finishes the answer the owner already has. Read before the inference
+        // closure takes its borrow of the session.
+        let prior = self.session.synthesis_partial.take();
+        let mut infer = |request: SynthesisRequest| {
+            if control.is_cancelled() {
+                return Err(SynthesisFailure::other(LlmError::new(
+                    "Synthesis was cancelled.",
+                )));
+            }
+            // Recheck identity and access between stages. The surrounding
+            // fingerprint checks also cover rewrites that metadata can miss.
+            let now = chrono::Utc::now().timestamp();
+            if let Some(source) = self.session.sources.iter_mut().find(|source| {
+                !source.findings.is_empty() && source.target.validate(&round.policy, now).is_err()
+            }) {
+                source.invalidate(emit);
+                return Err(SynthesisFailure::other(LlmError::new(
+                    "A source changed during synthesis.",
+                )));
+            }
+            // Every ceiling that applies to this stage, in one place: the stage's own
+            // allowance, the analysis ceiling the owner authorized, and the window.
+            let effective = request.output_tokens.min(self.retry_output_tokens);
+            if effective < self.minimum_output_tokens {
+                stage_failure = Some(StageFailure {
+                    stage: request.stage,
+                    requested: request.output_tokens,
+                    effective,
+                    generated: None,
+                    reasoning: None,
+                    reason: None,
+                });
+                return Err(SynthesisFailure::other(LlmError::new(
+                    "The synthesis output budget cannot fit the configured generation settings.",
+                )));
+            }
+            let RoundReply { reply, metrics, .. } =
+                match call_once(&request.messages, &[], Some(effective)) {
+                    Ok(round) => round.into(),
+                    Err(error) => {
+                        dispatch_error = Some(error);
+                        return Err(SynthesisFailure::other(LlmError::new(
+                            "Synthesis dispatch failed.",
+                        )));
+                    }
+                };
+            if control.is_cancelled() {
+                return Err(SynthesisFailure::other(LlmError::new(
+                    "Synthesis was cancelled.",
+                )));
+            }
+            if let Some(rejection) = stage_rejection(&reply, effective) {
+                // Recorded before the error leaves this closure: the composer reports one
+                // failure, and the owner needs to know which stage produced it.
+                stage_failure = Some(StageFailure {
+                    stage: request.stage,
+                    requested: request.output_tokens,
+                    effective,
+                    generated: reply.answer_tokens,
+                    reasoning: metrics.reasoning_tokens,
+                    reason: reply.done_reason.clone(),
+                });
+                return Err(if rejection.output_limited {
+                    // The text this stage did produce is handed over with the failure. PA.3a
+                    // continues that text rather than paying to write it again, so the words
+                    // the owner is about to read are the words the model already wrote.
+                    SynthesisFailure::output_limited_with(rejection.error, reply.content.clone())
+                } else {
+                    SynthesisFailure::other(rejection.error)
+                });
+            }
+            let content = reply.content.clone();
+            last_reply = Some(reply);
+            Ok(content)
+        };
+        // The accepted findings are not reduced again and the text already read is not written a
+        // second time, whether this answer is composed fresh or continued.
+        let answer = match prior.as_deref() {
+            Some(prior) => synthesis.continue_in_stages(
+                instructions,
+                &budget,
+                SynthesisStages::ANSWER,
+                prior,
+                &mut infer,
+            ),
+            None => synthesis.compose_in_stages(
+                instructions,
+                &budget,
+                SynthesisStages::ANSWER,
+                &mut infer,
+            ),
+        };
         if control.is_cancelled() {
             return Err(RoundError::Message("Synthesis was cancelled.".into()));
         }
         let verification = self.verify_synthesis_evidence(round, control, emit);
-        if let Some(failure) = stage_failure {
-            // The findings stay exactly as they were; this only says what stopped and what the
-            // application measured while it did.
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                // The findings stay exactly as they were; this only says what stopped and what the
+                // application measured while it did.
+                if let Some(failure) = stage_failure {
+                    emit(ChatEvent::SynthesisOutputLimit(Box::new(failure_view(
+                        &failure, &budget,
+                    ))));
+                }
+                return Err(
+                    dispatch_error.unwrap_or_else(|| RoundError::Message(error.to_string()))
+                );
+            }
+        };
+        verification?;
+        // A stage that reached its allowance and could not be continued leaves an answer that is
+        // visibly short. Reporting the stage and the limits is still what the owner needs, and it is
+        // now reported *beside* the answer rather than instead of it.
+        if answer.incomplete()
+            && let Some(failure) = stage_failure
+        {
             emit(ChatEvent::SynthesisOutputLimit(Box::new(failure_view(
                 &failure, &budget,
             ))));
         }
-        let content = answer.map_err(|error| {
-            dispatch_error.unwrap_or_else(|| RoundError::Message(error.to_string()))
-        })?;
-        verification?;
-        let reply = last_reply
-            .ok_or_else(|| RoundError::Message("Synthesis produced no answer.".into()))?;
+        // The answer itself is what a later Continue resumes from, and the owner of the session
+        // records it from the event below: this pass is a worker copy whose mutations reach the
+        // session only through what it emits.
         emit(ChatEvent::SynthesisCompleted {
-            text: content,
+            text: answer.text,
             partial: synthesis.partial(),
+            continued: answer.continuation,
         });
-        Ok(reply)
+        last_reply.ok_or_else(|| RoundError::Message("Synthesis produced no answer.".into()))
     }
 
     fn verify_synthesis_evidence(

@@ -380,15 +380,66 @@ fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
     );
     assert_eq!(staged.reason.as_deref(), Some("length"));
 
-    // The confirmed findings survive, and the owner is offered the retry.
-    assert!(model.chat_can_retry_analysis_synthesis());
-    let fragments: Vec<&str> = model.chat_session.response_fragments().collect();
+    // The answer that did arrive is kept, and says plainly that it is short. Before PA.3a this
+    // text was discarded and the owner was shown a failure instead of the answer they had paid for.
+    let answer = model
+        .chat_session
+        .lines
+        .iter()
+        .rev()
+        .find(|line| line.speaker == Speaker::Model)
+        .map(|line| line.text.clone())
+        .expect("the partial answer is in the transcript");
     assert!(
-        fragments
+        answer.contains("A partial consolidation that stops mid-answer."),
+        "the text the provider produced is preserved: {answer}"
+    );
+    assert!(
+        answer.contains("may still be missing its end"),
+        "the answer states that it is incomplete: {answer}"
+    );
+    assert!(
+        answer.contains("the model repeated itself"),
+        "the reason continuation stopped is stated: {answer}"
+    );
+    // The answer is one model line, not a fragment plus a note: what the owner copies is the
+    // answer, and its status is part of the same line. This conversation is local evidence, so the
+    // conversation export withholds it by design; the copied text is the line itself.
+    let answers: Vec<&str> = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == Speaker::Model)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(
+        answers.last().copied(),
+        Some(answer.as_str()),
+        "the answer is its own line, distinct from the visible range report"
+    );
+    assert!(
+        model.chat_session.response_is_incomplete(),
+        "the response is recorded as incomplete"
+    );
+
+    // The confirmed per-range findings survive the failed consolidation, so a retry does not have
+    // to read the source again.
+    assert!(model.chat_can_retry_analysis_synthesis());
+    let findings = model.chat_analysis_findings(0);
+    assert!(
+        findings
             .iter()
             .any(|text| text.contains("pointer walks it")),
-        "the accepted findings remain available: {fragments:?}"
+        "the accepted findings remain available: {findings:?}"
     );
+    // And the Continue action starts from this answer rather than from nothing.
+    let kept = model
+        .chat_session
+        .progressive
+        .as_ref()
+        .and_then(|pass| pass.synthesis_partial.clone())
+        .expect("the incomplete answer is kept for the continuation");
+    assert!(kept.contains("A partial consolidation"), "{kept}");
 }
 
 #[test]
@@ -595,10 +646,10 @@ fn a_smaller_replacement_model_continues_without_gaps_or_repeated_spans() {
 }
 
 #[test]
-fn a_length_failure_recovers_inside_one_turn_with_a_bounded_larger_attempt() {
-    // The owner's failure, with a provider that answers once it has room: the turn completes, the
-    // answer is the synthesis, and the recovery is visible as a larger allowance rather than as a
-    // restart of the reading.
+fn a_length_failure_recovers_inside_one_turn_by_continuing_the_answer() {
+    // The owner's failure, with a provider that answers on its next attempt: the turn completes, and
+    // the recovery is a continuation of the answer already written rather than a second attempt at
+    // the same question with more room. Nothing the provider already produced is paid for twice.
     let (model, calls, dir) = small_window_model();
     let calls_for_backend = calls.clone();
     let mut model = model;
@@ -629,15 +680,28 @@ fn a_length_failure_recovers_inside_one_turn_with_a_bounded_larger_attempt() {
         "the recovery succeeded"
     );
 
-    // The final stage was asked twice, the second time with more room.
+    // The final stage was asked twice: the first stopped at its allowance with text worth keeping,
+    // and the second continued that text at the same allowance.
     let requests = calls.lock().unwrap();
     let finals: Vec<u64> = requests
         .iter()
         .filter(|(_, _, prompt)| prompt.contains(SynthesisStages::ANSWER.final_stage))
         .filter_map(|(allowance, _, _)| *allowance)
         .collect();
-    assert_eq!(finals.len(), 2, "one bounded retry: {finals:?}");
-    assert!(finals[1] > finals[0], "{finals:?}");
+    assert_eq!(finals.len(), 2, "one bounded continuation: {finals:?}");
+    assert_eq!(
+        finals[1], finals[0],
+        "a continuation continues the answer; it does not ask for a wider one: {finals:?}"
+    );
+    // The continuation request carries the answer so far, which is what makes it a continuation.
+    let continued = requests
+        .iter()
+        .filter(|(_, _, prompt)| prompt.contains(SynthesisStages::ANSWER.final_stage))
+        .any(|(_, _, prompt)| prompt.contains("A partial consolidation that stops mid-answer."));
+    assert!(
+        continued,
+        "the second request carries the text the first one produced"
+    );
     // The reading was not repeated: every range request carries a different offset.
     let readings = requests
         .iter()

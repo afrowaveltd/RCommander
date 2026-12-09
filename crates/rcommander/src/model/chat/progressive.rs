@@ -129,6 +129,11 @@ pub(super) struct ProgressiveSession {
     /// The Retry synthesis action reuses the accepted evidence; without this it would also reuse
     /// the allowance that was already proved insufficient and fail in exactly the same place.
     pub synthesis_floor: Option<u64>,
+    /// The answer a continuation stopped in, kept so Continue finishes it instead of rewriting it.
+    ///
+    /// Only set when the composition returned an answer that is still short. The text the owner is
+    /// already reading survives the turn, so continuing costs the continuation and not the answer.
+    pub synthesis_partial: Option<String>,
     /// Full saved versions to recheck before a continued workspace pass.
     pub resume_fingerprints: Option<Vec<String>>,
 }
@@ -182,6 +187,7 @@ impl ProgressiveSession {
             ended: false,
             synthesis_failed: false,
             synthesis_floor: None,
+            synthesis_partial: None,
             resume_fingerprints: None,
         }
     }
