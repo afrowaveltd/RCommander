@@ -882,3 +882,36 @@ fn only_the_kinds_that_implement_model_management_claim_it() {
     assert!(!ProviderKind::OllamaCloud.model_management().storage);
     assert!(ProviderKind::OllamaCloud.model_management().discover);
 }
+
+#[test]
+fn reviewed_ollama_rejects_mismatched_identity_before_emitting_text() {
+    use rc_core::policy::Policy;
+    use rc_network::{dns::SystemResolver, egress::EgressBroker};
+
+    let response = concat!(
+        "{\"model\":\"different\",\"message\":{\"content\":\"not approved\"},\"done\":false}\n",
+        "{\"model\":\"fixture:latest\",\"done\":true,\"done_reason\":\"stop\"}\n",
+    );
+    let server = FakeServer::start(vec![("/api/chat".into(), 200, response.into())]);
+    let provider = OllamaProvider::new(&server.base_url);
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(SystemResolver),
+    ));
+    let destination = inference_destination(ProviderKind::Ollama, provider.base_url()).unwrap();
+    let access = broker
+        .approve_inference(destination, "fixture:latest", 1)
+        .unwrap();
+    let request = ChatRequest::new("fixture:latest", vec![Message::user("approved")]);
+    let mut text = String::new();
+    let error = provider
+        .chat_reviewed(&access, &request, &StreamControl::default(), &mut |event| {
+            if let StreamEvent::Text(piece) = event {
+                text.push_str(piece);
+            }
+        })
+        .unwrap_err();
+    assert!(text.is_empty());
+    assert!(error.message.contains("requested: fixture:latest"));
+    assert!(error.message.contains("reported: different"));
+}
