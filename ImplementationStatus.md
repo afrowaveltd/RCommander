@@ -12347,6 +12347,10 @@ real behaviour rather than weakened.
 | Command | Result |
 | --- | --- |
 | `cargo test --locked --workspace` | 3,423 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,400 passed, 0 failed, 16 ignored |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
 | `cargo fmt --all --check` | Exit 0 |
 | `cargo test --locked -p rc-i18n` | 83 passed |
