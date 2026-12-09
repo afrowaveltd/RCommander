@@ -12073,3 +12073,86 @@ configuration, and it is not the reference Core i5 notebook. Both remain open.
   with its text intact. The session-level retry exists for a synthesis only.
 - The Arabic bidirectional layout, Windows native acceptance and the reference
   Core i5 notebook remain untested, as recorded below.
+
+### UX.3d.1 shared document structure and PDF page text
+
+The handoff named versioned PDF page extraction as the next document slice. This
+is its foundation, and deliberately only its foundation: the structure both the
+preview and AI-assisted reading need, plus a bounded PDF text reader on top of
+it. Nothing is wired to a surface yet, so no capability is claimed beyond what
+the tests exercise.
+
+**What was reused.** `rc-viewer::pdf` already runs an optional Poppler program
+through a found-on-`PATH` lookup, a deadline, and a child killed on timeout or
+cancellation. `pdf_text` uses exactly that discipline with a different program;
+`program` and `run` were made crate-visible rather than copied. The source
+revision reuses `rc_core::checksum::hash_file`, a streaming SHA-256, so naming a
+document never loads it. No new dependency was added.
+
+**The contract** (`rc-viewer::document`) is provider-independent and
+format-independent on purpose:
+
+- `LogicalLocation` is a place, not an offset: `Page { number, pages }`,
+  `Slide { number, slides }`, `Section { number, sections, heading }`, and
+  `SheetRange { sheet, first_cell, last_cell }` carrying the cell names a
+  spreadsheet shows. `id()` gives a stable key (`page-12`, `Sheet2!A1:F50`) for
+  source-versioned evidence, and `unit()` names the localisation key a surface
+  renders.
+- `Coverage { extracted, total }` is measured. A document whose total is unknown
+  is never complete: an incomplete extraction must not look complete because the
+  total was missing.
+- `Source { path, bytes, format, revision }` names the exact revision, and a
+  private `Stamp` (length and modification time) detects a document changing
+  during a run without reading it again.
+- `Unsupported::OcrRequired` is the honest statement about a document with no
+  text layer. It is a different fact from "the document is empty", and it keeps
+  OCR a separate optional capability rather than a dependency of reading a PDF.
+
+**The PDF reader** (`rc-viewer::pdf_text`) opens a document for its revision,
+page count and encryption state, then reads one page at a time into a bounded
+buffer. `pdfinfo` is required alongside `pdftotext` — both come from the same
+optional Poppler package, and a page count cannot be had from `pdftotext` alone
+without reading the whole document. Encryption is detected before any text is
+read and reported as `Encrypted`, not `Malformed`. A page range that names pages
+the document does not have is refused rather than clamped, and a range's
+coverage total stays the document's page count so a range read says it is a
+range.
+
+**Tests.** 18 new tests, all in `rc-viewer`. They include a synthetic PDF written
+by the fixture itself — so the document Poppler is asked to read is visible in
+the test rather than committed as an opaque binary, with a real cross-reference
+table computed from byte offsets — and they run against the real Poppler
+installed on the verification host (25.03.0). Covered: a two-page extraction
+with text on one page and no text layer on the other; a page range reporting
+partial coverage; a document with no text layer anywhere reporting `OcrRequired`
+while keeping its page locations; an out-of-range page refused for `0`, `n+1` and
+`u32::MAX`; a malformed document; cancellation before and during a read; and a
+document that changes between opening and reading. The extraction tests state
+Poppler as a precondition rather than skipping silently, and they executed here.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,383 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,360 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 68 passed |
+
+**Known limits.**
+
+- One pre-existing test, `model::chat::tests::workspace_checkpoint_detects_changed_unread_bytes_before_resuming`,
+  failed once in a full run with *lock acquisition failed because the operation
+  would block* and then passed three times in isolation and in the next full
+  run. It is a concurrency-sensitive test unrelated to this slice, and it is
+  recorded rather than papered over.
+- No surface uses the extraction yet. The preview still renders pages through
+  `render_pdf_page` and does not read text; the progressive analysis still reads
+  text files only. Wiring them to one extraction is the next slice, and it must
+  provide progressive analysis by page or bounded page fragment.
+- DOCX/ODT, XLSX/ODS and PPTX/ODP extraction are not started. The contract has
+  their location variants, which is not the same as having their parsers.
+- Encrypted-PDF detection is verified from `pdfinfo` output parsing only; a real
+  encrypted fixture was not produced, because generating one requires an
+  encrypting writer.
+- OCR is not implemented and is not a dependency. A scanned PDF reports that OCR
+  is required and stops there.

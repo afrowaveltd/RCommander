@@ -3515,6 +3515,51 @@ extraction) and the Craft MCP gateway were **not started**: PA.3a was the
 priority and the session budget went to finishing it coherently rather than
 opening a second front.
 
+### UX.3d.1 — one shared document structure, and PDF text read page by page
+
+The handoff named versioned PDF page extraction as the next document slice. This
+session delivered its foundation: the structure the preview and AI-assisted
+reading must share, and a bounded PDF text reader on top of it. Commit
+`ff413a7`. Nothing is wired to a surface yet, so no user-visible capability is
+claimed.
+
+**What was reused, and what was not built twice.** `rc-viewer::pdf` already ran
+an optional Poppler program through a `PATH` lookup, a deadline and a child
+killed on timeout or cancellation; `pdf_text` uses that same discipline with a
+different program, and `program`/`run` were made crate-visible rather than
+copied. The source revision reuses `rc_core::checksum::hash_file`, a streaming
+SHA-256, so naming a document never loads it. No dependency was added, and no
+second parser exists for any format.
+
+**The two distinctions the slice exists for.** A page that produced no text keeps
+its location and is reported as having no text layer; a document where *no* page
+produced text reports that OCR is required, because a scan is not an empty
+document and only OCR could read it. And an encrypted PDF is reported as
+encrypted rather than malformed, since the advice differs.
+
+**Tests.** 18 new tests in `rc-viewer`, running against the real Poppler installed
+here (25.03.0) and against a synthetic PDF the fixture writes itself — with a
+real cross-reference table computed from byte offsets — so the document Poppler
+reads is visible in the test rather than committed as an opaque binary. They
+cover a real two-page extraction, text and no-text pages, a page range reporting
+partial coverage of the whole, a document with no text layer, out-of-range pages
+refused rather than clamped, a malformed document, cancellation before and during
+a read, and a document that changes mid-run. The extraction tests state Poppler
+as a precondition instead of skipping silently, and they executed here.
+
+`cargo test --locked --workspace` passed 3,383 with zero failures and 16 ignores;
+`--all-targets` passed 3,360; Clippy with warnings denied and `cargo fmt --check`
+exit zero. One pre-existing, concurrency-sensitive test
+(`workspace_checkpoint_detects_changed_unread_bytes_before_resuming`) failed once
+with a lock-contention message in a full run and then passed three times in
+isolation and in the following full run. It is recorded rather than papered over
+and is unrelated to this slice.
+
+**Not done.** Office extraction of any kind; wiring the extraction to the preview
+or to progressive analysis; a real encrypted-PDF fixture; OCR. The contract has
+the location variants for sections, worksheet ranges and slides, which is not the
+same as having their parsers.
+
 **Next recommended step.** Repeat the owner's original detailed analysis of the
 245,353-byte `dialogs.rs` under the exact provider configuration — the run that
 produced the interrupted answer this slice exists to preserve — and record the
