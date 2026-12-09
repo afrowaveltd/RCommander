@@ -12383,3 +12383,95 @@ session's keys. The release body names the same commit.
 This is a downloadable test artifact, not a release: it is a pre-release, unsigned, and it was
 **not executed on Windows here**. Running it is the owner's acceptance, and no native Windows
 runtime claim is made from this evidence.
+
+## 2026-12-09 late — SSH interoperability, honest diagnostics and host-trust correctness
+
+### The defect, and what it actually was
+
+The owner reported that SFTP failed during SSH key exchange against a server that works
+with another SSH client, with the password suspected. It is **not** the password, and on
+Linux it is not the connection code either: the real-server fixture in this repository
+connects, authenticates, lists, uploads, downloads and deletes against a default
+OpenSSH 10.0p2 server, and records the host key.
+
+The defect is a **build-configuration deficiency on Windows**. `ssh2 = "0.9"` selects
+libssh2's crypto backend at compile time; without the `openssl-on-win32` feature it uses
+Windows CNG, and in the vendored libssh2 1.11.2 (`libssh2-sys` 0.3.4) `wincng.h` sets
+`LIBSSH2_ED25519 0` and leaves `LIBSSH2_ECDSA 0` unless an opt-in define is added. What is
+left is finite-field Diffie-Hellman key exchange:
+
+| Client offer (WinCNG backend) | Server offer (default OpenSSH 10.0p2) |
+| --- | --- |
+| `diffie-hellman-group-exchange-sha256`, `group16-sha512`, `group18-sha512`, `group14-sha256` | `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `curve25519-sha256`, `ecdh-sha2-nistp256/384/521` |
+
+The intersection is empty, so the handshake fails before any credential is sent. Measured
+here, with a real server and the same failure condition forced from the client side:
+
+```
+A default-preferences   : HANDSHAKE OK                  auth ok
+B DH-only (WinCNG offer): HANDSHAKE FAIL code=Session(-5) msg=Unable to exchange encryption keys
+```
+
+`LIBSSH2_ERROR_KEX_FAILURE` is exactly "the connection terminated during key exchange".
+The Windows portable workflow already installs vcpkg OpenSSL "so SFTP has OpenSSL"; that
+had no effect while the backend was CNG. `rc-remote` now selects the OpenSSL backend for
+the MSVC Windows target, and `SshCapabilities::probe()` reports what the linked library
+actually offers, with a test that fails on a CNG build. The `x86_64-pc-windows-gnu`
+cross-check stays on CNG because it has no OpenSSL development files here; that target is
+a compile-only gate and is recorded as such.
+
+### What was implemented
+
+| Area | Change |
+| --- | --- |
+| 1.2 diagnostics | `crates/rc-remote/src/ssh.rs`: `SshPhase`, `SshFailureKind` (15 causes), `SshFailure` carrying the libssh2 code and its name, the server's identification string, **this client's** offer list, and `report()` for a copyable sanitized report. The server's offer is never invented. `RemoteError::Ssh` is a new variant; the authentication throttle keys on `RemoteError::Authentication`, so only a server that received credentials can consume an attempt. |
+| 1.4/1.5 trust | `crates/rc-remote/src/trust.rs`: `HostTrustPrompt` trait, `HostTrustDecision` (remember / once / cancel), `HostTrustRequest` with an OpenSSH `SHA256:` fingerprint, and `HostTrustSituation` (first use / new key type / changed). `HostKeyPolicy::Interactive` was added and is the default for a **new** profile; a profile that already stored `tofu` keeps it. The question is asked between the handshake and authentication, and a changed key pre-selects **cancel**. |
+| 1.6 store | `rc-core::knownhosts` keeps one entry per (host, port, **algorithm**) and distinguishes `Trusted` / `Unknown` / `NewKeyType` / `Changed`. Saving is atomic (temp file, `sync_all`, rename). Equality ignores insertion order. A read failure is an error, not an empty store; a write failure fails the connection rather than promising remembered trust. The on-disk line format already carried the algorithm, so an older file loads unchanged — no migration needed, and a test pins that. |
+| 1.9 classification | `LocalError` covers a missing key file, an unusable agent and libssh2 `ALLOC`/`FILE` during authentication; none of them counts as a rejected credential. |
+
+### Verification
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo test --locked --workspace` | 3,447 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,426 passed, 0 failed, 21 ignored |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
+| `cargo test --locked -p rc-remote --features sftp` | 137 passed, 0 failed, 1 ignored |
+| `cargo test --locked -p rc-core --lib knownhosts` | 15 passed |
+| `cargo test --locked -p rc-i18n` | 68 + 5 + 10 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+| `cargo check --locked -p rc-remote --features sftp --target x86_64-pc-windows-gnu` | Exit 0 (compile only, CNG backend) |
+| `python3 .github/scripts/test-local-sftp.py` | **6 passed, 0 failed** against real `sshd` |
+
+The real-server fixture (`.github/scripts/test-local-sftp.py`, six scenarios, one
+loopback `sshd` each) covers: trusted-host reconnect under `Strict` with no store rewrite;
+a genuine key-exchange incompatibility reported as `SshFailureKind::KeyExchange` with the
+libssh2 code, the server banner and the client's offer list, and no host key recorded; the
+interactive policy cancelled (no connection, no store) and confirmed (connects, one
+entry); a one-time approval that persists nothing; an additional host-key type treated as
+`NewKeyType` and added **without** replacing the trusted key, while a different key of an
+already-trusted type is still refused as `CHANGED`; and end-to-end sessions against
+ed25519-only, ECDSA-only and RSA-only servers.
+
+### Outstanding, stated plainly
+
+* **Native Windows execution is not verified from here.** The MSVC backend change is
+  compiled only by CI. `windows-portable.yml` is the check that would prove it.
+* **Password and keyboard-interactive authentication are not covered by the real-server
+  fixture**: `sshd` needs `/etc/shadow` or PAM, which needs root. Unit coverage only.
+* **Keyboard-interactive authentication is not implemented** (13.2). Sending the panel
+  password to the first challenge would be wrong — a challenge is not necessarily a
+  password prompt — so it is left as stated outstanding work rather than approximated.
+* **The interactive decision has no dialog yet.** `rc-remote` provides and tests the
+  whole path, `HostKeyPolicy::Interactive` is selectable and is the new-profile default,
+  but `rcommander` does not yet pass a prompt, so in the application an interactive
+  profile currently refuses an unknown identity with a clear message instead of asking.
+  This is the next slice and must be closed before an interactive profile is usable in
+  the GUI.
+* **The owner's own endpoint is still the acceptance case** and has not been reproduced.
+  The fixed Windows build is the test that matters there; the report from
+  `SshFailure::report()` is what makes a repeat diagnosable without guessing.

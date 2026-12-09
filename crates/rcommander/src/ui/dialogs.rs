@@ -3821,6 +3821,11 @@ fn ftp(ui: &mut egui::Ui, model: &mut Model, state: &mut FtpConnectState) -> Dia
             ui.horizontal(|ui| {
                 ui.selectable_value(
                     &mut state.connection.host_key_policy,
+                    "interactive".to_string(),
+                    model.t("ftp.host_key.interactive"),
+                );
+                ui.selectable_value(
+                    &mut state.connection.host_key_policy,
                     "tofu".to_string(),
                     model.t("ftp.host_key.tofu"),
                 );

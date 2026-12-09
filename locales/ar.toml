@@ -1085,6 +1085,7 @@ authors = ["RCommander contributors"]
 "ftp.authentication" = "المصادقة"
 "ftp.key_file" = "ملف المفتاح"
 "ftp.host_key" = "مفتاح المضيف"
+"ftp.host_key.interactive" = "اسألني عن هوية خادم جديدة"
 "ftp.host_key.tofu" = "الثقة عند أول استخدام"
 "ftp.host_key.strict" = "تحقق صارم"
 "ftp.host_key.ignore" = "تجاهل"

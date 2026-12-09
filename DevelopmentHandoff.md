@@ -3806,3 +3806,155 @@ session's keys. The release body names the same commit.
 This is a downloadable test artifact, not a release: it is a pre-release, unsigned, and it was
 **not executed on Windows here**. Running it is the owner's acceptance, and no native Windows
 runtime claim is made from this evidence.
+
+## 2026-12-09 late — SSH interoperability: the Windows backend, honest diagnostics, and a trust store that stops crying wolf
+
+**Starting revision.** `b7cfb28b03e2c6c44344844414971254397f8938` on
+`development/saturday-workspace-followup`, clean tree, equal to the verified remote head.
+
+**What the assignment asked.** The owner could not connect to an SFTP server that works
+from another SSH client, with the failure reported during key exchange. The exact server
+configuration and error text were unavailable, so the instruction was to investigate and
+reproduce locally rather than assume the password.
+
+### 1. The defect is a Windows build configuration, not the connection code
+
+The fastest way to be wrong here was to trust the report's phase. So the first thing built
+was a **real** server: `.github/scripts/test-local-sftp.py` now starts five loopback
+`sshd` instances as the invoking user (ed25519+ecdsa+rsa keys; one key type each; and one
+restricted to a key-exchange method this client does not implement). Against a default
+OpenSSH 10.0p2 server the existing client **works**: connect, authenticate by key, list,
+upload, download, mkdir/rmdir, delete, and record the host key. So the Linux code path is
+sound and the fault is elsewhere.
+
+It is elsewhere in a specific way. `ssh2 = "0.9"` picks libssh2's crypto backend at
+compile time. Without `openssl-on-win32` it uses Windows CNG, and the vendored libssh2
+1.11.2 sets `LIBSSH2_ED25519 0` in `wincng.h` and leaves `LIBSSH2_ECDSA 0` behind an opt-in
+define. The client's entire key-exchange offer therefore becomes finite-field
+Diffie-Hellman:
+
+```
+client (WinCNG): diffie-hellman-group-exchange-sha256, group16-sha512, group18-sha512, group14-sha256
+server (OpenSSH 10.0 default): mlkem768x25519-sha256, sntrup761x25519-sha512,
+                               curve25519-sha256, ecdh-sha2-nistp256/384/521
+```
+
+Empty intersection → the handshake dies **before any credential is sent**, which is exactly
+what "fails during key exchange" looks like and exactly why the password was never the
+problem. Reproduced from the client side without Windows, by forcing the same offer list:
+
+```
+default preferences    : HANDSHAKE OK
+DH only (the WinCNG set): HANDSHAKE FAIL code=Session(-5) "Unable to exchange encryption keys"
+```
+
+`LIBSSH2_ERROR_KEX_FAILURE` is the real, measured code. The published Windows workflow
+already installs vcpkg OpenSSL *for SFTP* — it had no effect, because the backend was CNG.
+
+**The fix is one target-scoped dependency**, with the reasoning recorded in
+`crates/rc-remote/Cargo.toml`: `ssh2/openssl-on-win32` for `cfg(all(windows, target_env =
+"msvc"))`. That is the toolchain the published build uses. `x86_64-pc-windows-gnu` stays on
+CNG because there are no mingw OpenSSL files in the verification environment, and it is a
+compile-only gate; that limitation is written down rather than hidden. Nothing weakens:
+libssh2 1.11 compiles SHA-1 host-key signatures out of *every* backend, so the fix adds
+modern algorithms rather than trading strong ones away, and a test asserts `ssh-rsa` is
+never offered.
+
+### 2. A failure that can be acted on
+
+"I cannot connect" produced `ssh handshake failed: -5 Unable to exchange encryption keys`.
+That sentence cannot distinguish a wrong password from a server that shares no algorithm,
+so nobody — the owner, an administrator, or a later agent — could act on it.
+
+`crates/rc-remote/src/ssh.rs` now separates 15 causes across 7 phases, carries libssh2's
+numeric code with its documented name, the server's identification string, and **what this
+client offered**. The server's own offer is deliberately absent and the report says so:
+libssh2 1.11 does not expose `KEXINIT`, and inventing a plausible list would be a lie in a
+bug report. `SshCapabilities::probe()` reads the linked library at run time, so the report
+describes the binary that actually ran.
+
+The single most important line in that module is `is_credential_rejection()`. The five
+attempts / fifteen-minute lockout is worth exactly as much as that predicate, so a
+`LocalError` — a missing key file, an unusable agent, an allocation failure — and every
+negotiation, network, trust and cancellation cause answer `false`, with tests enumerating
+all fifteen.
+
+### 3. A trust store that stops crying wolf, and asks when it should
+
+Two separate defects, both real:
+
+* **One key per host and port.** OpenSSH servers ship ed25519 *and* ecdsa *and* rsa keys,
+  and which one is negotiated can differ between connections — including across this very
+  fix, where a CNG build never negotiated ed25519 at all. The old store called that
+  "possible man in the middle". It is now keyed by host, port **and algorithm**, and the
+  four outcomes (`Trusted`, `Unknown`, `NewKeyType`, `Changed`) lead to four different
+  answers. A new key type adds an identity and never replaces one; a changed key of an
+  already-trusted type is still refused under every policy.
+* **Silent failure.** `KnownHosts::load(..).unwrap_or_default()` turned an unreadable file
+  into "nothing is trusted yet", and a failed save was discarded after the connection had
+  already been allowed. Both are now errors the user sees, and saving is atomic
+  (temp file, `sync_all`, rename) so a trusted key cannot vanish in a power loss.
+
+`HostKeyPolicy::Interactive` is new and is the default for a **new** profile. It asks a
+human between the handshake and authentication — nothing is sent before the answer — with
+`TrustAndRemember` / `TrustOnce` / `Cancel`, a real OpenSSH `SHA256:` fingerprint, and, for
+a changed key, the old fingerprint beside the new one and *cancel* pre-selected so a
+careless Enter cannot replace a verified identity. A one-time approval persists nothing, so
+a later attempt has to convince someone again; that is what keeps one approval from
+authorizing a key it was never granted for. A prompt that times out returns `Cancel`, and
+cancellation is not an authentication failure.
+
+An existing profile that stored `tofu` keeps it. That distinction cannot be recovered from
+the file — a serialised default looks identical to a choice — so, following the rule the
+owner has already set for settings, nothing is rewritten.
+
+### 4. Verdict on the owner's report
+
+Two things are true and both are recorded:
+
+* If the owner's test was the Windows build, the cause is identified and fixed with high
+  confidence, and the report format means a repeat can be diagnosed instead of guessed.
+* The exact endpoint was not reproduced here, so it stays an **open acceptance case**. It
+  closes when the owner runs the new Windows build against that server, or pastes
+  `SshFailure::report()` from it — which now says which phase, which code, and what this
+  client offered.
+
+### Verification
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo test --locked --workspace` | 3,447 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,426 passed, 0 failed, 21 ignored |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
+| `cargo test --locked -p rc-remote --features sftp` | 137 passed, 1 ignored |
+| `cargo test --locked -p rc-core --lib knownhosts` | 15 passed |
+| `python3 .github/scripts/test-local-sftp.py` | 6 passed, 0 failed, real `sshd` |
+
+### Deliberately not done, and why
+
+* **The interactive decision has no dialog in the GUI yet.** `rc-remote` implements and
+  tests the entire path, the policy is selectable, and it is the new-profile default — but
+  `rcommander` passes no prompt, so an interactive profile currently refuses an unknown
+  identity with a clear message instead of asking. That is the honest next slice; it needs
+  the dialog, the channel between the worker thread and the model, and the localization.
+  Until it lands, a new profile created in the dialog will refuse an unknown host with
+  "the interactive host-key policy needs a person to confirm …", which is accurate but not
+  the intended experience. Prefer `tofu` explicitly if the current build is taken to work.
+* **Native Windows execution** is unverified from Linux. Compilation and the cross-check
+  are not a runtime pass.
+* **Password and keyboard-interactive** cannot be covered by the fixture: `sshd` needs
+  `/etc/shadow` or PAM, which needs root.
+
+### Next
+
+1. Close the interactive-trust UI gap (13.8): worker↔model channel, dialog with the three
+   decisions, EN/CS/AR keys, and a UI test that a cancelled dialog does not count as a
+   failed login.
+2. Keyboard-interactive with an explicit prompt surface rather than sending the password to
+   the first challenge (13.2).
+3. Then the remaining order is unchanged: progressive PDF analysis, Office extraction,
+   compact Tool Registry discovery, developer tools with task-scoped grants.

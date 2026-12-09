@@ -43,7 +43,7 @@
 //! |----------|--------|-------|
 //! | [`Protocol::Ftp`] | implemented, tested | passive + active mode, `MLSD`/`LIST`, `MDTM`, `SIZE`, `MLST`; covered end to end by an in-process mock server |
 //! | [`Protocol::Ftps`] | feature `ftps` | explicit `AUTH TLS` (`PBSZ`/`PROT P`) and implicit TLS on port 990; compiles and is unit-covered, but **not tested against a real TLS server**; without the feature: [`RemoteError::Unsupported`] |
-//! | [`Protocol::Sftp`] | feature `sftp` | libssh2, password authentication; compiles and its path/stat helpers are unit-tested, but **not tested against a real SSH server**; without the feature: [`RemoteError::Unsupported`]`"sftp feature disabled"` |
+//! | [`Protocol::Sftp`] | feature `sftp` | libssh2, host-key verification (strict / trust-on-first-use / ignore), authentication by password, private key or `ssh-agent`; exercised against a real OpenSSH server through the opt-in fixture in `tests/sftp_local.rs`; without the feature: [`RemoteError::Unsupported`]`"sftp feature disabled"` |
 //!
 //! # Documented limitations
 //!
@@ -76,10 +76,19 @@
 //!   (transfers are always `TYPE I`), `SITE` commands, FXP server-to-server
 //!   copies, and any form of parallel transfer. One session moves one file at a
 //!   time.
-//! * **SFTP host keys are not verified** (see the `sftp` module documentation);
-//!   FTPS uses the platform trust store with the default hostname check, and has
-//!   no pinning. Neither encrypted protocol is covered by the offline test
-//!   suite beyond compile-and-unit level.
+//! * **SFTP** verifies the server's host key against the store described in
+//!   [`rc_core::knownhosts`] and refuses a changed key under every policy except
+//!   `Ignore`; the interactive *trust this key* decision described in 13.8 is not
+//!   implemented yet, so an unknown host under the strict policy still fails with a
+//!   message rather than asking. FTPS uses the platform trust store with the default
+//!   hostname check, and has no pinning. Neither encrypted protocol is covered by the
+//!   **offline** test suite beyond compile-and-unit level: their real-server tests are
+//!   opt-in and ignored, so a plain `cargo test` proves the unit contracts only.
+//! * **SSH negotiation capability is a property of the build.** libssh2's crypto
+//!   backend decides which algorithms can be offered, and
+//!   [`SshCapabilities::probe`] reports what the linked library actually supports.
+//!   See the `rc-remote` feature note in `Cargo.toml` for why the Windows backend is
+//!   selected explicitly.
 
 #![deny(missing_docs)]
 #![warn(missing_debug_implementations)]
@@ -93,14 +102,20 @@ mod remote_fs;
 #[cfg(feature = "sftp")]
 mod sftp;
 mod spec;
+mod ssh;
 mod time;
 mod tree;
+mod trust;
 
 pub use entry::RemoteEntry;
 pub use error::{ConnectStage, RemoteError, StageReporter};
 pub use parse::{parse_list_line, parse_mlsd_line};
 pub use remote_fs::{RemoteFs, TransferStats};
 pub use spec::{AuthMethod, ConnectionSpec, Protocol};
+pub use ssh::{NegotiatedList, SshCapabilities, SshFailure, SshFailureKind, SshPhase};
+pub use trust::{
+    HostTrustDecision, HostTrustPrompt, HostTrustRequest, HostTrustSituation, RefuseHostTrust,
+};
 
 /// Open a connection for the requested protocol.
 ///
@@ -141,6 +156,20 @@ pub fn connect_send_reporting(
     spec: &ConnectionSpec,
     on_stage: StageReporter<'_>,
 ) -> Result<Box<dyn RemoteFs + Send>, RemoteError> {
+    connect_send_reporting_with_trust(spec, on_stage, None)
+}
+
+/// [`connect_send_reporting`], with somewhere to ask about the server's identity.
+///
+/// `prompt` is consulted only when the profile's host-key policy is `Interactive` and
+/// the presented key is not already trusted. It is asked on the worker thread, before
+/// any credential is sent; see [`HostTrustPrompt`] for what an implementation owes the
+/// user. Without a prompt the interactive policy refuses instead of guessing.
+pub fn connect_send_reporting_with_trust(
+    spec: &ConnectionSpec,
+    on_stage: StageReporter<'_>,
+    prompt: Option<&dyn HostTrustPrompt>,
+) -> Result<Box<dyn RemoteFs + Send>, RemoteError> {
     spec.validate()?;
     match spec.protocol {
         Protocol::Ftp => {
@@ -153,7 +182,7 @@ pub fn connect_send_reporting(
             on_stage(ConnectStage::Connecting);
             connect_ftps_send(spec)
         }
-        Protocol::Sftp => connect_sftp_send_reporting(spec, on_stage),
+        Protocol::Sftp => connect_sftp_send_reporting(spec, on_stage, prompt),
     }
 }
 
@@ -210,9 +239,10 @@ fn connect_sftp_send(spec: &ConnectionSpec) -> Result<Box<dyn RemoteFs + Send>, 
 fn connect_sftp_send_reporting(
     spec: &ConnectionSpec,
     on_stage: StageReporter<'_>,
+    prompt: Option<&dyn HostTrustPrompt>,
 ) -> Result<Box<dyn RemoteFs + Send>, RemoteError> {
     Ok(Box::new(sftp::SftpClient::connect_reporting(
-        spec, on_stage,
+        spec, on_stage, prompt,
     )?))
 }
 
@@ -227,6 +257,7 @@ fn connect_sftp_send(_spec: &ConnectionSpec) -> Result<Box<dyn RemoteFs + Send>,
 fn connect_sftp_send_reporting(
     spec: &ConnectionSpec,
     _on_stage: StageReporter<'_>,
+    _prompt: Option<&dyn HostTrustPrompt>,
 ) -> Result<Box<dyn RemoteFs + Send>, RemoteError> {
     connect_sftp_send(spec)
 }

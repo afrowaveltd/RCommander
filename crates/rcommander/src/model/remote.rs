@@ -66,8 +66,21 @@ impl RcRemoteBackend {
         spec: &rc_remote::ConnectionSpec,
         on_stage: rc_remote::StageReporter<'_>,
     ) -> Result<Self, rc_remote::RemoteError> {
+        Self::connect_reporting_with_trust(spec, on_stage, None)
+    }
+
+    /// Connect, reporting stages and able to ask about the server's identity.
+    ///
+    /// The prompt is invoked on this worker thread — never on the thread that draws
+    /// the window — and only when the profile uses the `Interactive` host-key policy
+    /// for a key that is not already trusted.
+    pub fn connect_reporting_with_trust(
+        spec: &rc_remote::ConnectionSpec,
+        on_stage: rc_remote::StageReporter<'_>,
+        prompt: Option<&dyn rc_remote::HostTrustPrompt>,
+    ) -> Result<Self, rc_remote::RemoteError> {
         let description = rc_remote::describe(spec);
-        let inner = rc_remote::connect_send_reporting(spec, on_stage)?;
+        let inner = rc_remote::connect_send_reporting_with_trust(spec, on_stage, prompt)?;
         Ok(RcRemoteBackend { inner, description })
     }
 }

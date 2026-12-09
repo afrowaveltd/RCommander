@@ -2044,6 +2044,7 @@ SFTP into a first-class transport with saved sessions and safe credential storag
 | 13.5 | SFTP wired into the panel | SFTP through the existing `RemoteBackend`/background queue, `sftp` feature enabled by default on desktop, host-key prompt shown before the first connection | panel-level tests with an in-process SFTP double; documented manual verification against a real server (the test suite stays offline) |
 | 13.6 | Documentation | a threat-model section in the remote-connections help topic: what is stored where, what a compromised machine still exposes, why host keys matter, how to rotate a session | help topic updated in both languages; the status file links the threat model |
 | 13.7 | **Recovering from a lost passphrase** | a *Dangerous* page in the options dialog with confirmed factory resets (settings, tabs/history/hotlist, trusted host keys, credentials, everything) so a forgotten master passphrase is not a dead end; the view never deletes on the first click | model tests for each scope (what it removes and what it leaves alone), a UI test that the first click only arms the reset, and the *Configuration* help topic describing every entry — **done** |
+| 13.8 | **Interactive host trust and honest SSH diagnostics** (owner direction, 2026-12-09; applies working rule 7) | an `Interactive` host-key policy offering *trust and remember* / *trust this connection only* / *cancel* for a first-use key, and *confirmed replacement* / *one-time only, with warning* / *cancel* for a changed key; the decision is made **before** any credential is sent, never on the GUI thread, and re-validated on reconnect against the exact host, port and presented key. The known-hosts store keeps one entry per (host, port, algorithm) so a server presenting a second host-key type is not mistaken for an intercepted one, and a read or write failure is reported rather than silently treated as an empty or successfully-remembered store. A failed attempt reports the phase it reached plus the library's own error code and the algorithms **this client** offered; the server's offer is reported only where the library exposes it, never invented. Password, private-key and ssh-agent stay as they are and keyboard-interactive is added; the five-attempts/fifteen-minute guard counts rejected credentials only | tests: first use trusted/remembered/refused/cancelled, matching key connects without a prompt, changed key refused unless confirmed, one-time trust not persisted and invalidated by a different key on reconnect, an additional key type accepted without a "changed" alarm, a read-only or read-only store failing loudly, no credential reaches the wire before the decision, and every non-credential failure classified as not-a-login-failure; real OpenSSH fixture covering ed25519/ECDSA/RSA host keys, the three auth methods that the fixture can provide, and a genuine negotiation mismatch |
 
 Credential-bearing connection structures must implement secret-redacting Debug (including nested authentication methods); verify both compact and pretty output without modifying the values passed to the trusted connection engine. This is defense in depth, not a substitute for the task-scoped broker.
 
@@ -11635,3 +11636,33 @@ backlog entry during stabilization.
    permits integration with verification explicitly pending in
    ImplementationStatus.md, not a declaration that the feature is done.
    Keep the plan, status and user-facing help synchronized with each slice.
+7. **User authority over local security decisions (owner direction, 2026-12-09).**
+   *Security protects the user; it does not replace the user's informed judgement.*
+   Never weaken security automatically and never block the human needlessly. Where a
+   decision is genuinely the user's to make — trusting a changed SSH host key,
+   spending hours of local CPU on a slow machine, accepting a slower local result
+   instead of a paid or remote service — explain the situation honestly and let the
+   user decide. This rule never authorizes: claiming that incompatible algorithms can
+   negotiate, circumventing operating-system or administrator policy, granting
+   permissions to agents or plugins on its own authority, or silently disabling
+   verification. Strong defaults and administrator policy remain authoritative;
+   the human decides only within them. Agents and plugins cannot approve their own
+   exceptions. See working rule 7 and 13.8 for the applied form.
+8. **Accessibility is measured on the modest target, not on the developer's
+   workstation (owner direction, 2026-12-09).** Afrowave ships software for people
+   with widely different economic circumstances, hardware, network connectivity and
+   technical experience, and deliberately uses powerful development hardware to
+   produce software that stays usable on modest machines. *Never confuse low
+   performance with technical impossibility*: if an operation can be performed
+   correctly on slower hardware, its duration alone must not make it unavailable.
+   The reference target is a decade-old Core i5-class notebook with 16 GB of RAM and
+   no suitable GPU. Requirements, in working rule 8 and applied
+   throughout: CPU-only execution, small models, bounded working memory, progressive
+   and streamed processing, disk-backed temporary data, optional acceleration,
+   long-running cancellable operations, honest progress reporting, checkpoints
+   and resumable work, explicit resource budgets, and offline operation after
+   installation. Do not promise disk-backed processing replaces RAM for every
+   model, fabricate time estimates, or select a paid or remote service because
+   local execution is slow; offer smaller models and alternative workflows and
+   keep the choice with the user. Acceptance on that reference hardware is
+   recorded when measured, never inferred from tests on the owner's workstation.

@@ -14,6 +14,9 @@ chrono = { workspace = true }
 chardetng = "1.0"
 encoding_rs = "0.8"
 crc32fast = "1"
+# Fingerprints for the trusted-host list, in the form `ssh-keygen -lf` prints.
+# Already in the workspace tree through `rc-remote`.
+base64 = "0.22"
 md-5 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"

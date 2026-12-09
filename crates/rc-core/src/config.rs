@@ -827,7 +827,11 @@ pub struct SavedConnection {
     /// Passphrase of that key; never written to disk (credential store).
     #[serde(default, skip_serializing)]
     pub key_passphrase: String,
-    /// `strict`, `tofu` (default) or `ignore` — see `rc_core::knownhosts`.
+    /// `interactive` (default for a new profile), `tofu`, `strict` or `ignore` — see
+    /// `rc_core::knownhosts`.
+    ///
+    /// A profile written before the interactive policy existed keeps whatever it
+    /// stored, so an explicit `tofu` choice is not silently replaced.
     pub host_key_policy: String,
     pub remote_dir: String,
     pub local_dir: String,
@@ -887,7 +891,10 @@ impl SavedConnection {
             port: SavedConnection::default_port(protocol),
             host: "localhost".to_string(),
             auth_method: "password".to_string(),
-            host_key_policy: "tofu".to_string(),
+            // A person is present in the dialog that is creating this profile, so the
+            // honest default is to ask them about an unknown server identity rather
+            // than to trust it silently or refuse it outright.
+            host_key_policy: "interactive".to_string(),
             passive: true,
             ..Default::default()
         }

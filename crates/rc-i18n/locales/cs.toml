@@ -1138,6 +1138,7 @@ authors = ["RCommander contributors"]
 "ftp.authentication" = "Ověření identity"
 "ftp.key_file" = "Soubor klíče"
 "ftp.host_key" = "Klíč hostitele"
+"ftp.host_key.interactive" = "Zeptat se na novou identitu serveru"
 "ftp.host_key.tofu" = "Důvěřovat při prvním použití"
 "ftp.host_key.strict" = "Přísné ověřování"
 "ftp.host_key.ignore" = "Ignorovat"

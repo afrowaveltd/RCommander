@@ -26,3 +26,20 @@ native-tls = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+# libssh2 picks its cryptographic backend at compile time, and that backend decides
+# which algorithms this client can offer. On Windows the `ssh2` crate otherwise uses
+# Windows CNG, where libssh2 1.11 compiles out Ed25519, ECDSA and curve25519
+# (`wincng.h` sets `LIBSSH2_ED25519 0`, and `LIBSSH2_ECDSA` is behind an opt-in
+# define). What remains is finite-field Diffie-Hellman key exchange, which current
+# OpenSSH servers no longer offer at all, so the handshake fails with
+# `LIBSSH2_ERROR_KEX_FAILURE` before any credential is sent. Selecting the OpenSSL
+# backend restores the modern algorithm set, and matches what the portable workflow
+# already provides: it installs vcpkg OpenSSL specifically so that SFTP has OpenSSL,
+# which had no effect while the backend was CNG.
+#
+# Scoped to the MSVC toolchain on purpose. That is what the published Windows build
+# uses, and it keeps the `x86_64-pc-windows-gnu` cross-check free of an OpenSSL
+# development dependency: that target stays on CNG and remains a compile-only gate.
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+ssh2 = { version = "0.9", optional = true, features = ["openssl-on-win32"] }

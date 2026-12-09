@@ -1142,6 +1142,7 @@ authors = ["RCommander contributors"]
 "ftp.authentication" = "Authentication"
 "ftp.key_file" = "Key file"
 "ftp.host_key" = "Host key"
+"ftp.host_key.interactive" = "Ask me about a new server identity"
 "ftp.host_key.tofu" = "Trust on first use"
 "ftp.host_key.strict" = "Strict"
 "ftp.host_key.ignore" = "Ignore"
