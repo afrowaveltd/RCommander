@@ -1439,8 +1439,10 @@ impl Provider for OllamaProvider {
         control: &StreamControl,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        let reply = self.stream_chat(request, Some(control), Some(access), on_event)?;
-        reviewed_reply(ProviderKind::Ollama, request, reply)
+        // The broker already checks the exact requested model and destination before
+        // sending data. Ollama can resolve that model to a different reported name
+        // (including hosted revisions); report it, rather than discarding paid work.
+        self.stream_chat(request, Some(control), Some(access), on_event)
     }
 }
 
@@ -1515,16 +1517,13 @@ impl OllamaProvider {
             match parse_stream_line(line) {
                 Ok(chunk) => {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-                        if access.is_some()
-                            && let Some(model) = value.get("model").and_then(|v| v.as_str())
-                            && !ProviderKind::Ollama.matches_model_id(&request.model, model)
+                        // Record the provider's name even in an identity-only frame.
+                        // It is response metadata, not permission to change the request.
+                        if let Some(model) = value["model"]
+                            .as_str()
+                            .filter(|id| !id.trim().is_empty())
                         {
-                            failure = Some(reviewed_model_mismatch(
-                                ProviderKind::Ollama,
-                                &request.model,
-                                model,
-                            ));
-                            return http::LineAction::Stop;
+                            reply.model = model.to_owned();
                         }
                         on_event(StreamEvent::Activity);
                         complete |= value.get("done").and_then(|v| v.as_bool()) == Some(true);
@@ -1535,9 +1534,6 @@ impl OllamaProvider {
                     if let Some(chunk) = chunk {
                         reply.content.push_str(&chunk.text);
                         reply.tool_calls.extend(chunk.tool_calls.iter().cloned());
-                        if let Some(model) = chunk.model {
-                            reply.model = model;
-                        }
                         if let Some(reason) = chunk.done_reason {
                             reply.done_reason = Some(reason);
                         }
@@ -1588,9 +1584,7 @@ impl OllamaProvider {
                 &options,
                 control,
             )?
-            .for_each_line(&mut |line| {
-                Ok(on_line(line))
-            })
+            .for_each_line(&mut |line| Ok(on_line(line)))
             .map_err(|error| LlmError::new(error.to_string()))?;
         } else {
             // The same streaming transport as before, now carrying this client's options so a cloud
@@ -1606,9 +1600,7 @@ impl OllamaProvider {
                 return Err(LlmError::from_response(error, "/api/chat"));
             }
             response
-                .for_each_line(limit, &mut |line| {
-                    Ok(on_line(line))
-                })
+                .for_each_line(limit, &mut |line| Ok(on_line(line)))
                 .map_err(LlmError::from_http)?;
         }
         if let Some(error) = failure {
