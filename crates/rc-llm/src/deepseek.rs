@@ -336,6 +336,57 @@ impl Provider for DeepSeekProvider {
         self.complete(request, true, control, on_event)
     }
 
+    fn chat_reviewed(
+        &self,
+        access: &rc_network::egress::InferenceAccess,
+        request: &ChatRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        if request.requested_runtime_context.is_some() || request.max_output_tokens == Some(0) {
+            return Err(LlmError::new(
+                "invalid DeepSeek generation limit or runtime context",
+            ));
+        }
+        let mut body = openai_chat::request_body(request, true);
+        body["stream_options"] = serde_json::json!({"include_usage": true});
+        let options = self
+            .options(true)?
+            .content_type("application/json")
+            .map_err(LlmError::from_http)?;
+        let response = super::reviewed_stream(
+            access,
+            self,
+            request,
+            &body.to_string(),
+            self.proxy.clone(),
+            &options,
+            control,
+        )?;
+        let mut completion = openai_chat::Completion::new(&request.model);
+        let mut failure = None;
+        response
+            .for_each_line(&mut |line| {
+                if control.is_cancelled() {
+                    return Ok(http::LineAction::Stop);
+                }
+                match completion.line(line, on_event) {
+                    Ok(false) => Ok(http::LineAction::Continue),
+                    Ok(true) => Ok(http::LineAction::Stop),
+                    Err(error) => {
+                        failure = Some(error);
+                        Ok(http::LineAction::Stop)
+                    }
+                }
+            })
+            .map_err(|error| LlmError::new(error.to_string()))?;
+        if control.is_cancelled() {
+            return Err(LlmError::new("request cancelled"));
+        }
+        let reply = failure.map_or_else(|| completion.finish(), Err)?;
+        super::reviewed_reply(rc_core::providers::ProviderKind::DeepSeek, request, reply)
+    }
+
     fn is_available(&self) -> bool {
         // A read-only discovery request is the only honest check: it costs nothing and it answers
         // the question the caller is asking.
