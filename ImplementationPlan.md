@@ -64,6 +64,41 @@ vertical slice before broad expansion. These entries are planned work, not
 claims of implementation. No roadmap entry implicitly expands an approved
 workload or authorizes external or privileged operations.
 
+### CP — Community plugin security and pre-installation inspection (owner direction, 2026-12-09)
+
+**An architectural acceptance requirement for the community plugin ecosystem, added
+to the existing plugin, isolation, security and workshop phases (16.31–16.37,
+20, 27, 40.1–40.3, 42.4–42.8).** It introduces no separate security subsystem: every
+requirement below names the existing owner it constrains, and the ones that cannot
+be met by extending those owners are to be recorded as gaps rather than implemented
+as a parallel engine.
+
+**The principle.** A plugin provides a capability; RCommander's trusted core holds
+the authority to perform effects. A community plugin must not reach host resources
+around the broker. A manifest *describes* requested permissions and never grants
+them — the same rule already stated for external MCP manifests under TR.
+
+| Increment | Reuses | Exit gate |
+| --- | --- | --- |
+| CP.1 isolation classification | Phase 20 isolation contracts, the 16.35 posture switch, the broker | Every plugin declares one of three classes — in-process native (fully trusted, explicitly classified), restricted runtime with a narrow host interface, or isolated worker process — and a surface states plainly which controls the application enforces and which the operating system or runtime enforces. Loading a native library is never described as isolation, and a separate ordinary process is never described as a sandbox, until the enforced controls are verified |
+| CP.2 inert inspection | the progressive source analysis, the deterministic source inventory, capability discovery (TR.1), the existing archive bounds | A community package can be analyzed as data without being executed: contents, manifest, source where present, dependencies, declared capabilities, and observed filesystem, network, process and sensitive-data operations. Archive extraction is bounded and traversal-safe. Analysis coverage is reported, and absent source is stated as a limitation |
+| CP.3 structured risk report | TR.1 capability records, the audit trail | A report names the exact package version and hash, the files and functions analyzed, actual coverage, dependencies examined, declared permissions, observed or inferred effects, evidence-backed findings, unknown behaviour and recommended restrictions — with deterministic findings separated from AI interpretation, and no AI review presented as a safety proof |
+| CP.4 update binding | the existing trust invalidation on changed definitions | An assessment is bound to exact revisions; a new version is compared with the old including changed dependencies and capabilities, changed components are re-inspected, and increased permissions are never inherited silently |
+| CP.5 runtime enforcement and monitoring | the broker, policy grants, receipts and audit | Static inspection, optional dynamic analysis in a verified isolated environment, core-enforced permissions and operation auditing are distinct evidence, and a plugin gains no authority because a model judged its code trustworthy. Denied requests are recorded |
+
+**What a low-risk assessment may not do.** It may inform a review, narrow a default,
+or support a recommendation. It may not expand a plugin's permissions, skip the
+confirmation a new plugin needs, or substitute for the core's own checks. Popularity,
+ratings, downloads or a published source repository are not security evidence, and a
+source repository does not prove that a downloaded binary was built from it — where
+available, verified package hashes, publisher signatures and reproducible-build
+evidence are the evidence that counts.
+
+**Explicitly deferred.** A plugin runtime, a WebAssembly host interface and a
+sandboxed worker pool are *investigations* with recorded findings, not commitments to
+build now. Nothing in this section authorizes a new plugin execution mechanism before
+the preceding usability and document work is complete.
+
 ### TR — Tool discovery, scoped task authorization and multimodal capabilities (owner direction, 2026-12-09)
 
 **Owner-approved architecture, additively extending the existing roadmap.** The

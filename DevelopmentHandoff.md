@@ -3680,3 +3680,104 @@ text projection with a page map: the existing byte-range checkpointing, coverage
 and synthesis keep working unchanged, and a finding still resolves to a page. Then
 TR.1 compact discovery, then TR.2 with the task-scoped grant, because a grant is
 only meaningful once there are scoped operations to grant.
+
+## 2026-12-09 evening — mounted volumes and the parent row
+
+**Starting revision.** `e210d6431916401376709cffc984b90bcfee5266` on
+`development/saturday-workspace-followup`, clean tree, equal to the verified remote
+head. Baseline 3,397 workspace / 3,374 all-targets was not re-measured before the
+first change; the first full run after it is recorded below.
+
+| Step | Commit | Subject |
+| --- | --- | --- |
+| Volume selector | `fcc565a` | Offer every mounted filesystem, not only the labelled ones |
+| Parent row | `b00f47a` | Make the parent directory a row, and start the cursor below it |
+
+Both are owner-requested usability corrections, done first so they are in the build
+the owner takes to work. Neither touches PA.3a, the document extraction or any other
+completed slice.
+
+### The volume selector
+
+This machine reproduces the owner's report exactly, which is the only reason the fix
+is trustworthy: the old rule offered **none** of the nine unlabelled volumes here,
+and the new one offers all ten including the root.
+
+Membership was decided from the display label, and an unlabelled filesystem used its
+mount path as its label — a path begins with `/`, which the picker rejected as
+"path only". One value answered both "how is this shown" and "does this exist". A
+second rule hid every filesystem type beginning with `fuse`, which here is every
+NTFS volume.
+
+`rc_core::mounts` now owns the inventory: mountinfo first with `/proc/mounts` as the
+fallback, octal escapes decoded so `/mnt/My Disk` names a directory that exists,
+classification from filesystem type and mount point only. `/etc/fstab` is parsed
+but deliberately not an input — a promise to mount is not a mounted filesystem — and
+unmounted fstab entries are proven absent by test.
+
+The judgement calls worth knowing: the root is a volume and is offered; `/boot` and
+`/boot/efi` are not, being kernel and firmware rather than data; FUSE is judged per
+type, so sshfs and rclone are data and the desktop's own plumbing is not; `/mnt` is
+not treated as removable, because a mount point says where something is mounted, not
+whether it can be unplugged; and several mount points on one device all survive.
+
+Free space moved behind `VolumeCache`: the selector used to ask every volume for its
+free space on every rendered frame, so one unreachable network share could stall the
+window. It reads a shared three-second reading, invalidated by an explicit refresh and
+by opening a volume, and both selectors use the same rows.
+
+### The parent row
+
+`show_parent_entry` already existed and defaulted to off. It is now on for a new
+profile, the row uses the up glyph rather than a plain folder, and the redundant Up
+button yields to it — returning when the row is hidden, so nothing is lost.
+
+Making it the default exposed two defects in the mechanism, both fixed here: a root
+inserted an empty-path row that navigated nowhere, and a fresh listing put the cursor
+on it, so the first Enter after entering a directory would leave again. The cursor now
+starts on the first real entry, `Home` too, with the row one step above.
+
+**One thing the owner must know.** Their own settings file stores
+`show_parent_entry = false`, and that is indistinguishable from a deliberate choice —
+the file serialises every field, so an inherited default and a chosen value look the
+same. The assignment forbids silently overwriting an intentional preference when the
+distinction cannot be established, so it is left alone. **The Show menu now has
+"Parent row (..)", which turns it on for both panels in one click.** A fresh profile
+gets it automatically.
+
+Twenty existing tests assumed row zero was the first file. Each was re-pointed at the
+real behaviour rather than weakened — content assertions exclude the navigation row,
+cursor helpers land on the first real entry, and two tests that asserted an unreadable
+directory shows nothing now assert it shows exactly the way back out, which is an
+improvement.
+
+### Verification
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,423 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+### Documentation added
+
+`ImplementationPlan.md` gained a **CP** section recording the owner's community plugin
+security direction: isolation classification (native in-process, restricted runtime,
+isolated worker), inert pre-installation inspection reusing the progressive analysis
+and capability discovery, a structured risk report that separates deterministic
+findings from AI interpretation, revision-bound reassessment on update, and runtime
+enforcement through the existing broker and audit. It states plainly what a low-risk
+assessment may not do, that popularity is not security evidence, and that a plugin
+runtime is an investigation rather than a commitment.
+
+### Next
+
+The immediate usability work is done. Then, in the owner's stated order: progressive
+PDF analysis through a derived projection with a page map (the one part of the
+document request still unanswered — a large PDF still cannot be analyzed), then Office
+extraction, then compact Tool Registry discovery, then the developer vertical with the
+task-scoped grant. PA.4 and the dialogs.rs acceptance remain blocked on the Strata
+endpoint being unavailable here and on an unauthorized inference budget; the owner's
+own hardware tests this weekend are the right occasion for them.

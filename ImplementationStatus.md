@@ -12269,3 +12269,92 @@ executed, and the blocker is concrete rather than an omission:
 
 What *is* available for that work and was confirmed: the pinned revision exists
 in the repository, and the byte figures in the plan are reproducible from it.
+
+### Linux mounted-volume selection
+
+The owner tested on Linux and found the drive selector showing one external volume where several
+were mounted. This machine reproduces it exactly, which makes the fix verifiable rather than
+hypothetical.
+
+**The cause.** Membership was decided from the display label. An unlabelled filesystem fell back to
+its mount path as its label, and a mount path begins with `/`, which is precisely what
+`linux_pickable` rejected as "path only". The label therefore answered two unrelated questions —
+how a volume is shown and whether it exists at all — so every unlabelled disk disappeared, including
+the root filesystem. A second rule hid everything whose filesystem type began with `fuse`, which on
+this host is every NTFS volume.
+
+**What changed.** `rc_core::mounts` (new) is the inventory layer: it parses `/proc/self/mountinfo`
+with `/proc/mounts` as the fallback, decodes the octal escapes that keep `/mnt/My Disk` from naming
+a directory that does not exist, and classifies each entry from its filesystem type and mount point
+alone. `/etc/fstab` is parsed but is deliberately not an input — a promise to mount is not a mounted
+filesystem, and the parser exists so a future surface can show those *as configured*.
+
+Rules that are now stated rather than implied: the root filesystem is offered; `proc`, `sys`, `dev`,
+`run` (except `run/media`), snap images, container overlays, cgroups and firmware are not; FUSE is
+judged per type, so `fuse.sshfs` and `fuse.rclone` are data and `fuse.gvfsd-fuse` is not; device
+mapper, LVM, Btrfs subvolumes and md are storage whatever their source spelling; several mount
+points on one device all survive because a mount point is the identity; and removable is decided by
+`/media` and `/run/media` only, because a mount point says where something is mounted, not whether it
+can be unplugged.
+
+**Performance.** `selector_entries` asks every volume for its free space, and a network mount that
+has stopped answering would block the frame it appeared in. `VolumeCache` holds one reading behind a
+three-second interval; the rendering path reads the cache, an explicit refresh and opening a volume
+invalidate it, and both selectors use the same policy so a volume cannot be reachable from one and
+missing from the other.
+
+**Verified on the real inventory.** Ten volumes offered, where the previous rule offered none of the
+nine unlabelled ones:
+
+`/`, `/mnt/DATA2_2TB`, `/mnt/DATA3_10TB`, `/mnt/DATA_4TB`, `/mnt/EXTERNAL`, `/mnt/PROGRAMMING`,
+`/mnt/SHARED`, `/mnt/VM2_SSD_500GB`, `/mnt/VM_SSD_240GB`, `/mnt/WINDOWS`.
+
+### Parent directory row
+
+The owner wants the way up to be the first row of the list rather than a button above the panel. The
+mechanism already existed behind `show_parent_entry`, which defaulted to off; it is now on for a new
+profile, the row carries the up glyph rather than a plain folder, and the redundant Up button yields
+to it while returning when the row is hidden.
+
+Two defects in that mechanism surfaced once it became the default.
+
+- A root inserted an **empty-path** parent row. It looked actionable, was reachable by keyboard and
+  navigated nowhere. The row now appears only where a parent genuinely exists, so a plugin, archive,
+  Git or remote location gets one only when its own locator has an ancestor and no local parent is
+  ever invented.
+- A fresh listing put the cursor on row zero, which is now the row itself: entering a directory left
+  the cursor already on "go back", so the first Enter would leave again instead of opening the first
+  file. A freshly read listing places the cursor on the first real entry, and `Home` does the same
+  while leaving the row one step above, so `Home` and `End` remain symmetric about the content.
+
+**Existing profiles.** The owner's settings file stores `show_parent_entry = false`, and that cannot
+be distinguished from a deliberate choice — `Display` serialises every field and `#[serde(default)]`
+only fills what is missing. Overwriting it would be the silent override the assignment forbids, so it
+is left alone and the option became reachable instead: the Show menu gained **cm_ParentRow**, which
+applies immediately to both panels, and the setting is documented here and in the handoff.
+**A user upgrading from an earlier build enables the row from that menu.**
+
+**Tests.** Nine new parent-row tests (first by default, keyboard reaching the row and leaving it,
+per-panel independence, exclusion from selection and operations, an existing profile keeping its
+value and changing it in one command, no row at a root, the up glyph) plus three listing tests (a
+root gets no row, the row survives sorting, masks and hidden-file filters) and four mount-inventory
+groups covering root, labelled and unlabelled internal volumes, a separate `/home`, external storage,
+a network filesystem, sshfs and other FUSE, LVM and device mapper, Btrfs subvolumes, escaped paths
+with spaces, snaps, proc/sys/dev, duplicates, several mount points on one device, and an unmounted
+fstab entry. Twenty existing tests assumed row zero was the first file; each was re-pointed at the
+real behaviour rather than weakened.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,423 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+**Known gaps.** Native Windows runtime acceptance is not claimed: the Windows figures are a
+cross-check and a cross-build. The mouse double-click on the `..` row is exercised by the same row
+handler a directory uses — `ClickKind::Open` reaches the same `model.enter()` — but no UI fixture
+synthesises a double click, so that gesture is asserted at the model layer only. Progressive PDF
+analysis, Office extraction, TR.1 and TR.2 were not started this session; they are the next slices
+and are recorded in the handoff rather than implied to be in progress.
