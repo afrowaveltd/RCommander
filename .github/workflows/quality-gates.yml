@@ -69,6 +69,11 @@ jobs:
     name: Windows authentication guard
     runs-on: windows-latest
     timeout-minutes: 45
+    # vcpkg supplies the OpenSSL that libssh2 links against on MSVC; every step in this
+    # job that builds a crate depending on rc-remote needs to find it.
+    env:
+      VCPKG_ROOT: C:\vcpkg
+      VCPKGRS_TRIPLET: x64-windows-static-md
     steps:
       - uses: actions/checkout@v5
         with:
@@ -78,6 +83,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # libssh2's algorithm set is decided by its crypto backend. On Windows the
+      # `ssh2` crate uses Windows CNG by default, where libssh2 compiles out Ed25519,
+      # ECDSA and curve25519 - leaving only finite-field Diffie-Hellman, which current
+      # OpenSSH servers do not offer. `rc-remote` therefore selects the OpenSSL backend
+      # on MSVC, which needs OpenSSL available to the build.
+      - name: Install MSVC OpenSSL with vcpkg
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\vcpkg.exe')) { throw 'vcpkg unavailable on runner' }
+          & 'C:\vcpkg\vcpkg.exe' install openssl:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg OpenSSL installation failed' }
       - name: Test the Windows account lock and cleanup
         run: |
           $env:RCOMMANDER_CONFIG_DIR = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
@@ -154,6 +170,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 60
+    # vcpkg supplies the OpenSSL that libssh2 links against on MSVC; every step in this
+    # job that builds a crate depending on rc-remote needs to find it.
+    env:
+      VCPKG_ROOT: C:\vcpkg
+      VCPKGRS_TRIPLET: x64-windows-static-md
     steps:
       - uses: actions/checkout@v5
         with:
@@ -163,6 +184,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # libssh2's algorithm set is decided by its crypto backend. On Windows the
+      # `ssh2` crate uses Windows CNG by default, where libssh2 compiles out Ed25519,
+      # ECDSA and curve25519 - leaving only finite-field Diffie-Hellman, which current
+      # OpenSSH servers do not offer. `rc-remote` therefore selects the OpenSSL backend
+      # on MSVC, which needs OpenSSL available to the build.
+      - name: Install MSVC OpenSSL with vcpkg
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\vcpkg.exe')) { throw 'vcpkg unavailable on runner' }
+          & 'C:\vcpkg\vcpkg.exe' install openssl:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg OpenSSL installation failed' }
       - name: Build the application
         run: |
           cargo build --locked -p rcommander --release
