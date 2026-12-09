@@ -11800,3 +11800,28 @@ The per-range log provides the three verified spans. The harness now reports
 the actual range count, rejects non-loopback or nonlocal models and records
 per-call generation time and time to first visible text. The 36,352-byte
 C# scenario and resource measurements on the reference notebook remain open.
+
+### PA.3a direct chat Auto mode
+
+The recording test found that configuring local direct chat's reasoning
+or working window silently added a 1,024-token generation limit. Chat had
+already used provider defaults when the generation profile was empty. Both
+paths now use the provider default when there is no configured or reported
+output limit. A verified working window still constrains the prompt.
+Explicit output settings reach both workers. The generation fixture first
+failed with `Some(1024)` and then passed with the field omitted.
+`cargo test --locked -p rcommander --lib generation_` passed all seven tests.
+
+The routed dispatcher still uses its 1,024-token starting allowance for
+ordinary chat and serializes the admitted cap. It reserves prompt plus
+output through the quota ledger before dispatch and settles reported usage
+afterward. The adapter sends a positive `num_predict` for Ollama or
+`max_tokens` for the OpenAI-compatible adapters only when supplied. The
+adaptive analysis budget still uses the 4,096-token starting ceilings for
+ranges and intermediate stages, the 16,384-token upper bound, context and
+provider/owner limits. The range and synthesis retry paths can increase the
+allowance a bounded number of times, subject to fit and admission. These
+retry paths regenerate a stage. PA.3a's answer-preserving continuation,
+resource-aware routed Auto limit, and removal of derived answer-size
+ceilings remain open. The owner's interrupted long synthesis was not
+reproduced against the exact provider and settings.

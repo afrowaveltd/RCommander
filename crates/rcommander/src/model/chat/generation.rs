@@ -134,7 +134,9 @@ impl GenerationPlan {
             }),
             unknown_context_budget: (original || self.requested_working_context().is_some())
                 .then(|| NonZeroU64::new(rc_runtime::original_analysis::FALLBACK_CONTEXT).unwrap()),
-            default_max_generated: (!original)
+            // Routed chat has a reserved allowance. Direct chat can use the
+            // provider default when there is no configured or reported cap.
+            default_max_generated: (!original && self.binding.connection().is_some())
                 .then(|| NonZeroU64::new(rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS).unwrap()),
             direct_answers: original,
             ..GenerationLimits::default()
@@ -170,16 +172,17 @@ impl GenerationDiagnostics {
         current: usize,
         tools: &[rc_llm::ToolSpec],
     ) -> Option<Vec<rc_llm::Message>> {
-        match (self.resolved.working_context, self.resolved.max_generated) {
-            (Some(window), Some(output)) => rc_runtime::chat_context::project(
-                messages,
-                current,
-                window.get(),
-                output.get(),
-                tools,
-            ),
-            _ => Some(messages.to_vec()),
-        }
+        let Some(window) = self.resolved.working_context else {
+            return Some(messages.to_vec());
+        };
+        // Even when generation is entirely provider-managed, keep the prompt
+        // inside the chosen context and leave room for an answer.
+        let reserved = self
+            .resolved
+            .max_generated
+            .or(self.resolved.answer_reserve)
+            .map_or(1, NonZeroU64::get);
+        rc_runtime::chat_context::project(messages, current, window.get(), reserved, tools)
     }
 
     pub(super) fn direct(&self, mut request: ChatRequest) -> ChatRequest {

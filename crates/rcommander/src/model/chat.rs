@@ -10834,6 +10834,43 @@ mod tests {
     }
 
     #[test]
+    fn a_local_chat_generation_profile_does_not_invent_an_auto_output_limit() {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+
+        let (_dir, mut model, provider) = generation_fixture(false, 20_000);
+        let binding = model.chat_generation_bindings().remove(0);
+        model.settings.agent.generation_profiles.set(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(2048),
+                reasoning: Some(ReasoningSetting::Effort("brief".into())),
+                ..GenerationPreferences::default()
+            },
+        );
+        model
+            .chat()
+            .push(super::Speaker::User, "Discardable history. ".repeat(1200));
+        model.chat().input = "Current question.".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        let requests = provider.calls.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].reasoning,
+            Some(ReasoningControl::Effort("brief".into()))
+        );
+        assert_eq!(requests[0].max_output_tokens, None);
+        assert!(rc_runtime::chat_context::framed_prompt_tokens(&requests[0].messages) < 2048);
+        assert_eq!(
+            requests[0].messages.last().unwrap().content,
+            "Current question."
+        );
+    }
+
+    #[test]
     fn generation_analysis_defaults_and_explicit_provider_default_are_distinct() {
         use rc_core::generation::*;
         for routed in [false, true] {
