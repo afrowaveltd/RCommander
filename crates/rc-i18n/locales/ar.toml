@@ -2267,3 +2267,9 @@ authors = ["RCommander contributors"]
 "viewer.gap.office.obtain" = "لا يتوفّر مستخرج Office في هذا الإصدار بعد."
 "viewer.gap.ocr.obtain" = "التعرّف الضوئي قدرة اختيارية منفصلة وغير مثبّتة."
 "viewer.gap.capability.document_text" = "قراءة نص مستند"
+
+# قراءتان لصفحة PDF واحدة. النص هو ما يتلقّاه النموذج عندما يقرأ المستند.
+"viewer.pdf.rendered" = "صفحة"
+"viewer.pdf.as_text" = "نص"
+"viewer.document.no_text_page" = "لا تحتوي هذه الصفحة على طبقة نصية، لذا لا تحمل نصًا يُقرأ. قد يكون محتواها صورةً لصفحة، وتتطلّب قراءتها التعرّف الضوئي على الحروف."
+"viewer.gap.message" = "تتطلّب قراءة هذا المستند {component}، وهو غير متوفّر على هذا الحاسوب."

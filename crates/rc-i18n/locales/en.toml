@@ -2323,3 +2323,9 @@ authors = ["RCommander contributors"]
 "viewer.gap.office.obtain" = "No Office extractor is available in this build yet."
 "viewer.gap.ocr.obtain" = "OCR is a separate optional capability and is not installed."
 "viewer.gap.capability.document_text" = "reading a document's text"
+
+# The two readings of one PDF page. The text is what a model receives when it reads the document.
+"viewer.pdf.rendered" = "Page"
+"viewer.pdf.as_text" = "Text"
+"viewer.document.no_text_page" = "This page has no text layer, so it carries no text to read. Its content may be a picture of a page; reading it would need optical character recognition."
+"viewer.gap.message" = "Reading this document needs {component}, which is not available on this computer."

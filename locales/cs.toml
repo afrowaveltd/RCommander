@@ -2320,3 +2320,9 @@ authors = ["RCommander contributors"]
 "viewer.gap.office.obtain" = "V tomto sestavení zatím není dostupná čtečka dokumentů Office."
 "viewer.gap.ocr.obtain" = "OCR je samostatná volitelná schopnost a není nainstalováno."
 "viewer.gap.capability.document_text" = "čtení textu dokumentu"
+
+# Dvojí čtení jedné strany PDF. Text je to, co model dostane, když dokument čte.
+"viewer.pdf.rendered" = "Strana"
+"viewer.pdf.as_text" = "Text"
+"viewer.document.no_text_page" = "Tato strana nemá textovou vrstvu, takže nenese žádný text ke čtení. Její obsah může být obrázek strany; ke čtení by bylo potřeba optické rozpoznávání znaků."
+"viewer.gap.message" = "Ke čtení tohoto dokumentu je potřeba {component}, což v tomto počítači není k dispozici."

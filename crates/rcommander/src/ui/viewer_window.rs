@@ -8,6 +8,21 @@ use crate::theme::Palette;
 use egui::{Context, RichText, TextStyle};
 use rc_viewer::{LoadedViewer, ViewerContent, ViewerOptions};
 
+/// One page's text layer as the preview received it: the page, its text and whether it had any.
+type PageText = (u32, String, bool);
+
+/// A worker's answer, carried back to the UI thread.
+type Worker<T> = std::sync::mpsc::Receiver<Result<T, rc_viewer::DocumentError>>;
+
+/// What the preview shows for a PDF.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PdfView {
+    /// The page as Poppler renders it.
+    Rendered,
+    /// The page's own text layer, which is what a model reading the document receives.
+    Text,
+}
+
 /// One page at a time; workers never touch egui or the original document.
 struct PdfPreview {
     path: std::path::PathBuf,
@@ -17,6 +32,21 @@ struct PdfPreview {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     texture: Option<egui::TextureHandle>,
     error: Option<rc_viewer::PdfError>,
+    /// Which of the two readings of this page is shown.
+    view: PdfView,
+    /// The document opened through the shared extraction, reused for every page of this preview.
+    ///
+    /// Held rather than reopened per page: the extraction hashes the file to name its revision, and
+    /// paying that for every page turn would make the preview wander through a large document.
+    document: Option<std::sync::Arc<rc_viewer::PdfText>>,
+    /// A worker opening the document, when one is running.
+    opening: Option<Worker<std::sync::Arc<rc_viewer::PdfText>>>,
+    /// A worker reading one page's text.
+    text: Option<Worker<PageText>>,
+    /// The page text currently shown.
+    shown: Option<PageText>,
+    /// Why the text could not be obtained, when it could not.
+    gap: Option<rc_viewer::DocumentError>,
 }
 
 impl Drop for PdfPreview {
@@ -36,7 +66,173 @@ impl PdfPreview {
             cancel: Default::default(),
             texture: None,
             error: None,
+            view: PdfView::Rendered,
+            document: None,
+            opening: None,
+            text: None,
+            shown: None,
+            gap: None,
         }
+    }
+
+    /// Ask a worker for this page's text layer, through the same extraction the agent reads.
+    fn request_text(&mut self, page: u32) {
+        if self.text.is_some()
+            || self
+                .shown
+                .as_ref()
+                .is_some_and(|(shown, _, _)| *shown == page)
+        {
+            return;
+        }
+        self.gap = None;
+        // Opening is what names the revision, so it happens once and is kept.
+        if self.document.is_none() {
+            if self.opening.is_some() {
+                return;
+            }
+            let path = self.path.clone();
+            let cancel = self.cancel.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            match std::thread::Builder::new()
+                .name("pdf-text-open".into())
+                .spawn(move || {
+                    let opened = rc_viewer::PdfText::open(&path, &cancel).map(std::sync::Arc::new);
+                    let _ = tx.send(opened);
+                }) {
+                Ok(_) => self.opening = Some(rx),
+                Err(_) => {
+                    self.gap = Some(rc_viewer::DocumentError::MissingTool {
+                        component: rc_viewer::Component::Poppler,
+                    })
+                }
+            }
+            return;
+        }
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        let cancel = self.cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("pdf-text-page".into())
+            .spawn(move || {
+                let block = document.page(page, &cancel);
+                let _ = tx
+                    .send(block.map(|block| {
+                        (page, block.text, block.content == rc_viewer::Content::Text)
+                    }));
+            }) {
+            Ok(_) => self.text = Some(rx),
+            Err(_) => {
+                self.gap = Some(rc_viewer::DocumentError::MissingTool {
+                    component: rc_viewer::Component::Poppler,
+                })
+            }
+        }
+    }
+
+    /// Take whatever the text workers finished, and keep the UI repainting while they run.
+    fn poll_text(&mut self, ctx: &Context) {
+        if let Some(rx) = &self.opening {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.opening = None;
+                    match result {
+                        Ok(document) => {
+                            self.pages.get_or_insert(document.pages());
+                            self.document = Some(document);
+                            // The open finished, so the page that was waiting can be asked for.
+                            self.request_text(self.page);
+                        }
+                        Err(error) => self.gap = Some(error),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.opening = None;
+                    self.gap = Some(rc_viewer::DocumentError::Input);
+                }
+            }
+        }
+        if let Some(rx) = &self.text {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.text = None;
+                    match result {
+                        Ok(shown) => self.shown = Some(shown),
+                        Err(error) => self.gap = Some(error),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.text = None;
+                    self.gap = Some(rc_viewer::DocumentError::Input);
+                }
+            }
+        }
+    }
+
+    /// The page's text, asking for it and repainting until it arrives.
+    fn show_text(&mut self, ui: &mut egui::Ui, model: &Model) {
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|(page, _, _)| *page != self.page)
+            && self.text.is_none()
+            && self.opening.is_none()
+        {
+            self.request_text(self.page);
+        }
+        if self.opening.is_some() || self.text.is_some() {
+            ui.spinner();
+            ui.label(model.t("viewer.pdf.loading"));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
+        if let Some(error) = &self.gap {
+            // A missing component is a gap in the installation, and it says what to obtain. A
+            // damaged or encrypted document is not a gap, because installing software would not help.
+            match rc_viewer::CapabilityGap::of(error) {
+                Some(gap) => {
+                    ui.label(model.tf(
+                        "viewer.gap.message",
+                        &[("component", &model.t(gap.component.key()))],
+                    ));
+                    ui.label(model.t(gap.component.obtain()));
+                }
+                None => {
+                    ui.label(model.t(error.key()));
+                }
+            }
+            if ui.button(model.t("cmd.refresh")).clicked() {
+                self.gap = None;
+                self.shown = None;
+                self.document = None;
+            }
+            return;
+        }
+        let Some((_, text, has_text)) = &self.shown else {
+            return;
+        };
+        if !has_text {
+            ui.label(model.t("viewer.document.no_text_page"));
+            return;
+        }
+        egui::ScrollArea::both()
+            .id_salt("pdf-text-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(text).monospace().text_style(TextStyle::Small))
+                        .wrap(),
+                );
+            });
     }
 
     fn request(&mut self, page: u32) {
@@ -90,6 +286,7 @@ impl PdfPreview {
 
     fn show(&mut self, ui: &mut egui::Ui, model: &Model, zoom: &mut f32) {
         self.poll(ui.ctx());
+        self.poll_text(ui.ctx());
         if self.pending.is_none() && self.texture.is_none() && self.error.is_none() {
             self.request(self.page);
         }
@@ -144,7 +341,28 @@ impl PdfPreview {
             if ui.button(model.t("viewer.fit")).clicked() {
                 *zoom = 0.0;
             }
+            ui.separator();
+            // The same page, read two ways. The text is what a model reading this document receives,
+            // so an owner checking an agent's "page 12" finding can see exactly what it was given.
+            let rendered = model.t("viewer.pdf.rendered");
+            let text = model.t("viewer.pdf.as_text");
+            if ui
+                .selectable_label(self.view == PdfView::Rendered, rendered)
+                .clicked()
+            {
+                self.view = PdfView::Rendered;
+            }
+            if ui
+                .selectable_label(self.view == PdfView::Text, text)
+                .clicked()
+            {
+                self.view = PdfView::Text;
+            }
         });
+        if self.view == PdfView::Text {
+            self.show_text(ui, model);
+            return;
+        }
         if self.pending.is_some() {
             ui.spinner();
             ui.label(model.t("viewer.pdf.loading"));
