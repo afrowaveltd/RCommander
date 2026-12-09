@@ -135,6 +135,30 @@ impl Receipt {
             save_error: None,
         }
     }
+
+    /// Fold one more request of the same answer into this receipt.
+    ///
+    /// A continued answer is several requests, so the note that reports what it cost has to report
+    /// all of them. Summing is only honest for the fields that are counts: the provider, connection
+    /// and model are the ones the first round established, and the request identity stays the first
+    /// round's, which is what the dispatch intent was persisted under.
+    pub fn absorb(&mut self, other: &Receipt) {
+        self.reserved = self.reserved.saturating_add(other.reserved);
+        self.charged = match (self.charged, other.charged) {
+            (Some(mine), Some(theirs)) => Some(mine.saturating_add(theirs)),
+            _ => None,
+        };
+        self.reported_tokens = match (self.reported_tokens, other.reported_tokens) {
+            (Some(mine), Some(theirs)) => Some(mine.saturating_add(theirs)),
+            _ => None,
+        };
+        // One request whose usage the provider did not state makes the whole sum an estimate, and
+        // the note must say so rather than present a mixed total as measured.
+        self.usage_missing |= other.usage_missing;
+        if self.save_error.is_none() {
+            self.save_error.clone_from(&other.save_error);
+        }
+    }
 }
 
 /// The answer of [`Dispatcher::dispatch`].

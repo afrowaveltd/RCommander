@@ -422,17 +422,23 @@ impl Continuation {
         self.attempts < self.max_attempts
     }
 
+    /// True when `segment` repeats the previous continuation verbatim.
+    ///
+    /// Asked *before* the segment is appended, because a repeat must not reach the answer at all:
+    /// detecting it afterwards would leave the owner reading the same sentence twice. Two identical
+    /// segments are a repetition even when the join would trim part of them, because what the model
+    /// did was start again rather than continue.
+    pub fn repeats(&self, segment: &str) -> bool {
+        self.last == Some(digest_of(segment.trim()))
+    }
+
     /// Record one accepted continuation and decide whether another may be requested.
     ///
-    /// `segment` is the continuation exactly as the provider sent it, before the join trimmed it:
-    /// two identical segments are a repetition even when the join has nothing to do.
+    /// `segment` is the continuation exactly as the provider sent it, before the join trimmed it.
+    /// Callers check [`Self::repeats`] first; this records it for the next comparison.
     pub fn observe(&mut self, joined: Joined, segment: &str) -> Result<(), StopReason> {
         self.attempts += 1;
-        let digest = digest_of(segment.trim());
-        if self.last == Some(digest) {
-            return Err(StopReason::Repeated);
-        }
-        self.last = Some(digest);
+        self.last = Some(digest_of(segment.trim()));
         if !joined.progressed() {
             self.stalled += 1;
             if self.stalled >= 2 {
@@ -749,21 +755,25 @@ mod tests {
         );
     }
 
-    /// A repeat that is the whole continuation is a stall, not an answer.
+    /// A repeat is detected before it reaches the answer, not after.
     #[test]
-    fn a_verbatim_repeat_continuation_is_detected() {
+    fn a_verbatim_repeat_continuation_is_detected_before_it_is_appended() {
         let mut guard = Continuation::new(3);
-        let mut answer = String::from("First paragraph.\nsecond line of text\n");
-        let repeat = "second line of text\n";
-        let join = joined(&mut answer, repeat);
-        assert!(guard.observe(join, repeat).is_ok());
-        // The same continuation again: nothing new reaches the answer, and the guard names it.
-        let join = joined(&mut answer, repeat);
-        assert_eq!(
-            guard.observe(join, repeat),
-            Err(StopReason::Repeated),
-            "an identical continuation is a repetition, not progress"
+        let repeat = " the same sentence, again";
+        assert!(
+            !guard.repeats(repeat),
+            "the first continuation is not a repeat of anything"
         );
+        let mut answer = String::from("An answer that stopped");
+        let join = joined(&mut answer, repeat);
+        assert_eq!(guard.observe(join, repeat), Ok(()));
+        // The same continuation again is a repetition, and the caller stops before joining it.
+        assert!(guard.repeats(repeat));
+        assert!(
+            guard.repeats(&format!("{repeat}  ")),
+            "whitespace is not a difference"
+        );
+        assert!(!guard.repeats(" a different continuation"));
     }
 
     #[test]

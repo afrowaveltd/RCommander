@@ -22,6 +22,7 @@ use generation::{GenerationDiagnostics, GenerationOverride, GenerationPlan};
 use rc_core::generation::GenerationBinding;
 
 use super::{CommandOutcome, Model, Side};
+mod continuation;
 pub(crate) mod document;
 use progressive::{
     AnalysisOperation, MAX_RETRY_OUTPUT, ProgressivePass, ProgressiveSession, run_chat,
@@ -1040,6 +1041,12 @@ pub(crate) enum ChatEvent {
     AnalysisBudget(rc_runtime::analysis_budget::AnalysisBudget),
     /// One consolidation stage did not finish, named with the limits that were in force.
     SynthesisOutputLimit(Box<SynthesisLimit>),
+    /// An ordinary answer was assembled from more than one generation because the provider reached
+    /// its output allowance, so the surface can say how it was completed.
+    AnswerContinued {
+        continuations: u32,
+        incomplete: bool,
+    },
     Activity,
     LoadDuration(Duration),
     ProviderMetrics(rc_llm::GenerationMetrics),
@@ -1654,20 +1661,25 @@ impl Model {
         &self,
         record: &rc_runtime::workspace_synthesis::ContinuationRecord,
     ) -> String {
-        let mut note = if record.incomplete {
+        use rc_runtime::workspace_synthesis::ContinuationStop;
+        let reason = record.stopped.as_ref().map(|stopped| match stopped {
+            ContinuationStop::Generation(detail) => detail.clone(),
+            other => other.key().map_or_else(
+                || self.t("workspace.continuation.stop.unknown"),
+                |key| self.t(key),
+            ),
+        });
+        self.continuation_note_for(record.incomplete, reason)
+    }
+
+    /// The same sentence for a surface that knows only the two facts it reports.
+    fn continuation_note_for(&self, incomplete: bool, reason: Option<String>) -> String {
+        let mut note = if incomplete {
             self.t("workspace.continuation.incomplete")
         } else {
             self.t("workspace.continuation.continued")
         };
-        if let Some(stopped) = &record.stopped {
-            use rc_runtime::workspace_synthesis::ContinuationStop;
-            let reason = match stopped {
-                ContinuationStop::Generation(detail) => detail.clone(),
-                other => other.key().map_or_else(
-                    || self.t("workspace.continuation.stop.unknown"),
-                    |key| self.t(key),
-                ),
-            };
+        if let Some(reason) = reason {
             note.push(' ');
             note.push_str(&self.tf("workspace.continuation.stopped", &[("reason", &reason)]));
         }
@@ -3756,6 +3768,10 @@ impl Model {
             }
             let can_probe =
                 reviewed.is_none() && (generation::is_loopback(&resolved) || allow_remote);
+            // The owner's own generation ceiling, when they configured one, before the plan is
+            // consumed by the resolution below. An explicit limit is a decision, and a continuation
+            // must not quietly overrule it.
+            let owner_limited = generation_plan.requested_output().is_some();
             let generation = match if reviewed.is_some() {
                 Ok(None)
             } else {
@@ -3800,6 +3816,120 @@ impl Model {
                 let _ = emit_sender.send(event);
             };
             let mut dispatch_failure = None;
+            // A progressive pass and a reviewed remote grant each own their answer and their own
+            // approved request budget, so only an ordinary turn is continued here.
+            let may_continue = continuation::may_continue(progressive, reviewed.is_some());
+            let continued = std::cell::Cell::new(0u32);
+            let mut round_once = |messages: &[Message], tools: &[rc_llm::ToolSpec], output| {
+                if (read_original || workspace_turn)
+                    && reviewed.is_none()
+                    && !local_binding
+                        .as_ref()
+                        .is_some_and(|resolved| backend.has_local_weights(resolved))
+                {
+                    return Err(super::toolchat::RoundError::Message(local_required.clone()));
+                }
+                // Every round is a separate metered request: the ledger reserves, charges and
+                // records its own receipt for the tokens this round actually used.
+                rounds += 1;
+                let mut one = dispatch_request.clone();
+                one.request_id = format!("{}-r{rounds}", dispatch_request.request_id);
+                if let Some(output) = output {
+                    one.max_output_tokens = output;
+                }
+                let projected = match (&generation, entry.effective_context_tokens(), progressive) {
+                    (Some(generation), _, false) => generation.project(messages, current, tools),
+                    (None, Some(context), false) => rc_runtime::chat_context::project(
+                        messages, current, context, max_output, tools,
+                    ),
+                    _ => Some(messages.to_vec()),
+                };
+                let Some(projected) = projected else {
+                    if generation.is_some() && messages.len() == current + 1 {
+                        let _ = worker_sender
+                            .send(ChatEvent::GenerationRefused("ai.chat.context_too_small"));
+                        return Err(super::toolchat::RoundError::Reported);
+                    }
+                    return Err(super::toolchat::RoundError::Message(
+                        context_too_small.clone(),
+                    ));
+                };
+                one.messages = projected;
+                if let Some(generation) = &generation {
+                    one.max_output_tokens = generation
+                        .resolved
+                        .max_generated
+                        .map_or(one.max_output_tokens, |cap| {
+                            cap.get().min(one.max_output_tokens)
+                        });
+                    generation.emit(&worker_sender, Some(one.max_output_tokens));
+                    one = generation.routed(one);
+                }
+                one.prompt_tokens = if workspace_turn {
+                    rc_runtime::chat_context::framed_prompt_tokens(&one.messages)
+                } else {
+                    estimate_prompt_tokens(&one.messages)
+                };
+                one.tools = tools.to_vec();
+                let stream_sender = worker_sender.clone();
+                let mut metrics = rc_llm::GenerationMetrics::default();
+                if worker_control.is_cancelled() {
+                    return Err(super::toolchat::RoundError::Message(
+                        "request cancelled".into(),
+                    ));
+                }
+                if progressive {
+                    round
+                        .admit(&worker_control)
+                        .map_err(|denial| super::toolchat::RoundError::Message(denial.message))?;
+                }
+                let now = chrono::Local::now().timestamp();
+                let _ = stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens));
+                // The ledger is held twice and briefly: once to admit and reserve, once to settle.
+                // It is *not* held while the provider generates, so opening Configuration during a
+                // long answer — or a long progressive analysis — does not wait for the model.
+                let admitted = {
+                    let mut guard = ledger.lock().unwrap_or_else(|error| error.into_inner());
+                    dispatcher.admit(&catalogue, &mut guard, &one, now)
+                };
+                let outcome = match admitted {
+                    Ok(admitted) => {
+                        let executed =
+                            dispatcher.execute_stream(&admitted, &worker_control, &mut |event| {
+                                if let StreamEvent::Metrics(measured) = event {
+                                    metrics.merge(measured);
+                                }
+                                let _ = stream_sender.send(provider_event(event, progressive));
+                            });
+                        let mut guard = ledger.lock().unwrap_or_else(|error| error.into_inner());
+                        dispatcher.settle(&mut guard, admitted, executed)
+                    }
+                    Err(refused) => *refused,
+                };
+                match outcome {
+                    DispatchOutcome::Answered { reply, receipt } => {
+                        let _ = worker_sender.send(ChatEvent::RoundUsage(
+                            reply.prompt_tokens,
+                            reply.answer_tokens,
+                            metrics.generation_duration,
+                        ));
+                        let _ = worker_sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
+                        Ok(super::toolchat::RoundReply {
+                            reply,
+                            receipt: Some(receipt),
+                            metrics,
+                        })
+                    }
+                    other => {
+                        dispatch_failure = Some((other, now));
+                        Err(super::toolchat::RoundError::Reported)
+                    }
+                }
+            };
+            // An ordinary answer that stopped at its allowance keeps what it wrote and is
+            // continued from its own boundary. Each continuation is another round through this same
+            // closure, so it is admitted, reserved and settled on its own: nothing is billed twice
+            // and no continuation skips the admission the first round passed.
             let outcome = run_chat(
                 pass,
                 &round,
@@ -3807,118 +3937,19 @@ impl Model {
                 &worker_control,
                 &mut emit,
                 &mut |messages: &[Message], tools: &[rc_llm::ToolSpec], output| {
-                    if (read_original || workspace_turn)
-                        && reviewed.is_none()
-                        && !local_binding
-                            .as_ref()
-                            .is_some_and(|resolved| backend.has_local_weights(resolved))
-                    {
-                        return Err(super::toolchat::RoundError::Message(local_required.clone()));
+                    let first = round_once(messages, tools, output)?;
+                    if !may_continue {
+                        return Ok(first);
                     }
-                    // Every round is a separate metered request: the ledger reserves, charges and
-                    // records its own receipt for the tokens this round actually used.
-                    rounds += 1;
-                    let mut one = dispatch_request.clone();
-                    one.request_id = format!("{}-r{rounds}", dispatch_request.request_id);
-                    if let Some(output) = output {
-                        one.max_output_tokens = output;
-                    }
-                    let projected =
-                        match (&generation, entry.effective_context_tokens(), progressive) {
-                            (Some(generation), _, false) => {
-                                generation.project(messages, current, tools)
-                            }
-                            (None, Some(context), false) => rc_runtime::chat_context::project(
-                                messages, current, context, max_output, tools,
-                            ),
-                            _ => Some(messages.to_vec()),
-                        };
-                    let Some(projected) = projected else {
-                        if generation.is_some() && messages.len() == current + 1 {
-                            let _ = worker_sender
-                                .send(ChatEvent::GenerationRefused("ai.chat.context_too_small"));
-                            return Err(super::toolchat::RoundError::Reported);
-                        }
-                        return Err(super::toolchat::RoundError::Message(
-                            context_too_small.clone(),
-                        ));
-                    };
-                    one.messages = projected;
-                    if let Some(generation) = &generation {
-                        one.max_output_tokens = generation
-                            .resolved
-                            .max_generated
-                            .map_or(one.max_output_tokens, |cap| {
-                                cap.get().min(one.max_output_tokens)
-                            });
-                        generation.emit(&worker_sender, Some(one.max_output_tokens));
-                        one = generation.routed(one);
-                    }
-                    one.prompt_tokens = if workspace_turn {
-                        rc_runtime::chat_context::framed_prompt_tokens(&one.messages)
-                    } else {
-                        estimate_prompt_tokens(&one.messages)
-                    };
-                    one.tools = tools.to_vec();
-                    let stream_sender = worker_sender.clone();
-                    let mut metrics = rc_llm::GenerationMetrics::default();
-                    if worker_control.is_cancelled() {
-                        return Err(super::toolchat::RoundError::Message(
-                            "request cancelled".into(),
-                        ));
-                    }
-                    if progressive {
-                        round.admit(&worker_control).map_err(|denial| {
-                            super::toolchat::RoundError::Message(denial.message)
-                        })?;
-                    }
-                    let now = chrono::Local::now().timestamp();
-                    let _ = stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens));
-                    // The ledger is held twice and briefly: once to admit and reserve, once to settle.
-                    // It is *not* held while the provider generates, so opening Configuration during a
-                    // long answer — or a long progressive analysis — does not wait for the model.
-                    let admitted = {
-                        let mut guard = ledger.lock().unwrap_or_else(|error| error.into_inner());
-                        dispatcher.admit(&catalogue, &mut guard, &one, now)
-                    };
-                    let outcome = match admitted {
-                        Ok(admitted) => {
-                            let executed = dispatcher.execute_stream(
-                                &admitted,
-                                &worker_control,
-                                &mut |event| {
-                                    if let StreamEvent::Metrics(measured) = event {
-                                        metrics.merge(measured);
-                                    }
-                                    let _ = stream_sender.send(provider_event(event, progressive));
-                                },
-                            );
-                            let mut guard =
-                                ledger.lock().unwrap_or_else(|error| error.into_inner());
-                            dispatcher.settle(&mut guard, admitted, executed)
-                        }
-                        Err(refused) => *refused,
-                    };
-                    match outcome {
-                        DispatchOutcome::Answered { reply, receipt } => {
-                            let _ = worker_sender.send(ChatEvent::RoundUsage(
-                                reply.prompt_tokens,
-                                reply.answer_tokens,
-                                metrics.generation_duration,
-                            ));
-                            let _ =
-                                worker_sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
-                            Ok(super::toolchat::RoundReply {
-                                reply,
-                                receipt: Some(receipt),
-                                metrics,
-                            })
-                        }
-                        other => {
-                            dispatch_failure = Some((other, now));
-                            Err(super::toolchat::RoundError::Reported)
-                        }
-                    }
+                    let (reply, count) = continuation::continue_answer(
+                        &mut round_once,
+                        messages,
+                        output,
+                        first,
+                        owner_limited,
+                    )?;
+                    continued.set(count);
+                    Ok(reply)
                 },
             );
             // Synthesis can invalidate evidence while unwinding a failed call.
@@ -3939,6 +3970,15 @@ impl Model {
             }
             match outcome {
                 Ok(reply) => {
+                    if continued.get() > 0 {
+                        let _ = worker_sender.send(ChatEvent::AnswerContinued {
+                            continuations: continued.get(),
+                            incomplete: matches!(
+                                reply.done_reason.as_deref(),
+                                Some("length" | "max_tokens" | "max_output_tokens")
+                            ),
+                        });
+                    }
                     let _ = worker_sender.send(ChatEvent::Done(Box::new(reply)));
                 }
                 Err(super::toolchat::RoundError::Reported) => {}
@@ -4378,6 +4418,33 @@ impl Model {
                     }
                     self.chat_session.analysis_stage_failure = Some((*limit).clone());
                     changed = true;
+                }
+                Ok(ChatEvent::AnswerContinued {
+                    continuations,
+                    incomplete,
+                }) => {
+                    // An ordinary answer assembled from more than one generation says so, in the
+                    // same words a synthesis answer uses, and in the answer itself so a copied
+                    // conversation carries the statement.
+                    let note = self.continuation_note_for(incomplete, None);
+                    if let Some(line) = self
+                        .chat_session
+                        .lines
+                        .last_mut()
+                        .filter(|line| line.streaming)
+                    {
+                        if !line.text.is_empty() {
+                            line.text.push_str("\n\n");
+                        }
+                        line.text.push_str(&note);
+                        changed = true;
+                    }
+                    self.chat_session.continuation_record =
+                        Some(rc_runtime::workspace_synthesis::ContinuationRecord {
+                            continuations,
+                            incomplete,
+                            stopped: None,
+                        });
                 }
                 Ok(ChatEvent::SynthesisStarted) => {
                     self.chat_session.clear_analysis_provisional();

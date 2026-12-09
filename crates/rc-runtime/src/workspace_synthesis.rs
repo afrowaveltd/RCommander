@@ -717,6 +717,17 @@ where
                 }
                 Err(SynthesisFailure::OutputLimited { error, content }) => {
                     if continuing {
+                        if guard.repeats(&content) {
+                            // A repeat must not reach the answer at all: detecting it after the
+                            // join would leave the owner reading the same sentence twice.
+                            record.incomplete = true;
+                            record.stopped =
+                                Some(ContinuationStop::Guard(StopReason::Repeated.key()));
+                            return Ok(ComposedAnswer {
+                                text: answer,
+                                continuation: Some(record),
+                            });
+                        }
                         let joined = answer_continuation::append(&mut answer, &content);
                         record.continuations += 1;
                         match guard.observe(joined, &content) {
@@ -1325,8 +1336,8 @@ mod tests {
             "the repeated text is not concatenated again"
         );
         assert_eq!(
-            record.continuations, 2,
-            "the repeat was accepted once and detected on the next"
+            record.continuations, 1,
+            "the repeat is detected before it is joined, so it is not a continuation at all"
         );
     }
 
