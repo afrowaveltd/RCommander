@@ -311,3 +311,34 @@ fn a_redirect_is_refused_and_never_carries_the_credential_further() {
     // Only one request left this process: the client did not follow the redirect itself.
     assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn reviewed_deepseek_stream_uses_the_approved_endpoint_and_model() {
+    use rc_core::{policy::Policy, providers::ProviderKind};
+    use rc_network::{dns::SystemResolver, egress::EgressBroker};
+    use std::sync::Arc;
+
+    let server = FakeServer::start(vec![("/chat/completions".into(), 200, STREAM.into())]);
+    let provider = provider(&server, Some("sk-test"));
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(SystemResolver),
+    ));
+    let destination =
+        crate::inference_destination(ProviderKind::DeepSeek, provider.base_url()).unwrap();
+    let access = broker
+        .approve_inference(destination, "deepseek-flash", 1)
+        .unwrap();
+    let reply = provider
+        .chat_reviewed(&access, &request(), &StreamControl::default(), &mut |_| {})
+        .unwrap();
+    assert_eq!(reply.content, "the answer");
+    assert_eq!(reply.answer_tokens, Some(11));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("/chat/completions "));
+    assert!(requests[0].contains("deepseek-flash"));
+    assert!(server.request_headers.lock().unwrap()[0]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer sk-test"));
+}
