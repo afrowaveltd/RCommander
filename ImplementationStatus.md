@@ -11486,3 +11486,24 @@ and one ignored live edit on Linux, Rust 1.97.1. The fixture exercises the
 floating window and embedded pane in English, Czech and Arabic, with Send
 and Enter, a decline, an approval, a separate review for a second question,
 65 tokens charged on the approved request, and the explicit return to local.
+
+### UX.3b responsive Markdown renderer
+
+PR #75's table width and horizontal scrolling approach was retained. Mixed
+inline formatting now uses a single layout job between links, which keeps
+punctuation and styled runs on the same line until they need to wrap.
+Links retain keyboard interaction and wrap as well. Lists and quotes keep
+an indented body. Fenced code and diagrams use their own horizontal scroll
+area. The existing per-response parsed Markdown cache and original-text
+copy paths are reused by the chat. The renderer is shared with help and
+Markdown preview.
+
+The test-first geometry fixture expanded a 244-point viewport to 1,756.1
+points. The corrected fixture verifies that the transcript fits at narrow
+and wide widths, reflows at resize, and keeps content after the table and
+diagram. `cargo test --locked -p rcommander --lib markdown_view` passed 10
+with zero failures or ignores on Linux and Rust 1.97.1. The tests include
+English, Czech and Arabic content, a long unbroken link, unfinished streamed
+markup and verbatim code copying. egui 0.37 lacks full bidirectional text
+layout. This geometry fixture does not establish correct Arabic shaping or
+owner acceptance of scroll position and live resize on both desktops.

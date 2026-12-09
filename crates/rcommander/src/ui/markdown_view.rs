@@ -44,21 +44,21 @@ pub(super) fn render_blocks_with_copy(
                     _ => 13.0,
                 };
                 ui.add_space(6.0);
-                ui.label(RichText::new(text).size(size).strong());
+                ui.add(egui::Label::new(RichText::new(text).size(size).strong()).wrap());
             }
             Block::Paragraph(spans) => {
-                ui.horizontal_wrapped(|ui| render_spans(ui, spans, palette, link_target));
+                render_spans(ui, spans, palette, link_target);
                 ui.add_space(4.0);
             }
             Block::Quote(spans) => {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.label(RichText::new("│").color(palette.panel_border));
-                    ui.horizontal_wrapped(|ui| render_spans(ui, spans, palette, link_target));
+                    render_spans(ui, spans, palette, link_target);
                 });
             }
             Block::BulletList(items) => {
                 for item in items {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.label("•");
                         render_spans(ui, item, palette, link_target);
                     });
@@ -67,34 +67,15 @@ pub(super) fn render_blocks_with_copy(
             }
             Block::NumberedList { start, items } => {
                 for (index, item) in items.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.label(format!("{}.", start + index as u64));
                         render_spans(ui, item, palette, link_target);
                     });
                 }
                 ui.add_space(4.0);
             }
-            Block::Table {
-                header,
-                align,
-                rows,
-            } => {
-                egui::Grid::new(format!("help_table_{}", rows.len()))
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for cell in header {
-                            let text = plain(cell);
-                            ui.label(RichText::new(text).strong());
-                        }
-                        ui.end_row();
-                        for row in rows {
-                            for (index, cell) in row.iter().enumerate() {
-                                let _ = align.get(index);
-                                ui.label(plain(cell));
-                            }
-                            ui.end_row();
-                        }
-                    });
+            Block::Table { header, rows, .. } => {
+                render_table(ui, header, rows);
                 ui.add_space(4.0);
             }
             Block::CodeBlock {
@@ -104,8 +85,8 @@ pub(super) fn render_blocks_with_copy(
             } => {
                 // Syntax highlighting. The colouring never changes the text, so a half-received
                 // answer still reads exactly as it arrived.
-                let mut job = code_layout(language, lines, palette);
-                job.wrap.max_width = ui.available_width() - 12.0;
+                let job = code_layout(language, lines, palette);
+                let block_id = ui.next_auto_id();
                 egui::Frame::new()
                     .fill(palette.header_background)
                     .inner_margin(egui::Margin::same(6))
@@ -135,7 +116,12 @@ pub(super) fn render_blocks_with_copy(
                                 ui.ctx().copy_text(source.clone());
                             }
                         }
-                        ui.add(egui::Label::new(job).selectable(true));
+                        egui::ScrollArea::horizontal()
+                            .id_salt(block_id)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(job).extend().selectable(true));
+                            });
                     });
                 ui.add_space(4.0);
             }
@@ -144,6 +130,36 @@ pub(super) fn render_blocks_with_copy(
             }
         }
     }
+}
+
+fn render_table(ui: &mut egui::Ui, header: &[Vec<Span>], rows: &[Vec<Vec<Span>>]) {
+    let columns = header.len().max(1);
+    let gap = ui.spacing().item_spacing.x;
+    let width = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32)
+        .clamp(96.0, 360.0)
+        .floor();
+    let table_id = ui.next_auto_id();
+    egui::ScrollArea::horizontal()
+        .id_salt(table_id)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new(table_id.with("grid"))
+                .striped(true)
+                .min_col_width(width)
+                .max_col_width(width)
+                .show(ui, |ui| {
+                    for cell in header {
+                        ui.add(egui::Label::new(RichText::new(plain(cell)).strong()).wrap());
+                    }
+                    ui.end_row();
+                    for row in rows {
+                        for cell in row {
+                            ui.add(egui::Label::new(plain(cell)).wrap());
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 fn has_hidden_controls(code: &str) -> bool {
@@ -166,41 +182,89 @@ fn has_hidden_controls(code: &str) -> bool {
     false
 }
 
-pub fn render_spans(
+fn render_spans(
     ui: &mut egui::Ui,
     spans: &[Span],
     palette: &Palette,
     link_target: &mut Option<String>,
 ) {
-    for span in spans {
-        match span {
-            Span::Text(text) => {
-                ui.label(RichText::new(text));
-            }
-            Span::Bold(inner) => {
-                let text = plain(inner);
-                ui.label(RichText::new(text).strong());
-            }
-            Span::Italic(inner) => {
-                let text = plain(inner);
-                ui.label(RichText::new(text).italics());
-            }
-            Span::Code(text) => {
-                ui.label(
-                    RichText::new(text)
-                        .monospace()
-                        .background_color(palette.header_background),
-                );
-            }
-            Span::Link { text, target } => {
-                let label = plain(text);
-                if ui.link(label).clicked() {
+    let format = egui::TextFormat {
+        font_id: egui::FontSelection::Default.resolve(ui.style()),
+        color: ui.visuals().text_color(),
+        ..Default::default()
+    };
+    if spans.iter().all(|span| !matches!(span, Span::Link { .. })) {
+        let mut job = egui::text::LayoutJob::default();
+        append_spans(
+            spans,
+            &format,
+            palette,
+            ui.visuals().strong_text_color(),
+            &mut job,
+        );
+        ui.add(egui::Label::new(job).wrap());
+        return;
+    }
+
+    // Keep links as native keyboard-accessible widgets, with wrapped text runs
+    // on either side. Navigation remains the responsibility of the caller.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let strong = ui.visuals().strong_text_color();
+        let mut job = egui::text::LayoutJob::default();
+        for span in spans {
+            if let Span::Link { text, target } = span {
+                if !job.text.is_empty() {
+                    ui.add(egui::Label::new(std::mem::take(&mut job)).wrap());
+                }
+                if ui.link(plain(text)).clicked() {
                     *link_target = Some(target.clone());
                 }
+            } else {
+                append_spans(
+                    std::slice::from_ref(span),
+                    &format,
+                    palette,
+                    strong,
+                    &mut job,
+                );
             }
-            Span::LineBreak => {
-                ui.label(" ");
+        }
+        if !job.text.is_empty() {
+            ui.add(egui::Label::new(job).wrap());
+        }
+    });
+}
+
+fn append_spans(
+    spans: &[Span],
+    format: &egui::TextFormat,
+    palette: &Palette,
+    strong: Color32,
+    job: &mut egui::text::LayoutJob,
+) {
+    for span in spans {
+        match span {
+            Span::Text(text) => job.append(text, 0.0, format.clone()),
+            Span::Bold(inner) => {
+                let mut format = format.clone();
+                format.color = strong;
+                append_spans(inner, &format, palette, strong, job);
             }
+            Span::Italic(inner) => {
+                let mut format = format.clone();
+                format.italics = true;
+                append_spans(inner, &format, palette, strong, job);
+            }
+            Span::Code(text) => {
+                let mut format = format.clone();
+                format.font_id.family = egui::FontFamily::Monospace;
+                format.background = palette.header_background;
+                job.append(text, 0.0, format);
+            }
+            Span::Link { text, .. } => append_spans(text, format, palette, strong, job),
+            Span::LineBreak => job.append("\n", 0.0, format.clone()),
         }
     }
 }
@@ -376,7 +440,7 @@ mod tests {
         let mut harness = render("This is **bold** and `code`.");
         harness.run();
         // The words are there; the markup characters are not.
-        harness.get_by_label("bold");
+        harness.get_by_label("This is bold and code.");
         assert!(
             harness.root().query_all_by_label_contains("**").count() == 0,
             "the asterisks are gone"
@@ -407,6 +471,47 @@ mod tests {
             harness.root().query_all_by_label_contains("ls -l").count() > 0,
             "an unfinished fence does not lose the code"
         );
+    }
+
+    #[test]
+    fn transcript_markdown_reflows_mixed_text_tables_and_code_inside_the_viewport() {
+        let word = "x".repeat(240);
+        let paragraph =
+            format!("English **bold** and *žluťoučký text* with `inline` and العربية {word}");
+        let url = format!("https://example.invalid/{word}");
+        let markdown = format!(
+            "{paragraph}\n\n> {paragraph}\n\n- list {paragraph}\n\n[reference {word}]({url})\n\n| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| {word} | item | item | item |\n\n```\n+--- {word} ---+\n  +---+\n```\n\nAfter the diagram"
+        );
+        let blocks = rc_help::parse_markdown(&markdown);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(260.0, 1000.0))
+            .allow_missing_glyphs()
+            .build_ui_state(
+                move |ui, state| {
+                    let mut link = None;
+                    let scroll = egui::ScrollArea::vertical().show(ui, |ui| {
+                        render_blocks(ui, &blocks, &Palette::light(), &mut link);
+                    });
+                    *state = (scroll.inner_rect.width(), scroll.content_size);
+                },
+                (0.0, egui::Vec2::ZERO),
+            );
+        harness.run();
+        let (viewport, narrow) = *harness.state();
+        assert!(narrow.x <= viewport + 2.0, "{narrow:?} > {viewport}");
+        assert!(
+            harness
+                .root()
+                .query_all_by_label_contains("English bold and žluťoučký text with inline")
+                .count()
+                >= 3
+        );
+        harness.set_size(egui::vec2(760.0, 1000.0));
+        harness.run();
+        let (viewport, wide) = *harness.state();
+        assert!(wide.x <= viewport + 2.0, "{wide:?} > {viewport}");
+        assert!(wide.y < narrow.y, "resize did not reflow the text");
+        harness.get_by_label("After the diagram");
     }
 }
 
