@@ -199,12 +199,14 @@ při kontrole: RCommander zapíše ověřenou kopii vedle jako `name.backup`
 a nahradí soubor atomicky. Existující záloha se nikdy nepřepisuje. Změnil-li
 se nebo zmizel cíl po kontrole, nic se nepřepíše a kontrola se zeptá znovu.
 
-## Modely
+## Umístění chatu
 
 Volbou **Otevřít chat v samostatném okně** přesunete konverzaci z panelu
 nebo pracovního okna. Samostatné okno používá ovládání pracovní plochy.
 Zavřením okna nebo volbou **Vrátit chat do RCommanderu** se obnoví předchozí
 umístění. Koncept i probíhající požadavky zůstanou v konverzaci.
+
+## Modely
 
 V nabídkách **Poskytovatel** a **Model** pod konceptem vyberte připojení a
 model pro příští otázku. Seznam modelů odpovídá zvolenému poskytovateli.

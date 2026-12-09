@@ -2407,7 +2407,7 @@ fn a_markdown_answer_is_rendered_instead_of_showing_its_markup() {
     let harness = harness(app);
     // The words are on screen...
     harness.root().get_by_label("Result");
-    harness.root().get_by_label("two");
+    harness.root().get_by_label("There are two files:");
     assert!(
         harness.root().query_all_by_label_contains("a.txt").count() > 0,
         "the inline code keeps its text"

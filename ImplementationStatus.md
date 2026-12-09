@@ -11855,3 +11855,61 @@ single provider dispatch, completion after returning, and the unchanged
 draft. `cargo test --locked -p rcommander --lib chat` passed 272 with zero
 failures and one ignore on Linux and Rust 1.97.1. OS-level checks are
 recorded separately.
+
+### Linux native acceptance and Markdown smoke update
+
+The debug application ran against an isolated X11 server and temporary
+profiles. X11 enumerated distinct top-level windows for RCommander and
+RCommander Chat. The chat window moved and resized from 850 × 620 to
+720 × 510, and the original right panel kept its listing and selection.
+The window-close event and the explicit return button each brought back
+the embedded conversation with its draft intact.
+
+A separate loopback Ollama fixture accepted one approved request for
+`fixture:cloud`, with provisional text followed by a delayed completion.
+Closing the native window during the delay restored the embedded Stop
+control, and the same request completed there with answering identity
+`Canonical-Fixture`, 12 input tokens, 9 generated tokens and 1.5 tok/s.
+A second fresh Send opened a new disclosure review. Declining it kept the
+draft and did not add a request. Native Windows and native multi-monitor
+and maximize behavior remain open.
+
+The initial workspace and all-target suites at `72905dc` each stopped on
+the same Markdown smoke test (3,297 passed, one failed, 16 ignored before
+the failure). It expected the bold word to have its own accessibility
+widget. The assertion now checks the full, correctly spaced sentence in
+one label and still requires the raw Markdown markers to be absent.
+
+### Craft and document-capability source review
+
+PR #76's roadmap was incorporated through `d897e57`. The current gateway
+source at `145a4f1c` verifies the four stdio tools. The launcher source at
+`0d3803fe` shows app-level access and the generation of its allowed-app
+registry. The gateway list describes entries in that registry and its own
+started child connections. It is not a complete installation inventory.
+An app-scoped search only starts that app if needed. An unscoped search
+can start every listed child and therefore does not suit low-resource
+background discovery. [Gateway source](https://github.com/storytold/craft-ai-integrations/tree/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp) · [Launcher access source](https://github.com/storytold/craft-launcher/blob/0d3803fe5ab55e6e173e41712cda775cf4842ea3/crates/native/src/agents_access.rs)
+
+The generic call resolves the live child tool name then forwards arguments.
+RCommander must still authorize the nested operation and its scope. The
+gateway defaults the child call deadline to 600 seconds with a 3,600-second
+maximum. Losing a reply marks the connection closed; replacing it or
+dropping the gateway can kill the child and discard unsaved state. Neither
+timeout nor transport closure establishes whether a mutation took effect.
+The launcher publishes checksum files and platform-specific packages.
+[Child transport](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/child.rs) · [Official downloads](https://github.com/storytold/craft-launcher/blob/0d3803fe5ab55e6e173e41712cda775cf4842ea3/README.md#downloads)
+
+Independent app documentation confirms a CAD design session for SolidCraft,
+sample headless and connected sessions for MailCraft, and notebook/page
+read, write and command tools for NoteCraft. These are documentation
+findings. Launcher registration, installed versions, exact live schemas
+and nested permissions still need runtime checks.
+[SolidCraft MCP](https://github.com/tangency-labs/solidcraft/blob/ba908dc3313d842d5fd2e65413b3d0110fb4f10b/docs/mcp.md) · [MailCraft MCP](https://github.com/UCSLabs/mailcraft/blob/c931573dc217633730d4078329da0f858efa509d/docs/mcp.md) · [NoteCraft MCP](https://github.com/AlienTechSoftware/notecraft/blob/215c3912d2b8a5a8cffc520be6d426ecc1b7c07e/docs/mcp.md)
+
+RCommander's current PDF preview uses optional `pdfinfo` and `pdftoppm`
+through a bounded, cancellable worker. Local `pdftotext` is available on the
+verification host. The next document slice still needs a source-versioned
+page-text contract shared with progressive analysis, including encrypted
+and scanned documents. The Craft connector, install flow, and synthetic
+invoice-to-report acceptance remain planned.

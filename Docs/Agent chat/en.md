@@ -203,13 +203,15 @@ reads the copy back to prove it, and replaces the file atomically. An existing
 backup is never replaced. If the destination changed or disappeared after the
 review, nothing is overwritten and the review asks again.
 
-## Models
+## Chat placement
 
 Use **Open chat in a separate window** to move the conversation from its
 panel or workspace window. The separate window supports your desktop's
 window controls. Closing it or choosing **Return chat to RCommander**
 restores the previous placement. Your draft and active requests stay with
 the conversation while you move it.
+
+## Models
 
 Use **Provider** and **Model** under the draft to choose the exact connection
 and model for your next question. The model list follows the provider. Chat
