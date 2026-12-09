@@ -3785,3 +3785,24 @@ extraction, then compact Tool Registry discovery, then the developer vertical wi
 task-scoped grant. PA.4 and the dialogs.rs acceptance remain blocked on the Strata
 endpoint being unavailable here and on an unauthorized inference budget; the owner's
 own hardware tests this weekend are the right occasion for them.
+
+### Downloadable Windows test build
+
+The owner takes a build to work, so the repository's own portable workflow was run on the exact
+branch head rather than leaving a cross-build as the only Windows evidence.
+
+| Item | Value |
+| --- | --- |
+| Workflow | `windows-portable.yml`, run [48406231605](https://github.com/afrowaveltd/RCommander/actions/runs/48406231605), `workflow_dispatch` |
+| Source commit | `b00f47abfbc1c3d00c23d03ae08ff194dc916423` — both usability corrections included |
+| Result | `conclusion=success`, 19m52s |
+| Artifact | [windows-test-51](https://github.com/afrowaveltd/RCommander/releases/download/windows-test-51/RCommander-Windows-x64.zip) — `RCommander-Windows-x64.zip`, 14,490,969 bytes, SHA-256 `d8f82afba96cc542185b4e9d39c137124a4e0d9796b06395f63580cc13b0b159` |
+
+The archive was downloaded and opened here rather than taken on trust: it contains a 34,825,216-byte
+`rcommander.exe` that `file` identifies as `PE32+ executable for MS Windows 6.00 (GUI), x86-64`, and
+the `locales/`, `Docs/`, `themes/` and `prompts/` trees including the EN/CS/AR packs with this
+session's keys. The release body names the same commit.
+
+This is a downloadable test artifact, not a release: it is a pre-release, unsigned, and it was
+**not executed on Windows here**. Running it is the owner's acceptance, and no native Windows
+runtime claim is made from this evidence.
