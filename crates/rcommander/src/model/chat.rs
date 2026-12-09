@@ -1425,10 +1425,10 @@ impl Model {
 
     /// Send the current input as a message.
     pub fn chat_send(&mut self) -> CommandOutcome {
-        let placement = if self.show_chat_panel || !self.panel_shows_chat(self.focus) {
-            None
-        } else {
-            Some(self.focus)
+        let placement = match self.detached_chat_origin {
+            Some(origin) => origin.panel(),
+            None if !self.show_chat_panel && self.panel_shows_chat(self.focus) => Some(self.focus),
+            None => None,
         };
         self.chat_send_from(placement)
     }
@@ -10868,6 +10868,32 @@ mod tests {
             requests[0].messages.last().unwrap().content,
             "Current question."
         );
+    }
+
+    #[test]
+    fn returning_detached_chat_keeps_the_same_running_turn() {
+        let (_dir, mut model, provider) = generation_fixture(false, 20_000);
+        model.set_panel_chat(crate::Side::Right, true);
+        model.chat().input = "Question sent from the right panel.".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        assert!(model.chat_is_running());
+        model.chat().input = "A separate draft".into();
+
+        model.detach_chat(Some(crate::Side::Right));
+        assert!(!model.any_panel_shows_chat());
+        assert_eq!(
+            model.detached_chat_origin.unwrap().panel(),
+            Some(crate::Side::Right)
+        );
+        model.return_detached_chat();
+        assert!(model.panel_shows_chat(crate::Side::Right));
+        assert!(model.detached_chat_origin.is_none());
+        assert!(model.chat_is_running());
+        settle(&mut model);
+
+        assert_eq!(provider.calls.lock().unwrap().len(), 1);
+        assert_eq!(model.chat().input, "A separate draft");
+        assert!(model.chat_session.response_fragments().next().is_some());
     }
 
     #[test]

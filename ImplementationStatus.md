@@ -11837,3 +11837,21 @@ and shrinks the Options window, reduces the available screen, checks both
 footer buttons and confirms the settings draft remains unsaved and intact.
 `cargo test --locked -p rcommander --lib ui::dialogs` passed all 17 tests.
 The wider complex-dialog audit and native desktop visual checks remain open.
+
+### UX.3c native chat placement
+
+The embedded and workspace chat now offer an eframe native child viewport.
+It renders the shared composer and transcript over the existing Model and
+ChatUi. During detachment the originating panel's file view is available.
+Closing the child or returning through its button restores the original
+placement. The transcript carries its vertical offset between placements
+when the reader is above the bottom. Placement changes do not replace the
+running job or request disclosure again.
+
+The application UI fixture first failed because the detach control was
+absent. It now confirms that detaching reveals the file panel and preserves
+draft, selection and conversation. A running-turn fixture confirms a
+single provider dispatch, completion after returning, and the unchanged
+draft. `cargo test --locked -p rcommander --lib chat` passed 272 with zero
+failures and one ignore on Linux and Rust 1.97.1. OS-level checks are
+recorded separately.

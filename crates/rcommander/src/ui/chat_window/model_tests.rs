@@ -81,6 +81,30 @@ fn harness(
 }
 
 #[test]
+fn detaching_the_chat_reveals_the_panel_and_keeps_the_composer() {
+    let (_dir, mut ui) = harness("en", true);
+    ui.ctx.set_embed_viewports(false);
+    let model = &mut ui.state_mut().0;
+    model.set_panel_chat(crate::Side::Right, true);
+    model.set_model_selection(ModelSelection::Only("ollama-model".into()));
+    model.chat().input = "Unsent draft".into();
+    model.chat().push(Speaker::User, "Previous question");
+    ui.run();
+    ui.get_by_label("Open chat in a separate window").click();
+    ui.run();
+
+    let model = &mut ui.state_mut().0;
+    assert!(!model.panel_shows_chat(crate::Side::Right));
+    assert!(!model.show_chat_panel);
+    assert_eq!(model.chat().input, "Unsent draft");
+    assert_eq!(model.chat().lines.last().unwrap().text, "Previous question");
+    assert_eq!(
+        model.model_selection(),
+        ModelSelection::Only("ollama-model".into())
+    );
+}
+
+#[test]
 fn the_chat_surface_offers_the_route_and_the_catalogue_with_their_providers() {
     for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
         let (_dir, mut ui) = harness(language, embedded);

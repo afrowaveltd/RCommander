@@ -205,6 +205,12 @@ review, nothing is overwritten and the review asks again.
 
 ## Models
 
+Use **Open chat in a separate window** to move the conversation from its
+panel or workspace window. The separate window supports your desktop's
+window controls. Closing it or choosing **Return chat to RCommander**
+restores the previous placement. Your draft and active requests stay with
+the conversation while you move it.
+
 Use **Provider** and **Model** under the draft to choose the exact connection
 and model for your next question. The model list follows the provider. Chat
 remembers a local choice and a separate remote choice across conversations

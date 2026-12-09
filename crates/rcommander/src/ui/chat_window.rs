@@ -33,6 +33,7 @@ pub struct ChatUi {
     pub follow: bool,
     /// Parsed Markdown keyed by a line's stable identity, with the text length it was parsed from.
     parsed: HashMap<u64, (usize, Vec<rc_help::Block>)>,
+    transcript_scroll: Option<TranscriptScroll>,
     /// Where the window sits: collapsed, maximized, pinned.
     pub chrome: crate::ui::workspace_window::Chrome,
     clipboard_feedback: Option<&'static str>,
@@ -45,6 +46,13 @@ pub struct ChatUi {
     empty_provider: Option<Option<String>>,
     #[cfg(test)]
     clipboard_reader: Option<Box<dyn FnMut() -> ClipboardSnapshot>>,
+}
+
+struct TranscriptScroll {
+    viewport: egui::ViewportId,
+    panel: Option<crate::Side>,
+    offset: f32,
+    at_bottom: bool,
 }
 
 impl ChatUi {
@@ -150,6 +158,43 @@ pub fn show(
     matches!(action, crate::ui::workspace_window::ChromeAction::Close)
 }
 
+/// Run the same chat body in a native eframe viewport.
+pub(crate) fn show_detached(
+    ctx: &Context,
+    model: &mut Model,
+    ui_state: &mut ChatUi,
+    palette: &Palette,
+    origin: crate::model::chatpane::ChatPlacement,
+) {
+    let returned = ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("rcommander-native-chat"),
+        egui::ViewportBuilder::default()
+            .with_title(model.t("ai.chat.detached_title"))
+            .with_inner_size([850.0, 620.0])
+            .with_min_inner_size([340.0, 300.0]),
+        |ui, class| {
+            if class != egui::ViewportClass::Immediate
+                || ui.input(|input| input.viewport().close_requested())
+            {
+                return true;
+            }
+            egui::CentralPanel::default()
+                .show(ui, |ui| {
+                    let returned = ui.button(model.t("ai.chat.reattach")).clicked();
+                    if !returned {
+                        body(ui, model, ui_state, palette, origin.panel());
+                    }
+                    returned
+                })
+                .inner
+        },
+    );
+    if returned {
+        model.return_detached_chat();
+        ctx.request_repaint();
+    }
+}
+
 /// Render the chat inside a panel, next to the file list of the other panel.
 ///
 /// The panel keeps its listing underneath: nothing in the model is reset when the pane is opened,
@@ -197,7 +242,7 @@ fn body(
     palette: &Palette,
     placement: Option<crate::model::Side>,
 ) -> ChatActions {
-    let compact = placement.is_some();
+    let compact = placement.is_some() && model.detached_chat_origin.is_none();
     let actions = ChatActions::default();
     let running = model.chat_is_running();
     let stopping = model.chat_workspace_is_stopping();
@@ -228,6 +273,7 @@ fn body(
     let system = model.t("ai.chat.speaker.system");
     let mut send = false;
     let mut stop = false;
+    let mut detach = false;
     let mut clear = false;
     let mut analysis_action = None;
     let mut paste_clipboard = false;
@@ -242,6 +288,9 @@ fn body(
     };
 
     row(ui, rtl, |ui| {
+        if !ui.ctx().embed_viewports() && model.detached_chat_origin.is_none() {
+            detach = ui.small_button(model.t("ai.chat.detach")).clicked();
+        }
         if ui.small_button(&label_clear).clicked() {
             clear = true;
         }
@@ -467,37 +516,55 @@ fn body(
         });
 
     // The transcript takes whatever the bottom panel left, and scrolls on its own.
-    egui::ScrollArea::vertical()
+    let mut transcript = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            // A read-only borrow: rendering needs the transcript, not the session.
-            let lines = &model.chat_session.lines;
-            if lines.is_empty() {
-                ui_state.invalidate();
-                ui.label(RichText::new(&label_empty).italics().color(palette.hidden));
-            }
-            for line in lines {
-                let speaker = match line.speaker {
-                    Speaker::User => &you,
-                    Speaker::Model => &assistant,
-                    Speaker::System => &system,
-                };
-                transcript_line(
-                    ui,
-                    line,
-                    speaker,
-                    palette,
-                    ui_state,
-                    &copy_reply,
-                    &code_labels,
-                );
-            }
-            if let Some(error) = &ui_state.dispatch_error {
-                ui.add(egui::Label::new(RichText::new(error).color(palette.warning)).wrap());
-            }
-        });
+        .stick_to_bottom(true);
+    let viewport = ui.ctx().viewport_id();
+    if let Some(previous) = &ui_state.transcript_scroll
+        && (previous.viewport != viewport || previous.panel != placement)
+        && !previous.at_bottom
+    {
+        transcript = transcript.vertical_scroll_offset(previous.offset);
+    }
+    let scroll = transcript.show(ui, |ui| {
+        // A read-only borrow: rendering needs the transcript, not the session.
+        let lines = &model.chat_session.lines;
+        if lines.is_empty() {
+            ui_state.invalidate();
+            ui.label(RichText::new(&label_empty).italics().color(palette.hidden));
+        }
+        for line in lines {
+            let speaker = match line.speaker {
+                Speaker::User => &you,
+                Speaker::Model => &assistant,
+                Speaker::System => &system,
+            };
+            transcript_line(
+                ui,
+                line,
+                speaker,
+                palette,
+                ui_state,
+                &copy_reply,
+                &code_labels,
+            );
+        }
+        if let Some(error) = &ui_state.dispatch_error {
+            ui.add(egui::Label::new(RichText::new(error).color(palette.warning)).wrap());
+        }
+    });
+    let offset = scroll.state.clamped_offset().y;
+    ui_state.transcript_scroll = Some(TranscriptScroll {
+        viewport,
+        panel: placement,
+        offset,
+        at_bottom: scroll.content_size.y - scroll.inner_rect.height() - offset <= 2.0,
+    });
 
+    if detach {
+        model.detach_chat(placement);
+        ui.ctx().request_repaint();
+    }
     if clear {
         model.chat_clear();
         ui_state.analysis_details_open = false;

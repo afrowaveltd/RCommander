@@ -555,6 +555,8 @@ pub struct Model {
     pub show_agent_panel: bool,
     /// The agent chat window is open (Phase 16.1).
     pub show_chat_panel: bool,
+    /// Where the conversation will return when its native window closes.
+    pub(crate) detached_chat_origin: Option<chatpane::ChatPlacement>,
     /// The workload status window is open (Priority A1).
     ///
     /// Separate from a panel already showing the status view: the panel and the window are two
@@ -915,6 +917,7 @@ impl Model {
             next_job_id: 1,
             show_agent_panel: false,
             show_chat_panel: false,
+            detached_chat_origin: None,
             show_workload_window: false,
             show_providers_window: false,
             show_billing_window: false,

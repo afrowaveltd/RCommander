@@ -712,7 +712,9 @@ impl Model {
                 if !self.routing_enabled() && self.ai_models.models.is_empty() {
                     let _ = self.refresh_ai_models();
                 }
-                self.show_chat_panel = true;
+                if self.detached_chat_origin.is_none() {
+                    self.show_chat_panel = true;
+                }
                 CommandOutcome::Ok
             }
             // The keyboard's own row over a conversation (Phase 14.9). These live in the model so

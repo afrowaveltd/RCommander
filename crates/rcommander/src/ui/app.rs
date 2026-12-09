@@ -1492,7 +1492,8 @@ impl RCommanderApp {
             }
         }
         let activity = self.current_activity();
-        let chat_visible = (self.model.show_chat_panel && !self.chat_ui.chrome.collapsed)
+        let chat_visible = self.model.detached_chat_origin.is_some()
+            || (self.model.show_chat_panel && !self.chat_ui.chrome.collapsed)
             || [Side::Left, Side::Right]
                 .into_iter()
                 .any(|side| self.model.panel_shows_chat(side));
@@ -1732,7 +1733,15 @@ impl eframe::App for RCommanderApp {
                 self.model.show_transfer_manager = false;
             }
         }
-        if self.model.show_chat_panel {
+        if let Some(origin) = self.model.detached_chat_origin {
+            crate::ui::chat_window::show_detached(
+                ctx,
+                &mut self.model,
+                &mut self.chat_ui,
+                &palette,
+                origin,
+            );
+        } else if self.model.show_chat_panel {
             let palette = self.palette.clone();
             let workspace = self.workspace_for_windows(ctx);
             if crate::ui::chat_window::show(

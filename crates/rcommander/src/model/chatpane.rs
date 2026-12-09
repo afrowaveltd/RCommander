@@ -10,7 +10,43 @@
 
 use super::{CommandOutcome, Model, Side};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatPlacement {
+    Workspace,
+    Panel(Side),
+}
+
+impl ChatPlacement {
+    pub(crate) fn panel(self) -> Option<Side> {
+        match self {
+            Self::Workspace => None,
+            Self::Panel(side) => Some(side),
+        }
+    }
+}
+
 impl Model {
+    pub(crate) fn detach_chat(&mut self, panel: Option<Side>) {
+        if self.detached_chat_origin.is_some() {
+            return;
+        }
+        self.detached_chat_origin =
+            Some(panel.map_or(ChatPlacement::Workspace, ChatPlacement::Panel));
+        self.show_chat_panel = false;
+        self.left.chat = false;
+        self.right.chat = false;
+    }
+
+    pub(crate) fn return_detached_chat(&mut self) {
+        match self.detached_chat_origin.take() {
+            Some(ChatPlacement::Workspace) => self.show_chat_panel = true,
+            Some(ChatPlacement::Panel(side)) => {
+                self.set_panel_chat(side, true);
+            }
+            None => {}
+        }
+    }
+
     /// True when this panel is showing the chat instead of a file list.
     pub fn panel_shows_chat(&self, side: Side) -> bool {
         self.panel(side).chat
@@ -18,6 +54,9 @@ impl Model {
 
     /// Show or hide the chat in a panel; the listing stays loaded either way.
     pub fn set_panel_chat(&mut self, side: Side, chat: bool) -> CommandOutcome {
+        if chat {
+            self.detached_chat_origin = None;
+        }
         let panel = match side {
             Side::Left => &mut self.left,
             Side::Right => &mut self.right,
