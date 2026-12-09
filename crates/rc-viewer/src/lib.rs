@@ -37,6 +37,7 @@
 #![deny(missing_docs)]
 
 mod classify;
+mod document;
 mod encoding;
 mod hex;
 mod img;
@@ -44,6 +45,7 @@ mod load;
 mod media;
 mod options;
 mod pdf;
+mod pdf_text;
 mod text;
 
 pub use classify::{ContentKind, FileFormat, detect, probe};
@@ -58,3 +60,9 @@ pub use options::{EncodingChoice, ViewerOptions};
 pub use text::{TextDocument, load_text, load_text_window};
 
 pub use pdf::{PdfError, PdfPage, render_pdf_page};
+
+pub use document::{
+    Block, Content, Coverage, DocumentError, DocumentFormat, Extraction, LocationUnit,
+    LogicalLocation, Source, Unsupported,
+};
+pub use pdf_text::{MAX_DOCUMENT_BYTES, MAX_PAGE_TEXT_BYTES, PdfText};

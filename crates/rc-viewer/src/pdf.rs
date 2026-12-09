@@ -31,7 +31,7 @@ pub enum PdfError {
     Cancelled,
 }
 
-fn program(name: &str) -> Option<PathBuf> {
+pub(crate) fn program(name: &str) -> Option<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -45,7 +45,11 @@ fn program(name: &str) -> Option<PathBuf> {
     })
 }
 
-fn run(command: &mut Command, deadline: Instant, cancel: &AtomicBool) -> Result<(), PdfError> {
+pub(crate) fn run(
+    command: &mut Command,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<(), PdfError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(PdfError::Cancelled);
     }

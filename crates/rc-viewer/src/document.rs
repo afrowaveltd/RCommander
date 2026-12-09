@@ -1,0 +1,654 @@
+//! One shared description of a document's *structure*, for preview and for reading.
+//!
+//! The viewer already answers "what is this file?" and "what should be rendered?". A model reading
+//! the same file needs a third answer that the preview cannot give it: *where* the text came from,
+//! so a finding can be attributed to a place a person can find — page 12, sheet `Sheet2` cells
+//! `A1:F50`, slide 7 — rather than to a byte offset inside a container nobody can see into.
+//!
+//! That description is what this module owns, and it is deliberately provider-independent and
+//! format-independent: the location model, the coverage model and the unsupported-content model are
+//! the same whether a PDF page, a Word section or a spreadsheet range produced them. A second parser
+//! for the same format is exactly what must not happen, and a shared contract is how that is
+//! prevented — the preview and the analysis read the same extraction.
+//!
+//! Three rules keep the description honest.
+//!
+//! * **A location is a place, not an offset.** [`LogicalLocation`] is a page, a slide, a section or
+//!   a sheet range, and its numbers are the ones the owning application shows.
+//! * **Coverage is measured, never assumed.** [`Coverage`] counts the locations a run actually
+//!   produced against the locations the format declared, so a partial read says it is partial.
+//! * **Absence of text is a finding, not an empty document.** [`Unsupported::OcrRequired`] is
+//!   reported when a document has no text layer at all, because "the page is blank" and "the page
+//!   is a picture of a page" are different facts and only one of them is the owner's answer.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
+
+/// The container a document was extracted from.
+///
+/// Preview support and extraction support are separate facts, so this is the *format*, not a claim
+/// that a format can be read: a format the viewer can render may still have no extractor, and the
+/// caller must ask the extractor rather than infer from [`Self`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentFormat {
+    /// Portable Document Format.
+    Pdf,
+    /// Office Open XML word processing.
+    Docx,
+    /// OpenDocument text.
+    Odt,
+    /// Office Open XML workbook.
+    Xlsx,
+    /// OpenDocument spreadsheet.
+    Ods,
+    /// Office Open XML presentation.
+    Pptx,
+    /// OpenDocument presentation.
+    Odp,
+}
+
+impl DocumentFormat {
+    /// Localisation key naming the format.
+    pub fn key(self) -> &'static str {
+        match self {
+            DocumentFormat::Pdf => "viewer.format.pdf",
+            DocumentFormat::Docx => "viewer.format.docx",
+            DocumentFormat::Odt => "viewer.format.odt",
+            DocumentFormat::Xlsx => "viewer.format.xlsx",
+            DocumentFormat::Ods => "viewer.format.ods",
+            DocumentFormat::Pptx => "viewer.format.pptx",
+            DocumentFormat::Odp => "viewer.format.odp",
+        }
+    }
+}
+
+/// The unit a document is divided into, which decides how a location is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocationUnit {
+    /// One page of a paginated document.
+    Page,
+    /// One heading-delimited section of a word-processing document.
+    Section,
+    /// A rectangle of cells in one worksheet.
+    SheetRange,
+    /// One slide of a presentation.
+    Slide,
+}
+
+impl LocationUnit {
+    /// Localisation key naming the unit.
+    pub fn key(self) -> &'static str {
+        match self {
+            LocationUnit::Page => "viewer.unit.page",
+            LocationUnit::Section => "viewer.unit.section",
+            LocationUnit::SheetRange => "viewer.unit.sheet_range",
+            LocationUnit::Slide => "viewer.unit.slide",
+        }
+    }
+}
+
+/// Where one piece of extracted text came from, in the owning format's own terms.
+///
+/// `Page` and `Slide` are 1-based because that is how every reader numbers them; a zero is refused
+/// by the extractors rather than rendered as "page 0".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogicalLocation {
+    /// One page of a paginated document.
+    Page {
+        /// The page's number, counting from 1.
+        number: u32,
+        /// How many pages the document declares in total.
+        pages: u32,
+    },
+    /// One slide of a presentation.
+    Slide {
+        /// The slide's number, counting from 1.
+        number: u32,
+        /// How many slides the presentation declares in total.
+        slides: u32,
+    },
+    /// One heading-delimited section of a word-processing document.
+    Section {
+        /// The section's number, counting from 1.
+        number: u32,
+        /// How many sections the document declares in total.
+        sections: u32,
+        /// The heading the section opens with, when the document supplies one.
+        heading: Option<String>,
+    },
+    /// A rectangle of cells in one worksheet.
+    SheetRange {
+        /// The worksheet's own name, as the spreadsheet shows it.
+        sheet: String,
+        /// First cell of the range, as the spreadsheet names it (`A1`).
+        first_cell: String,
+        /// Last cell of the range, as the spreadsheet names it (`F50`).
+        last_cell: String,
+    },
+}
+
+impl LogicalLocation {
+    /// The unit this location belongs to.
+    pub fn unit(&self) -> LocationUnit {
+        match self {
+            LogicalLocation::Page { .. } => LocationUnit::Page,
+            LogicalLocation::Slide { .. } => LocationUnit::Slide,
+            LogicalLocation::Section { .. } => LocationUnit::Section,
+            LogicalLocation::SheetRange { .. } => LocationUnit::SheetRange,
+        }
+    }
+
+    /// The number of this location within its document, when it has one.
+    pub fn number(&self) -> Option<u32> {
+        match self {
+            LogicalLocation::Page { number, .. }
+            | LogicalLocation::Slide { number, .. }
+            | LogicalLocation::Section { number, .. } => Some(*number),
+            LogicalLocation::SheetRange { .. } => None,
+        }
+    }
+
+    /// A stable identity for this location, so evidence can be keyed on it.
+    ///
+    /// Stable across runs and independent of any rendered text, which is what a source-versioned
+    /// finding needs: the same page of the same revision always produces the same id.
+    pub fn id(&self) -> String {
+        match self {
+            LogicalLocation::Page { number, .. } => format!("page-{number}"),
+            LogicalLocation::Slide { number, .. } => format!("slide-{number}"),
+            LogicalLocation::Section { number, .. } => format!("section-{number}"),
+            LogicalLocation::SheetRange {
+                sheet,
+                first_cell,
+                last_cell,
+            } => format!("{sheet}!{first_cell}:{last_cell}"),
+        }
+    }
+}
+
+/// What one extracted location actually contained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Content {
+    /// Text was found and is carried.
+    Text,
+    /// The location exists and carries no text of its own.
+    ///
+    /// This is not "the location is empty of content": a page that is a scan produces no text
+    /// either, which is why the document-level [`Unsupported::OcrRequired`] exists and why this
+    /// variant never implies more than it says.
+    NoText,
+}
+
+/// The identity and revision of the document that produced an extraction.
+///
+/// The revision is a digest of the bytes, so it names the exact file the extraction describes: a
+/// finding attributed to `page-12` is a finding about a page of *this* revision, and a document that
+/// changed underneath a run produces a different revision instead of silently re-attributing old
+/// evidence to new content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// The document this describes.
+    pub path: PathBuf,
+    /// Its size in bytes when the revision was taken.
+    pub bytes: u64,
+    /// Its format.
+    pub format: DocumentFormat,
+    /// A digest of its bytes, of the form `sha256:<hex>`.
+    pub revision: String,
+}
+
+impl Source {
+    /// Take the identity and revision of one local document.
+    ///
+    /// The digest is a streaming bounded read, so a large document is hashed without being loaded
+    /// and a cancellation stops it. `max_bytes` bounds what may be read at all.
+    pub fn read(
+        path: &Path,
+        format: DocumentFormat,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> Result<Self, DocumentError> {
+        let path = path.canonicalize().map_err(|_| DocumentError::Input)?;
+        let meta = path.metadata().map_err(|_| DocumentError::Input)?;
+        if !meta.is_file() {
+            return Err(DocumentError::Input);
+        }
+        if meta.len() > max_bytes {
+            return Err(DocumentError::TooLarge);
+        }
+        // The digest streams the file once in bounded chunks, so a large document is never loaded
+        // to name it, and the work is bounded by `max_bytes`. The caller's flag is checked before
+        // and after: a cancellation that arrives during the digest costs the remainder of one
+        // bounded read and its result is discarded, which is cheaper than loading the file to avoid
+        // it.
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DocumentError::Cancelled);
+        }
+        let token = rc_core::ops::CancelToken::new();
+        let revision =
+            rc_core::checksum::hash_file(&path, rc_core::checksum::Algorithm::Sha256, &token)
+                .map_err(|_| DocumentError::Input)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DocumentError::Cancelled);
+        }
+        Ok(Self {
+            path,
+            bytes: meta.len(),
+            format,
+            revision: format!("sha256:{revision}"),
+        })
+    }
+}
+
+/// How much of a document one extraction actually covered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coverage {
+    /// Locations the run produced.
+    pub extracted: u32,
+    /// Locations the format declared, when it declared one.
+    pub total: Option<u32>,
+}
+
+impl Coverage {
+    /// True only when every declared location was extracted.
+    ///
+    /// A document with no declared total is never complete: an incomplete extraction must not
+    /// become a complete-looking one because the total was unknown.
+    pub fn complete(&self) -> bool {
+        self.total.is_some_and(|total| total == self.extracted)
+    }
+}
+
+/// A fact about the document that limits what any reader can conclude from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// No text layer was found anywhere in the document.
+    ///
+    /// The document very likely has content; it is not text this application can read without
+    /// optical character recognition, which is deliberately a separate optional capability.
+    OcrRequired,
+    /// The document is encrypted, so nothing was read.
+    Encrypted,
+    /// A part of the document a reader would expect to see was not extracted.
+    NotExtracted {
+        /// What a reader would expect and did not receive.
+        what: String,
+    },
+}
+
+impl Unsupported {
+    /// Localisation key naming the limitation.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Unsupported::OcrRequired => "viewer.document.ocr_required",
+            Unsupported::Encrypted => "viewer.document.encrypted",
+            Unsupported::NotExtracted { .. } => "viewer.document.not_extracted",
+        }
+    }
+}
+
+/// One contiguous piece of extracted content, with the place it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// Where in the document this came from.
+    pub location: LogicalLocation,
+    /// The text, exactly as the format's own reader produced it.
+    pub text: String,
+    /// Whether text was found.
+    pub content: Content,
+}
+
+/// Everything one extraction produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extraction {
+    /// The document and revision this describes.
+    pub source: Source,
+    /// The extracted pieces, in document order.
+    pub blocks: Vec<Block>,
+    /// How much of the document was covered.
+    pub coverage: Coverage,
+    /// What limits a reader's conclusions about this document.
+    pub unsupported: Vec<Unsupported>,
+}
+
+impl Extraction {
+    /// The whole extracted text, in document order.
+    ///
+    /// Blocks are separated by a blank line so a reader — and a model — can see where one location
+    /// ends, which is the only structure this representation imposes on the text itself.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for block in &self.blocks {
+            if block.content != Content::Text {
+                continue;
+            }
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(block.text.trim_end());
+        }
+        text
+    }
+
+    /// True when every declared location was extracted.
+    pub fn complete(&self) -> bool {
+        self.coverage.complete()
+    }
+
+    /// True when the document has no text this application can read without OCR.
+    pub fn needs_ocr(&self) -> bool {
+        self.unsupported.contains(&Unsupported::OcrRequired)
+    }
+}
+
+/// Why a document could not be described or read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentError {
+    /// A required optional program was not found on this machine.
+    MissingTool,
+    /// The file was unavailable, not a regular file, or not this format.
+    Input,
+    /// The document exceeds the bounded input size.
+    TooLarge,
+    /// The document is encrypted.
+    Encrypted,
+    /// The document is malformed, or its reader rejected it.
+    Malformed,
+    /// The reader exceeded its deadline.
+    Timeout,
+    /// The caller cancelled the work.
+    Cancelled,
+    /// The document changed while it was being read.
+    Changed,
+}
+
+impl DocumentError {
+    /// Localisation key naming the failure.
+    pub fn key(&self) -> &'static str {
+        match self {
+            DocumentError::MissingTool => "viewer.document.missing_tool",
+            DocumentError::Input => "viewer.document.input",
+            DocumentError::TooLarge => "viewer.document.too_large",
+            DocumentError::Encrypted => "viewer.document.encrypted",
+            DocumentError::Malformed => "viewer.document.malformed",
+            DocumentError::Timeout => "viewer.document.timeout",
+            DocumentError::Cancelled => "viewer.document.cancelled",
+            DocumentError::Changed => "viewer.document.changed",
+        }
+    }
+}
+
+/// A document's identity plus cheap facts that detect it changing under a running extraction.
+///
+/// Metadata, not a second digest: comparing the length and modification time before and after each
+/// location costs nothing and catches the case a re-read would otherwise attribute to the previous
+/// revision. The digest in [`Source`] is what names the revision; this is what detects the change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    bytes: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    pub(crate) fn of(path: &Path) -> Result<Self, DocumentError> {
+        let meta = path.metadata().map_err(|_| DocumentError::Input)?;
+        Ok(Self {
+            bytes: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+
+    /// True when the file still looks exactly as it did when this stamp was taken.
+    pub(crate) fn unchanged(&self, path: &Path) -> bool {
+        match path.metadata() {
+            Ok(meta) => meta.len() == self.bytes && meta.modified().ok() == self.modified,
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_location_is_a_place_and_carries_a_stable_identity() {
+        let page = LogicalLocation::Page {
+            number: 12,
+            pages: 40,
+        };
+        assert_eq!(page.unit(), LocationUnit::Page);
+        assert_eq!(page.number(), Some(12));
+        assert_eq!(page.id(), "page-12");
+
+        let sheet = LogicalLocation::SheetRange {
+            sheet: "Sheet2".into(),
+            first_cell: "A1".into(),
+            last_cell: "F50".into(),
+        };
+        assert_eq!(sheet.unit(), LocationUnit::SheetRange);
+        assert_eq!(sheet.number(), None);
+        assert_eq!(sheet.id(), "Sheet2!A1:F50");
+
+        let slide = LogicalLocation::Slide {
+            number: 7,
+            slides: 20,
+        };
+        assert_eq!(slide.unit(), LocationUnit::Slide);
+        assert_eq!(slide.id(), "slide-7");
+
+        let section = LogicalLocation::Section {
+            number: 3,
+            sections: 9,
+            heading: Some("Methods".into()),
+        };
+        assert_eq!(section.unit(), LocationUnit::Section);
+        assert_eq!(section.id(), "section-3");
+    }
+
+    /// Every location unit, format and failure has its own localisation key, so no surface has to
+    /// invent a label and none of them can collide.
+    #[test]
+    fn every_vocabulary_has_its_own_key() {
+        let keys = [
+            LocationUnit::Page.key(),
+            LocationUnit::Section.key(),
+            LocationUnit::SheetRange.key(),
+            LocationUnit::Slide.key(),
+        ];
+        assert_eq!(
+            keys.len(),
+            keys.iter().collect::<std::collections::BTreeSet<_>>().len()
+        );
+        for key in keys {
+            assert!(key.starts_with("viewer.unit."), "{key}");
+        }
+        let formats = [
+            DocumentFormat::Pdf,
+            DocumentFormat::Docx,
+            DocumentFormat::Odt,
+            DocumentFormat::Xlsx,
+            DocumentFormat::Ods,
+            DocumentFormat::Pptx,
+            DocumentFormat::Odp,
+        ];
+        let format_keys: std::collections::BTreeSet<_> =
+            formats.iter().map(|format| format.key()).collect();
+        assert_eq!(format_keys.len(), formats.len());
+        let errors = [
+            DocumentError::MissingTool,
+            DocumentError::Input,
+            DocumentError::TooLarge,
+            DocumentError::Encrypted,
+            DocumentError::Malformed,
+            DocumentError::Timeout,
+            DocumentError::Cancelled,
+            DocumentError::Changed,
+        ];
+        let error_keys: std::collections::BTreeSet<_> =
+            errors.iter().map(|error| error.key()).collect();
+        assert_eq!(error_keys.len(), errors.len());
+        assert_eq!(
+            Unsupported::OcrRequired.key(),
+            "viewer.document.ocr_required"
+        );
+        // Encrypted is one word for one fact in both vocabularies.
+        assert_eq!(Unsupported::Encrypted.key(), DocumentError::Encrypted.key());
+    }
+
+    /// Coverage is measured. A document whose total is unknown is never complete, and neither is one
+    /// that produced fewer locations than it declared.
+    #[test]
+    fn coverage_is_never_assumed() {
+        assert!(
+            Coverage {
+                extracted: 3,
+                total: Some(3)
+            }
+            .complete()
+        );
+        assert!(
+            !Coverage {
+                extracted: 2,
+                total: Some(3)
+            }
+            .complete()
+        );
+        assert!(
+            !Coverage {
+                extracted: 3,
+                total: None
+            }
+            .complete(),
+            "an unknown total is not a complete one"
+        );
+    }
+
+    fn one_page_document(blocks: Vec<Block>, unsupported: Vec<Unsupported>) -> Extraction {
+        Extraction {
+            source: Source {
+                path: PathBuf::from("doc.pdf"),
+                bytes: 10,
+                format: DocumentFormat::Pdf,
+                revision: "sha256:00".into(),
+            },
+            blocks,
+            coverage: Coverage {
+                extracted: 1,
+                total: Some(1),
+            },
+            unsupported,
+        }
+    }
+
+    fn page(number: u32, text: &str, content: Content) -> Block {
+        Block {
+            location: LogicalLocation::Page { number, pages: 2 },
+            text: text.into(),
+            content,
+        }
+    }
+
+    /// The joined text is the locations in order, separated so a reader can see the boundaries, and
+    /// a location without text contributes nothing rather than a blank paragraph.
+    #[test]
+    fn the_whole_text_keeps_the_boundaries_between_locations() {
+        let extraction = one_page_document(
+            vec![
+                page(1, "First page.\n", Content::Text),
+                page(2, "", Content::NoText),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(extraction.text(), "First page.");
+        let both = one_page_document(
+            vec![
+                page(1, "First page.", Content::Text),
+                page(2, "Second page.", Content::Text),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(both.text(), "First page.\n\nSecond page.");
+    }
+
+    /// A document with no text layer is reported as needing OCR, not as an empty document.
+    #[test]
+    fn a_document_without_a_text_layer_says_ocr_is_required() {
+        let scanned = one_page_document(
+            vec![page(1, "", Content::NoText), page(2, "", Content::NoText)],
+            vec![Unsupported::OcrRequired],
+        );
+        assert!(scanned.needs_ocr());
+        assert_eq!(scanned.text(), "");
+        // The locations still exist: the reader knows how long the document is even though it
+        // cannot read it, which is the difference this variant exists for.
+        assert_eq!(scanned.blocks.len(), 2);
+        assert_eq!(
+            scanned.blocks[0].location.id(),
+            "page-1",
+            "a page that produced no text is still a page"
+        );
+    }
+
+    #[test]
+    fn a_source_revision_names_the_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.pdf");
+        std::fs::write(&path, b"%PDF-1.4 content").unwrap();
+        // "%PDF-1.4 content" is 16 bytes.
+        let cancel = AtomicBool::new(false);
+        let source =
+            Source::read(&path, DocumentFormat::Pdf, 1024, &cancel).expect("a readable document");
+        assert_eq!(source.bytes, 16);
+        assert_eq!(source.format, DocumentFormat::Pdf);
+        assert!(
+            source.revision.starts_with("sha256:"),
+            "{}",
+            source.revision
+        );
+        // The same bytes produce the same revision; different bytes do not.
+        let again = Source::read(&path, DocumentFormat::Pdf, 1024, &cancel).unwrap();
+        assert_eq!(source.revision, again.revision);
+        std::fs::write(&path, b"%PDF-1.4 differen").unwrap();
+        let changed = Source::read(&path, DocumentFormat::Pdf, 1024, &cancel).unwrap();
+        assert_ne!(source.revision, changed.revision);
+    }
+
+    #[test]
+    fn a_document_over_the_bounded_size_is_refused_and_cancellation_stops_the_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.pdf");
+        std::fs::write(&path, vec![b'x'; 4096]).unwrap();
+        assert_eq!(
+            Source::read(&path, DocumentFormat::Pdf, 1024, &AtomicBool::new(false)),
+            Err(DocumentError::TooLarge)
+        );
+        assert_eq!(
+            Source::read(&path, DocumentFormat::Pdf, 8192, &AtomicBool::new(true)),
+            Err(DocumentError::Cancelled)
+        );
+        assert_eq!(
+            Source::read(
+                &dir.path().join("missing.pdf"),
+                DocumentFormat::Pdf,
+                8192,
+                &AtomicBool::new(false)
+            ),
+            Err(DocumentError::Input)
+        );
+    }
+
+    /// A change to the file is detected from metadata, without re-reading it.
+    #[test]
+    fn a_stamp_detects_the_document_changing_under_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.pdf");
+        std::fs::write(&path, b"%PDF-1.4").unwrap();
+        let stamp = Stamp::of(&path).unwrap();
+        assert!(stamp.unchanged(&path));
+        std::fs::write(&path, b"%PDF-1.4 and more").unwrap();
+        assert!(!stamp.unchanged(&path), "a longer file is a changed file");
+        assert!(!stamp.unchanged(&dir.path().join("gone.pdf")));
+    }
+}
