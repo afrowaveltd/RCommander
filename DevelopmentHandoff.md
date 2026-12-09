@@ -3638,7 +3638,11 @@ on workers.
 | --- | --- |
 | `cargo fmt --all --check` | Exit 0 |
 | `cargo test --locked --workspace` | 3,397 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,374 passed, 0 failed, 16 ignored |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
 | `cargo test --locked -p rc-i18n` | 83 passed |
 | `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
 | Poppler used by the document tests | 25.03.0, present on the verification host |
