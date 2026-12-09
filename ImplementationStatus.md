@@ -12460,7 +12460,8 @@ ed25519-only, ECDSA-only and RSA-only servers.
 ### Outstanding, stated plainly
 
 * **Native Windows execution is not verified from here.** The MSVC backend change is
-  compiled only by CI; `windows-portable.yml` is the check that proves the build.
+  compiled only by CI, and that compilation is now verified: see the downloadable build
+  below. Running the client against a real server from Windows remains the owner's test.
   Selecting the OpenSSL backend has a CI consequence that was found and fixed before
   dispatching it: only `windows-portable.yml` installed vcpkg OpenSSL, so both
   `quality-gates.yml` jobs that build a crate depending on `rc-remote` would have failed to
@@ -12484,3 +12485,27 @@ ed25519-only, ECDSA-only and RSA-only servers.
 * **The owner's own endpoint is still the acceptance case** and has not been reproduced.
   The fixed Windows build is the test that matters there; the report from
   `SshFailure::report()` is what makes a repeat diagnosable without guessing.
+
+### The Windows build with the OpenSSL backend
+
+The Windows portable workflow was run on the exact branch head, because selecting the
+OpenSSL backend is a build risk that cannot be measured on Linux.
+
+| Item | Value |
+| --- | --- |
+| Workflow | `windows-portable.yml`, run [48418233037](https://github.com/afrowaveltd/RCommander/actions/runs/48418233037), `workflow_dispatch` |
+| Source commit | `1e71b1ab10c6b93aa770742012718043d018e4bb` — includes both SSH commits and the CI dependency fix |
+| Result | `conclusion=success` |
+| Artifact | [windows-test-52](https://github.com/afrowaveltd/RCommander/releases/tag/windows-test-52) — `RCommander-Windows-x64.zip`, 16,176,216 bytes, SHA-256 `17b2a73aa47b20036f82ed4b05c7754785e139f218a7042f264db9096cd66d0b` |
+
+The job's regression step ran `cargo test -p rcommander --lib model::remote::tests` and the
+other Windows regression tests **before** the release build, and both passed. That step
+builds `rc-remote` with the `sftp` feature on MSVC, so libssh2 was compiled and linked
+against vcpkg OpenSSL successfully — which is what the backend change had to prove. The
+archive was downloaded and opened here: a 39,200,256-byte PE32+ x86-64 `rcommander.exe`
+plus `locales/`, `Docs/`, `themes/` and `prompts/`, and all three locale packs contain this
+session's `trust.*` keys and the interactive policy name.
+
+This is a pre-release test artifact, not a release, and **it was not executed on Windows
+here**. The owner's acceptance — running it against the endpoint that failed — is the only
+thing that closes the original defect.

@@ -4019,3 +4019,25 @@ every step inherits them; the workflow files are valid YAML and the change is co
 This is worth recording as a lesson rather than a footnote: a dependency change that is
 correct for the code is not necessarily complete, and the workflows are part of the
 verification surface.
+
+### 7. The Windows build proves the backend change
+
+`windows-portable.yml` was dispatched on `1e71b1ab` and **succeeded**
+([run 48418233037](https://github.com/afrowaveltd/RCommander/actions/runs/48418233037)).
+
+The decisive part is not the archive but the job's regression step, which runs
+`cargo test -p rcommander --lib model::remote::tests` before the release build: that step
+compiles `rc-remote` with the `sftp` feature on MSVC, so libssh2 was built and linked
+against vcpkg OpenSSL. That is exactly the risk the backend selection introduced, and it is
+now measured rather than assumed.
+
+| Item | Value |
+| --- | --- |
+| Artifact | [windows-test-52](https://github.com/afrowaveltd/RCommander/releases/tag/windows-test-52) |
+| `RCommander-Windows-x64.zip` | 16,176,216 bytes, SHA-256 `17b2a73aa47b20036f82ed4b05c7754785e139f218a7042f264db9096cd66d0b` |
+| `rcommander.exe` inside | 39,200,256 bytes, PE32+ x86-64 (GUI) |
+| Locale packs | all three carry this session's `trust.*` keys and the interactive policy name |
+
+**It was not run on Windows here.** The owner's test — this build against the endpoint that
+failed — is what closes the original defect. That distinction is the same one the previous
+handoff made and it still holds.
