@@ -12136,7 +12136,7 @@ Poppler as a precondition rather than skipping silently, and they executed here.
 | `cargo test --locked --workspace --all-targets` | 3,360 passed, 0 failed, 16 ignored |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
 | `cargo fmt --all --check` | Exit 0 |
-| `cargo test --locked -p rc-i18n` | 68 passed |
+| `cargo test --locked -p rc-i18n` | 83 passed across its binaries |
 
 **Known limits.**
 
