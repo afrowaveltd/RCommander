@@ -222,7 +222,11 @@ impl GenerationUi {
                     model,
                     "ai.generation.working",
                     &mut self.form.working_context,
-                    PREFERRED_WORKING_CONTEXT,
+                    // Enabling the field starts at the window this model actually has, which is
+                    // what the analysis will use while the field is empty.
+                    capabilities
+                        .and_then(|caps| caps.effective_context)
+                        .map_or(PREFERRED_WORKING_CONTEXT, |cap| cap.tokens.get()),
                     1..=u64::MAX,
                 );
                 token_field(

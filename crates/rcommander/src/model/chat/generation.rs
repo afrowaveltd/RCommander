@@ -28,6 +28,11 @@ pub(crate) struct GenerationDiagnostics {
     pub capabilities: GenerationCapabilities,
     pub resolved: ResolvedGeneration,
     pub requested_output: Option<u64>,
+    /// The owner's configured generation ceiling, before any provider or workload limit applied.
+    ///
+    /// Kept separately from [`Self::resolved`] because a diagnostic that reports one number for
+    /// "the limit" cannot say which limit stopped the request.
+    pub requested_output_cap: Option<u64>,
     pub legacy_direct: bool,
 }
 
@@ -96,6 +101,7 @@ impl GenerationPlan {
         if !original && self.model.is_none() && self.model_task.is_none() && self.next.is_none() {
             return Ok(None);
         }
+        let requested_output_cap = self.requested_output();
         let mut capabilities = discover().unwrap_or_default();
         if capabilities.effective_context.is_none() {
             capabilities.effective_context = measured()
@@ -114,8 +120,18 @@ impl GenerationPlan {
         let limits = GenerationLimits {
             max_working_context: self.configured_context,
             max_generated: self.hard_output,
-            default_working_context: original
-                .then(|| NonZeroU64::new(PREFERRED_WORKING_CONTEXT).unwrap()),
+            // An analysis gets the window the model actually has. `PREFERRED_WORKING_CONTEXT` is
+            // the chat default, where a larger window buys nothing but cost; for a progressive
+            // analysis it decided how many 8 KiB fragments a document was cut into, and a model
+            // with a large usable window was being made to work in the smallest one. An owner's
+            // explicit `working_context` still wins, and an unreported window still falls back to
+            // the conservative preferred value.
+            default_working_context: original.then(|| {
+                capabilities.effective_context.map_or_else(
+                    || NonZeroU64::new(PREFERRED_WORKING_CONTEXT).unwrap(),
+                    |cap| cap.tokens,
+                )
+            }),
             unknown_context_budget: (original || self.requested_working_context().is_some())
                 .then(|| NonZeroU64::new(rc_runtime::original_analysis::FALLBACK_CONTEXT).unwrap()),
             default_max_generated: (!original)
@@ -141,6 +157,7 @@ impl GenerationPlan {
             capabilities,
             resolved,
             requested_output: None,
+            requested_output_cap,
             legacy_direct,
         }))
     }
@@ -188,7 +205,6 @@ impl GenerationDiagnostics {
         pass.constrain_context(self.resolved.working_context.map(NonZeroU64::get));
         pass.effective_context = self.resolved.effective_context.map(|cap| cap.tokens.get());
         if let Some(output) = self.resolved.max_generated {
-            pass.output_tokens = pass.output_tokens.min(output.get());
             pass.retry_output_tokens = pass.retry_output_tokens.min(output.get());
         }
         let budget = match self.resolved.reasoning {
@@ -200,6 +216,11 @@ impl GenerationDiagnostics {
                 .answer_reserve
                 .map_or(u64::from(budget > 0), NonZeroU64::get),
         );
+        // The two caps a report has to distinguish, and the share of the allowance reasoning
+        // takes before any visible answer appears.
+        pass.provider_output_cap = self.capabilities.max_generated.map(NonZeroU64::get);
+        pass.user_output_cap = self.requested_output_cap;
+        pass.reasoning_reserve = budget;
     }
 }
 

@@ -6,7 +6,18 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// The ordinary bounded tool read: one payload the owner asked to see.
 pub const MAX_TEXT_BYTES: usize = 8192;
+
+/// The ceiling for an application-owned progressive-analysis range.
+///
+/// Progressive analysis is a schedule of requests rather than one payload, and a model with a large
+/// usable window should not be made to work in 8 KiB fragments. This is a *reader* ceiling, not a
+/// target: the analysis budget decides how much a range actually asks for, and every permission,
+/// pinning, encoding and content-identity check below is the same one the ordinary read performs.
+/// The model-facing tool contract stays at [`MAX_TEXT_BYTES`].
+pub const MAX_ANALYSIS_RANGE_BYTES: usize = 128 * 1024;
+
 const ENCODING_SAMPLE_BYTES: u64 = 64 * 1024;
 
 /// The exact original selected for one turn, never a model-supplied arbitrary path.
@@ -458,6 +469,33 @@ impl TextTarget {
         offset: u64,
         maximum_bytes: usize,
     ) -> Result<TextRead, String> {
+        self.read_bounded(policy, now, offset, maximum_bytes, MAX_TEXT_BYTES)
+    }
+
+    /// Read a bounded range on behalf of the application's own progressive analysis.
+    ///
+    /// The same reader, the same pinned handle, the same policy check and the same coverage
+    /// arithmetic; the only difference is the ceiling the caller's range is validated against. A
+    /// model never chooses this ceiling — the analysis budget does — and a request above
+    /// [`MAX_ANALYSIS_RANGE_BYTES`] is still refused rather than honoured.
+    pub fn read_analysis_range(
+        &self,
+        policy: &Policy,
+        now: i64,
+        offset: u64,
+        maximum_bytes: usize,
+    ) -> Result<TextRead, String> {
+        self.read_bounded(policy, now, offset, maximum_bytes, MAX_ANALYSIS_RANGE_BYTES)
+    }
+
+    fn read_bounded(
+        &self,
+        policy: &Policy,
+        now: i64,
+        offset: u64,
+        maximum_bytes: usize,
+        ceiling: usize,
+    ) -> Result<TextRead, String> {
         self.validate(policy, now)?;
         let mut file = self
             .file
@@ -470,7 +508,7 @@ impl TextTarget {
             return Err("The selected original changed; send a new request.".into());
         }
         let total_bytes = self.metadata.len();
-        if !(4..=MAX_TEXT_BYTES).contains(&maximum_bytes) || offset > total_bytes {
+        if !(4..=ceiling).contains(&maximum_bytes) || offset > total_bytes {
             return Err("Invalid original text range or byte limit.".into());
         }
         let scent = self.resolve_encoding(&mut file)?;
@@ -778,6 +816,78 @@ mod tests {
         for limit in [0, 3, MAX_TEXT_BYTES + 1] {
             assert!(target.read_range(&policy, 0, 0, limit).is_err());
         }
+    }
+
+    /// The progressive-analysis entry point reads the same file through the same checks, with one
+    /// difference: the ceiling its caller's budget may reach. The ordinary tool read keeps its own.
+    #[test]
+    fn an_analysis_range_reads_past_the_tool_ceiling_and_stops_at_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let policy = Policy::for_user_profile(None);
+        let body = "řádek přepisu o programování v jazyce C\n".repeat(1_500);
+        assert!(
+            body.len() < MAX_ANALYSIS_RANGE_BYTES,
+            "the fixture must fit one analysis range: {}",
+            body.len()
+        );
+        std::fs::write(&path, &body).unwrap();
+
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        // The ordinary read refuses a range above its own ceiling.
+        assert!(
+            target
+                .read_range(&policy, 0, 0, MAX_TEXT_BYTES + 1)
+                .is_err()
+        );
+        // The analysis read is allowed one, and the returned bytes are the ones asked for.
+        let wide = MAX_TEXT_BYTES * 2;
+        let read = target
+            .read_analysis_range(&policy, 0, 0, wide)
+            .expect("an analysis range above the tool ceiling is allowed");
+        assert!(
+            read.next_offset > MAX_TEXT_BYTES as u64,
+            "the read went past the ordinary tool ceiling: {}",
+            read.next_offset
+        );
+        assert!(read.next_offset <= wide as u64);
+        assert_eq!(read.total_bytes, body.len() as u64);
+        assert!(!read.eof);
+        // The decoded text is a prefix of the original; a boundary that split a character is
+        // trimmed back, so the span and the text agree without inventing bytes.
+        assert_eq!(&body[..read.next_offset as usize], read.text);
+        // The ceiling itself is still a ceiling, and an impossible range is refused.
+        assert!(
+            target
+                .read_analysis_range(&policy, 0, 0, MAX_ANALYSIS_RANGE_BYTES + 1)
+                .is_err()
+        );
+        assert!(target.read_analysis_range(&policy, 0, 0, 3).is_err());
+        // The whole source can be read in one request when the caller's budget allows it.
+        let whole = target
+            .read_analysis_range(&policy, 0, 0, body.len())
+            .expect("the whole source fits the analysis ceiling");
+        assert!(whole.eof);
+        assert_eq!(whole.text, body);
+    }
+
+    /// A range read on the analysis path is still refused when the policy does not permit the read,
+    /// which is the check that must never be weakened to make a larger read possible.
+    #[test]
+    fn an_analysis_range_still_requires_the_read_permission() {
+        let allowed = tempfile::tempdir().unwrap();
+        let path = allowed.path().join("permitted.log");
+        std::fs::write(&path, "a".repeat(20_000)).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        // A policy that grants nothing reaches the same reader and must be refused.
+        let denying = Policy::restrictive();
+        let refused = target.read_analysis_range(&denying, 0, 0, 16_384);
+        assert!(refused.is_err(), "an analysis range must check policy");
+        assert!(
+            target.read_analysis_range(&policy, 0, 0, 16_384).is_ok(),
+            "and the permitted policy still reads"
+        );
     }
 
     #[test]

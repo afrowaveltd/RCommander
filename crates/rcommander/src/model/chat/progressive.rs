@@ -14,9 +14,10 @@ use super::{ChatEvent, RangeCommit};
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
+use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
 use rc_runtime::analysis_sources::{SourceId, SourceSnapshot};
 use rc_runtime::original_analysis::{
-    AnalysisCheckpoint, AnalysisError, FALLBACK_CONTEXT, RANGES_PER_PASS, SourceRef,
+    AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -123,6 +124,11 @@ pub(super) struct ProgressiveSession {
     /// Ending the analysis releases further inference while retaining the accepted checkpoint.
     pub ended: bool,
     pub synthesis_failed: bool,
+    /// The allowance a manual retry must reach after a consolidation ran out of room.
+    ///
+    /// The Retry synthesis action reuses the accepted evidence; without this it would also reuse
+    /// the allowance that was already proved insufficient and fail in exactly the same place.
+    pub synthesis_floor: Option<u64>,
     /// Full saved versions to recheck before a continued workspace pass.
     pub resume_fingerprints: Option<Vec<String>>,
 }
@@ -175,6 +181,7 @@ impl ProgressiveSession {
             response_id,
             ended: false,
             synthesis_failed: false,
+            synthesis_floor: None,
             resume_fingerprints: None,
         }
     }
@@ -208,15 +215,50 @@ pub(super) struct ProgressivePass {
     pub operation: AnalysisOperation,
     pub session: ProgressiveSession,
     pub context_tokens: Option<u64>,
-    pub output_tokens: u64,
     pub retry_output_tokens: u64,
     pub minimum_output_tokens: u64,
     pub effective_context: Option<u64>,
     pub connection: Option<String>,
+    /// What the provider reported it can generate, when it reported anything.
+    pub provider_output_cap: Option<u64>,
+    /// The owner's configured generation ceiling, when they set one.
+    pub user_output_cap: Option<u64>,
+    /// Tokens the provider counts as reasoning inside the same generation allowance.
+    pub reasoning_reserve: u64,
 }
 
-pub(super) const MAX_RETRY_OUTPUT: u64 = 8192;
-const ORDINARY_RETRY_OUTPUT: u64 = 4096;
+impl ProgressivePass {
+    /// Every ceiling and allowance this turn's requests are assembled within.
+    ///
+    /// Derived on demand from the facts the pass already holds, so the reader, the consolidation
+    /// and the report a failure shows all describe the same numbers. The application's own
+    /// analysis ceiling ([`Self::retry_output_tokens`]) is one of those facts: it is what the owner
+    /// authorized this analysis to spend, and a window that offered more must not overrule it.
+    pub fn budget(&self) -> AnalysisBudget {
+        let budget = AnalysisBudget::new(AnalysisBudgetRequest {
+            context: self.context_tokens,
+            provider_output_cap: self.provider_output_cap,
+            user_output_cap: self.user_output_cap,
+            analysis_output_cap: Some(self.retry_output_tokens),
+            reasoning_reserve: self.reasoning_reserve,
+        });
+        if self.session.remote.is_some() {
+            // JSON can encode one input byte as six bytes (a control escape).
+            // Leave room for the enclosing request, the model and generation fields.
+            let bytes = (rc_network::egress::INFERENCE_REQUEST_BYTES - 1024) / 6;
+            budget.with_prompt_byte_limit(bytes as u64)
+        } else {
+            budget
+        }
+    }
+}
+
+/// The widest generation allowance one analysis request may ask for.
+///
+/// It is the analysis budget's own hard bound rather than a second, smaller number: PA.1 found a
+/// 4,096-token final stage failing on a model that could generate four times that, and a ceiling
+/// tuned for a retry of an 8 KiB range is not a ceiling for a detailed answer.
+pub(super) const MAX_RETRY_OUTPUT: u64 = rc_runtime::analysis_budget::HARD_MAX_OUTPUT_TOKENS;
 
 impl ProgressivePass {
     pub fn constrain_context(&mut self, runtime_context: Option<u64>) {
@@ -263,19 +305,25 @@ impl ProgressivePass {
         // on Windows it is the only content check available at all.
         self.verify_checkpoints(round, control, emit)?;
         let mut last_reply = None;
-        let effective_context = self.context_tokens.unwrap_or(FALLBACK_CONTEXT);
-        let max_range_output = self
-            .retry_output_tokens
-            .min(effective_context.saturating_sub(1));
-        let ordinary_ceiling = max_range_output
-            .min(ORDINARY_RETRY_OUTPUT)
-            .min(effective_context / 2);
+        let budget = self.budget();
+        // The turn's numbers, before any request is built: what a failure reports later is then
+        // measured against the same budget the request was assembled within.
+        emit(ChatEvent::AnalysisBudget(budget));
+        let effective_context = budget.context;
+        // Every allowance this pass may ask for, from the budget: the widest is what the provider,
+        // the owner and this workload's ceiling leave, and half the window is kept for the source
+        // the report is about.
+        let max_range_output = budget.output_cap;
+        let ordinary_ceiling = max_range_output.min((effective_context / 2).max(64));
         if self.minimum_output_tokens > max_range_output {
             emit(ChatEvent::AnalysisError(AnalysisError::ContextTooSmall));
             return Err(RoundError::Reported);
         }
-        let initial_output = self
-            .output_tokens
+        // The first range starts at the budget's own allowance, so a capable model reads a large
+        // range and writes a proportionate report on the first attempt instead of being capped at
+        // the reserve that was tuned for the 8 KiB tool payload.
+        let initial_output = budget
+            .range_output
             .min(ordinary_ceiling)
             .max(self.minimum_output_tokens);
         let mut output_tokens = self
@@ -315,7 +363,7 @@ impl ProgressivePass {
                     instructions,
                     &self.session.objective,
                     total,
-                    self.context_tokens,
+                    &budget,
                     output_tokens,
                 ) {
                     Ok(input) => input,
@@ -342,6 +390,7 @@ impl ProgressivePass {
                     &source.target,
                     source.checkpoint.next_offset(),
                     input.maximum_bytes,
+                    budget.range_bytes,
                     self.connection.as_deref(),
                     control,
                 ) {
@@ -378,7 +427,10 @@ impl ProgressivePass {
                     }
                 }
                 let fit_ceiling = input.output_ceiling.min(max_range_output);
-                let messages = input.with_range(&range);
+                let request = input.with_range(&range);
+                let input_bytes = request.request_bytes();
+                let range_bytes = request.range_bytes();
+                let messages = request.into_messages();
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
@@ -448,7 +500,9 @@ impl ProgressivePass {
                             generated: reply.answer_tokens,
                             reasoning: metrics.reasoning_tokens,
                             visible: reply.content.chars().count(),
-                            context: self.effective_context,
+                            context: self.effective_context.or(Some(effective_context)),
+                            input_bytes,
+                            range_bytes,
                         });
                         return Err(RoundError::Reported);
                     }
@@ -471,7 +525,7 @@ impl ProgressivePass {
                 }
                 source
                     .checkpoint
-                    .accept(&range, total, &reply.content)
+                    .accept(&range, total, &reply.content, &budget)
                     .map_err(|error| failed(emit, error))?;
                 // The worker keeps the finding so a pass can consolidate what it read, and hands the
                 // same record to the window so the session's copy says exactly the same thing.
@@ -501,6 +555,8 @@ impl ProgressivePass {
                     checkpoint: source.checkpoint.clone(),
                     finding,
                     output_tokens,
+                    input_bytes,
+                    range_bytes,
                     commit,
                 });
                 if let Some(committed) = committed {

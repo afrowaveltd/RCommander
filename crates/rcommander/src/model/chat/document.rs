@@ -512,15 +512,48 @@ impl Model {
                         .flatten()
                         .filter(|&value| value > 0)
                         .map_or(context, |actual| actual.min(context));
-                    synthesis.compose(&instructions, context, |messages, output| {
+                    // The provider's own generation ceiling still applies: a document composer
+                    // asks the same model every stage, and over-asking `max_tokens` is a request
+                    // some servers refuse outright.
+                    let provider_cap = provider
+                        .generation_capabilities(&model)
+                        .ok()
+                        .and_then(|capabilities| capabilities.max_generated)
+                        .map(|value| value.get());
+                    let budget = rc_runtime::analysis_budget::AnalysisBudget::new(
+                        rc_runtime::analysis_budget::AnalysisBudgetRequest {
+                            context: Some(context),
+                            provider_output_cap: provider_cap,
+                            ..Default::default()
+                        },
+                    );
+                    synthesis.compose(&instructions, &budget, |request| {
+                        use rc_runtime::workspace_synthesis::SynthesisFailure;
                         if worker_control.is_cancelled() {
-                            return Err(rc_llm::LlmError::new("Workspace composition was cancelled."));
+                            return Err(SynthesisFailure::other(rc_llm::LlmError::new(
+                                "Workspace composition was cancelled.",
+                            )));
                         }
-                        let reply = ask(ChatRequest::new(&model, messages).max_output_tokens(output))?;
-                        if matches!(reply.done_reason.as_deref(), Some("length" | "max_tokens" | "max_output_tokens"))
-                            || reply.wants_tools()
-                        {
-                            return Err(rc_llm::LlmError::new("The model stopped before completing the workspace synthesis stage."));
+                        let reply = ask(
+                            ChatRequest::new(&model, request.messages)
+                                .max_output_tokens(request.output_tokens),
+                        )
+                        .map_err(SynthesisFailure::other)?;
+                        // A stage that ran out of room may finish with more of it; anything else
+                        // would fail the same way, so only the first is retryable.
+                        let limited = matches!(
+                            reply.done_reason.as_deref(),
+                            Some("length" | "max_tokens" | "max_output_tokens")
+                        );
+                        if limited {
+                            return Err(SynthesisFailure::output_limited(rc_llm::LlmError::new(
+                                "The model stopped before completing the workspace synthesis stage.",
+                            )));
+                        }
+                        if reply.wants_tools() {
+                            return Err(SynthesisFailure::other(rc_llm::LlmError::new(
+                                "The model stopped before completing the workspace synthesis stage.",
+                            )));
                         }
                         Ok(reply.content)
                     }).map_err(|error| error.to_string())

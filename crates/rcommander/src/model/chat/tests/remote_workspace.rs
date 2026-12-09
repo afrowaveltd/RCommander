@@ -98,6 +98,28 @@ fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history()
 }
 
 #[test]
+fn wide_remote_context_cannot_outgrow_the_reviewed_transport() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, _, root) = routed_model(false, 100_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.connections[0].base_url.clone_from(&wire.url);
+    catalogue.models[0].context_tokens = Some(262_144);
+    let body = select_project(&mut model, root.path());
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!(coverage.covered_bytes, body.len() as u64);
+    let requests = wire.bodies();
+    assert!(requests.len() > 1);
+    assert!(requests.last().unwrap().contains("APPROVED WORKSPACE TAIL"));
+    assert!(requests.iter().all(|body| body.len() <= 64 * 1024));
+}
+
+#[test]
 fn reviewing_remote_workspace_edits_keeps_the_edit_protocol_behind_approval() {
     let wire = ReviewedWire::start(Duration::ZERO);
     let (mut model, profile) = reviewed_model(&wire);

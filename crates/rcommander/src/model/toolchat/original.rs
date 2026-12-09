@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::{OfferedTool, ToolRound};
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
-use rc_core::original_text::{MAX_TEXT_BYTES, TextRead, TextTarget};
+use rc_core::original_text::{MAX_ANALYSIS_RANGE_BYTES, MAX_TEXT_BYTES, TextRead, TextTarget};
 use rc_core::policy::Policy;
 use rc_llm::StreamControl;
 use rc_runtime::{ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
@@ -21,16 +21,29 @@ struct OriginalReadTransport {
     targets: BTreeMap<String, Arc<TextTarget>>,
     policy: Policy,
     include_source_bytes: bool,
+    /// The largest single range this caller may ask for.
+    ///
+    /// The model-facing tool keeps the ordinary [`MAX_TEXT_BYTES`] contract, because that is one
+    /// payload the owner asked to see. The application's own progressive analysis is a schedule of
+    /// requests and raises the ceiling to what its budget allows — still bounded by
+    /// [`MAX_ANALYSIS_RANGE_BYTES`], and still the same reader underneath.
+    max_bytes: usize,
 }
 
 impl OriginalReadTransport {
-    fn one(target: Arc<TextTarget>, policy: Policy, include_source_bytes: bool) -> Self {
+    fn one(
+        target: Arc<TextTarget>,
+        policy: Policy,
+        include_source_bytes: bool,
+        max_bytes: usize,
+    ) -> Self {
         let mut targets = BTreeMap::new();
         targets.insert(target.path().to_string_lossy().into_owned(), target);
         Self {
             targets,
             policy,
             include_source_bytes,
+            max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
         }
     }
 }
@@ -62,16 +75,16 @@ impl ToolTransport for OriginalReadTransport {
             Some(value) => value
                 .as_u64()
                 .and_then(|value| usize::try_from(value).ok())
-                .filter(|value| (4..=MAX_TEXT_BYTES).contains(value))
+                .filter(|value| (4..=self.max_bytes).contains(value))
                 .ok_or("Invalid maximum byte count.")?,
-            None => MAX_TEXT_BYTES,
+            None => self.max_bytes,
         };
-        let result = target.read_range(
-            &self.policy,
-            chrono::Utc::now().timestamp(),
-            offset,
-            maximum_bytes,
-        )?;
+        let now = chrono::Utc::now().timestamp();
+        let result = if self.max_bytes <= MAX_TEXT_BYTES {
+            target.read_range(&self.policy, now, offset, maximum_bytes)?
+        } else {
+            target.read_analysis_range(&self.policy, now, offset, maximum_bytes)?
+        };
         let mut response = json!({
             "path": target.path().to_str(),
             "text": result.text,
@@ -157,15 +170,22 @@ impl ToolRound {
             targets: by_path,
             policy: self.policy.clone(),
             include_source_bytes: false,
+            max_bytes: MAX_TEXT_BYTES,
         });
         self
     }
 
+    /// Read one range of an approved original on the application's own behalf.
+    ///
+    /// `max_bytes` is the caller's permitted ceiling for this read — the analysis budget's range
+    /// size — and the transport refuses anything above it, so a smaller budget cannot be widened by
+    /// a later request.
     pub(in crate::model) fn read_original_range(
         &self,
         target: &Arc<TextTarget>,
         offset: u64,
         maximum_bytes: usize,
+        max_bytes: usize,
         connection: Option<&str>,
         control: &StreamControl,
     ) -> Result<TextRead, String> {
@@ -186,7 +206,8 @@ impl ToolRound {
         let mut audit = self.audit.clone();
         // Raw bytes are only for the application checkpoint's fingerprint,
         // never part of a model-facing tool result.
-        let transport = OriginalReadTransport::one(target.clone(), self.policy.clone(), true);
+        let transport =
+            OriginalReadTransport::one(target.clone(), self.policy.clone(), true, max_bytes);
         match ToolBroker::new(transport).call_controlled(
             &self.policy,
             &mut audit,
@@ -216,7 +237,7 @@ mod tests {
         std::fs::write(&path, "abcdž🙂END").unwrap();
         let policy = Policy::for_user_profile(None);
         let target = TextTarget::capture(&path, &policy, 0).unwrap();
-        let transport = OriginalReadTransport::one(Arc::new(target), policy, false);
+        let transport = OriginalReadTransport::one(Arc::new(target), policy, false, MAX_TEXT_BYTES);
         let first = transport
             .call(
                 SERVER,

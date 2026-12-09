@@ -1,23 +1,20 @@
 //! Checkpoints and bounded model input for progressive original-file analysis.
 
-use rc_core::original_text::{MAX_TEXT_BYTES, TextRead};
+use crate::analysis_budget::{
+    AnalysisBudget, DEFAULT_CONTINUITY_BYTES, MIN_RANGE_BYTES, RANGE_METADATA_RESERVE,
+};
+use rc_core::original_text::TextRead;
 use rc_llm::Message;
 
+pub use crate::analysis_budget::{CHAT_FRAMING_RESERVE, FALLBACK_CONTEXT, OUTPUT_RESERVE};
+
 pub const RANGES_PER_PASS: usize = 8;
-pub const OUTPUT_RESERVE: u64 = 768;
-pub const FALLBACK_CONTEXT: u64 = 4096;
-const MAX_OVERLAP: usize = 256;
-const MIN_RANGE: usize = 128;
-const SUMMARY_BYTES: usize = 768;
-const REPORT_BYTES: usize = 4096;
-/// The reply limit stated to the model. Four bytes per character is the widest
-/// UTF-8 encoding, so a reply that honours this count always fits REPORT_BYTES.
-const REPORT_CHARACTERS: usize = REPORT_BYTES / 4;
-const CHAT_FRAMING_RESERVE: u64 = 96;
-// End offset, EOF indicator and the reading-stage sentence are added after the bounded read. The
-// reserve is the widest of them, measured rather than guessed: a stage line that overran it would
-// push the request past the window the budget promised.
-const RANGE_METADATA_RESERVE: u64 = 224;
+
+/// The overlap carried between ranges when the caller derived no budget.
+///
+/// Kept as the value the reader was verified with. The overlap a turn actually accepts is
+/// [`AnalysisBudget::overlap_bytes`], which scales with the window (PA.2).
+pub const MAX_OVERLAP: usize = 256;
 
 /// Which source a range belongs to, when one turn reads several.
 ///
@@ -146,6 +143,10 @@ pub struct AnalysisCheckpoint {
 impl AnalysisCheckpoint {
     /// Rebuild a checkpoint from a prefix re-read through a verified handle.
     /// Carry forward the report summary without persisting raw file overlap.
+    ///
+    /// The window is not known yet at this point — the model is resolved later in the same
+    /// turn — so the carried note uses the conservative size. It is a hint for the next request,
+    /// not a record of coverage, and the next request states its own limit again.
     pub fn restored(
         fingerprint: rc_core::content_identity::ContentFingerprint,
         last_report: &str,
@@ -153,7 +154,7 @@ impl AnalysisCheckpoint {
         Self {
             next: fingerprint.bytes(),
             overlap: String::new(),
-            summary: tail(last_report.trim(), SUMMARY_BYTES).to_owned(),
+            summary: tail(last_report.trim(), DEFAULT_CONTINUITY_BYTES).to_owned(),
             fingerprint,
         }
     }
@@ -180,30 +181,27 @@ impl AnalysisCheckpoint {
         *self = AnalysisCheckpoint::default();
     }
 
+    /// Assemble the next request within `budget`.
+    ///
+    /// The budget, not this function, decides how much source one range may carry and how large a
+    /// report may be; [`crate::analysis_budget`] is the only place those numbers are chosen.
     pub fn prepare(
         &self,
         source: SourceRef<'_>,
         instructions: &str,
         objective: &str,
         total: u64,
-        context: Option<u64>,
+        budget: &AnalysisBudget,
         output: u64,
     ) -> Result<AnalysisInput, AnalysisError> {
-        let context = context.unwrap_or(FALLBACK_CONTEXT);
         // The full guidance explains the process and how to carry a split structure forward. A window
         // too small to hold it is not a window too small to analyse: the essential fact — that a
         // boundary is artificial — survives in the compact form, and the stage line says it again for
         // every range. Trying the compact form is what keeps an old 1 KB budget working.
         for full in [true, false] {
-            if let Ok(input) = self.assemble(
-                source,
-                instructions,
-                objective,
-                total,
-                context,
-                output,
-                full,
-            ) {
+            if let Ok(input) =
+                self.assemble(source, instructions, objective, total, budget, output, full)
+            {
                 return Ok(input);
             }
         }
@@ -217,7 +215,7 @@ impl AnalysisCheckpoint {
         instructions: &str,
         objective: &str,
         total: u64,
-        context: u64,
+        budget: &AnalysisBudget,
         output: u64,
         full: bool,
     ) -> Result<AnalysisInput, AnalysisError> {
@@ -225,7 +223,7 @@ impl AnalysisCheckpoint {
         let mut messages = vec![
             Message::system(format!(
                 "{instructions}\n{}",
-                instruction_block(full, several, REPORT_CHARACTERS)
+                instruction_block(full, several, budget.report_characters)
             )),
             Message::user(objective),
             // Labelled as continuity rather than as a summary: it is what the previous range left
@@ -252,20 +250,20 @@ impl AnalysisCheckpoint {
             .sum::<u64>();
         // A byte-based estimate accommodates punctuation, code and multilingual
         // text without assuming the ordinary chat estimate of four chars/token.
-        let room = context
-            .saturating_sub(CHAT_FRAMING_RESERVE)
-            .saturating_sub(RANGE_METADATA_RESERVE)
-            .saturating_sub(overhead)
-            .saturating_sub(MAX_OVERLAP.to_string().len() as u64);
-        let available =
-            room.saturating_sub(output)
-                .min((MAX_TEXT_BYTES + MAX_OVERLAP + SUMMARY_BYTES) as u64) as usize;
-        if available < MIN_RANGE {
+        let carriage = (budget.range_bytes + budget.overlap_bytes + budget.continuity_bytes) as u64;
+        let available = budget.source_room(output, overhead).min(carriage) as usize;
+        if available < MIN_RANGE_BYTES {
             return Err(AnalysisError::ContextTooSmall);
         }
-        let supplemental = available - MIN_RANGE.max(available / 2);
-        let overlap = tail(&self.overlap, supplemental / 2);
-        let summary = tail(&self.summary, supplemental - overlap.len());
+        // The two notes are paid for out of the same room as the range, and each is capped by the
+        // budget rather than by a constant here: a window that can carry a 32 KiB range can also
+        // carry a 2 KiB continuity note, and one that cannot keeps the conservative pair.
+        let supplemental = available - MIN_RANGE_BYTES.max(available / 2);
+        let overlap = tail(&self.overlap, (supplemental / 2).min(budget.overlap_bytes));
+        let summary = tail(
+            &self.summary,
+            (supplemental - overlap.len()).min(budget.continuity_bytes),
+        );
         messages[2].content.push_str(summary);
         messages[3].content.push_str(&overlap.len().to_string());
         messages.push(Message::user(""));
@@ -273,12 +271,13 @@ impl AnalysisCheckpoint {
             messages,
             overlap: overlap.to_owned(),
             start_with_overlap: self.next - overlap.len() as u64,
-            maximum_bytes: (available - overlap.len() - summary.len()).min(MAX_TEXT_BYTES),
-            output_ceiling: room.saturating_sub(MIN_RANGE as u64),
+            maximum_bytes: (available - overlap.len() - summary.len()).min(budget.range_bytes),
+            output_ceiling: budget.room(overhead).saturating_sub(MIN_RANGE_BYTES as u64),
             first_range: self.next == 0,
             source_index: source.index,
             source_count: source.count,
             full_guidance: full,
+            budget: *budget,
         })
     }
 
@@ -289,6 +288,7 @@ impl AnalysisCheckpoint {
         range: &TextRead,
         total: u64,
         report: &str,
+        budget: &AnalysisBudget,
     ) -> Result<(), AnalysisError> {
         // A verified empty original is a real result, not a stalled nonempty
         // read. Allow its single complete report without inventing coverage.
@@ -304,7 +304,7 @@ impl AnalysisCheckpoint {
             return Err(AnalysisError::InvalidRange);
         }
         let report = report.trim();
-        if report.is_empty() || report.len() > REPORT_BYTES {
+        if report.is_empty() || report.len() > budget.report_bytes {
             return Err(AnalysisError::InvalidReport);
         }
         // A transcoded range's UTF-8 length is not its original byte span.
@@ -313,16 +313,16 @@ impl AnalysisCheckpoint {
         if range.source_bytes.is_some() {
             self.overlap.clear();
         } else {
-            if range.text.len() >= MAX_OVERLAP {
+            if range.text.len() >= budget.overlap_bytes {
                 self.overlap.clear();
             }
             self.overlap.push_str(&range.text);
-            let trim = self.overlap.len().saturating_sub(MAX_OVERLAP);
+            let trim = self.overlap.len().saturating_sub(budget.overlap_bytes);
             self.overlap.drain(..tail_boundary(&self.overlap, trim));
         }
         // Ask the model to end with its rolling summary. Retain the tail and
         // keep the full bounded report in the transcript with its source span.
-        self.summary = tail(report, SUMMARY_BYTES).to_string();
+        self.summary = tail(report, budget.continuity_bytes).to_string();
         self.fingerprint.extend(range.original_bytes());
         self.next = range.next_offset;
         Ok(())
@@ -352,9 +352,17 @@ pub struct AnalysisInput {
     source_count: usize,
     /// True when the window had room for the full progressive-reading guidance.
     full_guidance: bool,
+    /// The budget this request was assembled within, so a caller can report the limits that
+    /// applied instead of guessing them from the messages.
+    budget: AnalysisBudget,
 }
 
 impl AnalysisInput {
+    /// The budget this request was assembled within.
+    pub fn budget(&self) -> &AnalysisBudget {
+        &self.budget
+    }
+
     /// True when the window had room for the full progressive-reading guidance.
     ///
     /// The compact form still says that a boundary is artificial — that is not negotiable — but it does
@@ -372,7 +380,7 @@ impl AnalysisInput {
     /// here"; a model told "more source data remains, and further ranges will follow if the analysis
     /// continues" has no such excuse. The wording never promises anything the application cannot keep:
     /// the analysis can still be cancelled, refused by a quota, or invalidated by the source changing.
-    pub fn with_range(mut self, range: &TextRead) -> Vec<Message> {
+    pub fn with_range(mut self, range: &TextRead) -> AnalysisRequest {
         let stage = if range.eof {
             ReadingStage::Final
         } else if self.first_range {
@@ -395,7 +403,20 @@ impl AnalysisInput {
         let source = &mut self.messages.last_mut().expect("source message").content;
         source.push_str(&self.overlap);
         source.push_str(&range.text);
-        self.messages
+        // Measured, not planned: what the provider actually receives, so a diagnostic never has
+        // to infer input usage from the window it was allowed.
+        let request_bytes = self
+            .messages
+            .iter()
+            .map(|message| message.content.len())
+            .sum::<usize>();
+        AnalysisRequest {
+            messages: self.messages,
+            request_bytes,
+            range_bytes: range.text.len(),
+            overlap_bytes: self.overlap.len(),
+            budget: self.budget,
+        }
     }
 
     /// The stage sentence for this range.
@@ -435,6 +456,47 @@ impl AnalysisInput {
     }
 }
 
+/// One assembled range request, with the measurements a diagnostic reports.
+pub struct AnalysisRequest {
+    messages: Vec<Message>,
+    /// Bytes the provider receives once the range is appended, before its own framing.
+    request_bytes: usize,
+    /// Source bytes this range carries.
+    range_bytes: usize,
+    /// Bytes repeated from the previous range.
+    overlap_bytes: usize,
+    budget: AnalysisBudget,
+}
+
+impl AnalysisRequest {
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    pub fn into_messages(self) -> Vec<Message> {
+        self.messages
+    }
+
+    /// Bytes this request carries, measured after assembly.
+    pub fn request_bytes(&self) -> usize {
+        self.request_bytes
+    }
+
+    /// Source bytes this range carries.
+    pub fn range_bytes(&self) -> usize {
+        self.range_bytes
+    }
+
+    /// Bytes repeated from the previous range so a split record can be recognised.
+    pub fn overlap_bytes(&self) -> usize {
+        self.overlap_bytes
+    }
+
+    pub fn budget(&self) -> &AnalysisBudget {
+        &self.budget
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnalysisError {
     ContextTooSmall,
@@ -447,6 +509,19 @@ pub enum AnalysisError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The conservative budget a test means when it says nothing about the window.
+    fn budget(context: u64) -> AnalysisBudget {
+        AnalysisBudget::new(crate::analysis_budget::AnalysisBudgetRequest {
+            context: Some(context),
+            ..crate::analysis_budget::AnalysisBudgetRequest::default()
+        })
+    }
+
+    /// The fallback budget, for a test whose subject is not the window.
+    fn fallback() -> AnalysisBudget {
+        AnalysisBudget::new(crate::analysis_budget::AnalysisBudgetRequest::default())
+    }
 
     #[test]
     fn transcoded_ranges_count_and_fingerprint_original_bytes() {
@@ -461,7 +536,9 @@ mod tests {
             eof: true,
         };
         let mut checkpoint = AnalysisCheckpoint::default();
-        checkpoint.accept(&range, 1, "reviewed").unwrap();
+        checkpoint
+            .accept(&range, 1, "reviewed", &fallback())
+            .unwrap();
         assert_eq!(checkpoint.next_offset(), 1);
         assert_eq!(checkpoint.fingerprint().bytes(), 1);
         assert!(checkpoint.overlap.is_empty());
@@ -481,12 +558,12 @@ mod tests {
             eof: true,
         };
         assert_eq!(
-            checkpoint.accept(&range, 1, "empty"),
+            checkpoint.accept(&range, 1, "empty", &fallback()),
             Err(AnalysisError::InvalidRange)
         );
-        assert_eq!(checkpoint.accept(&range, 0, "empty"), Ok(()));
+        assert_eq!(checkpoint.accept(&range, 0, "empty", &fallback()), Ok(()));
         assert_eq!(
-            checkpoint.accept(&range, 0, "duplicate"),
+            checkpoint.accept(&range, 0, "duplicate", &fallback()),
             Err(AnalysisError::InvalidRange)
         );
         assert_eq!(checkpoint.next_offset(), 0);
@@ -511,13 +588,15 @@ mod tests {
             eof: false,
         };
         assert_eq!(
-            checkpoint.accept(&range, 4096, " "),
+            checkpoint.accept(&range, 4096, " ", &fallback()),
             Err(AnalysisError::InvalidReport)
         );
         assert_eq!(checkpoint.next_offset(), 0);
-        checkpoint.accept(&range, 4096, &"ž".repeat(600)).unwrap();
+        checkpoint
+            .accept(&range, 4096, &"ž".repeat(600), &fallback())
+            .unwrap();
         assert_eq!(
-            checkpoint.accept(&range, 4096, "duplicate"),
+            checkpoint.accept(&range, 4096, "duplicate", &fallback()),
             Err(AnalysisError::InvalidRange)
         );
         assert_eq!(checkpoint.next_offset(), 540);
@@ -527,11 +606,11 @@ mod tests {
                 "Keep the conclusions precise.",
                 "Find recurring records",
                 4096,
-                Some(NARROW_CONTEXT),
+                &budget(NARROW_CONTEXT),
                 96,
             )
             .unwrap();
-        assert!(input.maximum_bytes >= MIN_RANGE);
+        assert!(input.maximum_bytes >= MIN_RANGE_BYTES);
         assert!(input.overlap.len() <= MAX_OVERLAP);
         assert!(range.text.ends_with(&input.overlap));
         let input_bytes: usize = input
@@ -553,7 +632,7 @@ mod tests {
                 "Essential instruction",
                 "Find errors",
                 4096,
-                Some(256),
+                &budget(256),
                 80,
             ),
             Err(AnalysisError::ContextTooSmall),
@@ -588,7 +667,7 @@ mod tests {
                         "Answer precisely and cite evidence.",
                         "Find the incident identifiers",
                         source.len() as u64,
-                        Some(context),
+                        &budget(context),
                         output,
                     ) {
                         Ok(input) => input,
@@ -612,7 +691,16 @@ mod tests {
                         input.overlap,
                         "the overlap must repeat the source exactly"
                     );
-                    assert!(input.overlap.len() <= MAX_OVERLAP);
+                    assert!(
+                        input.overlap.len()
+                            <= crate::analysis_budget::AnalysisBudget::new(
+                                crate::analysis_budget::AnalysisBudgetRequest {
+                                    context: Some(context),
+                                    ..Default::default()
+                                }
+                            )
+                            .overlap_bytes
+                    );
                     assert!(input.maximum_bytes >= 4, "a read must be able to progress");
                     let request_bytes: usize = input
                         .messages
@@ -639,7 +727,12 @@ mod tests {
                         eof: end == source.len(),
                     };
                     checkpoint
-                        .accept(&range, source.len() as u64, "a0 complete report")
+                        .accept(
+                            &range,
+                            source.len() as u64,
+                            "a0 complete report",
+                            &budget(context),
+                        )
                         .unwrap();
                     assert_eq!(checkpoint.next_offset() as usize, end);
                     next = end;
@@ -674,32 +767,53 @@ mod tests {
         };
         // A gap: the text does not begin at the saved position.
         assert_eq!(
-            checkpoint.accept(&range(128, &"a".repeat(128), 256, false), total, "gap"),
+            checkpoint.accept(
+                &range(128, &"a".repeat(128), 256, false),
+                total,
+                "gap",
+                &fallback()
+            ),
             Err(AnalysisError::InvalidRange)
         );
         // A wrong total: the file is not the one that was pinned.
         assert_eq!(
-            checkpoint.accept(&range(0, &"a".repeat(128), 128, false), total + 1, "total"),
+            checkpoint.accept(
+                &range(0, &"a".repeat(128), 128, false),
+                total + 1,
+                "total",
+                &fallback()
+            ),
             Err(AnalysisError::InvalidRange)
         );
         // A length that disagrees with the byte span.
         assert_eq!(
-            checkpoint.accept(&range(0, &"a".repeat(64), 128, false), total, "span"),
+            checkpoint.accept(
+                &range(0, &"a".repeat(64), 128, false),
+                total,
+                "span",
+                &fallback()
+            ),
             Err(AnalysisError::InvalidRange)
         );
         // A false EOF claim before the last byte.
         assert_eq!(
-            checkpoint.accept(&range(0, &"a".repeat(128), 128, true), total, "eof"),
+            checkpoint.accept(
+                &range(0, &"a".repeat(128), 128, true),
+                total,
+                "eof",
+                &fallback()
+            ),
             Err(AnalysisError::InvalidRange)
         );
         // An empty and an oversized model report.
         let first = range(0, &"a".repeat(128), 128, false);
         assert_eq!(
-            checkpoint.accept(&first, total, "  \n\t "),
+            checkpoint.accept(&first, total, "  \n\t ", &fallback()),
             Err(AnalysisError::InvalidReport)
         );
+        let ceiling = fallback().report_bytes;
         assert_eq!(
-            checkpoint.accept(&first, total, &"r".repeat(REPORT_BYTES + 1)),
+            checkpoint.accept(&first, total, &"r".repeat(ceiling + 1), &fallback()),
             Err(AnalysisError::InvalidReport)
         );
         assert_eq!(
@@ -707,11 +821,13 @@ mod tests {
             0,
             "no refusal may advance coverage"
         );
-        checkpoint.accept(&first, total, "one finding").unwrap();
+        checkpoint
+            .accept(&first, total, "one finding", &fallback())
+            .unwrap();
         assert_eq!(checkpoint.next_offset(), 128);
         // A repeat of the range that was just committed is refused.
         assert_eq!(
-            checkpoint.accept(&first, total, "repeat"),
+            checkpoint.accept(&first, total, "repeat", &fallback()),
             Err(AnalysisError::InvalidRange)
         );
         assert_eq!(checkpoint.next_offset(), 128);
@@ -728,19 +844,20 @@ mod tests {
                 "Cite evidence.",
                 "Find errors",
                 8192,
-                None,
+                &fallback(),
                 OUTPUT_RESERVE,
             )
             .unwrap();
+        let budget = fallback();
         let instructions = &input.messages[0].content;
         assert!(
-            instructions.contains(&format!("under {REPORT_CHARACTERS} characters")),
+            instructions.contains(&format!("under {} characters", budget.report_characters)),
             "{instructions}"
         );
         // The stated count, at the widest UTF-8 encoding, is still an accepted
         // report: a model that honours the stated limit is never refused.
-        let widest = "🙂".repeat(REPORT_CHARACTERS);
-        assert_eq!(widest.len(), REPORT_CHARACTERS * 4);
+        let widest = "🙂".repeat(budget.report_characters);
+        assert_eq!(widest.len(), budget.report_bytes);
         let range = TextRead {
             text: "a".repeat(128),
             encoding: "utf-8".into(),
@@ -752,10 +869,15 @@ mod tests {
             eof: true,
         };
         AnalysisCheckpoint::default()
-            .accept(&range, 128, &widest)
+            .accept(&range, 128, &widest, &budget)
             .expect("a report at the stated limit is accepted");
         assert_eq!(
-            AnalysisCheckpoint::default().accept(&range, 128, &"x".repeat(REPORT_BYTES + 1)),
+            AnalysisCheckpoint::default().accept(
+                &range,
+                128,
+                &"x".repeat(budget.report_bytes + 1),
+                &budget
+            ),
             Err(AnalysisError::InvalidReport)
         );
     }
@@ -782,7 +904,7 @@ mod tests {
                 "Name the defects you can see.",
                 "Explain how merge_sort_rec works",
                 total,
-                Some(8192),
+                &budget(8192),
                 OUTPUT_RESERVE,
             )
             .unwrap()
@@ -791,7 +913,8 @@ mod tests {
     #[test]
     fn a_first_range_is_told_more_bytes_remain_and_that_the_boundary_is_artificial() {
         let input = prepared_at(&AnalysisCheckpoint::default(), 4_096);
-        let index = input.with_range(&read(0, 1_024, 4_096));
+        let index_request = input.with_range(&read(0, 1_024, 4_096));
+        let index = index_request.messages();
         let request = index[3].content.clone();
         assert!(request.contains("Stage: first range."), "{request}");
         assert!(
@@ -820,10 +943,16 @@ mod tests {
         let mut checkpoint = AnalysisCheckpoint::default();
         let first = read(0, 1_024, 4_096);
         checkpoint
-            .accept(&first, 4_096, "Continuity: merge_sort_rec continues.")
+            .accept(
+                &first,
+                4_096,
+                "Continuity: merge_sort_rec continues.",
+                &fallback(),
+            )
             .unwrap();
         let input = prepared_at(&checkpoint, 4_096);
-        let index = input.with_range(&read(1_024, 2_048, 4_096));
+        let index_request = input.with_range(&read(1_024, 2_048, 4_096));
+        let index = index_request.messages();
         let request = index[3].content.clone();
         assert!(request.contains("Stage: intermediate range."), "{request}");
         assert!(!request.contains("Stage: first range"), "{request}");
@@ -838,10 +967,11 @@ mod tests {
     fn a_final_range_is_told_no_bytes_remain_and_that_it_may_conclude() {
         let mut checkpoint = AnalysisCheckpoint::default();
         checkpoint
-            .accept(&read(0, 1_024, 2_048), 2_048, "A finding.")
+            .accept(&read(0, 1_024, 2_048), 2_048, "A finding.", &fallback())
             .unwrap();
         let input = prepared_at(&checkpoint, 2_048);
-        let index = input.with_range(&read(1_024, 2_048, 2_048));
+        let index_request = input.with_range(&read(1_024, 2_048, 2_048));
+        let index = index_request.messages();
         let request = index[3].content.clone();
         assert!(request.contains("Stage: final range."), "{request}");
         assert!(
@@ -863,10 +993,12 @@ mod tests {
                 &first,
                 4_096,
                 "Continuity: merge_sort_rec begins at the end of this range and continues beyond it.",
+                &fallback(),
             )
             .unwrap();
         let input = prepared_at(&checkpoint, 4_096);
-        let index = input.with_range(&read(1_024, 2_048, 4_096));
+        let index_request = input.with_range(&read(1_024, 2_048, 4_096));
+        let index = index_request.messages();
         // The note reaches the next request, labelled as continuity and as untrusted data.
         let carrier = &index[2].content;
         assert!(
@@ -891,10 +1023,16 @@ mod tests {
         // one as damage. Both cases get the same instruction, which is the point.
         let mut checkpoint = AnalysisCheckpoint::default();
         checkpoint
-            .accept(&read(0, 900, 4_096), 4_096, "The sentence continues")
+            .accept(
+                &read(0, 900, 4_096),
+                4_096,
+                "The sentence continues",
+                &fallback(),
+            )
             .unwrap();
         let input = prepared_at(&checkpoint, 4_096);
-        let index = input.with_range(&read(900, 1_800, 4_096));
+        let index_request = input.with_range(&read(900, 1_800, 4_096));
+        let index = index_request.messages();
         let system = &index[0].content;
         assert!(
             system.contains("a sentence or function") && system.contains("may continue"),
@@ -915,7 +1053,7 @@ mod tests {
     fn one_finished_source_does_not_claim_the_whole_analysis_is_finished() {
         let mut checkpoint = AnalysisCheckpoint::default();
         checkpoint
-            .accept(&read(0, 512, 1_024), 1_024, "A finding.")
+            .accept(&read(0, 512, 1_024), 1_024, "A finding.", &fallback())
             .unwrap();
         let second = SourceRef {
             index: 2,
@@ -928,11 +1066,12 @@ mod tests {
                 "Cite evidence.",
                 "Compare the sources",
                 1_024,
-                Some(8192),
+                &budget(8192),
                 96,
             )
             .unwrap();
-        let index = input.with_range(&read(512, 1_024, 1_024));
+        let index_request = input.with_range(&read(512, 1_024, 1_024));
+        let index = index_request.messages();
         let request = index[3].content.clone();
         assert!(
             request.contains("No further bytes remain in this source"),
@@ -958,7 +1097,7 @@ mod tests {
                 "Name anything worth reporting.",
                 "Is this file useful?",
                 0,
-                Some(8192),
+                &budget(8192),
                 OUTPUT_RESERVE,
             )
             .unwrap();
@@ -967,7 +1106,8 @@ mod tests {
             system.contains("The selected source is empty; no source bytes follow."),
             "{system}"
         );
-        let index = input.with_range(&read(0, 0, 0));
+        let index_request = input.with_range(&read(0, 0, 0));
+        let index = index_request.messages();
         let request = index[3].content.clone();
         assert!(
             request.contains("Stage: final range."),
@@ -1017,7 +1157,12 @@ mod tests {
             eof: false,
         };
         checkpoint
-            .accept(&range, 4000, "a finding about the second source")
+            .accept(
+                &range,
+                4000,
+                "a finding about the second source",
+                &fallback(),
+            )
             .unwrap();
         let second = SourceRef {
             index: 2,
@@ -1030,7 +1175,7 @@ mod tests {
                 "Cite evidence.",
                 "Cross-reference the sources",
                 4000,
-                Some(8192),
+                &budget(8192),
                 96,
             )
             .unwrap();
@@ -1056,7 +1201,7 @@ mod tests {
                 "Cite evidence.",
                 "Find errors",
                 4000,
-                None,
+                &fallback(),
                 96,
             )
             .unwrap();

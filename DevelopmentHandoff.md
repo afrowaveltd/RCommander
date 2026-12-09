@@ -3176,3 +3176,107 @@ records. Owner desktop acceptance is still open. No paid inference was
 used. The first recommended follow-up is PA.1, a reproducible effective
 budget baseline for the progressive analysis report, after the owner has
 checked the new controls on Windows test 50 and Linux.
+
+---
+
+## PA — Adaptive analysis budgets and reliable synthesis (2026-12-08)
+
+**Goal.** The owner's Strata run read a 12,342-byte Czech C-programming
+transcript correctly and then failed to consolidate: *Synthesis stopped with the
+provider reason length*. PA.1–PA.3 were to diagnose the real limit, give a capable
+model the room its window actually has, and make consolidation reliable and
+detailed. PA.4 (large real-source code comprehension) was explicitly *prepared
+for*, not started.
+
+**Branch and commits.** `feature/pa-adaptive-analysis-budgets`, based on
+`development/saturday-workspace-followup` at
+`55150f93cdefc5c011a62f38ec80edfe3fc41095`, in its own clean worktree. The prior
+`integration/native-workflow-polish` worktree at `/mnt/VM_SSD_240GB/Programming/RCommander-integration`
+is untouched and still at `30e5d12`.
+
+| Step | Commit | Subject |
+| --- | --- | --- |
+| PA.1 | `a9501e0` | one coherent analysis budget, and a failure that names its limit |
+| PA.2 | `4091dc5` | give a capable model the room its window actually has |
+| PA.3 | `693520a` | detailed synthesis, no needless reduction, bounded recovery |
+
+**The diagnosis.** Seven independent ceilings bound one analysis request and no
+single owner knew all of them. In the owner's case the binding one was the final
+synthesis allowance, `(context/4).clamp(128, 4096)`, evaluated at the 16,384-token
+analysis window the application used regardless of the model's capability: the
+provider was asked for `max_tokens: 4096`, produced a detailed answer, and
+reported `length`. The provider stated no output ceiling and no owner limit was
+set, so nothing else applied. Two further disagreements were real: the range cap
+was the ordinary 8 KiB *tool payload* limit, and the 1,024-character reply
+instruction was smaller than the 768-token allowance could express — so the
+pipeline over-compressed and then refused what it could not use. The failure
+message named the provider reason and nothing else.
+
+**What changed.** `rc_runtime::analysis_budget` now owns every ceiling and derives
+them once per turn; the analysis details surface shows the live budget and the last
+measured request; ranges, overlap, continuity, report capacity and all three output
+allowances scale with the usable window; an analysis uses the model's reported
+effective context; a stage that stops at its allowance is classified from the
+provider's own finish reason, retried at most twice with twice the room when the
+input still fits, and reported with its stage and numbers when it does not; and
+when the accepted findings fit one final request, no reduction runs at all. See
+`ImplementationStatus.md` (PA section) for the full before/after budget table, the
+request-count comparison and the per-step detail.
+
+**Measured effect on the owner's own case** (recording fixture, 32K model): two
+range requests plus four synthesis stages became one range request and no
+consolidation, because a single report about a single source is already an answer.
+
+**Tests.** 21 new tests across rc-core, rc-runtime and the application model;
+three existing expectations that encoded the defect were replaced with assertions
+of the intended behaviour. Full commands and counts:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,311 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,288 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --target x86_64-pc-windows-gnu -p rcommander --release` | Exit 0, 35,323,416-byte `rcommander.exe` |
+
+**Known risks and limits.**
+
+- No real-provider acceptance was run: Strata is not running here, and no
+  inference budget was authorized. `crates/rc-runtime/tests/analysis_live.rs` is
+  an opt-in harness (`RCOMMANDER_LIVE_ANALYSIS=1`,
+  `RCOMMANDER_LIVE_ANALYSIS_MODEL=…`, every request capped by
+  `RCOMMANDER_LIVE_ANALYSIS_MAX_TOKENS`, default 1,024) that drives the production
+  budget, range assembly and composer against a real local model. It compiles and
+  was not executed. **Fixture evidence is not inference-quality evidence.**
+- The plan's allowance values are starting ceilings validated by measurement, not
+  measured optima; real token counts, latency and answer quality at each allowance
+  are still unmeasured.
+- `cargo check --target x86_64-pc-windows-gnu --all-targets` fails on the
+  pre-existing `crates/rcommander/tests/provider_recovery.rs` (an ungated
+  `std::os::unix::fs::PermissionsExt`); the file is untouched here and the hosted
+  gate does not use `--all-targets` for that cross-check.
+- Windows native test execution, the downloadable Windows test build and the
+  owner's desktop acceptance are separate evidence.
+- PA.4, Phase 43.7 recovery, clipboard integration and drag-and-drop were not
+  touched.
+
+**Hosted gates and the Windows test build.** [Quality gates run
+48157271952](https://github.com/afrowaveltd/RCommander/actions/runs/48157271952)
+completed `success` on `2ae93a8b90ab8d4a01b49bf1a16bf1907b25b0ac`: the Linux
+workspace job (3,769 tests passed, 0 failed, 28 ignored across its steps), the
+native Windows authentication guard and the downloadable Windows test build all
+succeeded; the two opt-in jobs (real SFTP, headless snapshots) were skipped as
+designed. The artifact `rcommander-windows-test-build` (13,958,358 bytes zipped) was
+downloaded and checked — `BUILD.txt` names that SHA and states it is a test build,
+and the archive holds a 34,603,520-byte x86-64 PE `rcommander.exe` plus `LICENSE`.
+Nothing was published as a release and no tag was created.
+
+**Next recommended step.** Run
+`RCOMMANDER_LIVE_ANALYSIS=1 RCOMMANDER_LIVE_ANALYSIS_MODEL=<model>
+cargo test --locked -p rc-runtime --test analysis_live -- --ignored --nocapture`
+against a real local model, then repeat the owner's Strata transcript, and compare
+the recorded allowance and finish reason against the table in
+`ImplementationStatus.md`. Only then start PA.4, with the deterministic source
+inventory the plan requires.

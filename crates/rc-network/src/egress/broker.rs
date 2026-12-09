@@ -60,6 +60,9 @@ pub const INFERENCE_EXCHANGE_SECONDS: u64 = 120;
 /// Total response budget of one owner-approved inference grant.
 pub const INFERENCE_GRANT_BYTES: u64 = 128 * 1024 * 1024;
 
+/// Maximum serialized JSON body in a reviewed inference request.
+pub const INFERENCE_REQUEST_BYTES: usize = 64 * 1024;
+
 /// The caller's identity, supplied by the runtime that admitted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallerScope {
@@ -573,7 +576,7 @@ impl InferenceAccess {
         body: &str,
         options: &RequestOptions,
     ) -> Result<EgressResponse<'a>, EgressError> {
-        if body.len() > 64 * 1024
+        if body.len() > INFERENCE_REQUEST_BYTES
             || !serde_json::from_str::<serde_json::Value>(body).is_ok_and(|value| {
                 value.get("model").and_then(serde_json::Value::as_str) == Some(self.model.as_str())
                     && value.get("tools").is_none()

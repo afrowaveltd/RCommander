@@ -11417,6 +11417,249 @@ Manual Windows and Linux desktop acceptance and paid-provider acceptance
 remain outside this evidence. CM.1–CM.2a are implemented with automated
 verification. Phase 43.7, PA.1–PA.4 and UX.1–UX.5 retain their separate
 roadmap scope.
+
+### PA — Adaptive analysis budgets and reliable synthesis (2026-12-08)
+
+**Delivered:** PA.1, PA.2 and PA.3 as three separately recoverable commits on
+`feature/pa-adaptive-analysis-budgets`, branched from
+`development/saturday-workspace-followup` at
+`55150f93cdefc5c011a62f38ec80edfe3fc41095`. PA.4 (the large real-source code
+comprehension acceptance) is **not** started; PA.1–PA.4 remain their own
+roadmap scope and Phase 43.7 recovery is untouched.
+
+| Step | Commit | Subject |
+| --- | --- | --- |
+| PA.1 | `a9501e0` | one coherent analysis budget, and a failure that names its limit |
+| PA.2 | `4091dc5` | give a capable model the room its window actually has |
+| PA.3 | `693520a` | detailed synthesis, no needless reduction, bounded recovery |
+
+#### The defect: which limit actually controlled each request
+
+The owner's report was a Strata run of `qwen3.8-flash-next-iq3_s` over a
+12,342-byte Czech C-programming transcript: 12,342/12,342 bytes confirmed,
+about 14 tokens/second, both ranges read and understood, then
+`Synthesis stopped with the provider reason length`.
+
+Before PA there were **seven** independent restrictions and no single owner.
+Each is now accounted for, and each was reproduced deterministically:
+
+| Stage | Ceiling that applied | Where it came from |
+| --- | --- | --- |
+| The window | `min(16 384, effective context)` | `PREFERRED_WORKING_CONTEXT` as the Original-task default in `GenerationPlan::resolve` |
+| Source range | 8,192 bytes | `MAX_TEXT_BYTES`, the ordinary bounded tool-read limit |
+| Overlap | 256 bytes | `MAX_OVERLAP` |
+| Continuity note | 768 bytes | `SUMMARY_BYTES` |
+| Range output | 768 tokens | `OUTPUT_RESERVE` |
+| Accepted report | 4,096 bytes (1,024 characters stated) | `REPORT_BYTES` / `REPORT_CHARACTERS` |
+| Intermediate synthesis | `(context/10).clamp(64, 768)` | `workspace_synthesis::compose_in_stages` |
+| **Final synthesis** | **`(context/4).clamp(128, 4 096)` = 4,096** | `workspace_synthesis::compose_in_stages` |
+| Analysis retry ceiling | 8,192 tokens | `MAX_RETRY_OUTPUT` in the application |
+
+So at a 16,384-token working window the final consolidation asked the provider
+for `max_tokens: 4096`. The provider generated a detailed answer, reached that
+number and reported `length`. Nothing else bound: the provider stated no output
+ceiling, no owner limit was set, and the application's 8,192 retry ceiling was
+never reached. The 1,024-character instruction was simultaneously *smaller* than
+the 768-token allowance could express, so the pipeline both over-compressed and
+then refused the result it could not use. The 16,384-token working window is
+also why a capable model was made to read a 12 KiB document in two 8 KiB
+fragments.
+
+The failure message named the provider reason and nothing else: not the stage,
+not the allowance, not the window, not the reasoning share.
+
+#### Effective request budgets, before and after
+
+Measured by instantiating the real `AnalysisBudget` at each window size
+(`crates/rc-runtime/src/analysis_budget.rs`); the "before" column is the set of
+formulas captured from `analysis_budget.rs` at `a9501e0`, which a unit test
+pinned to the constants they replaced.
+
+| Context | Range | Overlap | Continuity | Range out | Interim out | Final out | Report | Cap |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 4,096 before | 8,192 | 256 | 768 | 768 | 409 | 1,024 | 4,096 | 3,648 |
+| 4,096 after | 2,048 | 256 | 768 | 768 | 768 | 1,024 | 9,216 | 3,648 |
+| 8,192 before | 8,192 | 256 | 768 | 768 | 768 | 2,048 | 4,096 | 7,744 |
+| 8,192 after | 8,192 | 512 | 2,048 | 1,024 | 1,024 | 2,048 | 12,288 | 7,744 |
+| 16,384 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 16,384 after | 8,192 | 512 | 2,048 | 1,024 | 2,048 | 4,096 | 12,288 | 15,936 |
+| 32,768 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 32,768 after | 16,384 | 1,024 | 4,096 | 2,048 | 4,096 | 8,192 | 24,576 | 16,384 |
+| 65,536 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 65,536 after | 32,768 | 2,048 | 4,096 | 4,096 | 4,096 | 16,384 | 49,152 | 16,384 |
+| 262,144 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 262,144 after | 65,536 | 2,048 | 4,096 | 4,096 | 4,096 | 16,384 | 49,152 | 16,384 |
+| 1,048,576 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 1,048,576 after | 131,072 | 2,048 | 4,096 | 4,096 | 4,096 | 16,384 | 49,152 | 16,384 |
+
+The "before" rows for large models are the *16,384* row in practice: a 262K or
+1M-context model was resolved into a 16K analysis window, so it worked with the
+16,384 numbers whatever its capability.
+
+**Observed request counts for the owner's own transcript** (recording fixture,
+32K model, `crates/rcommander/src/model/chat/tests/analysis_budget.rs`):
+
+| | Before | After |
+| --- | --- | --- |
+| Range requests | 2 (8,192 + 4,150 bytes) | 1 (16,384-byte ceiling, whole source) |
+| Consolidation requests | 4 (file, cross-source, project, final) | 0 — one report about one source is already an answer |
+| Final allowance | 4,096 tokens, stopped at `length` | n/a — no consolidation needed |
+
+On an 8K window the same source still needs several ranges, and there the
+pipeline keeps its staged reduction with the new allowances.
+
+#### What each step changed
+
+**PA.1 — diagnosis and one budget owner.** `rc_runtime::analysis_budget` owns
+every ceiling: window, range, overlap, continuity, report, three output
+allowances, and the provider/owner/workload caps that bound them. `AnalysisBudget`
+is derived once per turn from the facts that apply, `AnalysisRequest` measures
+what a range request actually carried, and the analysis details surface shows the
+live budget, the last measured request and the last stage that stopped with its
+provider reason. A consolidation failure now names its stage (`SynthesisStage`),
+the allowance it asked for, the allowance the limits left, generated and reasoning
+tokens, the window and the provider's own reason —
+counts only, never source text — and that specific message is no longer
+overwritten by the generic worker failure. PA.1 was deliberately
+behaviour-preserving for every request; a unit test pinned it.
+
+**PA.2 — room for a capable model.** Range, overlap, continuity, range allowance
+and report ceiling scale together with the usable window (2 KiB at 4K, the
+ordinary 8 KiB at 8–16K, then 16/32/64 KiB to the reader's 128 KiB ceiling;
+overlap a sixteenth of the range to 2 KiB; continuity a quarter to 4 KiB; range
+allowance an eighth of the range to 4,096 tokens with the report ceiling derived
+from it exactly). An analysis no longer defaults to a 16K window: the Original
+task takes the model's reported effective context, an owner-configured
+`working_context` still wins, and an unreported window still falls back to the
+conservative preferred value. The ordinary tool read is untouched: the
+model-facing `read_selected_text` contract keeps its 4–8192-byte range and schema,
+and larger ranges go through one new validated entry point on the *same* reader
+(`TextTarget::read_analysis_range`, bounded by `MAX_ANALYSIS_RANGE_BYTES`) with
+identical policy, pinning, encoding, metadata and content-identity checks. The
+broker transport enforces the caller's ceiling too. `ProgressivePass::output_tokens`
+was removed: it was a second, conflicting source for the first range's allowance.
+
+**PA.3 — detailed synthesis and bounded recovery.** Intermediate consolidation
+takes an eighth of the window (768 floor, 4,096 ceiling) and the final answer a
+quarter (1,024 floor, 16,384 hard bound); the application's analysis ceiling is
+now that same hard bound rather than a separate 8,192 constant. Each stage's reply
+character/byte ceiling is derived from its own allowance, so a model given more
+room is no longer told to write less. When the accepted labelled reports fit one
+final request, exactly one request is sent and no intermediate stage runs. A stage
+that stops at its allowance is classified from the provider's finish reason and
+reported usage (`SynthesisFailure`), never re-interpreted as success, and the
+composer re-asks that stage with twice the allowance at most twice — and only when
+the larger allowance still leaves the request its own input room. Every attempt is
+a real request through the caller's dispatch, so it is admitted, metered and
+charged. The Retry synthesis action reuses the accepted evidence and the room the
+failure recorded (`ProgressiveSession::synthesis_floor`), bounded by the caps and
+by half the window; when no larger allowance fits, the message says so. A
+truncated stage is never promoted to a complete answer, and the reading is never
+restarted because a consolidation failed.
+
+#### Verification
+
+Linux x86_64, Rust/Cargo 1.97.1, at `693520a` plus the documentation and live
+harness in this commit. Isolated temporary profiles; no network services.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,311 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,288 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 (4m02s) |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --target x86_64-pc-windows-gnu -p rcommander --release` | Exit 0, `rcommander.exe` 35,323,416 bytes |
+
+New and changed tests, by area:
+
+- `crates/rc-runtime/src/analysis_budget.rs` — 13 unit tests: the extracted
+  budget reproducing the constants it replaced, the plan's band-by-band range
+  table, overlap/continuity/report bands, the report-ceiling-to-allowance
+  derivation in both directions, cap precedence (provider, owner, workload,
+  window), the synthesis allowances reaching 1,024/2,048 at 8K through
+  4,096/16,384 at 64K and above, the narrow-window ceiling, and the unreported
+  window falling back conservatively.
+- `crates/rc-core/src/original_text.rs` — the analysis read passing the tool
+  ceiling and stopping at its own, and still requiring the read permission.
+- `crates/rc-runtime/src/workspace_synthesis.rs` — retry success, exhausted retry,
+  no retry for a non-limit failure, one request when findings fit (with a
+  16,384-token final allowance where the old ceiling was 4,096), and findings from
+  the beginning and end of a source reaching the final request unreduced.
+- `crates/rcommander/src/model/chat/tests/analysis_budget.rs` — 9 tests: the
+  turn's reported budget, the owner's transcript read in one request with no
+  consolidation, the `length` failure naming the final stage with its numbers and
+  keeping the findings and the retry action, an intermediate stage naming itself,
+  an explicit owner ceiling respected by every request, recovery inside one turn
+  with the reading proven not repeated, a context downgrade leaving contiguous
+  non-overlapping spans, and a manual retry reaching the recorded floor without
+  re-reading the source.
+- One existing test pinned the old first-attempt allowance
+  (`workspace_editing::a_reasoning_only_length_stop_can_recover_within_the_context_window`)
+  and one pinned five document synthesis requests; both asserted the behaviour PA
+  deliberately changed and now assert the budget's own allowance and the single
+  direct request instead.
+
+#### Hosted gates and the downloadable Windows test build
+
+[Quality gates run 48157271952](https://github.com/afrowaveltd/RCommander/actions/runs/48157271952)
+completed with `success` on `2ae93a8b90ab8d4a01b49bf1a16bf1907b25b0ac`
+(workflow_dispatch on `feature/pa-adaptive-analysis-budgets`).
+
+| Hosted job | Result |
+| --- | --- |
+| Linux workspace (fmt, focused contracts, workspace tests, Clippy, release build) | success — 3,769 tests passed, 0 failed, 28 ignored across its steps |
+| Windows authentication guard (native Windows, including `original_text` and chat) | success |
+| Windows test build (downloadable artifact) | success |
+| Headless UI snapshots (opt-in) | skipped |
+| Real SFTP (opt-in) | skipped |
+
+The Windows artifact is `rcommander-windows-test-build` on that run
+(13,958,358 bytes zipped, 14-day retention). It was downloaded and checked:
+`BUILD.txt` names `rcommander 0.1.0 (2ae93a8…)` and states that it is a test
+build, not a release; the archive holds `rcommander.exe`
+(34,603,520 bytes, `PE32+ executable for MS Windows 6.00 (GUI), x86-64`), `LICENSE`
+and `BUILD.txt`. **This is a downloadable test build, not a published release**,
+and no release tag was created for it.
+
+The two opt-in jobs remain unexecuted, as designed: the real SFTP round trip and
+the headless screenshot rendering are separate evidence and neither was requested
+here. Windows *native test execution* is the hosted Windows job above; the owner's
+own desktop acceptance on a Windows machine is still outstanding.
+
+#### Not verified, and known limitations
+
+- **No real-provider acceptance was run in this session.** The recorded evidence
+  above is deterministic fixture evidence; it proves what the application asks for
+  and what it reports, not inference quality. Strata is not running on this
+  machine. `crates/rc-runtime/tests/analysis_live.rs` is an opt-in
+  (`RCOMMANDER_LIVE_ANALYSIS=1`) harness that drives the production budget, range
+  assembly and composer against a real local model with every request capped by
+  `RCOMMANDER_LIVE_ANALYSIS_MAX_TOKENS`; it compiles but was not executed.
+- `cargo check --workspace --target x86_64-pc-windows-gnu --all-targets` fails on
+  `crates/rcommander/tests/provider_recovery.rs`, which uses
+  `std::os::unix::fs::PermissionsExt` without a platform gate. The file is
+  untouched by these commits and the hosted gate's Windows cross-check does not
+  use `--all-targets`.
+- Generated token counts, latency and real answer quality at each allowance remain
+  unmeasured; the plan's tuning values are starting ceilings, not measured optima.
+- The reasoning share of a request is reported from the provider's own metrics and
+  is `?` when a provider reports none.
+- The application's analysis ceiling is now the budget's 16,384-token hard bound
+  rather than a separate 8,192 constant. That also raises the ceiling of the
+  legacy single-request original read for a model whose window allows it (always
+  bounded by the provider's stated output limit, by the window and by admission);
+  the progressive path is the one PA.2/PA.3 tuned, and the legacy path was checked
+  only by its existing tests.
+- A reviewed remote analysis keeps its reviewed per-request ceiling, because the
+  budget's cap includes it, but the bounded retry can add a small number of
+  additional requests inside that same grant. Each attempt is admitted and
+  metered, so a limited pool refuses rather than overspends; the number of extra
+  requests is not separately approved and should be reviewed with the grant terms.
+- Windows native test execution and the owner's desktop acceptance are separate
+  evidence; the cross-build above is not native runtime verification.
+
 ## 2026-12-09 — Evening development evidence
 
 ### Repository baseline and reviewed Ollama inference
@@ -11507,3 +11750,24 @@ English, Czech and Arabic content, a long unbroken link, unfinished streamed
 markup and verbatim code copying. egui 0.37 lacks full bidirectional text
 layout. This geometry fixture does not establish correct Arabic shaping or
 owner acceptance of scroll position and live resize on both desktops.
+
+### Integrating PA.1–PA.3 and the reviewed transport budget
+
+The adaptive budget branch at `4fe4114` was integrated with the verified
+chat changes. The only merge conflict was concurrent appends to this status
+file. Both evidence records were retained. At the merge boundary, a
+262,144-token model could assemble a request that the existing 64 KiB
+reviewed JSON limit refused. A 67,623-byte synthetic workspace test failed
+with zero coverage before the correction.
+
+The transport limit now feeds the existing range and synthesis assembly
+as a separate message-byte allowance, with room for JSON encoding and
+envelope fields. Large local windows still use the adaptive source sizes.
+The broker continues enforcing the exact serialized request limit. No
+permission or byte limit was raised. The conservative JSON estimate can
+produce smaller remote ranges than the wire would have fit for plain text.
+
+The post-integration `cargo test --locked -p rcommander --lib chat` passed
+269, failed zero and ignored one on Linux and Rust 1.97.1. The wide-context
+fixture reached the final byte via bounded requests. PA.3a model-led
+completion and continuation remain pending.
