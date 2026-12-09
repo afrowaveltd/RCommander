@@ -11825,3 +11825,15 @@ retry paths regenerate a stage. PA.3a's answer-preserving continuation,
 resource-aware routed Auto limit, and removal of derived answer-size
 ceilings remain open. The owner's interrupted long synthesis was not
 reproduced against the exact provider and settings.
+
+### UX.3c settings window sizing
+
+Options, Button Bar and View Modes use their previous fitted defaults on
+first opening. egui remembers user geometry under the existing window IDs.
+The minimum leaves room for the controls, the current viewport bounds the
+maximum, and content scrolls above the fixed footer. The regression fixture
+first observed unchanged dimensions when dragging the edge. It now grows
+and shrinks the Options window, reduces the available screen, checks both
+footer buttons and confirms the settings draft remains unsaved and intact.
+`cargo test --locked -p rcommander --lib ui::dialogs` passed all 17 tests.
+The wider complex-dialog audit and native desktop visual checks remain open.

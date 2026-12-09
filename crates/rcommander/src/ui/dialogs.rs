@@ -35,21 +35,29 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
         Dialog::Options(_) | Dialog::ButtonBar(_) | Dialog::ViewModes(_)
     );
     let keys = SettingsKeys::capture(ctx);
-    let mut window = egui::Window::new(title)
-        .open(&mut open)
-        .collapsible(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
+    let mut window = egui::Window::new(title).open(&mut open).collapsible(false);
     if settings {
         let id = match &dialog {
             Dialog::Options(_) => "settings_options",
             Dialog::ButtonBar(_) => "settings_button_bar",
             _ => "settings_view_modes",
         };
+        let viewport = ctx.content_rect();
+        let default_size = settings_size(viewport.size());
+        let maximum = (viewport.size() - egui::vec2(16.0, 40.0)).max(egui::Vec2::splat(1.0));
         window = window
             .id(egui::Id::unique(id))
-            .fixed_size(settings_size(ctx.content_rect().size()));
+            .default_pos(viewport.center() - default_size * 0.5)
+            .default_size(default_size)
+            .min_size(egui::vec2(360.0, 260.0).min(maximum))
+            .max_size(maximum)
+            .constrain_to(viewport)
+            .resizable(true);
     } else {
-        window = window.resizable(true).default_width(460.0);
+        window = window
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .resizable(true)
+            .default_width(460.0);
     }
     window.show(ctx, |ui| {
         action = match &mut dialog {

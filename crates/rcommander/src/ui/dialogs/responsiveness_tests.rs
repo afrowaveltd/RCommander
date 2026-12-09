@@ -14,6 +14,7 @@
 use super::*;
 use crate::model::dialogs::OptionsState;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use rc_core::config::Settings;
 use rc_core::location::Location;
 use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
@@ -238,6 +239,78 @@ impl Fixture {
 /// The harness owns the model while it runs, so the fixture is rebuilt around it afterwards.
 fn render(model: Model, tab: OptionsTab) -> (Model, DialogAction, bool) {
     render_with(model, tab, true)
+}
+
+#[test]
+fn settings_resize_both_ways_and_keep_the_draft_and_footer() {
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    model.open_options_on(OptionsTab::Display);
+    let Dialog::Options(options) = model.dialogs.last_mut().unwrap() else {
+        panic!("settings dialog expected");
+    };
+    let original = model.settings.display.show_hidden;
+    options.draft.display.show_hidden = !original;
+
+    let mut harness = Harness::builder()
+        .with_size([1440.0, 1000.0])
+        .build_ui_state(
+            |ui, model| {
+                show(ui.ctx(), model);
+            },
+            model,
+        );
+    harness.run();
+    let bounds = |harness: &Harness<'_, Model>| {
+        harness
+            .ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("settings_options")))
+            .unwrap()
+    };
+    let resize = |harness: &mut Harness<'_, Model>, shift: f32| {
+        let rect = bounds(harness);
+        let from = egui::pos2(rect.right() - 1.0, rect.center().y);
+        let to = from + egui::vec2(shift, 0.0);
+        harness.hover_at(from);
+        harness.step();
+        harness.drag_at(from);
+        harness.step();
+        harness.hover_at(to);
+        harness.step();
+        harness.drop_at(to);
+        harness.run();
+    };
+    let initial = bounds(&harness);
+    resize(&mut harness, 140.0);
+    let grown = bounds(&harness);
+    assert!(
+        grown.width() > initial.width() + 100.0,
+        "{initial:?} -> {grown:?}"
+    );
+    resize(&mut harness, -360.0);
+    let shrunk = bounds(&harness);
+    assert!(
+        shrunk.width() < initial.width() - 100.0,
+        "{initial:?} -> {shrunk:?}"
+    );
+
+    harness.set_size(egui::vec2(680.0, 540.0));
+    harness.run();
+    let recovered = bounds(&harness);
+    assert!(
+        recovered.right() <= 680.0 && recovered.bottom() <= 540.0,
+        "{recovered:?}"
+    );
+    harness.get_by_label(&harness.state().t("dialog.config.ok"));
+    harness.get_by_label(&harness.state().t("dialog.config.cancel"));
+    let Dialog::Options(options) = harness.state().dialogs.last().unwrap() else {
+        panic!("settings dialog expected");
+    };
+    assert_eq!(options.draft.display.show_hidden, !original);
+    assert_eq!(harness.state().settings.display.show_hidden, original);
 }
 
 /// The same, with the accessibility check optionally off.
