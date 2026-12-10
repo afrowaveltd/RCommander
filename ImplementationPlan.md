@@ -64,6 +64,166 @@ vertical slice before broad expansion. These entries are planned work, not
 claims of implementation. No roadmap entry implicitly expands an approved
 workload or authorizes external or privileged operations.
 
+### STAB — Owner-reported stabilization and self-research continuation (2026-12-10)
+
+This is the current owner-approved next-work queue, ahead of optional new
+features; it refines existing phases rather than replacing their contracts.
+Read status and current source first, skip already verified portions, and
+preserve previous evidence. The owner reported successful ordinary analysis
+but failed AI editing (context exhaustion), continued Windows SFTP failure,
+missing PDF analysis and redundant parent-navigation UI. These are reports,
+not independently reproduced defects. No new runtime implementation is claimed
+by this entry.
+
+| Order | Stable follow-up | Existing owner and acceptance |
+| --- | --- | --- |
+| 1 | STAB.1 shared model context and edit reliability | 39, PCX, PA, 16.4/16.7/16.10c, TR: one model capacity contract, actual edit through reviewed application; distinguish input/output/transport limits |
+| 2 | STAB.2 native Windows SFTP | 13 and existing SSH diagnostics/trust/auth guard: exact native MSVC build and real server, explicit password/key/agent selection |
+| 3 | STAB.3 parent navigation | 2.6/9.1/10.2, section G: permanent first navigable parent row; remove redundant Up control after all relevant views pass |
+| 4 | STAB.4 document analysis | UX.3d, 17/31.2/42.4: native PDF text/structure and progressive page coverage, then other document formats |
+| 5 | STAB.5 general web research and model facts | SELF.4, 37, PCX, TR: search/fetch/extract/knowledge via common service; can be advanced alongside STAB.1 when needed |
+| 6 | STAB.6 third-party visible credit | Phase 18/27/CP and AGENTS.md; common manifest/view attribution |
+| 7 | STAB.7 Pabaru paper backup plugin | Phase 18/27/35, TR, STAB.6; optional, local-first, verified roundtrip and MCP |
+
+STAB.1 and STAB.2 are blocking user-facing reliability work, not a requirement
+to serialize independent fixes. Reconcile open PRs #73, #75, #77, #78 against
+the current branch; do not blindly merge older work or duplicate delivered
+changes. Review any owner-reported failures even if mock tests are green.
+
+**STAB.1 — One model capacity contract.** Extend the existing model catalogue
+and context/budget/admission owners (including `context_tokens` and
+`rc-runtime::analysis_budget`), not a new independent setting or counter.
+Store provider/model identity and version where available, detected
+architectural maximum, effective runtime/provider limit where known, recommended
+working context with evidence and date, and an optional owner override.
+Automatically recommend a usable value from documented/API facts; where none
+is known distinguish unknown from a conservative fallback. User default is
+the recommendation; a manual maximum-context selector offers Auto/Recommended
+and 4K, 8K, 16K, 32K, 64K, 128K, 256K, 512K, 1024K, 2048K (extensible;
+K=1024 tokens, show exact token count). Preserve arbitrary legacy/exact values
+and allow a custom value if required. A user's choice persists per model
+across rediscovery, restart and recommendation updates; make reset to
+recommendation explicit. A 512K working limit on a model with a verified
+1M-class context is an important acceptance example. Treat an unverified
+manual value as a user-supplied working assumption; warn about values above
+known hard limits and show the actual effective limit rather than silently
+pretending the provider supports more. A new recommendation is not permission
+to change a provider runtime, incur expense or consume more memory. Use the
+correct provider protocol when an actual context request is supported; e.g.
+investigate Ollama show/ps/num_ctx semantics separately for local and cloud
+aliases, never infer a cloud limit from the local proxy.
+
+All chat, direct/routed inference, original and workspace analysis, editing,
+MCP/tool-schema budgeting and workload paths use the same effective capacity
+and accounting; preserve scoped egress grants and provider identity. Account
+for system framing, history, tools, source ranges, continuity, output and
+reasoning allowances without double counting. Keep input context, max output,
+reasoning/generation limits, transport byte limits and quotas distinct.
+Use measured vs estimated token evidence honestly; show selected model,
+source of limit, input breakdown, reserved output, remaining room and typed
+failure reason. Reproduce the owner's Edit with AI path (not just analysis)
+through a small file and a large file with a high-context remote/Ollama
+fixture; assert actual edit proposal, diff, approval, copy write and separate
+original promotion. Cover 4K fallback, manual 512K, detected 1M-class
+capacity, conflicting/stale metadata, legacy migration, provider switching,
+small local models, range continuation, output length stops, cancellation,
+no unauthorized disclosure/writes and non-regression of working analysis.
+Do not treat a provider's length stop or a local hard cap as proof of exhausted
+model context. Use bounded owner-approved live acceptance only if authorized.
+
+**STAB.2 — Windows SFTP.** Build on the existing OpenSSL MSVC change,
+`SshFailure::report`, explicit HostTrust flow and auth guard. The documented
+windows-test-52 artifact is a compiled candidate, not native endpoint
+acceptance. Identify the owner's actual binary/revision, backend and failure
+phase with sanitized diagnostics; distinguish handshake/key exchange, host
+identity and user authentication. Inspect UI/profile/credential store mapping
+so explicit Password is never replaced with an incidental key or agent.
+The SFTP source already separates these methods and defaults to RC's own
+known_hosts; the owner's old .ssh key theory is a hypothesis, not a finding.
+Regression tests with stale private/public key files, changed host key,
+absent agent, explicit password and key methods; preserve genuine trust
+warnings and guard semantics, never delete trust stores, silently trust
+changed keys, downgrade crypto or retry credentials indiscriminately.
+Native Windows MSVC runtime against real SSH/SFTP server with contemporary
+algorithms, actual password/key tests, listing/upload/download, cancellation,
+and Linux non-regression. Cross-compile or mock is not proof; record owner
+endpoint acceptance as pending until demonstrated.
+
+**STAB.3 — Parent navigation.** Finish existing section G, do not implement
+another navigation system. The development default is already
+`show_parent_entry=true`, but legacy profiles may retain false. Ensure the
+required up-arrow/[..] first row on upgrade as well as fresh profiles, pinned
+above sort/filter/view and excluded from file operations; roots and provider
+boundaries use existing semantics. Retain keyboard/history actions; remove
+the separate top Up button once all relevant views can navigate reliably.
+Check both panels, archives/remote where applicable, EN/CS/AR, native
+Windows and Linux, empty directories, return focus and old configurations.
+
+**STAB.4 — Document analysis.** Start UX.3d with PDF, not raster preview
+alone. Share local extraction and progressive source-versioned page/section
+ranges with the existing analysis engine; preserve page anchors, accurate
+coverage, cancellation, bounded memory and policy checks. Text, tables
+where reliably available, encrypted documents, scanned pages (optional OCR),
+unsupported content and extraction failures are distinct states. Verify
+multipage PDF, changed source, partial extraction, scanned PDF and remote
+disclosure approval; Windows/Linux packaging and optional dependency/license
+handling. Extend to DOCX/XLSX/PPTX/ODF via existing document contract.
+
+**STAB.5 — Research as a native capability.** Extend SELF.4/37 and existing
+`rc-research`, broker, provider metadata, registry and knowledge store.
+Provide shared deterministic search, fetch, structured extraction, link
+following and evidence lookup for native configuration, plugins and agents
+through actual registered MCP tools, not another transport/registry/database.
+No mandatory paid search vendor: support interchangeable approved backends
+and bounded inert extraction recipes, verify actual working normal-chat
+integration. For missing model facts, consult provider API first, then
+official model/vendor documentation, verified model/version-specific sources;
+record source URL, date, exact units, scope (architectural/runtime/output)
+and confidence/conflicts. Recommend rather than overwrite owner settings.
+Allow explicit refresh, cache/reuse with staleness and offline behavior,
+and report unknown rather than invent numbers. Public queries must not
+contain private files, credentials, internal endpoints or other secrets;
+existing proxy, egress, cancellation, bounded parsing, redirect and
+untrusted-content rules remain. Test deterministic fixtures, unavailable
+backend, conflicting sources, malformed pages, stale cache, injection,
+denial/no traffic, and a separately authorized live research workflow
+that fills a previously missing model fact and offers a recommendation.
+
+**STAB.6 — Visible third-party attribution.** Standing Afrowave requirement:
+integrated third-party tools carry a small readable, localized credit in
+their relevant UI views (not only About or license files), naming the tool
+and author/project and linking to the verified official author/project page.
+Extend the existing plugin manifest/metadata with repeatable attribution
+records (name, author(s), official URL, license/provenance where applicable);
+render consistently, support multiple credits and links via explicit user
+action and existing safe URL handling. Preserve upstream license/NOTICE,
+identify modifications, no implied endorsement; visible credit supplements,
+never replaces legal compliance. Verify actual author spelling, URLs and
+license before shipping; test multiple credits, missing/malformed URLs,
+EN/CS/AR, relevant views and offline operation. Offer generally useful
+improvements upstream where appropriate.
+
+**STAB.7 — Pabaru reference plugin.** Owner wants optional paper backup and
+restore using upstream Pabaru (https://pabaru.kitai.cz/), with human UI and
+MCP on the same core service. Investigate actual repository, authorship,
+license, pinned compatible release, APIs, supported profiles/output formats,
+limits, platform dependencies and open specification first; do not assume
+claims or invent APIs. Prefer upstream library reuse or a thin adapter,
+preserve interoperable format and visible credit per STAB.6; approach author
+for voluntary collaboration (no claim of agreement). Plan size/page count,
+profile/redundancy, local encryption, printable artifact, scan inspection,
+verification, restore and human-readable recovery guide. Agent can propose
+a plan and request creation/restore only within reviewed source/output scope;
+local secret-entry UI, no passwords or source contents exposed to remote
+agent, sanitized results, explicit approval for printing/restoring/overwrites,
+no automatic network or printer access. Use existing broker, plugin registry,
+archive/file safety and cancellation; bounded decode, traversal prevention,
+no partial restore represented as complete. Verify original upstream
+roundtrip in both directions, corrupt/missing pages, wrong password,
+cancellation, hostile paths, existing output and real printed/scanned
+recovery separately, Windows and Linux; disclose limits and missing evidence.
+Never treat a generated PDF alone as proof that the paper copy is recoverable.
+
 ### CP — Community plugin security and pre-installation inspection (owner direction, 2026-12-09)
 
 **An architectural acceptance requirement for the community plugin ecosystem, added
