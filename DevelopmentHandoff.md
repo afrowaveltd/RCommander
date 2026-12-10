@@ -1,3 +1,33 @@
+## 2026-12-10 — Resume from the authoritative plan
+
+Owner-approved documentation continuation; no implementation or new runtime
+verification. The latest approved queue is STAB.1–STAB.7 in
+[ImplementationPlan.md](ImplementationPlan.md), with factual starting state
+and open evidence in [ImplementationStatus.md](ImplementationStatus.md).
+The short owner prompt **"Continue implementation according to the plan"**
+is sufficient: follow AGENTS.md, inspect the current checkout/branch, source,
+tests and open PRs, and take the next dependency-ready approved slice.
+Do not reset, discard, blindly merge or redo verified work.
+
+Start with STAB.1: reproduce the actual Edit with AI failure, trace the
+effective provider/model context and generation/transport limits, and extend
+the shared model catalogue/budget rather than creating a second context
+mechanism. The owner wants an automatically recommended capacity, an optional
+persistent per-model override with preset values (including 512K/1024K),
+and source-backed research of missing model facts. STAB.2 may proceed
+independently: Windows SFTP native runtime and explicit auth-profile mapping
+are still unresolved; use the existing typed diagnostic and OpenSSL build,
+not speculation about .ssh or another compile-only success. Then finish
+parent navigation, PDF/document analysis and the general research integration.
+Attribution is a standing rule; Pabaru + MCP is a later optional plugin.
+
+Read the full STAB contracts and their DoD; existing PA/UX/TR/CP/SELF.4 and
+other approved requirements remain in force. Reconcile PRs #73/#75/#77/#78
+with the actual checkout. Commit small verified slices, record evidence,
+blockers and the next step; do not request a fresh detailed prompt for
+already-approved work. Live paid calls, private disclosure, printing,
+privileged changes and deployment still need applicable authorization.
+
 
 ## 2026-12-06 — Provider ecosystem completion and practical acceptance
 
