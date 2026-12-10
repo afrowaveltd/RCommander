@@ -13,6 +13,40 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — Owner-reported stabilization and continuation (documentation only)
+
+Owner authorized updating the shared development plan while no implementation
+agent is working. Starting branch head inspected: `6ca07d24352480bbbd0193e185fd4cb1aaca5ecc`.
+The STAB.1–STAB.7 queue is now in the authoritative current integration
+sequence of ImplementationPlan.md; AGENTS.md records plan-driven continuation,
+evidence-backed research and visible third-party credit. Historical status
+and code evidence remain unchanged.
+
+| ID | Status / next evidence |
+| --- | --- |
+| STAB.1 | Owner reports ordinary analysis works but Edit with AI reports exhausted context even on high-context DeepSeek. Exact cause unverified. Shared capacity recommendation/override and edit-path reproduction pending; existing catalogue, progressive budget and reviewed edit pipeline are reuse owners. |
+| STAB.2 | Owner reports Windows SFTP still fails; Linux works. Existing OpenSSL MSVC build windows-test-52 succeeded in CI, not verified on owner's endpoint. The old .ssh key hypothesis is unconfirmed: inspected sftp.rs separates handshake, host trust and password/key/agent authentication; default known_hosts is in RC config. Inspect UI/profile mapping and actual native diagnostic. |
+| STAB.3 | Partial: parent pseudo-row and navigation already exist; development config defaults show_parent_entry=true, old main default false. Legacy config behavior and removal of redundant Up control pending. |
+| STAB.4 | Pending: current PDF F3 raster preview is not AI extraction. UX.3d source-versioned page text and shared document analysis remain to implement/verify. |
+| STAB.5 | Partial foundations: existing rc-research fetch/extract/link and knowledge contracts; normal-chat general search and automatic source-backed model recommendations need verification and completion. |
+| STAB.6 | Planned: visible upstream authorship and official links in relevant views, reusable manifest metadata and license/provenance checks. |
+| STAB.7 | Planned: optional upstream-compatible Pabaru paper backup/restore plugin, shared native/MCP operations, local secrets and real print/scan acceptance. Upstream compatibility and attribution require verification. |
+
+Open PRs #73, #75, #77, #78 were observed during review; reconcile their
+actual changes against this branch before integration. No PR was merged.
+No production source, tests, provider settings, user files or permissions
+changed; no runtime, compilation or new CI result is claimed for this
+documentation update. Existing test results belong to their recorded revisions.
+
+Next dependency-ready work: STAB.1 (reproduce edit failure, inspect shared
+context metadata and budget flow; test-first), with STAB.2 independent where
+native Windows evidence is available. STAB.3 and STAB.4 remain ahead of
+optional new plugin work; STAB.5 may supply evidence needed by STAB.1.
+Read the full plan for acceptance criteria and keep unresolved live acceptance
+explicit.
+
+---
+
 ## 2026-12-06 — Owner-approved roadmap consolidation (planned, documentation only)
 
 The authoritative ImplementationPlan now includes an explicit current integration
