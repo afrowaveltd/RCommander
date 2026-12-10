@@ -1,3 +1,37 @@
+## 2026-12-10 — STAB.5 the documented effort levels and the capacity evidence record
+
+On `development/saturday-workspace-followup` from `7b3ac43`, the DeepSeek
+adapter reads the capability its provider actually documents. `GET /models`
+publishes an `effort` object with `supported_levels` and `default_level`; the
+adapter was looking for `reasoning_effort` and `thinking`, so every such model
+was reported as having no reasoning control. It now reports the levels, the
+provider's default, and that thinking can be turned off (the documentation
+states `none` does that, and `none` is deliberately not in the list). The list
+is documented as a display order, so no lowest effort is invented from it, and
+a default outside the model's own list is dropped instead of offered. The status
+entry records the evidence. [ImplementationStatus.md](ImplementationStatus.md)
+
+The documentary facts now live in one place: [Docs/ModelCapacityFacts.md](Docs/ModelCapacityFacts.md)
+carries the exact wording, units and scope, the source URL, the date each was
+read, and how this build consumes each one — plus what is deliberately left
+unknown. The most useful of those facts for the owner's report is small and
+load-bearing: `context_window` counts input **and** output tokens, which is
+exactly why every budget in this build reserves the output allowance inside the
+window rather than adding it beside one.
+
+Two limits on this evidence, stated rather than implied. It is documentation and
+provider-API shape, not live acceptance: the loopback fixture says this build
+agrees with the documented body, not that the service answers that way today. And
+an Ollama cloud alias still has no exact window, so it stays unknown rather than
+inheriting a local runner's allocation.
+
+Next, in order: wire the STAB.4 page schedule into the progressive reader (the
+PDF defect recorded in the previous entry), then the remaining STAB.5 work —
+deterministic search/fetch/extraction as registered tools rather than a second
+transport — then STAB.6 attribution and STAB.7. Owner-dependent acceptance stays
+pending throughout: the live Ollama alias edit, the exact cloud provider facts for
+the owner's own model, and the native Windows SFTP endpoint.
+
 ## 2026-12-10 — STAB.4 the page-range analysis schedule
 
 On `development/saturday-workspace-followup` from `de2046a`,

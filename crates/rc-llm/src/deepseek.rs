@@ -27,7 +27,10 @@ use crate::{
     ChatReply, ChatRequest, LlmError, Model, Provider, StreamControl, StreamEvent, http,
     openai_chat, provider_client,
 };
-use rc_core::generation::{ContextCapacity, ContextSource, GenerationCapabilities, Support};
+use rc_core::generation::{
+    ContextCapacity, ContextSource, GenerationCapabilities, ReasoningControl, ReasoningOptions,
+    Support,
+};
 use serde_json::Value;
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -443,12 +446,57 @@ pub fn parse_generation(value: &Value, model: &str) -> GenerationCapabilities {
         max_generated,
         // Whether thinking can be steered is a per-deployment fact; the adapter reports what the
         // metadata states and nothing else.
-        reasoning: if item["reasoning_effort"].is_null() && item["thinking"].is_null() {
-            Support::Unavailable
-        } else {
-            Support::Available(rc_core::generation::ReasoningOptions::default())
-        },
+        reasoning: reasoning_support(item),
         ..GenerationCapabilities::default()
+    }
+}
+
+/// The documented `effort` object, which is where this provider states its thinking controls.
+///
+/// `supported_levels` lists the values `reasoning_effort` accepts, and documents that `none` — which
+/// turns thinking off — is deliberately *not* among them. Its presence is therefore the statement
+/// that reasoning can be disabled, which is why [`ReasoningOptions::off`] is set from the documented
+/// parameter rather than from a guess.
+///
+/// Two things are deliberately not invented. The list is a *display order*, not an effort ranking,
+/// so no `lowest_effort` is derived from it. And `default_level` is documented to be one of the
+/// supported levels; a server that names a level outside its own list is not trusted with it, since
+/// offering a level the model may reject would turn a server bug into an apparent bug here.
+///
+/// The older `reasoning_effort` and `thinking` fields are still honoured when present and empty:
+/// they say that reasoning exists without saying which levels it has, which is a different statement
+/// from "there is no reasoning".
+fn reasoning_support(item: &Value) -> Support<ReasoningOptions> {
+    let effort = &item["effort"];
+    let levels: Vec<String> = effort["supported_levels"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|level| level.as_str())
+                .filter(|level| !level.trim().is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !levels.is_empty() {
+        let default = effort["default_level"]
+            .as_str()
+            .filter(|level| levels.iter().any(|supported| supported == level))
+            .map(|level| ReasoningControl::Effort(level.to_owned()));
+        return Support::Available(ReasoningOptions {
+            // `reasoning_effort: none` is documented as turning thinking mode off.
+            off: true,
+            on: true,
+            efforts: levels,
+            lowest_effort: None,
+            budget: None,
+            default,
+        });
+    }
+    if item["reasoning_effort"].is_null() && item["thinking"].is_null() {
+        Support::Unavailable
+    } else {
+        Support::Available(ReasoningOptions::default())
     }
 }
 

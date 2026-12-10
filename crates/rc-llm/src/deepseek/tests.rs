@@ -18,6 +18,23 @@ const MODELS: &str = r#"{"object":"list","data":[
   "context_window":393216,"max_output_tokens":65536,"reasoning_effort":{"low":true}}
 ]}"#;
 
+/// The documented `/models` example, read on 2026-12-10 from
+/// <https://api-docs.deepseek.com/api/list-models/>.
+///
+/// Copied rather than paraphrased: the documented example is the one shape this adapter has to
+/// accept, and a fixture written from memory is how an adapter ends up agreeing with itself instead
+/// of with its provider.
+const DOCUMENTED_MODELS: &str = r#"{"object":"list","data":[
+ {"id":"deepseek-flash","object":"model","owned_by":"deepseek","name":"DeepSeek-V4.1-Flash",
+  "context_window":1048576,"max_output_tokens":393216,
+  "input_modalities":["text","image"],"output_modalities":["text"],
+  "effort":{"supported_levels":["low","high","max"],"default_level":"high"},
+  "api_capabilities":{"anthropic_messages":{"system_prompt_update":"in-history","tool_update":"addition-only"}}},
+ {"id":"deepseek-v4-pro","object":"model","owned_by":"deepseek","name":"DeepSeek-V4-Pro",
+  "context_window":1048576,"max_output_tokens":393216,
+  "effort":{"supported_levels":["low","high","max"],"default_level":"high"}}
+]}"#;
+
 const CHAT: &str = r#"{"id":"abc","object":"chat.completion","model":"deepseek-flash",
  "choices":[{"index":0,"message":{"role":"assistant","content":"the answer",
    "reasoning_content":"first I considered"},"finish_reason":"stop"}],
@@ -84,6 +101,94 @@ fn discovery_reads_the_documented_model_list_and_its_stated_limits() {
     let unknown = provider.generation_capabilities("not-a-model").unwrap();
     assert!(unknown.effective_context.is_none());
     assert!(unknown.max_generated.is_none());
+}
+
+#[test]
+fn the_documented_effort_levels_are_read_as_reasoning_support() {
+    // The adapter used to look only for `reasoning_effort` and `thinking`, neither of which the
+    // documented model list has, so a model whose provider says exactly which effort levels it
+    // accepts was reported as having no reasoning control at all.
+    let server = FakeServer::start(vec![(
+        "/models".to_string(),
+        200,
+        DOCUMENTED_MODELS.to_string(),
+    )]);
+    let provider = provider(&server, Some("sk-test"));
+    let generation = provider.generation_capabilities("deepseek-flash").unwrap();
+    let rc_core::generation::Support::Available(options) = generation.reasoning else {
+        panic!(
+            "the documented effort levels are reasoning support: {:?}",
+            generation.reasoning
+        );
+    };
+    // Exactly the levels the provider lists, in the order it lists them.
+    assert_eq!(options.efforts, ["low", "high", "max"]);
+    // `supported_levels` excludes `none`, which is documented as turning thinking off, so its
+    // absence from the list is the statement that reasoning can be disabled.
+    assert!(
+        options.off,
+        "the documented `none` level turns thinking off"
+    );
+    assert!(options.on);
+    // The server's own default, as a control this build can send.
+    assert_eq!(
+        options.default,
+        Some(rc_core::generation::ReasoningControl::Effort("high".into()))
+    );
+    // The list is a display order, not an effort ranking: no "lowest" is invented from it.
+    assert_eq!(options.lowest_effort, None);
+    // The window and output limit are the documented ones, and the window counts input *and*
+    // output, which is why every budget in this build reserves the output inside it.
+    assert_eq!(
+        generation
+            .effective_context
+            .map(|context| context.tokens.get()),
+        Some(1_048_576)
+    );
+    assert_eq!(
+        generation.max_generated.map(|limit| limit.get()),
+        Some(393_216)
+    );
+    assert_eq!(
+        generation.effective_context.map(|context| context.source),
+        Some(ContextSource::ProviderReported)
+    );
+}
+
+#[test]
+fn a_default_effort_the_model_does_not_list_is_not_offered() {
+    // The documentation says `default_level` is always one of `supported_levels`. A server that
+    // breaks that is not trusted with it: offering a level the model may reject is worse than
+    // offering none, because the owner would read a failure as a bug in this build.
+    let body = r#"{"object":"list","data":[
+     {"id":"m","object":"model","owned_by":"deepseek",
+      "effort":{"supported_levels":["low","high"],"default_level":"max"}}]}"#;
+    let server = FakeServer::start(vec![("/models".to_string(), 200, body.to_string())]);
+    let provider = provider(&server, Some("sk-test"));
+    let generation = provider.generation_capabilities("m").unwrap();
+    let rc_core::generation::Support::Available(options) = generation.reasoning else {
+        panic!("the levels are still supported: {:?}", generation.reasoning);
+    };
+    assert_eq!(options.efforts, ["low", "high"]);
+    assert_eq!(
+        options.default, None,
+        "a default outside the list is dropped"
+    );
+}
+
+#[test]
+fn a_model_without_a_documented_effort_object_reports_no_effort_levels() {
+    let server = FakeServer::start(vec![("/models".to_string(), 200, MODELS.to_string())]);
+    let provider = provider(&server, Some("sk-test"));
+    let generation = provider.generation_capabilities("deepseek-flash").unwrap();
+    assert!(
+        !matches!(
+            generation.reasoning,
+            rc_core::generation::Support::Available(_)
+        ),
+        "a model that lists no levels has none: {:?}",
+        generation.reasoning
+    );
 }
 
 #[test]

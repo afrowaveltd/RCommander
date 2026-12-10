@@ -13,6 +13,60 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.5 the documented effort levels reach the DeepSeek adapter
+
+Starting from `7b3ac43` on `development/saturday-workspace-followup`, a
+provider-documented capability that this build ignored is now read. The
+DeepSeek adapter looked only for `reasoning_effort` and `thinking` in
+`GET /models`; the documented model list publishes an `effort` object instead,
+so a model whose provider says exactly which effort levels it accepts was
+reported as having no reasoning control at all — the settings dialog offered
+nothing, and file analysis could not prefer a direct answer on a model that
+documents `none` as turning thinking off.
+
+`rc_llm::deepseek::reasoning_support` reads the documented object:
+`effort.supported_levels` becomes the accepted levels in the provider's own
+order, `effort.default_level` becomes the provider default, and reasoning is
+reported as able to be turned off because the documentation says `none`, which
+is deliberately absent from the list, turns thinking mode off. Two things are
+deliberately not invented: the list is documented as a *display order*, so no
+lowest effort is derived from it, and a `default_level` outside the model's own
+list is dropped rather than offered, since a level the model may reject would
+turn a server inconsistency into an apparent defect here. The previous
+`reasoning_effort`/`thinking` presence check is kept for lists that state only
+that reasoning exists.
+
+The facts behind this, with the exact documented wording, units (the window
+counts input *and* output, which is why every budget reserves output inside it),
+scope, source URL, reading date and confidence, are recorded in
+[Docs/ModelCapacityFacts.md](Docs/ModelCapacityFacts.md). That file is the
+recording half of STAB.5 and states what it deliberately leaves unknown: an
+Ollama cloud alias still has no exact window from an unidentified alias, so it
+stays unknown rather than borrowing a local runner's number.
+
+Tests first reproduced the missing support against the documented example
+`/models` body copied from the provider's page, then passed. A second test pins
+that a default outside the listed levels is dropped, and a third that a model
+with no `effort` object reports no levels instead of an empty capability.
+
+Linux x86_64, Rust/Cargo 1.97.1. The transport is a loopback fixture; no paid
+inference was requested and no live DeepSeek account was used.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-llm --lib -- deepseek` | 16 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,496 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,473 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance on the owner's own DeepSeek account and on the Ollama alias
+stays pending, as before: the adapter's agreement with the fixture is not
+evidence that the live service answers identically today.
+
+---
+
 ## 2026-12-10 — STAB.4 the page-range analysis schedule (partial, library)
 
 Starting from `de2046a` on `development/saturday-workspace-followup`, the
