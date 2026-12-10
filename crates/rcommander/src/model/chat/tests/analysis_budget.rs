@@ -276,6 +276,33 @@ fn the_turn_reports_the_budget_it_actually_assembles_requests_with() {
 }
 
 #[test]
+fn a_range_output_stop_reports_the_working_window() {
+    let (mut model, calls, dir) = capable_model();
+    let binding = model.chat_generation_bindings().remove(0);
+    model.chat_save_generation_preferences(
+        binding,
+        None,
+        rc_core::generation::GenerationPreferences {
+            working_context: std::num::NonZeroU64::new(8_192),
+            max_generated: std::num::NonZeroU64::new(512),
+            ..Default::default()
+        },
+    );
+    let model = analyse_transcript(
+        model,
+        calls,
+        &dir,
+        "The next message is source data.",
+        "Explain the transcript",
+    );
+    let diagnostic = model.chat_analysis_context().unwrap();
+    assert_eq!(diagnostic.budget.context, 8_192);
+    assert_eq!(diagnostic.range.unwrap().output_tokens, 512);
+    let error = model.last_error.as_deref().unwrap();
+    assert!(error.contains("in a 8192-token window"), "{error}");
+}
+
+#[test]
 fn a_capable_window_reads_the_whole_transcript_in_one_request_and_consolidates_nothing() {
     let (model, calls, dir) = capable_model();
     let model = analyse_transcript(

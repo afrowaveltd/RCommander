@@ -10,8 +10,10 @@
 
 mod synthesis;
 
+use super::generation::AnalysisContextDiagnostics;
 use super::{ChatEvent, RangeCommit};
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
+use rc_core::generation::WorkingContextSource;
 use rc_core::original_text::TextTarget;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
@@ -220,10 +222,9 @@ pub(super) enum AnalysisOperation {
 pub(super) struct ProgressivePass {
     pub operation: AnalysisOperation,
     pub session: ProgressiveSession,
-    pub context_tokens: Option<u64>,
+    pub context_limit: Option<(u64, WorkingContextSource)>,
     pub retry_output_tokens: u64,
     pub minimum_output_tokens: u64,
-    pub effective_context: Option<u64>,
     pub connection: Option<String>,
     /// What the provider reported it can generate, when it reported anything.
     pub provider_output_cap: Option<u64>,
@@ -242,7 +243,7 @@ impl ProgressivePass {
     /// authorized this analysis to spend, and a window that offered more must not overrule it.
     pub fn budget(&self) -> AnalysisBudget {
         let budget = AnalysisBudget::new(AnalysisBudgetRequest {
-            context: self.context_tokens,
+            context: self.context_limit.map(|(tokens, _)| tokens),
             provider_output_cap: self.provider_output_cap,
             user_output_cap: self.user_output_cap,
             analysis_output_cap: Some(self.retry_output_tokens),
@@ -267,10 +268,31 @@ impl ProgressivePass {
 pub(super) const MAX_RETRY_OUTPUT: u64 = rc_runtime::analysis_budget::HARD_MAX_OUTPUT_TOKENS;
 
 impl ProgressivePass {
-    pub fn constrain_context(&mut self, runtime_context: Option<u64>) {
-        if let Some(runtime) = runtime_context.filter(|value| *value > 0) {
-            self.context_tokens = Some(self.context_tokens.map_or(runtime, |cap| cap.min(runtime)));
+    pub fn constrain_context(&mut self, runtime_context: Option<(u64, WorkingContextSource)>) {
+        if let Some(runtime) = runtime_context
+            && self.context_limit.is_none_or(|(cap, _)| runtime.0 <= cap)
+        {
+            self.context_limit = Some(runtime);
         }
+    }
+
+    fn report_budget(
+        &self,
+        round: &ToolRound,
+        budget: AnalysisBudget,
+        emit: &mut dyn FnMut(ChatEvent),
+    ) {
+        emit(ChatEvent::AnalysisBudget(Box::new(
+            AnalysisContextDiagnostics {
+                model: round.model.clone(),
+                source: self
+                    .context_limit
+                    .map_or(WorkingContextSource::Fallback, |(_, source)| source),
+                budget,
+                range: None,
+                stop: None,
+            },
+        )));
     }
 
     /// The source this pass should read next, or `None` when every source is done.
@@ -314,13 +336,12 @@ impl ProgressivePass {
         let budget = self.budget();
         // The turn's numbers, before any request is built: what a failure reports later is then
         // measured against the same budget the request was assembled within.
-        emit(ChatEvent::AnalysisBudget(budget));
-        let effective_context = budget.context;
+        self.report_budget(round, budget, emit);
         // Every allowance this pass may ask for, from the budget: the widest is what the provider,
         // the owner and this workload's ceiling leave, and half the window is kept for the source
         // the report is about.
         let max_range_output = budget.output_cap;
-        let ordinary_ceiling = max_range_output.min((effective_context / 2).max(64));
+        let ordinary_ceiling = max_range_output.min((budget.context / 2).max(64));
         if self.minimum_output_tokens > max_range_output {
             emit(ChatEvent::AnalysisError(AnalysisError::ContextTooSmall));
             return Err(RoundError::Reported);
@@ -437,8 +458,7 @@ impl ProgressivePass {
                 }
                 let fit_ceiling = input.output_ceiling.min(max_range_output);
                 let request = input.with_range(&range);
-                let input_bytes = request.request_bytes();
-                let range_bytes = request.range_bytes();
+                let range_budget = request.range_budget();
                 let messages = request.into_messages();
                 round
                     .admit(control)
@@ -454,6 +474,7 @@ impl ProgressivePass {
                     });
                     wait_for_checkpoint(durable, control)?;
                 }
+                emit(ChatEvent::AnalysisRangeBudget(range_budget));
                 let RoundReply { reply, metrics, .. } =
                     call_once(&messages, &[], Some(output_tokens))?.into();
                 round
@@ -510,13 +531,11 @@ impl ProgressivePass {
                     }
                     if length_limited || reply.answer_tokens.is_some_and(|n| n >= output_tokens) {
                         emit(ChatEvent::AnalysisOutputLimit {
-                            requested: output_tokens,
+                            range: range_budget,
                             generated: reply.answer_tokens,
                             reasoning: metrics.reasoning_tokens,
                             visible: reply.content.chars().count(),
-                            context: self.effective_context.or(Some(effective_context)),
-                            input_bytes,
-                            range_bytes,
+                            context: budget.context,
                         });
                         return Err(RoundError::Reported);
                     }
@@ -569,8 +588,6 @@ impl ProgressivePass {
                     checkpoint: source.checkpoint.clone(),
                     finding,
                     output_tokens,
-                    input_bytes,
-                    range_bytes,
                     commit,
                 });
                 if let Some(committed) = committed {

@@ -1,6 +1,7 @@
-use super::super::{ChatLine, Speaker};
+use super::super::{ChatLine, Speaker, generation::AnalysisStop};
 use super::*;
 use crate::model::{CommandOutcome, Dialog, workspacereview::ReviewKind};
+use rc_runtime::original_analysis::AnalysisError;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -305,6 +306,9 @@ fn remote_workspace_edit_at_its_output_cap_reports_generation_exhaustion_without
     let budget = model.chat_analysis_budget().unwrap();
     assert_eq!(budget.context, 512 * 1_024);
     assert_eq!(budget.output_cap, 4_096);
+    let diagnostic = model.chat_analysis_context().unwrap();
+    assert_eq!(diagnostic.range.unwrap().output_tokens, 4_096);
+    assert_eq!(diagnostic.stop, Some(AnalysisStop::OutputLimit));
     let error = model.last_error.as_deref().unwrap();
     assert!(
         error.contains("generation allowance") && error.contains("4096"),
@@ -348,6 +352,10 @@ fn legacy_remote_workspace_edit_honors_the_selected_models_saved_output_limit() 
         rc_runtime::analysis_budget::FALLBACK_CONTEXT
     );
     assert_eq!(budget.output_cap, 512);
+    assert_eq!(
+        model.chat_analysis_context().unwrap().source,
+        rc_core::generation::WorkingContextSource::Fallback
+    );
     assert_eq!(wire.count(), 1);
     let payload: serde_json::Value = serde_json::from_str(&wire.bodies()[0]).unwrap();
     assert_eq!(payload["options"]["num_predict"], 512);
@@ -401,6 +409,35 @@ fn remote_workspace_edit_uses_the_bindings_context_preference_without_probing() 
         );
         assert!(model.chat_analysis_coverage().unwrap().complete);
         assert_eq!(wire.count(), 2);
+        let diagnostic = model.chat_analysis_context().unwrap();
+        assert_eq!(diagnostic.model, EDIT_MODEL);
+        assert_eq!(
+            diagnostic.source,
+            if reported.is_some() {
+                rc_core::generation::WorkingContextSource::Provider
+            } else {
+                rc_core::generation::WorkingContextSource::Owner
+            }
+        );
+        let payload: serde_json::Value = serde_json::from_str(&wire.bodies()[1]).unwrap();
+        let measured = diagnostic.range.unwrap();
+        let messages = payload["messages"].as_array().unwrap();
+        assert_eq!(
+            measured.input_bytes,
+            messages
+                .iter()
+                .map(|message| message["content"].as_str().unwrap().len())
+                .sum::<usize>()
+        );
+        assert_eq!(
+            measured.range_bytes,
+            messages.last().unwrap()["content"].as_str().unwrap().len()
+        );
+        assert_eq!(
+            measured.output_tokens,
+            payload["options"]["num_predict"].as_u64().unwrap()
+        );
+        assert_eq!(diagnostic.stop, None);
         assert_eq!(model.execute("cm_ReviewWorkspaceEdits"), CommandOutcome::Ok);
     }
 }
@@ -420,6 +457,17 @@ fn remote_workspace_edit_names_the_transport_limit_when_the_model_window_fits() 
     assert_eq!(model.chat_analysis_budget().unwrap().context, 524_288);
     assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
     assert_eq!(wire.count(), 0);
+    let diagnostic = model.chat_analysis_context().unwrap();
+    assert_eq!(diagnostic.model, EDIT_MODEL);
+    assert_eq!(
+        diagnostic.budget.prompt_byte_limit(),
+        Some(((rc_network::egress::INFERENCE_REQUEST_BYTES - 1024) / 6) as u64)
+    );
+    assert!(diagnostic.range.is_none());
+    assert_eq!(
+        diagnostic.stop,
+        Some(AnalysisStop::Range(AnalysisError::InputTransportLimit))
+    );
     let error = model.last_error.as_deref().unwrap();
     assert!(error.contains("reviewed transfer"), "{error}");
 }

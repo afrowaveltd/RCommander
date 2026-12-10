@@ -13,6 +13,52 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 progressive request budgets in Generation settings (partial)
+
+Starting from `14642a5` on `development/saturday-workspace-followup`,
+Generation settings and Analysis details share the progressive analysis
+budget. The view names the selected model, working window and limit source,
+and shows range and synthesis allowances. The range builder records the
+latest prepared request's UTF-8 byte counts for new source text, overlap,
+continuity, and instructions and metadata. It also reports the output
+reserve and estimated space left in the model window. Reviewed requests show
+the conservative prompt-text cap and the broker's encoded-body cap. A
+range preparation refusal still shows the budget and its typed reason.
+
+The headless UI test reproduced the missing budget in Generation settings.
+The reviewed Ollama protocol fixtures compare the report with the actual
+request body, including a retry, an input transport refusal with zero
+inference calls, and a generation stop with no copy or original writes.
+A separate test reproduced a generation stop incorrectly naming a
+32,768-token catalogue capacity when the turn used an 8,192-token working
+window. The stop now reports the working window used by the reader.
+The multilingual UI fixture exercises the budget and clearing the
+conversation in English, Czech and Arabic.
+
+Linux x86_64, Rust/Cargo 1.97.1, with isolated temporary config directories.
+Provider acceptance used loopback protocol fixtures and GUI acceptance used
+the headless harness.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib original_analysis` | 16 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-core --test generation` | 11 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib -- remote_workspace analysis_budget generation_dialog_shows_the_progressive_request_budget` | 22 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,475 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,452 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Synthesis reports its stage budgets and failures. Individual consolidation
+requests and refusals before progressive budget selection have no range
+measurement. Model-specific cloud capacity research and the owner's live
+Ollama edit acceptance remain open. Native Windows SFTP verification still
+requires the actual binary and endpoint failure phase.
+
+---
+
 ## 2026-12-10 — STAB.1 projected chat context in Generation settings (partial)
 
 Starting from `5721a2d` on `development/saturday-workspace-followup`, the

@@ -286,6 +286,15 @@ request could not fit, the details identify the component that exceeded the
 budget. Provider-reported usage and routed quota reservations have their own
 figures in the same dialog.
 
+For progressive analysis and reviewed requests from **Propose edits…**, the budget is
+available in **Generation settings** and **Analysis details**. It shows the
+working window and its source, the analysis output allowances, and the
+latest prepared range's input bytes for instructions, source text, overlap,
+and continuity. The remaining context estimate uses the analysis reader's
+conservative byte accounting. A reviewed send also shows the prompt text
+and encoded request limits. If no range could be prepared, the budget and
+the refusal are still visible.
+
 ## MCP tools in chat
 
 A model that supports tool calling can request tools from the MCP catalogue.

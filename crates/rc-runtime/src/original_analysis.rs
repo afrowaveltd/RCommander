@@ -278,6 +278,8 @@ impl AnalysisCheckpoint {
             source_count: source.count,
             full_guidance: full,
             budget: *budget,
+            continuity_bytes: summary.len(),
+            output_tokens: output,
         })
     }
 
@@ -355,6 +357,8 @@ pub struct AnalysisInput {
     /// The budget this request was assembled within, so a caller can report the limits that
     /// applied instead of guessing them from the messages.
     budget: AnalysisBudget,
+    continuity_bytes: usize,
+    output_tokens: u64,
 }
 
 impl AnalysisInput {
@@ -412,9 +416,17 @@ impl AnalysisInput {
             .sum::<usize>();
         AnalysisRequest {
             messages: self.messages,
-            request_bytes,
-            range_bytes: range.text.len(),
-            overlap_bytes: self.overlap.len(),
+            range_budget: AnalysisRangeBudget {
+                input_bytes: request_bytes,
+                range_bytes: range.text.len(),
+                overlap_bytes: self.overlap.len(),
+                continuity_bytes: self.continuity_bytes,
+                output_tokens: self.output_tokens,
+                context_remaining: self
+                    .budget
+                    .context_after_prompt(request_bytes as u64)
+                    .saturating_sub(self.output_tokens),
+            },
             budget: self.budget,
         }
     }
@@ -456,15 +468,30 @@ impl AnalysisInput {
     }
 }
 
+/// Exact text bytes and the allowances used in assembling one range request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalysisRangeBudget {
+    pub input_bytes: usize,
+    /// New UTF-8 bytes in the request, which can differ from the original-file span.
+    pub range_bytes: usize,
+    pub overlap_bytes: usize,
+    pub continuity_bytes: usize,
+    pub output_tokens: u64,
+    /// Space left by the range reader's conservative estimate of one token per text byte,
+    /// after the framing and output allowances.
+    pub context_remaining: u64,
+}
+
+impl AnalysisRangeBudget {
+    pub fn overhead_bytes(&self) -> usize {
+        self.input_bytes - self.range_bytes - self.overlap_bytes - self.continuity_bytes
+    }
+}
+
 /// One assembled range request, with the measurements a diagnostic reports.
 pub struct AnalysisRequest {
     messages: Vec<Message>,
-    /// Bytes the provider receives once the range is appended, before its own framing.
-    request_bytes: usize,
-    /// Source bytes this range carries.
-    range_bytes: usize,
-    /// Bytes repeated from the previous range.
-    overlap_bytes: usize,
+    range_budget: AnalysisRangeBudget,
     budget: AnalysisBudget,
 }
 
@@ -479,17 +506,21 @@ impl AnalysisRequest {
 
     /// Bytes this request carries, measured after assembly.
     pub fn request_bytes(&self) -> usize {
-        self.request_bytes
+        self.range_budget.input_bytes
     }
 
     /// Source bytes this range carries.
     pub fn range_bytes(&self) -> usize {
-        self.range_bytes
+        self.range_budget.range_bytes
     }
 
     /// Bytes repeated from the previous range so a split record can be recognised.
     pub fn overlap_bytes(&self) -> usize {
-        self.overlap_bytes
+        self.range_budget.overlap_bytes
+    }
+
+    pub fn range_budget(&self) -> AnalysisRangeBudget {
+        self.range_budget
     }
 
     pub fn budget(&self) -> &AnalysisBudget {
@@ -524,6 +555,73 @@ mod tests {
     /// The fallback budget, for a test whose subject is not the window.
     fn fallback() -> AnalysisBudget {
         AnalysisBudget::new(crate::analysis_budget::AnalysisBudgetRequest::default())
+    }
+
+    #[test]
+    fn a_range_budget_counts_carried_bytes_and_output_once() {
+        let text = "ž🙂 line\n".repeat(12);
+        let previous_end = text.len() as u64;
+        let report = "Záznam 🙂";
+        let next_text = "č🙂";
+        let total = previous_end + next_text.len() as u64;
+        let budget = budget(8_192);
+        let mut checkpoint = AnalysisCheckpoint::default();
+        checkpoint
+            .accept(
+                &TextRead {
+                    text: text.clone(),
+                    encoding: "utf-8".into(),
+                    source_bytes: None,
+                    truncated: true,
+                    start_offset: 0,
+                    next_offset: previous_end,
+                    total_bytes: total,
+                    eof: false,
+                },
+                total,
+                report,
+                &budget,
+            )
+            .unwrap();
+        let request = checkpoint
+            .prepare(
+                SourceRef::single("fixture.txt"),
+                "Inspect",
+                "Explain",
+                total,
+                &budget,
+                512,
+            )
+            .unwrap()
+            .with_range(&TextRead {
+                text: next_text.into(),
+                encoding: "utf-8".into(),
+                source_bytes: None,
+                truncated: false,
+                start_offset: previous_end,
+                next_offset: total,
+                total_bytes: total,
+                eof: true,
+            });
+        let measured = request.range_budget();
+        let bytes = request
+            .messages()
+            .iter()
+            .map(|message| message.content.len())
+            .sum::<usize>();
+        assert_eq!(measured.input_bytes, bytes);
+        assert_eq!(measured.range_bytes, next_text.len());
+        assert_eq!(measured.overlap_bytes, text.len());
+        assert_eq!(measured.continuity_bytes, report.len());
+        assert_eq!(
+            measured.overhead_bytes(),
+            bytes - next_text.len() - text.len() - report.len()
+        );
+        assert_eq!(measured.output_tokens, 512);
+        assert_eq!(
+            measured.context_remaining,
+            8_192 - bytes as u64 - 512 - CHAT_FRAMING_RESERVE,
+        );
     }
 
     #[test]

@@ -276,6 +276,15 @@ ponechanou historii a nástroje, rezervy a zbývající místo. Pokud se požada
 nevešel, okno ukáže, která část překročila rozpočet. Spotřeba hlášená
 poskytovatelem a rezervace kvóty při směrování mají v témže okně vlastní údaje.
 
+Při postupné analýze a schvalování požadavků z volby **Navrhnout úpravy…** je rozpočet
+dostupný v okně **Nastavení generování** i v **Podrobnostech analýzy**.
+Zobrazuje pracovní okno a zdroj jeho limitu, rezervy na výstup a počty bajtů
+v posledním připraveném rozsahu pro instrukce, text zdroje, přesah a návaznost.
+Pro odhad zbývajícího místa používá čtečka konzervativní výpočet v bajtech.
+U schváleného přenosu se zobrazí také limity pro vstupní text a zakódovaný
+požadavek. Když rozsah nelze připravit, zůstanou viditelné rozpočet i důvod
+odmítnutí.
+
 ## Nástroje MCP v chatu
 
 Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.

@@ -200,6 +200,11 @@ impl AnalysisBudget {
         self
     }
 
+    /// Conservative limit on prompt text bytes, before encoding for transport.
+    pub fn prompt_byte_limit(&self) -> Option<u64> {
+        self.prompt_bytes
+    }
+
     /// Room for source text after the fixed messages of a transport-bound request.
     pub(crate) fn transport_room(&self, overhead: u64) -> u64 {
         self.prompt_bytes
@@ -212,11 +217,16 @@ impl AnalysisBudget {
     /// This is the ceiling a request's *output* allowance is measured against, which is why it
     /// does not subtract that allowance itself.
     pub fn room(&self, overhead: u64) -> u64 {
+        self.context_after_prompt(overhead)
+            .saturating_sub(RANGE_METADATA_RESERVE)
+            .saturating_sub(self.overlap_bytes.to_string().len() as u64)
+    }
+
+    /// Estimated context after the text bytes and the range message framing.
+    pub(crate) fn context_after_prompt(&self, text_bytes: u64) -> u64 {
         self.context
             .saturating_sub(CHAT_FRAMING_RESERVE)
-            .saturating_sub(RANGE_METADATA_RESERVE)
-            .saturating_sub(overhead)
-            .saturating_sub(self.overlap_bytes.to_string().len() as u64)
+            .saturating_sub(text_bytes)
     }
 
     /// What is left for the range and its two carried notes once the request's own output

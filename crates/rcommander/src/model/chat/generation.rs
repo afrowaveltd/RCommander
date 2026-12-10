@@ -10,7 +10,9 @@ use rc_core::generation::{
 };
 use rc_core::providers::{ProviderConnection, ResolvedModel};
 use rc_llm::{ChatRequest, LlmError, Message, Provider, ToolSpec};
+use rc_runtime::analysis_budget::AnalysisBudget;
 use rc_runtime::chat_context::{ProjectionError, WindowShare, WindowShortfall};
+use rc_runtime::original_analysis::{AnalysisError, AnalysisRangeBudget};
 use rc_runtime::{Backend, DispatchRequest, LlmBackend};
 use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc::Sender};
@@ -84,17 +86,18 @@ impl GenerationPlan {
     }
 
     /// Budget that can be used without querying the provider or changing its runtime.
-    pub fn working_context_limit(&self) -> Option<u64> {
+    pub fn working_context_limit(&self) -> Option<(u64, WorkingContextSource)> {
         GenerationLimits {
             max_working_context: self.configured_context,
+            max_working_context_source: self.configured_context_source,
             ..GenerationLimits::default()
         }
-        .working_context(
+        .working_context_with_source(
             &GenerationCapabilities::default(),
             self.requested_working_context().and_then(NonZeroU64::new),
             None,
         )
-        .map(NonZeroU64::get)
+        .map(|(tokens, source)| (tokens.get(), source))
     }
 
     fn preferred_number(
@@ -220,8 +223,12 @@ impl GenerationDiagnostics {
     }
 
     pub(super) fn constrain_pass(&self, pass: &mut super::ProgressivePass) {
-        pass.constrain_context(self.resolved.working_context.map(NonZeroU64::get));
-        pass.effective_context = self.resolved.effective_context.map(|cap| cap.tokens.get());
+        pass.constrain_context(
+            self.resolved
+                .working_context
+                .map(NonZeroU64::get)
+                .zip(self.resolved.working_context_source),
+        );
         if let Some(output) = self.resolved.max_generated {
             pass.retry_output_tokens = pass.retry_output_tokens.min(output.get());
         }
@@ -261,6 +268,21 @@ pub(crate) struct RequestContextDiagnostics {
     pub source: WorkingContextSource,
     pub share: WindowShare,
     pub shortfall: Option<WindowShortfall>,
+}
+
+#[derive(Debug)]
+pub(crate) struct AnalysisContextDiagnostics {
+    pub model: String,
+    pub source: WorkingContextSource,
+    pub budget: AnalysisBudget,
+    pub range: Option<AnalysisRangeBudget>,
+    pub stop: Option<AnalysisStop>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnalysisStop {
+    Range(AnalysisError),
+    OutputLimit,
 }
 
 #[derive(Clone, Copy)]

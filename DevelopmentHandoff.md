@@ -1,3 +1,19 @@
+## 2026-12-10 — STAB.1 progressive analysis and reviewed edit budgets
+
+On `development/saturday-workspace-followup` from `14642a5`,
+Generation settings and Analysis details show the progressive working
+limit and its source, the latest range's measured input bytes and output
+allowance, and the reviewed transfer caps. A generation stop now names
+the working window used for the request. The status entry records the
+loopback and headless UI evidence. [ImplementationStatus.md](ImplementationStatus.md)
+
+Continue STAB.1 with the remaining sourced model-specific cloud facts
+through the existing provider metadata and catalogue. Keep architectural,
+runtime and output capacity evidence tied to the exact model and version
+where known. The owner's Ollama alias and live edit acceptance still need
+the actual endpoint and authorization. STAB.2 still needs the actual native
+Windows binary and SFTP failure phase.
+
 ## 2026-12-10 — STAB.1 projected chat context in Generation settings
 
 On `development/saturday-workspace-followup` from `5721a2d`, the shared

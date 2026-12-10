@@ -1,7 +1,9 @@
 //! Compact status and optional source controls for explicit original-file analysis.
 
 use super::{ChatUi, row};
-use crate::model::chat::{ChatAnalysisSource, SourceConsent};
+use crate::model::chat::{
+    ChatAnalysisSource, SourceConsent, analysis_error_key, generation::AnalysisStop,
+};
 use crate::{model::Model, theme::Palette};
 use egui::RichText;
 
@@ -338,10 +340,11 @@ pub(super) fn details(
 /// This is the answer to "why did it stop": the window, the range it may carry, what it may
 /// generate, which provider or owner limit set that, and what the last request measured. Every
 /// number is a count, so nothing about the source's contents reaches this surface.
-fn budget(ui: &mut egui::Ui, model: &Model) {
-    let Some(budget) = model.chat_analysis_budget() else {
+pub(super) fn budget(ui: &mut egui::Ui, model: &Model) {
+    let Some(context) = model.chat_analysis_context() else {
         return;
     };
+    let budget = context.budget;
     let unreported = model.t("workspace.budget.unreported");
     let unset = model.t("workspace.budget.unset");
     let number = |value: Option<u64>, fallback: &str| {
@@ -355,16 +358,19 @@ fn budget(ui: &mut egui::Ui, model: &Model) {
         )
         .wrap(),
     );
-    ui.add(
-        egui::Label::new(
-            RichText::new(model.tf(
-                "workspace.budget.context",
-                &[("tokens", &budget.context.to_string())],
-            ))
-            .small(),
-        )
-        .wrap(),
-    );
+    super::generation::context_heading(ui, model, &context.model, budget.context, context.source);
+    if let Some(bytes) = budget.prompt_byte_limit() {
+        ui.label(model.tf(
+            "workspace.budget.transport",
+            &[
+                ("prompt", &bytes.to_string()),
+                (
+                    "request",
+                    &rc_network::egress::INFERENCE_REQUEST_BYTES.to_string(),
+                ),
+            ],
+        ));
+    }
     ui.add(
         egui::Label::new(
             RichText::new(model.tf(
@@ -440,20 +446,30 @@ fn budget(ui: &mut egui::Ui, model: &Model) {
             .wrap(),
         );
     }
-    if let Some((range_bytes, input_bytes)) = model.chat_analysis_request() {
-        ui.add(
-            egui::Label::new(
-                RichText::new(model.tf(
-                    "workspace.budget.request",
-                    &[
-                        ("range", &range_bytes.to_string()),
-                        ("input", &input_bytes.to_string()),
-                    ],
-                ))
-                .small(),
-            )
-            .wrap(),
-        );
+    if let Some(range) = context.range {
+        ui.label(model.tf(
+            "workspace.budget.request",
+            &[
+                ("input", &range.input_bytes.to_string()),
+                ("overhead", &range.overhead_bytes().to_string()),
+                ("range", &range.range_bytes.to_string()),
+                ("overlap", &range.overlap_bytes.to_string()),
+                ("continuity", &range.continuity_bytes.to_string()),
+            ],
+        ));
+        ui.label(model.tf(
+            "workspace.budget.request_allowance",
+            &[
+                ("output", &range.output_tokens.to_string()),
+                ("remaining", &range.context_remaining.to_string()),
+            ],
+        ));
+    }
+    if let Some(stop) = context.stop {
+        ui.label(model.t(match stop {
+            AnalysisStop::Range(error) => analysis_error_key(error),
+            AnalysisStop::OutputLimit => "workspace.budget.output_stop",
+        }));
     }
 }
 

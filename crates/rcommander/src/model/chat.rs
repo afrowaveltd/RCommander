@@ -19,7 +19,8 @@ mod workspace_checkpoint;
 pub(crate) use workspace_checkpoint::WorkspaceRecoveryInfo;
 
 use generation::{
-    GenerationDiagnostics, GenerationOverride, GenerationPlan, RequestContextDiagnostics,
+    AnalysisContextDiagnostics, AnalysisStop, GenerationDiagnostics, GenerationOverride,
+    GenerationPlan, RequestContextDiagnostics,
 };
 use rc_core::generation::GenerationBinding;
 
@@ -32,7 +33,9 @@ use progressive::{
 use rc_core::admission::Refusal;
 use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
 pub use rc_runtime::chat_context::estimate_prompt_tokens;
-use rc_runtime::original_analysis::{AnalysisCheckpoint, AnalysisError, OUTPUT_RESERVE};
+use rc_runtime::original_analysis::{
+    AnalysisCheckpoint, AnalysisError, AnalysisRangeBudget, OUTPUT_RESERVE,
+};
 use rc_runtime::{DispatchOutcome, DispatchRequest, Dispatcher, Receipt};
 use selection::TurnSelection;
 use std::time::{Duration, Instant};
@@ -208,9 +211,7 @@ pub struct ChatSession {
     ///
     /// Reported by the worker before its first request and kept for the analysis details, so the
     /// numbers the owner sees are the ones the requests were assembled with.
-    analysis_budget: Option<rc_runtime::analysis_budget::AnalysisBudget>,
-    /// Range bytes and measured request bytes of the last range request.
-    analysis_request: Option<(usize, usize)>,
+    analysis_context: Option<AnalysisContextDiagnostics>,
     /// The last consolidation stage that stopped, kept so the analysis details can name it.
     analysis_stage_failure: Option<SynthesisLimit>,
     /// How the last answer that stopped at its allowance was carried to its end, when it was.
@@ -534,6 +535,9 @@ impl ChatSession {
         self.generation_override = None;
         self.generation_diagnostics = None;
         self.request_context = None;
+        self.analysis_context = None;
+        self.analysis_stage_failure = None;
+        self.continuation_record = None;
         self.provider_metrics = Default::default();
         self.latest_reasoning.clear();
         self.analysis_provisional.clear();
@@ -1042,7 +1046,8 @@ pub(crate) enum ChatEvent {
         continued: Option<rc_runtime::workspace_synthesis::ContinuationRecord>,
     },
     /// The consolidation budget this turn works within, reported before any stage runs.
-    AnalysisBudget(rc_runtime::analysis_budget::AnalysisBudget),
+    AnalysisBudget(Box<AnalysisContextDiagnostics>),
+    AnalysisRangeBudget(AnalysisRangeBudget),
     /// One consolidation stage did not finish, named with the limits that were in force.
     SynthesisOutputLimit(Box<SynthesisLimit>),
     /// An ordinary answer was assembled from more than one generation because the provider reached
@@ -1074,10 +1079,6 @@ pub(crate) enum ChatEvent {
         /// cannot disagree.
         finding: crate::model::chat::progressive::RangeFinding,
         output_tokens: u64,
-        /// Bytes the request carried, measured after assembly.
-        input_bytes: usize,
-        /// Source bytes this range carried.
-        range_bytes: usize,
         commit: Option<std::sync::mpsc::Sender<RangeCommit>>,
     },
     WorkspaceRangeStarted {
@@ -1107,15 +1108,11 @@ pub(crate) enum ChatEvent {
         complete: bool,
     },
     AnalysisOutputLimit {
-        requested: u64,
+        range: AnalysisRangeBudget,
         generated: Option<u64>,
         reasoning: Option<u64>,
         visible: usize,
-        context: Option<u64>,
-        /// Bytes the request carried, measured after assembly.
-        input_bytes: usize,
-        /// Source bytes this range carried.
-        range_bytes: usize,
+        context: u64,
     },
     AnalysisRetry {
         output_tokens: u64,
@@ -1592,15 +1589,15 @@ impl Model {
     }
 
     /// The budget the current analysis turn works within, when one has reported it.
+    #[cfg(test)]
     pub(crate) fn chat_analysis_budget(
         &self,
     ) -> Option<rc_runtime::analysis_budget::AnalysisBudget> {
-        self.chat_session.analysis_budget
+        self.chat_analysis_context().map(|context| context.budget)
     }
 
-    /// The source bytes and measured request bytes of the last range request, when one ran.
-    pub(crate) fn chat_analysis_request(&self) -> Option<(usize, usize)> {
-        self.chat_session.analysis_request
+    pub(crate) fn chat_analysis_context(&self) -> Option<&AnalysisContextDiagnostics> {
+        self.chat_session.analysis_context.as_ref()
     }
 
     /// The last consolidation stage that stopped, when one did.
@@ -2629,6 +2626,9 @@ impl Model {
         self.chat_session.last_receipt = None;
         self.chat_session.generation_diagnostics = None;
         self.chat_session.request_context = None;
+        self.chat_session.analysis_context = None;
+        self.chat_session.analysis_stage_failure = None;
+        self.chat_session.continuation_record = None;
         self.chat_session.provider_metrics = Default::default();
         // Each turn has its own reasoning; the previous turn's must not appear under it.
         self.chat_session.latest_reasoning.clear();
@@ -2778,10 +2778,9 @@ impl Model {
             let pass = progressive.clone().map(|session| ProgressivePass {
                 operation: analysis_operation,
                 session,
-                context_tokens: reviewed_context,
+                context_limit: reviewed_context,
                 retry_output_tokens: MAX_RETRY_OUTPUT,
                 minimum_output_tokens: 0,
-                effective_context: None,
                 connection: None,
                 provider_output_cap: None,
                 user_output_cap: reviewed_output_cap,
@@ -3425,7 +3424,7 @@ impl Model {
             let output = initial.min(candidate.max_output_tokens.unwrap_or(u64::MAX));
             candidate.max_output_tokens = Some(output);
             workload.max_output_tokens = workload.max_output_tokens.max(output);
-            if let Some(window) = plan.working_context_limit() {
+            if let Some((window, _)) = plan.working_context_limit() {
                 candidate.context_tokens = Some(window);
             }
         }
@@ -3693,10 +3692,9 @@ impl Model {
         let pass = progressive.map(|session| ProgressivePass {
             operation: analysis_operation,
             session,
-            context_tokens: generation_plan.working_context_limit(),
+            context_limit: generation_plan.working_context_limit(),
             retry_output_tokens: generation::analysis_ceiling(entry.max_output_tokens),
             minimum_output_tokens: 0,
-            effective_context: None,
             connection: Some(entry.connection_id.clone()),
             provider_output_cap: entry.max_output_tokens,
             user_output_cap: generation_plan.requested_output(),
@@ -4338,13 +4336,8 @@ impl Model {
                     checkpoint,
                     finding,
                     output_tokens,
-                    input_bytes,
-                    range_bytes,
                     commit,
                 }) => {
-                    // Measured request sizes, kept for the analysis details: a range that was
-                    // smaller than the budget allowed is a fact about the run, not an error.
-                    self.chat_session.analysis_request = Some((range_bytes, input_bytes));
                     let start = finding.span.start;
                     let end = finding.span.end;
                     let report = finding.report.clone();
@@ -4445,10 +4438,20 @@ impl Model {
                         changed = true;
                     }
                 }
-                Ok(ChatEvent::AnalysisBudget(budget)) => {
-                    // Recorded on the session so the analysis details describe the run in progress
-                    // rather than a value the surface would have to reconstruct.
-                    self.chat_session.analysis_budget = Some(budget);
+                Ok(ChatEvent::AnalysisBudget(context)) => {
+                    // A turn may enter synthesis with larger stage allowances. Keep the range
+                    // measurements from that same turn.
+                    let budget = context.budget;
+                    self.chat_session
+                        .analysis_context
+                        .get_or_insert(*context)
+                        .budget = budget;
+                    changed = true;
+                }
+                Ok(ChatEvent::AnalysisRangeBudget(range)) => {
+                    if let Some(context) = &mut self.chat_session.analysis_context {
+                        context.range = Some(range);
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::SynthesisOutputLimit(limit)) => {
@@ -4662,6 +4665,9 @@ impl Model {
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisError(error)) => {
+                    if let Some(context) = &mut self.chat_session.analysis_context {
+                        context.stop = Some(AnalysisStop::Range(error));
+                    }
                     let key = analysis_error_key(error);
                     if error == AnalysisError::SourceChanged
                         && !self.chat_workspace_is_progressive()
@@ -4682,21 +4688,21 @@ impl Model {
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisOutputLimit {
-                    requested,
+                    range,
                     generated,
                     reasoning,
                     visible,
                     context,
-                    input_bytes,
-                    range_bytes,
                 }) => {
-                    self.chat_session.analysis_request = Some((range_bytes, input_bytes));
+                    if let Some(context) = &mut self.chat_session.analysis_context {
+                        context.stop = Some(AnalysisStop::OutputLimit);
+                    }
+                    let requested = range.output_tokens;
                     if let Some(progress) = &mut self.chat_session.progressive {
                         progress.preferred_output_tokens = Some(requested);
                     }
                     let generated = generated.map_or("?".into(), |n| n.to_string());
                     let reasoning = reasoning.map_or("?".into(), |n| n.to_string());
-                    let context = context.map_or("?".into(), |n| n.to_string());
                     failure = Some(self.tf(
                         "workspace.read_output_exhausted",
                         &[
@@ -4704,9 +4710,9 @@ impl Model {
                             ("generated", &generated),
                             ("reasoning", &reasoning),
                             ("visible", &visible.to_string()),
-                            ("context", &context),
-                            ("input", &input_bytes.to_string()),
-                            ("range", &range_bytes.to_string()),
+                            ("context", &context.to_string()),
+                            ("input", &range.input_bytes.to_string()),
+                            ("range", &range.range_bytes.to_string()),
                         ],
                     ));
                     finished = true;

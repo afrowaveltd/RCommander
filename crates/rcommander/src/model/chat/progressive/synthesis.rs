@@ -65,7 +65,7 @@ impl ProgressivePass {
             Some(floor) => self.budget().raised_for_retry(floor),
             None => self.budget(),
         };
-        emit(ChatEvent::AnalysisBudget(budget));
+        self.report_budget(round, budget, emit);
         let draft = DocumentDraft {
             objective: self.session.objective.clone(),
             suggested_name: String::new(),

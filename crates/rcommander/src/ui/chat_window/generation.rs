@@ -120,6 +120,7 @@ impl GenerationUi {
         task: GenerationTask,
     ) -> bool {
         request_context(ui, model);
+        super::analysis::budget(ui, model);
         let Some(binding) = self.selection.clone() else {
             ui.label(model.t("ai.generation.no_binding"));
             return false;
@@ -546,12 +547,14 @@ fn diagnostics(ui: &mut egui::Ui, model: &Model, latest: &GenerationDiagnostics)
     }
 }
 
-fn request_context(ui: &mut egui::Ui, model: &Model) {
-    let Some(context) = model.chat_request_context() else {
-        return;
-    };
-    let share = context.share;
-    let source = model.t(match context.source {
+pub(super) fn context_heading(
+    ui: &mut egui::Ui,
+    model: &Model,
+    name: &str,
+    window: u64,
+    limit_source: WorkingContextSource,
+) {
+    let source = model.t(match limit_source {
         WorkingContextSource::Provider => "ai.generation.measured",
         WorkingContextSource::Owner => "ai.generation.configured",
         WorkingContextSource::TaskDefault => "ai.generation.task_default",
@@ -562,11 +565,19 @@ fn request_context(ui: &mut egui::Ui, model: &Model) {
     ui.label(model.tf(
         "ai.generation.request_context",
         &[
-            ("model", &context.model),
-            ("window", &share.window.to_string()),
+            ("model", name),
+            ("window", &window.to_string()),
             ("source", &source),
         ],
     ));
+}
+
+fn request_context(ui: &mut egui::Ui, model: &Model) {
+    let Some(context) = model.chat_request_context() else {
+        return;
+    };
+    let share = context.share;
+    context_heading(ui, model, &context.model, share.window, context.source);
     ui.label(model.tf(
         "ai.generation.context_input",
         &[

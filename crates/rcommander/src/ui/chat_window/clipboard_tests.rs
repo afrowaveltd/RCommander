@@ -1038,6 +1038,46 @@ fn narrow_chat_keeps_actions_in_bounds_in_all_three_languages() {
 }
 
 #[test]
+fn generation_dialog_shows_the_progressive_request_budget() {
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, vec![]);
+        let model = &mut harness.state_mut().0;
+        original(model);
+        model.settings.agent.model = "selected:1b".into();
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: Arc::new(Mutex::new(0)),
+            fail_at: None,
+        })));
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        let heading = model.t("workspace.budget.heading");
+        harness.get_by_label(&heading);
+        harness.get_by_label(&model.tf(
+            "ai.generation.request_context",
+            &[
+                ("model", "selected:1b"),
+                ("window", "4096"),
+                ("source", &model.t("ai.generation.context_fallback")),
+            ],
+        ));
+        let range = model.chat_analysis_context().unwrap().range.unwrap();
+        harness.get_by_label(&model.tf(
+            "workspace.budget.request_allowance",
+            &[
+                ("output", &range.output_tokens.to_string()),
+                ("remaining", &range.context_remaining.to_string()),
+            ],
+        ));
+        harness.state_mut().0.chat().clear_conversation();
+        harness.run();
+        assert!(harness.query_by_label(&heading).is_none());
+    }
+}
+
+#[test]
 fn generation_dialog_shows_the_context_of_a_refused_request() {
     use rc_core::generation::GenerationPreferences;
     use std::num::NonZeroU64;

@@ -149,7 +149,8 @@ impl GenerationLimits {
             .map(|(tokens, _)| tokens)
     }
 
-    fn working_context_with_source(
+    /// Resolve the same working budget and retain the source of the limiting value.
+    pub fn working_context_with_source(
         &self,
         capabilities: &GenerationCapabilities,
         requested: Option<NonZeroU64>,
