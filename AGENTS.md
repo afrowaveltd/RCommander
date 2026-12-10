@@ -158,6 +158,29 @@ These rules are mandatory, and the same rules are the requirement recorded in
 - **Commit completed, verified work units incrementally.** A slice that compiles,
   passes its focused tests and has its status note is a commit. Do not carry an
   hour of uncommitted work across further edits.
+- **GitHub is the shared source of truth (owner direction, 2026-12-10).**
+  After every completed coherent work operation, review the changed files,
+  record relevant verification/status, commit and push to the authorized
+  collaboration or task branch before beginning the next operation. Confirm
+  that the remote contains the commit; a local-only commit is not a completed
+  handoff. Do not equate push with merge or release. Never publish secrets,
+  private user data, transient build outputs or unrelated changes.
+- **Resume from evidence, not conversation memory.** At the start of every
+  session inspect the active branch, HEAD, `git status --short --branch`,
+  staged/unstaged diffs, untracked work and the remote divergence (fetch
+  before reconciliation where possible). Preserve any existing local work;
+  inspect it against the plan, status and handoff before continuing. Never
+  automatically pull/reset over a dirty tree. GitHub only knows pushed
+  commits; local uncommitted changes are visible only in that checkout.
+- **Checkpoint before interruption.** When approaching token/time/provider
+  exhaustion or an explicit handover, preserve reviewed in-scope unfinished
+  work on the authorized task branch as an explicitly labelled WIP checkpoint
+  if safe to publish; include the next action, pending checks, failures and
+  blockers in the handoff. Do not merge a broken checkpoint into main or
+  describe it as verified. If push is unavailable, preserve the local commit
+  and record the exact branch/SHA and unpushed state; retry safely when
+  connectivity returns, never force-push to resolve divergence.
+
 - **Never force-push or rewrite shared history without explicit authorization.**
   Do not amend or rebase a commit another contributor can already see.
 - **Report accidental data loss and recovery honestly**, including what was lost,
