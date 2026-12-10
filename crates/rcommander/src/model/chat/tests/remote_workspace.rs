@@ -355,6 +355,76 @@ fn legacy_remote_workspace_edit_honors_the_selected_models_saved_output_limit() 
 }
 
 #[test]
+fn remote_workspace_edit_uses_the_bindings_context_preference_without_probing() {
+    for (routed, reported) in [(false, None), (true, None), (true, Some(131_072))] {
+        let wire = reasoning_edit_wire();
+        let (mut model, root, binding) = if routed {
+            let (mut model, root) = remote_edit_model(&wire, 8_192);
+            let catalogue = &mut model.settings.agent.model_catalog;
+            catalogue.models[0].context_tokens = None;
+            catalogue.models[0].provider_context_tokens = reported;
+            let resolved = rc_core::providers::resolve(catalogue, "tiny").unwrap();
+            (
+                model,
+                root,
+                rc_core::generation::GenerationBinding::routed(&resolved),
+            )
+        } else {
+            let (mut model, root) = reviewed_model(&wire);
+            model.settings.agent.model = EDIT_MODEL.into();
+            let binding =
+                rc_core::generation::GenerationBinding::new(None, "ollama", &wire.url, EDIT_MODEL)
+                    .unwrap();
+            (model, root, binding)
+        };
+        model.chat_save_generation_preferences(
+            binding,
+            None,
+            rc_core::generation::GenerationPreferences {
+                working_context: std::num::NonZeroU64::new(524_288),
+                max_generated: std::num::NonZeroU64::new(8_192),
+                ..Default::default()
+            },
+        );
+        marked_panel(&mut model, root.path(), &[("settings.txt", "mode=old\r\n")]);
+        assert_eq!(model.execute("cm_ProcessWithAgent"), CommandOutcome::Ok);
+        model.chat().input = "Change mode to new".into();
+        model.chat().remote_model_selected = true;
+        assert_eq!(model.execute("cm_EditWorkspace"), CommandOutcome::Ok);
+        assert_eq!(wire.count(), 0);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        assert_eq!(
+            model.chat_analysis_budget().unwrap().context,
+            reported.unwrap_or(524_288)
+        );
+        assert!(model.chat_analysis_coverage().unwrap().complete);
+        assert_eq!(wire.count(), 2);
+        assert_eq!(model.execute("cm_ReviewWorkspaceEdits"), CommandOutcome::Ok);
+    }
+}
+
+#[test]
+fn remote_workspace_edit_names_the_transport_limit_when_the_model_window_fits() {
+    let wire = reasoning_edit_wire();
+    let (mut model, root) = remote_edit_model(&wire, 8_192);
+    marked_panel(&mut model, root.path(), &[("settings.txt", "mode=old\r\n")]);
+    assert_eq!(model.execute("cm_ProcessWithAgent"), CommandOutcome::Ok);
+    model.chat().input = "Keep the retained data. ".repeat(600);
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.execute("cm_EditWorkspace"), CommandOutcome::Ok);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(model.chat_analysis_budget().unwrap().context, 524_288);
+    assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
+    assert_eq!(wire.count(), 0);
+    let error = model.last_error.as_deref().unwrap();
+    assert!(error.contains("reviewed transfer"), "{error}");
+}
+
+#[test]
 fn a_workspace_review_refuses_a_copy_changed_before_yes() {
     let wire = ReviewedWire::start(Duration::ZERO);
     let (mut model, root) = reviewed_model(&wire);

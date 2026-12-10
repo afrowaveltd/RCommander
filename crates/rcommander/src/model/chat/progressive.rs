@@ -377,7 +377,10 @@ impl ProgressivePass {
                         // A window too small for the instructions is a refusal, never an
                         // over-budget request. Try the smallest output reserve that still
                         // has room before giving up.
-                        if reduced_to_fit || retries != 0 {
+                        if error == AnalysisError::InputTransportLimit
+                            || reduced_to_fit
+                            || retries != 0
+                        {
                             return Err(failed(emit, error));
                         }
                         let smaller = output_tokens.min(384).max(self.minimum_output_tokens);

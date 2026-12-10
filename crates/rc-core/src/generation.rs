@@ -123,6 +123,35 @@ pub struct GenerationLimits {
     pub direct_answers: bool,
 }
 
+impl GenerationLimits {
+    /// Resolve a request's working budget. An explicit setting can stand in for an unknown
+    /// window, bounded by the facts available for this binding. The fallback is for Auto.
+    pub fn working_context(
+        &self,
+        capabilities: &GenerationCapabilities,
+        requested: Option<NonZeroU64>,
+        runtime: Option<NonZeroU64>,
+    ) -> Option<NonZeroU64> {
+        let known = capabilities
+            .effective_context
+            .map(|capacity| capacity.tokens)
+            .into_iter()
+            .chain(self.max_working_context)
+            .min();
+        let preferred = requested.or(self.default_working_context.filter(|_| known.is_some()));
+        let budget = preferred.into_iter().chain(known).min().or_else(|| {
+            self.unknown_context_budget
+                .map(|fallback| fallback.min(self.default_working_context.unwrap_or(fallback)))
+        });
+        budget.map(|window| {
+            [runtime, capabilities.architecture_context]
+                .into_iter()
+                .flatten()
+                .fold(window, NonZeroU64::min)
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedGeneration {
     pub effective_context: Option<ContextCapacity>,
@@ -201,25 +230,11 @@ pub fn resolve_generation(
         }
     }
 
-    let context = capabilities
-        .effective_context
-        .map(|capacity| capacity.tokens)
-        .or(limits.unknown_context_budget);
-    let working_context = [
-        tokens(|preferences| preferences.working_context)
-            .or(limits.default_working_context.filter(|_| context.is_some())),
-        context,
-        limits.max_working_context,
-        requested_runtime_context.filter(|_| context.is_some()),
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .map(|window| {
-        capabilities
-            .architecture_context
-            .map_or(window, |maximum| window.min(maximum))
-    });
+    let working_context = limits.working_context(
+        capabilities,
+        tokens(|preferences| preferences.working_context),
+        requested_runtime_context,
+    );
     let output_room = working_context.map(|context| context.get() - 1);
     let max_generation_limit = [capabilities.max_generated, limits.max_generated]
         .into_iter()

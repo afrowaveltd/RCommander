@@ -1,3 +1,19 @@
+## 2026-12-10 — STAB.1 working context and transfer diagnostics
+
+The reviewed workspace path now applies the exact model binding's persisted
+working context and generation preferences to the existing analysis budget.
+An explicit working context supplies an owner assumption when capacity is
+unknown. Known lower limits still apply. The model's input window and the
+reviewed transfer envelope now have distinct refusal messages.
+
+Continue the existing model catalogue with provider facts and recommendation
+presentation. Use the already parsed capacity from native DeepSeek model
+discovery and keep Ollama architecture metadata distinct from a loaded local
+runner's allocation. Add the approved per-model presets to the existing
+owner context field, with exact custom and Auto reset, and show how the
+effective window was reached. Earlier edit workflow evidence and provider
+references are in [ImplementationStatus.md](ImplementationStatus.md).
+
 ## 2026-12-10 — STAB.1 reviewed edit recovery
 
 Continue `development/saturday-workspace-followup` at this entry's commit.

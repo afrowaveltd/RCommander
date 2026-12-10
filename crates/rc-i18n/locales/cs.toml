@@ -350,6 +350,7 @@ authors = ["RCommander contributors"]
 "workspace.read_range" = "Zpráva modelu k bajtům od {start} do {end} (bez koncového bajtu)"
 "workspace.read_more" = "Tato část je hotová. Pokračujte v analýze zbývajících bajtů."
 "workspace.read_context" = "Kontext modelu je pro další úryvek příliš malý. Zkuste kratší otázku nebo lokální model s větším kontextem."
+"workspace.read_transport" = "V limitu schváleného přenosu zbývá vedle pokynů příliš málo místa pro úryvek souboru. Zkraťte pokyny a zkuste to znovu."
 "workspace.read_invalid_range" = "Rozsah zdroje neodpovídá uložené pozici. Analýza byla zastavena."
 "workspace.read_invalid_report" = "Model nevrátil použitelnou analýzu. Uložená pozice se nezměnila."
 "workspace.read_output_exhausted" = "Analýza vyčerpala limit generování bez dokončeného výsledku (požadováno {requested} tokenů, vygenerováno {generated}, hlášeno {reasoning} tokenů uvažování, {visible} viditelných znaků, v okně {context} tokenů se {input} bajty vstupu nesoucími {range} bajtů zdroje). Pozice ve zdroji se neposunula."

@@ -13,6 +13,39 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 working context and reviewed transport (partial)
+
+Starting from `67699c2`, two application regressions showed that the reviewed
+direct path discarded a saved 524,288-token working context and that the
+reviewed transfer allowance was reported as model context exhaustion.
+The shared generation resolver also treated its 4,096-token fallback as a cap
+on an explicit working setting when provider capacity was unknown.
+
+The shared resolver now treats such a setting as an owner assumption and
+respects lower known limits. The reviewed workspace budget uses the exact
+binding's saved settings through both direct and catalogue routes, without a
+metadata query or a request to change runtime allocation. The analysis
+engine identifies a transfer limit separately from insufficient context and
+generation exhaustion. The error appears in both sets of shipped locale
+packs in English, Czech and Arabic.
+
+The test-first application run failed both new cases; the headless generation
+test reproduced the same fallback overwrite. The application regression
+covers direct and routed settings with unknown capacity and a lower reported
+limit, and confirms that a transfer-limit refusal sends no source bytes and
+commits no coverage. Test execution used only Linux x86_64, Rust/Cargo 1.97.1,
+temporary profiles, and a loopback Ollama protocol fixture. The owner's exact
+provider has no live acceptance evidence from this run.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rc-core --test generation` | 11 passed, 0 failed |
+| `cargo test --locked --workspace --all-targets` | 3,436 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+---
+
 ## 2026-12-10 — STAB.1 reviewed remote edit recovery (partial)
 
 The development branch started clean at `f6cecb43b916ad85ccc86980765513cabfe5fa35`

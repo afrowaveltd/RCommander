@@ -1189,6 +1189,7 @@ pub(crate) fn analysis_error_key(
     use rc_runtime::original_analysis::AnalysisError;
     match error {
         AnalysisError::ContextTooSmall => "workspace.read_context",
+        AnalysisError::InputTransportLimit => "workspace.read_transport",
         AnalysisError::InvalidRange => "workspace.read_invalid_range",
         AnalysisError::InvalidReport => "workspace.read_invalid_report",
         AnalysisError::SourceChanged => "workspace.read_changed",
@@ -2735,10 +2736,10 @@ impl Model {
                     progressive.is_some().then_some(MAX_RETRY_OUTPUT),
                 )
             });
-            let reviewed_output_cap = remote
-                .as_ref()
-                .and_then(|_| generation_plan.as_ref()?.requested_output());
-            // The reviewed path uses the numeric cap without probing or sending runtime controls.
+            let reviewed_plan = generation_plan.as_ref().filter(|_| remote.is_some());
+            let reviewed_context = reviewed_plan.and_then(GenerationPlan::working_context_limit);
+            let reviewed_output_cap = reviewed_plan.and_then(GenerationPlan::requested_output);
+            // A reviewed request uses the numeric limits without probing or sending runtime controls.
             let generation_plan = generation_plan.filter(|_| remote.is_none());
             let context_too_small = self.t("ai.chat.context_too_small");
             let explicit_reader = original_round.is_some();
@@ -2761,7 +2762,7 @@ impl Model {
             let pass = progressive.clone().map(|session| ProgressivePass {
                 operation: analysis_operation,
                 session,
-                context_tokens: None,
+                context_tokens: reviewed_context,
                 retry_output_tokens: MAX_RETRY_OUTPUT,
                 minimum_output_tokens: 0,
                 effective_context: None,
@@ -3399,9 +3400,8 @@ impl Model {
             let output = initial.min(candidate.max_output_tokens.unwrap_or(u64::MAX));
             candidate.max_output_tokens = Some(output);
             workload.max_output_tokens = workload.max_output_tokens.max(output);
-            if let Some(window) = plan.requested_working_context() {
-                candidate.context_tokens =
-                    Some(window.min(candidate.context_tokens.unwrap_or(u64::MAX)));
+            if let Some(window) = plan.working_context_limit() {
+                candidate.context_tokens = Some(window);
             }
         }
         let guard = match ledger.try_lock() {
@@ -3668,7 +3668,7 @@ impl Model {
         let pass = progressive.map(|session| ProgressivePass {
             operation: analysis_operation,
             session,
-            context_tokens: entry.effective_context_tokens(),
+            context_tokens: generation_plan.working_context_limit(),
             retry_output_tokens: generation::analysis_ceiling(entry.max_output_tokens),
             minimum_output_tokens: 0,
             effective_context: None,

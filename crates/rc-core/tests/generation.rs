@@ -288,6 +288,39 @@ fn generation_preferences_round_trip_and_old_settings_need_no_values() {
 }
 
 #[test]
+fn an_explicit_working_context_is_an_assumption_until_capacity_is_known() {
+    let preference = GenerationPreferences {
+        working_context: Some(tokens(524_288)),
+        ..Default::default()
+    };
+    for (reported, working) in [
+        (None, 524_288),
+        (Some(1_048_576), 524_288),
+        (Some(131_072), 131_072),
+    ] {
+        let capabilities = GenerationCapabilities {
+            effective_context: reported.map(|capacity| ContextCapacity {
+                tokens: tokens(capacity),
+                source: ContextSource::ProviderReported,
+            }),
+            ..Default::default()
+        };
+        let resolved = resolve_generation(
+            &capabilities,
+            &routine(),
+            Preferences {
+                model: Some(&preference),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved.working_context, Some(tokens(working)));
+        assert_eq!(resolved.effective_context, capabilities.effective_context);
+        assert_eq!(resolved.requested_runtime_context, None);
+    }
+}
+
+#[test]
 fn a_preferred_window_requires_capacity_evidence_or_a_conservative_budget() {
     let capabilities = GenerationCapabilities {
         architecture_context: Some(tokens(8192)),

@@ -80,6 +80,20 @@ impl GenerationPlan {
         self.preferred_number(|prefs| prefs.working_context)
     }
 
+    /// Budget that can be used without querying the provider or changing its runtime.
+    pub fn working_context_limit(&self) -> Option<u64> {
+        GenerationLimits {
+            max_working_context: self.configured_context,
+            ..GenerationLimits::default()
+        }
+        .working_context(
+            &GenerationCapabilities::default(),
+            self.requested_working_context().and_then(NonZeroU64::new),
+            None,
+        )
+        .map(NonZeroU64::get)
+    }
+
     fn preferred_number(
         &self,
         field: fn(&GenerationPreferences) -> Option<NonZeroU64>,

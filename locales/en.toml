@@ -354,6 +354,7 @@ authors = ["RCommander contributors"]
 "workspace.read_range" = "Model report for bytes {start} up to {end} (exclusive)"
 "workspace.read_more" = "This batch is complete. Continue analysis to review the remaining bytes."
 "workspace.read_context" = "The model's context is too small for another excerpt. Try a shorter question or a local model with a larger context."
+"workspace.read_transport" = "The instructions leave too little room for a file excerpt within the reviewed transfer limit. Shorten the instructions and try again."
 "workspace.read_invalid_range" = "The source range did not match the saved position. Analysis stopped."
 "workspace.read_invalid_report" = "The model did not return a usable analysis. The saved position is unchanged."
 "workspace.read_output_exhausted" = "The analysis exhausted its generation allowance without a complete report ({requested} tokens requested, {generated} generated, {reasoning} reasoning tokens reported, {visible} visible characters, in a {context}-token window with {input} bytes of input carrying {range} source bytes). The source position was not advanced."

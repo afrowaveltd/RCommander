@@ -198,14 +198,9 @@ impl AnalysisCheckpoint {
         // too small to hold it is not a window too small to analyse: the essential fact — that a
         // boundary is artificial — survives in the compact form, and the stage line says it again for
         // every range. Trying the compact form is what keeps an old 1 KB budget working.
-        for full in [true, false] {
-            if let Ok(input) =
-                self.assemble(source, instructions, objective, total, budget, output, full)
-            {
-                return Ok(input);
-            }
-        }
-        Err(AnalysisError::ContextTooSmall)
+        let assemble =
+            |full| self.assemble(source, instructions, objective, total, budget, output, full);
+        assemble(true).or_else(|_| assemble(false))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -253,7 +248,12 @@ impl AnalysisCheckpoint {
         let carriage = (budget.range_bytes + budget.overlap_bytes + budget.continuity_bytes) as u64;
         let available = budget.source_room(output, overhead).min(carriage) as usize;
         if available < MIN_RANGE_BYTES {
-            return Err(AnalysisError::ContextTooSmall);
+            let error = if budget.room(overhead).saturating_sub(output) < MIN_RANGE_BYTES as u64 {
+                AnalysisError::ContextTooSmall
+            } else {
+                AnalysisError::InputTransportLimit
+            };
+            return Err(error);
         }
         // The two notes are paid for out of the same room as the range, and each is capped by the
         // budget rather than by a constant here: a window that can carry a 32 KiB range can also
@@ -500,6 +500,8 @@ impl AnalysisRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnalysisError {
     ContextTooSmall,
+    /// The request envelope leaves too little room to carry a source range.
+    InputTransportLimit,
     InvalidRange,
     InvalidReport,
     /// The file no longer holds the bytes the checkpoint covered.
