@@ -39,8 +39,8 @@ const EDITOR: &str = include_str!("../src/ui/editor_window.rs");
 ///
 /// Two kinds belong here. A **numbered family** (`cm_ActivateTab3`, `cm_SortByCol2`) is dispatched by pattern
 /// and offered by the interface as a computed name; a **panel-prefixed family** (`cm_LeftCopy`) is the same.
-/// A **spelling variant** is a name the dispatcher accepts for compatibility. Anything else that lands here
-/// is a command with no way in, which is worth noticing rather than accumulating.
+/// A **compatibility command** is a name the dispatcher accepts from older profiles. Anything else
+/// that lands here is a command with no way in, which is worth noticing rather than accumulating.
 const INTERNAL: &[(&str, &str)] = &[
     // Numbered and prefixed families, dispatched by pattern rather than by exact literal.
     (
@@ -78,6 +78,10 @@ const INTERNAL: &[(&str, &str)] = &[
         "internal: the chat window asks for the model picker",
     ),
     ("cm_agentchat", "alias of cm_AiChat"),
+    (
+        "cm_parentrow",
+        "compatibility: explains the permanent parent row when an older shortcut is used",
+    ),
     // Commands that exist for the surface machinery and are emitted by the shell itself.
     ("cm_resets", "emitted by the reset button, not typed"),
     (

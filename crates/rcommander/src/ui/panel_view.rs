@@ -360,23 +360,6 @@ fn path_row(
                 model.report_error(error);
             }
         }
-        // Respect the existing "show parent entry" option. If the user hides
-        // the row (or a provider does not supply it), retain a mouse-accessible
-        // parent action; there is no parent action at a real root.
-        if model.panel(side).location().parent().is_some()
-            && !model
-                .panel(side)
-                .entries()
-                .iter()
-                .any(|entry| entry.name == "..")
-            && ui
-                .small_button(model.t("cmd.up"))
-                .on_hover_text(model.t("cmd.go_up"))
-                .clicked()
-        {
-            model.focus = side;
-            actions.push(PanelAction::Command("cm_GoToParent".to_string()));
-        }
         if ui
             .small_button(model.t("cmd.go_root"))
             .on_hover_text(model.t("cmd.go_root"))

@@ -819,73 +819,46 @@ fn a_settings_change_is_written_to_disk_automatically() {
     );
 }
 
-/// Going up is a row in the list, and the redundant button yields to it.
-///
-/// A commander-style panel navigates upward with the same keyboard and mouse it uses for
-/// everything else, so the row is the primary control. The button is the fallback for a profile
-/// that hides the row, and it must come back when it does — losing both would leave a user with no
-/// mouse-accessible way up.
+/// A saved profile with the old hide-parent value still has a visible navigation row.
 #[test]
-fn the_parent_row_replaces_the_up_button_and_the_button_returns_when_the_row_is_hidden() {
+fn both_panes_show_parent_rows_after_loading_a_legacy_hidden_parent_profile() {
     let (left, right) = fixture();
     write(&left.path().join("sub/nested.txt"), "n");
-    let harness = harness(app(&left.path().join("sub"), right.path()));
-
-    // Default profile: the row exists, so the button is gone.
-    assert!(harness.state().model.settings.display.show_parent_entry);
-    assert_eq!(harness.state().model.left.entries()[0].name, "..");
-    assert_eq!(
-        harness.root().query_all_by_label_contains("cmd.up").count(),
-        0,
-        "the up button is redundant while the row is shown"
-    );
-    // And the row itself goes up when clicked.
-    // The row is drawn as a row: labelled, in the list, with the same glyph plumbing as any other.
-    // Its activation is the row handler itself — a double click reaches `ClickKind::Open`, which is
-    // the same `model.enter()` a directory row uses, and the model tests assert that Enter on the
-    // row leaves the directory. A fixture cannot synthesise a double click here, so that gesture is
-    // covered where it happens rather than imitated.
-    let row = harness
-        .root()
-        .query_all_by_label("..")
-        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .expect("a parent row in the left panel");
-    assert!(
-        row.rect().width() > 0.0,
-        "the row occupies the panel it belongs to"
-    );
-
-    // A profile that hides the row keeps a mouse-accessible way up.
-    let mut hidden = crate::harness(app(&left.path().join("sub"), right.path()));
-    hidden.state_mut().model.settings.display.show_parent_entry = false;
-    hidden
-        .state_mut()
-        .model
-        .navigate(Location::local(left.path().join("sub")))
-        .unwrap();
-    hidden.run();
-    assert!(
-        !hidden
-            .state()
-            .model
-            .left
-            .entries()
-            .iter()
-            .any(|entry| entry.name == ".."),
-        "the row is hidden"
-    );
-    let node = hidden
-        .root()
-        .query_all_by_label_contains("cmd.up")
-        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .expect("an up button when the row is hidden");
-    node.click();
-    hidden.run();
-    hidden.run();
-    assert_eq!(
-        hidden.state().model.left.location().as_path().unwrap(),
-        left.path()
-    );
+    let child = left.path().join("sub");
+    let empty = right.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    for language in ["en", "cs", "ar"] {
+        let settings = Settings::from_toml("[display]\nshow_parent_entry = false\n").unwrap();
+        let strings = rcommander::i18n::TranslatorStrings::discover(&locale_dir, language);
+        let application = RCommanderApp::with_strings(
+            settings,
+            Box::new(strings),
+            Location::local(&child),
+            Location::local(&empty),
+        );
+        let surface = if language == "ar" {
+            harness_allowing_tofu(application)
+        } else {
+            harness(application)
+        };
+        assert_eq!(surface.state().model.left.entries()[0].name, "..");
+        assert_eq!(surface.state().model.right.entries()[0].name, "..");
+        assert!(
+            surface
+                .query_by_label(&surface.state().model.t("cmd.up"))
+                .is_none()
+        );
+        assert_eq!(
+            surface
+                .root()
+                .query_all_by_label("..")
+                .filter(|row| row.rect().width() > 0.0)
+                .count(),
+            2,
+            "both panes have a visible parent row in {language}",
+        );
+    }
 }
 
 #[test]
@@ -893,7 +866,6 @@ fn parent_row_and_history_buttons_navigate_the_same_panel() {
     let (left, right) = fixture();
     let child = left.path().join("sub");
     let mut application = app(&child, right.path());
-    application.model.settings.display.show_parent_entry = true;
     application.model.navigate(Location::local(&child)).unwrap();
     let mut harness = harness(application);
     harness

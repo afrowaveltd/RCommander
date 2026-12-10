@@ -13,6 +13,41 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.3 parent navigation on upgraded profiles
+
+Starting from `9cd6844`, the application always asks the shared listing to
+show the navigable parent row. Old profiles with `show_parent_entry = false`
+load and use the same parent navigation as fresh profiles. The old custom
+`cm_ParentRow` command explains the current behavior. The Show menu toggle,
+Display checkbox and above-panel Up fallback were removed. The shared
+location rules, Enter, Backspace, history controls and file-operation
+exclusions continue to govern the row.
+
+The test-first application fixture failed because an upgraded profile started
+on `nested.txt` with no parent row. Linux regression coverage includes both
+panes, an empty directory, the actual volume root, cursor return and history,
+and EN, CS and AR via the headless UI. A real ZIP fixture reaches its parent
+through Enter. A recording remote backend reaches its remote root and shows
+no further parent action. Packaged and built-in translations were updated
+together. Native Windows runtime, real remote SFTP and physical desktop
+acceptance still have separate evidence requirements.
+
+Linux x86_64, Rust/Cargo 1.97.1 and isolated temporary profiles. The command
+inventory gate caught the retired toggle's compatibility alias. The alias
+is now recorded as an intentional compatibility entry and covered by the
+legacy profile fixture.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,463 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,440 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --lib --bins --test ui_smoke --test command_inventory` | exit 0, cross-check only |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets` | exit 101, pre-existing Unix-only `PermissionsExt` in the unchanged `provider_recovery` fixture |
+
+---
+
 ## 2026-12-10 — STAB.1 provider context discovery (partial)
 
 Starting from `6685099`, native DeepSeek model discovery carries the

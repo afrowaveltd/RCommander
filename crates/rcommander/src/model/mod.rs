@@ -197,11 +197,7 @@ impl Panel {
             natural: settings.display.natural_sort,
             ..SortSpec::default()
         };
-        let read_options = ReadOptions {
-            show_hidden: settings.display.show_hidden,
-            show_parent: settings.display.show_parent_entry,
-            mask: MaskSet::parse_or_all(&mask_spec).unwrap_or_default(),
-        };
+        let read_options = default_read_options(settings);
         let listing = Listing::read(&location, &read_options, sort).unwrap_or_else(|_| {
             Listing::from_entries(location.clone(), Vec::new(), &read_options, sort)
         });
@@ -291,11 +287,7 @@ impl Panel {
     }
 
     pub fn read_options(&self, settings: &Settings) -> ReadOptions {
-        ReadOptions {
-            show_hidden: settings.display.show_hidden,
-            show_parent: settings.display.show_parent_entry,
-            mask: MaskSet::parse_or_all(&self.mask_spec).unwrap_or_default(),
-        }
+        file_list_options(settings, &self.mask_spec)
     }
 
     /// Open a location whose entries come from somewhere other than the file system.
@@ -341,16 +333,6 @@ impl Panel {
         let opts = self.read_options(settings);
         self.listing.set_show_hidden(opts.show_hidden);
         self.view_mode = ViewMode::from_str(&settings.display.view_mode);
-    }
-
-    /// Apply the `..` row setting to this panel.
-    ///
-    /// Used by the Show menu's toggle so the row appears where the user is looking instead of after
-    /// the next re-read. The cursor is clamped rather than reset: removing the row must not also
-    /// move the selection off the entry the user was looking at.
-    pub fn apply_parent_row(&mut self, show: bool) {
-        self.listing.set_show_parent(show);
-        self.listing.set_cursor(self.listing.cursor());
     }
 
     /// Change the sort order of the panel.
@@ -1662,10 +1644,14 @@ impl CommandOutcome {
 
 /// Build the read options for a location without a panel (used by helpers).
 pub fn default_read_options(settings: &Settings) -> ReadOptions {
+    file_list_options(settings, &settings.display.file_mask)
+}
+
+fn file_list_options(settings: &Settings, mask: &str) -> ReadOptions {
     ReadOptions {
         show_hidden: settings.display.show_hidden,
-        show_parent: settings.display.show_parent_entry,
-        mask: MaskSet::parse_or_all(&settings.display.file_mask).unwrap_or_default(),
+        show_parent: true,
+        mask: MaskSet::parse_or_all(mask).unwrap_or_default(),
     }
 }
 

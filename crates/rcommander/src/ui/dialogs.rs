@@ -3599,10 +3599,6 @@ fn options(
                 model.t("settings.show_hidden"),
             );
             ui.checkbox(
-                &mut state.draft.display.show_parent_entry,
-                model.t("settings.show_parent"),
-            );
-            ui.checkbox(
                 &mut state.draft.display.dirs_first,
                 model.t("settings.dirs_first"),
             );

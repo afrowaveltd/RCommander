@@ -64,7 +64,6 @@ fn boot_lists_directories_first_and_sorts_naturally() {
 #[test]
 fn parent_row_enter_navigates_the_selected_panel_and_restores_cursor() {
     let (left, right, mut model) = fixture();
-    model.settings.display.show_parent_entry = true;
     let child = left.path().join("sub");
     model.navigate(Location::local(&child)).unwrap();
     let row = model
@@ -228,8 +227,9 @@ fn cursor_movement_and_enter_navigates_into_directories() {
 
 #[test]
 fn go_parent_at_root_reports_an_error() {
-    let (_l, _r, mut model) = fixture();
-    model.navigate(Location::local("/")).unwrap();
+    let (left, _right, mut model) = fixture();
+    let root = left.path().ancestors().last().unwrap();
+    model.navigate(Location::local(root)).unwrap();
     let err = model.go_parent().unwrap_err();
     assert!(err.to_string().contains("root"));
 }
@@ -317,6 +317,10 @@ fn a_zip_archive_can_be_entered_and_listed() {
         names.iter().any(|n| n == "alpha.txt"),
         "archive contents listed: {names:?}"
     );
+    assert_eq!(names.first().map(String::as_str), Some(".."));
+    model.left.set_cursor(0);
+    assert_eq!(model.enter(), CommandOutcome::Ok);
+    assert_eq!(model.left.location(), &Location::local(left.path()));
 }
 
 #[test]
@@ -2827,10 +2831,6 @@ mod parent_row {
     #[test]
     fn the_parent_row_is_first_by_default() {
         let (left, _right, mut model) = fixture();
-        assert!(
-            Settings::default().display.show_parent_entry,
-            "the default profile shows the row"
-        );
         let child = left.path().join("sub");
         model.navigate(Location::local(&child)).unwrap();
         assert_eq!(model.left.entries()[0].name, "..");
@@ -2935,47 +2935,42 @@ mod parent_row {
         assert!(!model.left.selection.contains(".."));
     }
 
-    /// A profile written before the default changed keeps its value; turning it on is one command.
+    /// Old profiles may contain a false parent-row setting. Navigation still starts with the row.
     #[test]
-    fn an_existing_profile_keeps_its_choice_and_can_change_it() {
+    fn a_legacy_profile_shows_the_parent_row_in_both_panes() {
         let (left, _right, mut model) = fixture();
         let child = left.path().join("sub");
-        model.settings.display.show_parent_entry = false;
-        model.navigate(Location::local(&child)).unwrap();
-        assert!(
-            !model.left.entries().iter().any(|entry| entry.name == ".."),
-            "an explicit choice is respected"
-        );
-        // The Show menu's toggle applies it immediately, in both panels.
+        let empty = left.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let old = "[display]\nshow_parent_entry = false\nshow_hidden = true\n";
+        model.settings = Settings::from_toml(old).expect("a legacy display profile still loads");
+        model.open_in(Side::Left, Location::local(&child)).unwrap();
+        model.open_in(Side::Right, Location::local(&empty)).unwrap();
+        assert_eq!(model.left.entries()[0].name, "..");
+        let [only] = model.right.entries() else {
+            panic!("the empty directory has only its parent row");
+        };
+        assert_eq!(only.name, "..");
+        assert!(model.settings.display.show_hidden);
+        // Old custom commands remain recognized without hiding the navigation row.
         assert!(model.execute("cm_ParentRow").is_ok());
-        assert!(model.settings.display.show_parent_entry);
         assert_eq!(model.left.entries()[0].name, "..");
         assert_eq!(model.right.entries()[0].name, "..");
-        // And off again.
-        assert!(model.execute("cm_ParentRow").is_ok());
-        assert!(!model.settings.display.show_parent_entry);
-        assert!(!model.left.entries().iter().any(|entry| entry.name == ".."));
-        assert!(!model.right.entries().iter().any(|entry| entry.name == ".."));
     }
 
     /// At a root the row is absent, because it would have nowhere to go.
     #[test]
     fn a_root_has_no_actionable_parent_row() {
-        let (_left, _right, mut model) = fixture();
-        model.settings.display.show_parent_entry = true;
-        model.navigate(Location::local("/")).unwrap();
+        let (left, _right, mut model) = fixture();
+        let root = left.path().ancestors().last().unwrap();
+        model.navigate(Location::local(root)).unwrap();
         assert!(
             !model.left.entries().iter().any(|entry| entry.name == ".."),
             "no row at a root"
         );
         // The row appears again one level down.
-        if let Some(child) = std::fs::read_dir("/")
-            .ok()
-            .and_then(|entries| entries.flatten().find(|e| e.path().is_dir()))
-        {
-            model.navigate(Location::local(child.path())).unwrap();
-            assert_eq!(model.left.entries()[0].name, "..");
-        }
+        model.navigate(Location::local(left.path())).unwrap();
+        assert_eq!(model.left.entries()[0].name, "..");
     }
 
     /// The row's glyph says "up", not "another directory".

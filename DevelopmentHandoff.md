@@ -1,3 +1,18 @@
+## 2026-12-10 — STAB.3 always-available parent row
+
+The current branch loads a legacy hidden-parent profile with a navigable
+parent row in both file panes. It uses the existing archive, remote and
+local boundary rules. The two display controls for hiding the row and
+the above-panel Up button were retired. Old custom shortcuts still receive
+an explanation. The verification and platform limits are in
+[ImplementationStatus.md](ImplementationStatus.md).
+
+STAB.1 still needs end-to-end live acceptance on the owner's actual Ollama
+alias and fuller capacity diagnostics and sourced cloud metadata. For
+STAB.2, use the actual native Windows endpoint and the existing phased SSH
+diagnostic when available. Start any STAB.4 work from UX.3d.2's existing PDF
+preview and agent page reader.
+
 ## 2026-12-10 — STAB.1 provider capacity in the catalogue
 
 The existing model discovery path now records the native DeepSeek window

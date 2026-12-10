@@ -525,6 +525,15 @@ mod tests {
             model.remote_session(Side::Left).unwrap().backend.describe(),
             "fake:///pub"
         );
+        assert_eq!(names.first().map(String::as_str), Some(".."));
+        model.focus = Side::Left;
+        model.left.set_cursor(0);
+        assert!(model.enter().is_ok());
+        assert_eq!(
+            model.left.location(),
+            &Location::remote("ftp", "example.com", Some("bob".into()), "/")
+        );
+        assert!(model.left.entries().iter().all(|entry| entry.name != ".."));
     }
 
     #[test]

@@ -1073,7 +1073,6 @@ authors = ["RCommander contributors"]
 
 # Localized settings and utility dialogs
 "settings.show_hidden" = "إظهار الملفات المخفية"
-"settings.show_parent" = "إظهار المجلد الأب (..)"
 "settings.dirs_first" = "المجلدات أولاً"
 "settings.natural_sort" = "الترتيب الطبيعي"
 "settings.font_size" = "حجم الخط"
@@ -2286,11 +2285,7 @@ authors = ["RCommander contributors"]
 "viewer.document.no_text_page" = "لا تحتوي هذه الصفحة على طبقة نصية، لذا لا تحمل نصًا يُقرأ. قد يكون محتواها صورةً لصفحة، وتتطلّب قراءتها التعرّف الضوئي على الحروف."
 "viewer.gap.message" = "تتطلّب قراءة هذا المستند {component}، وهو غير متوفّر على هذا الحاسوب."
 
-# صف `..`. مفعّل افتراضيًا في الملف الشخصي الجديد؛ والملف الشخصي المكتوب قبل تغيّر هذا الافتراضي
-# يحتفظ بقيمته، لذا تتيح قائمة عرض تبديله بنقرة واحدة.
-"cmd.parent_row" = "صف المجلد الأعلى (..)"
-"cmd.parent_row.on" = "يُعرض صف المجلد الأعلى كأول عنصر في كل قائمة ملفات."
-"cmd.parent_row.off" = "صف المجلد الأعلى مخفي؛ ويبقى زر الأعلى فوق كل لوحة."
+"cmd.parent_row.permanent" = "يظهر صف المجلد الأعلى حيثما يتوفر مجلد أعلى."
 
 # --- Interactive SSH host trust (13.8).
 "trust.title.first_use" = "أول اتصال بهذا الخادم"

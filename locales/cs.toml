@@ -1126,7 +1126,6 @@ authors = ["RCommander contributors"]
 
 # Localized settings and utility dialogs
 "settings.show_hidden" = "Zobrazit skryté soubory"
-"settings.show_parent" = "Zobrazit nadřazený adresář (..)"
 "settings.dirs_first" = "Adresáře jako první"
 "settings.natural_sort" = "Přirozené řazení"
 "settings.font_size" = "Velikost písma"
@@ -2339,11 +2338,7 @@ authors = ["RCommander contributors"]
 "viewer.document.no_text_page" = "Tato strana nemá textovou vrstvu, takže nenese žádný text ke čtení. Její obsah může být obrázek strany; ke čtení by bylo potřeba optické rozpoznávání znaků."
 "viewer.gap.message" = "Ke čtení tohoto dokumentu je potřeba {component}, což v tomto počítači není k dispozici."
 
-# Řádek `..`. U nového profilu je zapnutý; profil zapsaný před změnou výchozí hodnoty si ponechá
-# uloženou hodnotu, takže jej nabídka Zobrazit přepíná jediným kliknutím.
-"cmd.parent_row" = "Řádek nadřazeného adresáře (..)"
-"cmd.parent_row.on" = "Řádek nadřazeného adresáře se zobrazuje jako první položka každého seznamu."
-"cmd.parent_row.off" = "Řádek nadřazeného adresáře je skrytý; tlačítko nahoru nad panelem zůstává."
+"cmd.parent_row.permanent" = "Řádek nadřazeného adresáře se zobrazuje všude, kde je nadřazený adresář dostupný."
 
 # --- Interactive SSH host trust (13.8).
 "trust.title.first_use" = "První připojení k tomuto serveru"
