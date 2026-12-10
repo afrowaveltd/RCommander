@@ -2751,7 +2751,7 @@ impl Model {
             let reviewed_output_cap = reviewed_plan.and_then(GenerationPlan::requested_output);
             // A reviewed request uses the numeric limits without probing or sending runtime controls.
             let generation_plan = generation_plan.filter(|_| remote.is_none());
-            let context_too_small = self.t("ai.chat.context_too_small");
+            let refusals = generation::ContextRefusalWords::new(self);
             let explicit_reader = original_round.is_some();
             let fallback_review = if history.review_on_local_failure && remote.is_none() {
                 self.remote_target(None).filter(|target| {
@@ -2979,18 +2979,21 @@ impl Model {
                             Some(generation) if !progressive => {
                                 generation.project(messages, current, tools)
                             }
-                            _ => Some(messages.to_vec()),
+                            _ => Ok(messages.to_vec()),
                         };
-                        let Some(messages) = projected else {
-                            if messages.len() == current + 1 {
-                                let _ = stream_sender.send(ChatEvent::GenerationRefused(
-                                    "ai.chat.context_too_small",
+                        let messages = match projected {
+                            Ok(messages) => messages,
+                            Err(error) => {
+                                if messages.len() == current + 1 {
+                                    let _ = stream_sender.send(ChatEvent::GenerationRefused(
+                                        generation::context_refusal_key(&error),
+                                    ));
+                                    return Err(super::toolchat::RoundError::Reported);
+                                }
+                                return Err(super::toolchat::RoundError::Message(
+                                    refusals.for_error(&error),
                                 ));
-                                return Err(super::toolchat::RoundError::Reported);
                             }
-                            return Err(super::toolchat::RoundError::Message(
-                                context_too_small.clone(),
-                            ));
                         };
                         let mut request = ChatRequest::new(request_model.clone(), messages);
                         if let Some(output) = output {
@@ -3674,7 +3677,7 @@ impl Model {
         let worker_control = control.clone();
         let worker_sender = sender.clone();
         let local_required = self.t("workspace.read_local_only");
-        let context_too_small = self.t("ai.chat.context_too_small");
+        let refusals = generation::ContextRefusalWords::new(self);
         let pass = progressive.map(|session| ProgressivePass {
             operation: analysis_operation,
             session,
@@ -3861,17 +3864,21 @@ impl Model {
                     (None, Some(context), false) => rc_runtime::chat_context::project(
                         messages, current, context, max_output, tools,
                     ),
-                    _ => Some(messages.to_vec()),
+                    _ => Ok(messages.to_vec()),
                 };
-                let Some(projected) = projected else {
-                    if generation.is_some() && messages.len() == current + 1 {
-                        let _ = worker_sender
-                            .send(ChatEvent::GenerationRefused("ai.chat.context_too_small"));
-                        return Err(super::toolchat::RoundError::Reported);
+                let projected = match projected {
+                    Ok(projected) => projected,
+                    Err(error) => {
+                        if generation.is_some() && messages.len() == current + 1 {
+                            let _ = worker_sender.send(ChatEvent::GenerationRefused(
+                                generation::context_refusal_key(&error),
+                            ));
+                            return Err(super::toolchat::RoundError::Reported);
+                        }
+                        return Err(super::toolchat::RoundError::Message(
+                            refusals.for_error(&error),
+                        ));
                     }
-                    return Err(super::toolchat::RoundError::Message(
-                        context_too_small.clone(),
-                    ));
                 };
                 one.messages = projected;
                 if let Some(generation) = &generation {
@@ -11035,6 +11042,85 @@ mod tests {
         assert_eq!(
             requests[0].messages.last().unwrap().content,
             "Current question."
+        );
+    }
+
+    #[test]
+    fn a_chat_turn_that_cannot_fit_names_the_component_that_failed() {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+
+        let (_dir, mut model, provider) = generation_fixture(false, 20_000);
+        let binding = model.chat_generation_bindings().remove(0);
+        model.settings.agent.generation_profiles.set(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(2048),
+                ..GenerationPreferences::default()
+            },
+        );
+        // The current turn is past the window on its own, so trimming history cannot help. The
+        // owner must be told that, rather than that the question and its tool results
+        // together "do not fit".
+        let question = "Anchored question text. ".repeat(600);
+        model.chat().input = question.clone();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        assert_eq!(
+            provider.calls.lock().unwrap().len(),
+            0,
+            "a refused turn must not reach the provider"
+        );
+        assert_eq!(
+            model.chat().input.trim(),
+            question.trim(),
+            "the question comes back so it can be shortened"
+        );
+        let expected = model.t("ai.chat.context_turn_too_large");
+        assert_eq!(model.last_error.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn a_request_build_refusal_names_the_share_that_did_not_fit() {
+        use rc_runtime::chat_context::{ProjectionError, WindowShare};
+
+        let too_small = |window: u64, reserved_output: u64, tool_schema: u64, required: u64| {
+            let share = WindowShare {
+                window,
+                reserved_output,
+                tool_schema,
+                required,
+            };
+            ProjectionError::TooSmall {
+                shortfall: share.shortfall(),
+                share,
+            }
+        };
+        // Each component in turn is the one whose own budget carried the request past the window.
+        for (error, key) in [
+            (too_small(100, 10, 0, 200), "ai.chat.context_turn_too_large"),
+            (
+                too_small(100, 120, 0, 10),
+                "ai.chat.context_reserve_too_large",
+            ),
+            (
+                too_small(100, 10, 120, 10),
+                "ai.chat.context_tools_too_large",
+            ),
+        ] {
+            assert_eq!(super::generation::context_refusal_key(&error), key);
+            assert!(super::generation::context_refusal_shortfall(&error).is_some());
+        }
+        // An unusable request is a caller error, so it must not claim the window is exhausted.
+        assert_eq!(
+            super::generation::context_refusal_key(&ProjectionError::Incomplete),
+            "ai.chat.context_too_small"
+        );
+        assert_eq!(
+            super::generation::context_refusal_shortfall(&ProjectionError::Incomplete),
+            None
         );
     }
 

@@ -13,6 +13,47 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 request-build refusal names the failing part (partial)
+
+Starting from `4fc1e2e`, a chat turn that did not fit the model's working
+context was reported as one sentence: the question and its tool results
+"do not fit". The projection that decides this had already measured the
+components it was spending the window on, but returned an empty answer, so
+the window could not say which component was responsible, and an unusable
+request was reported as an exhausted window.
+
+`rc_runtime::chat_context::project` now returns the measured share and a
+typed shortfall: the system instructions together with the active turn,
+the reserved answer allowance, or the tool schema. A caller error — no
+source message, no active turn, or an active turn that begins at the
+system message — is a separate refusal that keeps the previous sentence
+instead of claiming the model is too small. Both application call sites
+report the component that failed, in EN, CS and AR. No limit, admission or
+disclosure rule changed: a refused turn still sends nothing.
+
+The library regression names each shortfall with its measured numbers. The
+application regression sends a question larger than a 2,048-token window
+and confirms that nothing reached the provider, that the question came
+back to the input for editing, and that the turn is named rather than the
+generic sentence.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. Fixtures are
+loopback; no external inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,468 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,445 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+Remaining STAB.1 work includes showing the measured share itself (selected
+model, limit source, input breakdown, reserved output and remaining room)
+in a diagnostic surface, the model-specific cloud metadata, and the
+owner's live edit acceptance.
+
+---
+
 ## 2026-12-10 — STAB.1 local edit acceptance and protocol diagnostics (partial)
 
 Starting from `9a84c64`, the existing opt-in application workflow read a

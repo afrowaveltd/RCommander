@@ -1,3 +1,23 @@
+## 2026-12-10 — STAB.1 request-build refusal names the failing part
+
+A chat turn that does not fit the working context now says which component
+did not fit — the turn itself, the reserved answer allowance, or the tool
+schema — instead of one sentence about the question and its tool results.
+An unusable request is no longer reported as an exhausted window. The
+refusal is a typed value from `rc_runtime::chat_context`, and both
+application call sites use it. Gates on this tree: fmt and strict Clippy
+clean, 3,468 passed for the workspace and 3,445 with all targets, 0
+failed, 21 ignored. See [ImplementationStatus.md](ImplementationStatus.md).
+
+Next for STAB.1: put the measured share (selected model, limit source,
+input breakdown, reserved output, remaining room) in a diagnostic surface
+both paths can use, then the model-specific cloud metadata and the owner's
+live edit acceptance with their actual Ollama alias and sanitized request
+diagnostic. Native Windows SFTP still needs the actual endpoint and failure
+phase. STAB.3 is covered on Linux, and the PDF extraction and preview
+slices already present on the branch are the starting point for the
+remaining STAB.4 work.
+
 ## 2026-12-10 — STAB.1 local live edit and protocol diagnostics
 
 The reviewed remote edit regressions are green with an Ollama protocol

@@ -10,6 +10,7 @@ use rc_core::generation::{
 };
 use rc_core::providers::{ProviderConnection, ResolvedModel};
 use rc_llm::{ChatRequest, LlmError, Provider};
+use rc_runtime::chat_context::{ProjectionError, WindowShortfall};
 use rc_runtime::{Backend, DispatchRequest, LlmBackend};
 use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc::Sender};
@@ -185,9 +186,9 @@ impl GenerationDiagnostics {
         messages: &[rc_llm::Message],
         current: usize,
         tools: &[rc_llm::ToolSpec],
-    ) -> Option<Vec<rc_llm::Message>> {
+    ) -> Result<Vec<rc_llm::Message>, ProjectionError> {
         let Some(window) = self.resolved.working_context else {
-            return Some(messages.to_vec());
+            return Ok(messages.to_vec());
         };
         // Even when generation is entirely provider-managed, keep the prompt
         // inside the chosen context and leave room for an answer.
@@ -416,6 +417,57 @@ pub(super) fn failure_key(error: &GenerationError) -> &'static str {
         GenerationError::InvalidOutputLimit
         | GenerationError::AnswerReserveDoesNotFit
         | GenerationError::ReasoningBudgetDoesNotFit => "ai.generation.budget_error",
+    }
+}
+
+/// Which component of a request did not fit the window, or `None` when the
+/// request itself was unusable and the window is not implicated at all.
+pub(super) fn context_refusal_shortfall(error: &ProjectionError) -> Option<WindowShortfall> {
+    match error {
+        ProjectionError::Incomplete => None,
+        ProjectionError::TooSmall { shortfall, .. } => Some(*shortfall),
+    }
+}
+
+/// The explanation key for a request that could not be built.
+pub(super) fn context_refusal_key(error: &ProjectionError) -> &'static str {
+    match context_refusal_shortfall(error) {
+        None => "ai.chat.context_too_small",
+        Some(WindowShortfall::Turn) => "ai.chat.context_turn_too_large",
+        Some(WindowShortfall::AnswerReserve) => "ai.chat.context_reserve_too_large",
+        Some(WindowShortfall::ToolSchema) => "ai.chat.context_tools_too_large",
+    }
+}
+
+/// The same explanations already read in the current language.
+///
+/// A worker cannot translate while it holds the session, so the sentences are
+/// taken before it starts, the way this module already takes its other messages.
+#[derive(Clone, Debug)]
+pub(super) struct ContextRefusalWords {
+    turn: String,
+    answer_reserve: String,
+    tool_schema: String,
+    unusable_request: String,
+}
+
+impl ContextRefusalWords {
+    pub(super) fn new(model: &Model) -> Self {
+        Self {
+            turn: model.t("ai.chat.context_turn_too_large"),
+            answer_reserve: model.t("ai.chat.context_reserve_too_large"),
+            tool_schema: model.t("ai.chat.context_tools_too_large"),
+            unusable_request: model.t("ai.chat.context_too_small"),
+        }
+    }
+
+    pub(super) fn for_error(&self, error: &ProjectionError) -> String {
+        match context_refusal_shortfall(error) {
+            None => self.unusable_request.clone(),
+            Some(WindowShortfall::Turn) => self.turn.clone(),
+            Some(WindowShortfall::AnswerReserve) => self.answer_reserve.clone(),
+            Some(WindowShortfall::ToolSchema) => self.tool_schema.clone(),
+        }
     }
 }
 
