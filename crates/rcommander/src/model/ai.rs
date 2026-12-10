@@ -501,6 +501,7 @@ mod tests {
                 digest: None,
                 parameters: Some("7.6B".into()),
                 capabilities: vec!["completion".into(), "tools".into()],
+                context_tokens: None,
             },
             LlmModel {
                 id: "chat:3b".into(),
@@ -508,6 +509,7 @@ mod tests {
                 digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
+                context_tokens: None,
             },
         ]
     }

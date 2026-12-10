@@ -2184,8 +2184,12 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     let mut add = None;
     let mut remember_key = None;
     let mut read_balance: Option<String> = None;
+    let mut rebound_connections = Vec::new();
     for index in 0..state.draft.agent.model_catalog.connections.len() {
         let connection = &mut state.draft.agent.model_catalog.connections[index];
+        let previous_id = connection.id.clone();
+        let previous_url = connection.base_url.clone();
+        let previous_account = connection.account.clone();
         ui.horizontal(|ui| {
             ui.checkbox(&mut connection.enabled, &labels[0]);
             ui.add(
@@ -2268,6 +2272,17 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 );
             });
         }
+        if previous_id != connection.id
+            || previous_account != connection.account
+            || (previous_url != connection.base_url
+                && rc_core::providers::normalize_base_url(&previous_url)
+                    != rc_core::providers::normalize_base_url(&connection.base_url))
+        {
+            rebound_connections.push(previous_id);
+        }
+    }
+    for id in rebound_connections {
+        state.draft.agent.model_catalog.retire_listed_context(&id);
     }
     if let Some(connection_id) = read_balance {
         state.routing_status = match model.read_provider_balance(&connection_id) {
@@ -2601,7 +2616,7 @@ impl ModelRow {
             locality_note: evidence.detail.clone(),
             price: entry.price_class,
             context: entry.context_tokens,
-            reported_context: entry.provider_context_tokens,
+            reported_context: entry.reported_context_tokens(),
             effective_context: entry.effective_context_tokens(),
             output: entry.max_output_tokens,
             quotas: entry.quota_ids.join(", "),

@@ -5436,6 +5436,7 @@ mod tests {
                 digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
+                context_tokens: None,
             }])
         }
         fn model_details(&self, _model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {

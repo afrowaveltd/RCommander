@@ -31,6 +31,7 @@ impl Provider for LocalOllama {
             digest: None,
             parameters: None,
             capabilities: Vec::new(),
+            context_tokens: None,
         }])
     }
 

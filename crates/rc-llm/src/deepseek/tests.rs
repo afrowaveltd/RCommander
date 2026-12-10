@@ -55,6 +55,8 @@ fn discovery_reads_the_documented_model_list_and_its_stated_limits() {
     let models = provider.list_models().unwrap();
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].id, "deepseek-flash");
+    let advertised = serde_json::to_value(&models[0]).unwrap();
+    assert_eq!(advertised["context_tokens"], 131_072);
     // A hosted model occupies no local disk and the adapter does not invent a size.
     assert_eq!(models[0].size, None);
     assert_eq!(provider.kind(), "deepseek");

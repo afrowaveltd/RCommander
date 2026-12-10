@@ -38,6 +38,7 @@ impl Scripted {
                     digest: Some("sha256:fixture".into()),
                     parameters: Some("8B".into()),
                     capabilities: vec!["completion".into()],
+                    context_tokens: None,
                 })
                 .collect(),
             frames: frames.to_vec(),
@@ -310,6 +311,7 @@ fn a_download_that_cannot_fit_is_refused_before_anything_is_requested() {
         digest: None,
         parameters: Some("4000B".into()),
         capabilities: vec!["completion".into()],
+        context_tokens: None,
     }];
     let small_disk = std::env::temp_dir();
     let _ = small_disk;
@@ -365,6 +367,7 @@ fn a_review_of_a_model_already_present_says_so() {
         digest: None,
         parameters: Some("8B".into()),
         capabilities: vec!["completion".into()],
+        context_tokens: None,
     }];
     let memory = MemoryFacts::known(Some(8_000_000_000), Some(16_000_000_000));
     let known = KnownModel {

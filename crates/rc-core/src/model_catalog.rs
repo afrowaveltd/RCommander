@@ -16,6 +16,7 @@
 use crate::providers::{ProviderConnection, ProviderKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +56,9 @@ pub struct ObservedMetadata {
     /// Advertised size on disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// Effective token window reported in the same model listing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<NonZeroU64>,
     /// The artifact revision the provider reported, when it reported one.
     ///
     /// Kept so a later observation can say whether the artifact changed: an update that alters this digest
@@ -194,11 +198,20 @@ pub struct ModelProfile {
 }
 
 impl ModelProfile {
+    /// Keep a separately recorded provider cap when it is narrower than the latest listing.
+    pub fn reported_context_tokens(&self) -> Option<u64> {
+        let listed = self.observed.as_ref().and_then(|seen| seen.context_tokens);
+        self.provider_context_tokens
+            .into_iter()
+            .chain(listed.map(NonZeroU64::get))
+            .min()
+    }
+
     /// Respect the smaller of the configured limit and the recorded provider capacity.
     pub fn effective_context_tokens(&self) -> Option<u64> {
         self.context_tokens
             .into_iter()
-            .chain(self.provider_context_tokens)
+            .chain(self.reported_context_tokens())
             .min()
     }
 
@@ -368,6 +381,17 @@ pub enum CatalogError {
 }
 
 impl ModelCatalog {
+    /// Retire the capacity from the old provider listing when a connection is rebound.
+    pub fn retire_listed_context(&mut self, connection_id: &str) {
+        for model in &mut self.models {
+            if model.connection_id == connection_id
+                && let Some(observed) = &mut model.observed
+            {
+                observed.context_tokens = None;
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.connections.is_empty()
             && self.models.is_empty()
@@ -540,8 +564,14 @@ impl ModelCatalog {
             if model.context_tokens == Some(0)
                 || model.provider_context_tokens == Some(0)
                 || model.max_output_tokens == Some(0)
-                || matches!((model.effective_context_tokens(), model.max_output_tokens),
-                    (Some(context), Some(output)) if output > context)
+                // A new listing may lower the provider limit. Keep the saved maxima so
+                // admission can apply the new facts without making rediscovery unsaveable.
+                || model.context_tokens
+                    .into_iter()
+                    .chain(model.provider_context_tokens)
+                    .min()
+                    .zip(model.max_output_tokens)
+                    .is_some_and(|(context, output)| output > context)
             {
                 return Err(CatalogError::InvalidContext);
             }
@@ -678,6 +708,20 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_model_window_drives_auto_and_bounds_a_saved_override() {
+        let mut model: ModelProfile =
+            toml::from_str("[observed]\nobserved_at = 3600\ncontext_tokens = 1048576\n").unwrap();
+        assert_eq!(model.effective_context_tokens(), Some(1_048_576));
+        model.context_tokens = Some(524_288);
+        let saved = toml::to_string(&model).unwrap();
+        let mut reloaded: ModelProfile = toml::from_str(&saved).unwrap();
+        assert_eq!(reloaded.effective_context_tokens(), Some(524_288));
+        reloaded.context_tokens = Some(2_097_152);
+        assert_eq!(reloaded.effective_context_tokens(), Some(1_048_576));
+        assert_eq!(reloaded.context_tokens, Some(2_097_152));
+    }
+
+    #[test]
     fn catalogue_round_trips_in_settings_and_accepts_shared_quotas() {
         let mut settings = crate::config::Settings::default();
         settings.agent.model_catalog = fixture();
@@ -809,6 +853,7 @@ mod tests {
                     parameters: Some("1B".into()),
                     size_bytes: Some(900 * 1024 * 1024),
                     digest: None,
+                    context_tokens: None,
                 }),
                 ..ModelProfile::default()
             }],

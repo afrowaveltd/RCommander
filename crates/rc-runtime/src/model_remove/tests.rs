@@ -44,6 +44,7 @@ fn models(ids: &[&str]) -> Vec<Model> {
             digest: Some(format!("sha256:{id}")),
             parameters: Some("8B".into()),
             capabilities: vec!["completion".into()],
+            context_tokens: None,
         })
         .collect()
 }

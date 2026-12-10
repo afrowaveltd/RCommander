@@ -57,6 +57,7 @@ impl Provider for Scripted {
                 digest: Some("sha256:fixture".into()),
                 parameters: Some("8B".into()),
                 capabilities: vec!["completion".into(), "tools".into()],
+                context_tokens: None,
             })
             .collect())
     }
@@ -120,6 +121,7 @@ fn model_with_engine(dir: &std::path::Path) -> Model {
                 parameters: Some("7B".into()),
                 size_bytes: Some(4_000_000_000),
                 digest: None,
+                context_tokens: None,
             }),
             ..ModelProfile::default()
         }],
@@ -502,6 +504,7 @@ fn a_download_of_an_installed_identifier_is_reported_as_a_replacement_and_retire
                 parameters: Some("8B".into()),
                 size_bytes: Some(4_900_000_000),
                 digest: Some("sha256:old".into()),
+                context_tokens: None,
             }),
             runtime_locality: Some(rc_core::locality::RuntimeLocality {
                 endpoint: "http://127.0.0.1:11434".into(),

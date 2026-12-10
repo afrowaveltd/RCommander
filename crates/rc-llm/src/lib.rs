@@ -165,6 +165,9 @@ pub struct Model {
     pub parameters: Option<String>,
     /// What the model can do (`completion`, `tools`, `vision`, `thinking`).
     pub capabilities: Vec<String>,
+    /// Effective context reported by the provider's listing for this exact model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<NonZeroU64>,
 }
 
 /// Advertised capabilities and evidence that the model has local weights.
@@ -1033,6 +1036,7 @@ pub fn parse_models(body: &str) -> Result<Vec<Model>, LlmError> {
             digest: Some(entry.digest.trim().to_string()).filter(|digest| !digest.is_empty()),
             parameters: Some(entry.details.parameter_size).filter(|text| !text.is_empty()),
             capabilities: entry.capabilities,
+            context_tokens: None,
         })
         .collect())
 }

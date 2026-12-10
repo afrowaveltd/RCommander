@@ -57,6 +57,7 @@ impl Model {
             let message = self.tf("ai.route.duplicate_id", &[("id", &connection.id)]);
             return Err(message);
         }
+        catalogue.retire_listed_context(&connection.id);
         catalogue.connections.push(connection);
         Ok(())
     }
@@ -359,6 +360,7 @@ pub fn observed_from_provider(models: &[rc_llm::Model]) -> Vec<ObservedModel> {
             capabilities: model.capabilities.iter().cloned().collect(),
             parameters: model.parameters.clone(),
             size_bytes: model.size,
+            context_tokens: model.context_tokens,
             digest: model.digest.clone(),
         })
         .collect()
@@ -1035,6 +1037,7 @@ mod tests {
             digest: None,
             parameters: Some("1B".into()),
             capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+            context_tokens: None,
         }
     }
 
@@ -1149,6 +1152,44 @@ mod tests {
             1,
             "the same binding is not added twice"
         );
+    }
+
+    #[test]
+    fn catalogue_discovery_refreshes_reported_context_without_overwriting_the_owner() {
+        let mut first = listed("tiny:1b", &["completion"]);
+        first.context_tokens = std::num::NonZeroU64::new(1_048_576);
+        first.digest = Some("fixture-one".into());
+        let (mut model, _) = model_listing(vec![first.clone()]);
+        assert_eq!(model.discover_models("default"), CommandOutcome::Ok);
+        let profile = &mut model.settings.agent.model_catalog.models[0];
+        assert_eq!(profile.effective_context_tokens(), Some(1_048_576));
+        assert!(profile.observed.as_ref().unwrap().observed_at > 0);
+        profile.context_tokens = Some(524_288);
+        profile.max_output_tokens = Some(262_144);
+
+        first.context_tokens = std::num::NonZeroU64::new(131_072);
+        first.digest = Some("fixture-two".into());
+        model.ai_provider = Some(Arc::new(ListingProvider {
+            models: vec![first],
+            error: None,
+        }));
+        assert_eq!(model.discover_models("default"), CommandOutcome::Ok);
+        let observed = &model.settings.agent.model_catalog.models[0];
+        assert_eq!(observed.context_tokens, Some(524_288));
+        assert_eq!(observed.max_output_tokens, Some(262_144));
+        assert_eq!(observed.effective_context_tokens(), Some(131_072));
+        assert_eq!(
+            observed.observed.as_ref().unwrap().digest.as_deref(),
+            Some("fixture-two")
+        );
+
+        let mut replacement = model.catalogue_connections()[0].clone();
+        replacement.base_url = "https://replacement.example".into();
+        assert!(model.remove_catalogue_connection("default"));
+        model.add_catalogue_connection(replacement).unwrap();
+        let rebound = &model.settings.agent.model_catalog.models[0];
+        assert_eq!(rebound.reported_context_tokens(), None);
+        assert_eq!(rebound.context_tokens, Some(524_288));
     }
 
     #[test]

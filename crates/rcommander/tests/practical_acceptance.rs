@@ -214,6 +214,7 @@ fn a_configured_provider_is_discovered_and_selected() {
             digest: None,
             parameters: Some("1B".into()),
             capabilities: vec!["completion".into()],
+            context_tokens: None,
         }]),
     }));
     assert_eq!(

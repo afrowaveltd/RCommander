@@ -21,6 +21,7 @@
 use crate::model_catalog::{Capability, ModelCatalog, ModelProfile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 
 /// A provider family the runtime can actually talk to.
 ///
@@ -463,6 +464,8 @@ pub struct ObservedModel {
     pub parameters: Option<String>,
     /// Size on disk, when the provider says.
     pub size_bytes: Option<u64>,
+    /// Effective context limit stated by this model's listing.
+    pub context_tokens: Option<NonZeroU64>,
     /// The artifact revision the provider reports, when it reports one.
     ///
     /// Recorded because it is the only thing that answers "is this the same model I measured?". A change in
@@ -479,6 +482,7 @@ impl ObservedModel {
             capabilities: BTreeSet::new(),
             parameters: None,
             size_bytes: None,
+            context_tokens: None,
             digest: None,
         }
     }
@@ -773,6 +777,9 @@ pub fn observe(
             unmapped,
             parameters: model.parameters.clone(),
             size_bytes: model.size_bytes,
+            context_tokens: model
+                .context_tokens
+                .filter(|limit| i64::try_from(limit.get()).is_ok()),
             digest: model.digest.clone(),
         };
         // The binding is (connection, provider model), not the local id: renaming a catalogue id

@@ -394,6 +394,7 @@ impl Provider for StrataProvider {
                 id: one.name,
                 size: None,
                 parameters: None,
+                context_tokens: None,
             })
             .collect())
     }

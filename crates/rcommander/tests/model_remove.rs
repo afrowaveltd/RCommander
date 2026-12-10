@@ -53,6 +53,7 @@ fn models(ids: &[&str]) -> Vec<LlmModel> {
             digest: Some(format!("sha256:{id}")),
             parameters: Some("8B".into()),
             capabilities: vec!["completion".into()],
+            context_tokens: None,
         })
         .collect()
 }
@@ -109,6 +110,7 @@ fn model_with(dir: &std::path::Path, routes: Vec<RoutingPreference>) -> Model {
                     parameters: Some("8B".into()),
                     size_bytes: Some(5_000_000_000),
                     digest: None,
+                    context_tokens: None,
                 }),
                 ..ModelProfile::default()
             },

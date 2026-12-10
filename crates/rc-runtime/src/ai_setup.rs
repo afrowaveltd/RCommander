@@ -288,6 +288,7 @@ pub fn verify_with_progress(
             capabilities: capabilities.iter().cloned().collect(),
             parameters: selected.parameters.clone(),
             size_bytes: selected.size,
+            context_tokens: selected.context_tokens,
             digest: None,
         }],
         now,

@@ -736,7 +736,7 @@ fn row(catalogue: &ModelCatalog, profile: &ModelProfile, inputs: &Inputs<'_>) ->
 
     let context = ContextFact {
         configured: profile.context_tokens,
-        reported: profile.provider_context_tokens,
+        reported: profile.reported_context_tokens(),
         effective: profile.effective_context_tokens(),
         output_tokens: profile.max_output_tokens,
     };
@@ -1022,6 +1022,7 @@ mod tests {
             parameters: Some("8.2B".into()),
             size_bytes: Some(4_900_000_000),
             digest: None,
+            context_tokens: None,
         });
         let catalogue = ModelCatalog {
             connections: vec![connection(
@@ -1192,6 +1193,7 @@ mod tests {
             parameters: Some("120B".into()),
             size_bytes: Some(70_000_000_000),
             digest: None,
+            context_tokens: None,
         });
         let catalogue = ModelCatalog {
             connections: vec![connection(

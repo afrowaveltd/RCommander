@@ -1,3 +1,19 @@
+## 2026-12-10 — STAB.1 provider capacity in the catalogue
+
+The existing model discovery path now records the native DeepSeek window
+from `/models` beside its date and other model evidence. The Auto selector
+consumes that fact. Owner overrides and earlier exact values stay in the
+existing settings. Recorded discovery capacity is retired on a connection
+rebind, and Ollama aliases may remain unknown until their provider gives
+applicable evidence. See [ImplementationStatus.md](ImplementationStatus.md).
+
+Continue the remaining STAB.1 diagnostics and fresh provider metadata
+through the existing service. Native Windows SFTP still needs the actual
+build and endpoint failure phase. The saved-profile mapping already selects
+the explicit password, key or agent path. PDF page text already ships on
+this branch in the preview and agent reader. Reuse the implementation
+recorded under UX.3d.2 instead of repeating it.
+
 ## 2026-12-10 — STAB.1 catalogue working context selector
 
 The Models and Routing settings page now presents Auto/Recommended, the

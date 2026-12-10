@@ -2365,6 +2365,7 @@ impl rc_llm::Provider for StubProvider {
                 digest: None,
                 parameters: Some("7.6B".into()),
                 capabilities: vec!["completion".into(), "tools".into()],
+                context_tokens: None,
             },
             rc_llm::Model {
                 id: "chat:3b".into(),
@@ -2372,6 +2373,7 @@ impl rc_llm::Provider for StubProvider {
                 digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
+                context_tokens: None,
             },
         ])
     }
@@ -2460,6 +2462,7 @@ impl rc_llm::Provider for ChatStub {
             digest: None,
             parameters: None,
             capabilities: vec!["completion".into()],
+            context_tokens: None,
         }])
     }
     fn model_details(&self, model: &str) -> Result<Option<rc_llm::ModelDetails>, rc_llm::LlmError> {
@@ -4007,6 +4010,7 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
                 digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
+                context_tokens: None,
             }])
         }
         fn model_details(&self, model: &str) -> Result<Option<ModelDetails>, LlmError> {
@@ -5333,6 +5337,7 @@ fn library_app(left: &std::path::Path, right: &std::path::Path) -> RCommanderApp
                     parameters: Some("8.2B".into()),
                     size_bytes: Some(4_900_000_000),
                     digest: None,
+                    context_tokens: None,
                 }),
                 ..ModelProfile::default()
             },
@@ -5658,6 +5663,7 @@ fn the_installation_review_draws_its_facts_and_downloads_nothing_until_the_butto
                 parameters: Some("7B".into()),
                 size_bytes: Some(4_000_000_000),
                 digest: None,
+                context_tokens: None,
             }),
             ..rc_core::model_catalog::ModelProfile::default()
         }],
@@ -5767,6 +5773,7 @@ fn the_removal_review_draws_its_evidence_and_removes_nothing_until_confirmed() {
                     digest: Some(format!("sha256:{id}")),
                     parameters: Some("8B".into()),
                     capabilities: vec!["completion".into()],
+                    context_tokens: None,
                 })
                 .collect())
         }
@@ -5806,6 +5813,7 @@ fn the_removal_review_draws_its_evidence_and_removes_nothing_until_confirmed() {
                 parameters: Some("8B".into()),
                 size_bytes: Some(5_000_000_000),
                 digest: Some("sha256:qwen3:8b".into()),
+                context_tokens: None,
             }),
             ..ModelProfile::default()
         }],

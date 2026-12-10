@@ -35,6 +35,7 @@ fn model_with_catalogue(dir: &std::path::Path) -> Model {
                     parameters: Some("8.2B".into()),
                     size_bytes: Some(4_900_000_000),
                     digest: None,
+                    context_tokens: None,
                 }),
                 ..ModelProfile::default()
             },

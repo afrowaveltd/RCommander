@@ -228,6 +228,7 @@ fn a_sizes_and_roles_are_rendered_for_the_picker() {
         digest: None,
         parameters: None,
         capabilities: Vec::new(),
+        context_tokens: None,
     };
     assert_eq!(model.describe(), "m");
 }

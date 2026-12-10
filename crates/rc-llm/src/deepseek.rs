@@ -409,6 +409,7 @@ pub fn parse_models(value: &Value) -> Vec<Model> {
                 size: None,
                 parameters: item["parameters"].as_str().map(str::to_string),
                 capabilities,
+                context_tokens: advertised_context(item),
             })
         })
         .collect()
@@ -424,16 +425,6 @@ pub fn parse_generation(value: &Value, model: &str) -> GenerationCapabilities {
     let Some(item) = items.iter().find(|item| item["id"] == model) else {
         return GenerationCapabilities::default();
     };
-    let context = [
-        item["context_window"].as_u64(),
-        item["context_length"].as_u64(),
-        item["max_context_tokens"].as_u64(),
-        item["limits"]["context"].as_u64(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(NonZeroU64::new)
-    .min();
     let max_generated = [
         item["max_output_tokens"].as_u64(),
         item["limits"]["output"].as_u64(),
@@ -444,7 +435,7 @@ pub fn parse_generation(value: &Value, model: &str) -> GenerationCapabilities {
     .filter_map(NonZeroU64::new)
     .min();
     GenerationCapabilities {
-        effective_context: context.map(|tokens| ContextCapacity {
+        effective_context: advertised_context(item).map(|tokens| ContextCapacity {
             tokens,
             source: ContextSource::ProviderReported,
         }),
@@ -459,6 +450,19 @@ pub fn parse_generation(value: &Value, model: &str) -> GenerationCapabilities {
         },
         ..GenerationCapabilities::default()
     }
+}
+
+fn advertised_context(item: &Value) -> Option<NonZeroU64> {
+    [
+        item["context_window"].as_u64(),
+        item["context_length"].as_u64(),
+        item["max_context_tokens"].as_u64(),
+        item["limits"]["context"].as_u64(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(NonZeroU64::new)
+    .min()
 }
 
 /// Read `/user/balance` into the balance shape.

@@ -13,6 +13,54 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 provider context discovery (partial)
+
+Starting from `6685099`, native DeepSeek model discovery carries the
+provider's effective window from `/models` into the existing observed model
+record. Direct generation and listing share the context parser. The
+recommendation and catalogue-backed admission, analysis and workload
+consumers share the effective capacity lookup. Provider observations retain the
+listing timestamp and artifact digest when supplied. Missing metadata stays
+unknown. A new lower report constrains the working context without rewriting
+the owner's existing working or generation ceilings. The options editor and
+connection registration retire the prior listed capacity when a connection
+changes identity.
+
+The test-first adapter and headless catalogue fixtures failed when the
+provider fact was dropped. The application discovery fixture then reproduced
+a stale reported window after rebinding a connection ID, and now confirms
+the facts refresh while the override persists. All fixtures use synthetic
+responses, local temporary profiles and no external inference. The initial
+workspace compile exposed test providers whose literals needed the new
+optional capability field; those fixtures were updated independently of
+their assertions.
+
+Linux x86_64, Rust/Cargo 1.97.1 and isolated temporary profiles.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,463 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,440 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Remaining STAB.1 work includes model-specific cloud metadata where available,
+architecture and freshness details in the catalogue, and complete context
+diagnostic and acceptance coverage across all paths. The owner's exact live
+Ollama edit is still pending.
+
+The existing SFTP session mapping passes explicit
+Password into the password branch even with key-path data present. The
+application credential lookup keeps the account password distinct from a
+key passphrase. The Linux checkout cannot verify the owner's Windows failure
+phase or native endpoint. PDF text already reaches the page text preview and
+the agent page reader through `ff413a7`, `f2f7f6f` and `e2ec1e4`. STAB.4
+should start from that evidence and its remaining progressive, packaging and
+format gaps.
+
+---
+
 ## 2026-12-10 — STAB.1 catalogue context selector (partial)
 
 Starting from `126926b`, Models and Routing now edits the existing per-model

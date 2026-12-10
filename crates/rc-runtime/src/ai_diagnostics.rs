@@ -445,7 +445,7 @@ pub fn diagnose(
     let known_limits = catalog
         .models
         .iter()
-        .filter(|model| model.context_tokens.is_some())
+        .filter(|model| model.effective_context_tokens().is_some())
         .count();
     let output_limits = catalog
         .models
@@ -459,7 +459,7 @@ pub fn diagnose(
             let cap = crate::dispatch::DEFAULT_MAX_OUTPUT_TOKENS;
             let output = model.max_output_tokens.unwrap_or(cap).min(cap);
             model
-                .context_tokens
+                .effective_context_tokens()
                 .is_some_and(|context| context < output + 40)
         })
         .count();
