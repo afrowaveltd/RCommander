@@ -1187,11 +1187,21 @@ pub(crate) fn analysis_error_key(
     error: rc_runtime::original_analysis::AnalysisError,
 ) -> &'static str {
     use rc_runtime::original_analysis::AnalysisError;
+    use rc_runtime::workspace_edits::EditReportError;
     match error {
         AnalysisError::ContextTooSmall => "workspace.read_context",
         AnalysisError::InputTransportLimit => "workspace.read_transport",
         AnalysisError::InvalidRange => "workspace.read_invalid_range",
         AnalysisError::InvalidReport => "workspace.read_invalid_report",
+        AnalysisError::InvalidEditReport(EditReportError::UnclosedBlock) => {
+            "workspace.edits.report_unclosed"
+        }
+        AnalysisError::InvalidEditReport(EditReportError::MultipleBlocks) => {
+            "workspace.edits.report_multiple"
+        }
+        AnalysisError::InvalidEditReport(EditReportError::InvalidJson { .. }) => {
+            "workspace.edits.report_json"
+        }
         AnalysisError::SourceChanged => "workspace.read_changed",
     }
 }

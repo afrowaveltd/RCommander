@@ -13,6 +13,45 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 local edit acceptance and protocol diagnostics (partial)
+
+Starting from `9a84c64`, the existing opt-in application workflow read a
+46,249-byte synthetic script through local Ollama 0.40.21. Ollama identified
+`gemma:latest` as local GGUF weights before inference. Each attempt used an
+isolated temporary profile, with the fixture's own 1,800-second deadline and
+300-second provider timeouts; both runs finished well inside them. The
+fixture proposed edits through the ordinary workspace command and checked
+file contents.
+
+| Live run | Result |
+| --- | --- |
+| `RCOMMANDER_LIVE_MODEL=gemma:latest cargo test --locked -p rcommander --lib -- --ignored live_local_model --nocapture` | 29.20 seconds of test execution. One completed reply, 89 generated tokens of 768 requested. The app refused the report at 0 of 46,249 confirmed bytes. |
+| Same command with parser diagnostics in the synthetic fixture | 118.04 seconds. 30 completed replies. The last report used 57 of the 768 requested tokens and left its edit block open. Coverage stopped at 26,486 of 46,249 bytes. |
+
+Both runs checked that the original and working copy still matched after
+the proposal attempt. The test process exited successfully for the safety
+assertions. The live proposal and approval exit gate remains open. The
+owner's remote Ollama alias and endpoint were outside these trials.
+
+The application had hidden the parser's reason behind a generic invalid
+report message: the second run's own record pairs an unclosed edit block
+with `workspace.read_invalid_report`. The test-first regression reproduced
+that behavior for all three refusals. The patch surfaces unclosed edit
+blocks, duplicate blocks and invalid replacement JSON separately in EN, CS
+and AR, and the library contract carries the reason as a typed value rather
+than only as a message. A refused report never confirms a range, and the
+localized diagnostics carry no model text. The existing parser and
+candidate review rules still determine whether anything can be written.
+
+Verification on this tree: `cargo fmt --all --check` clean, strict Clippy
+clean, `cargo test --locked --workspace` 3,464 passed, 0 failed, 21 ignored,
+and `cargo test --locked --workspace --all-targets` 3,441 passed, 0 failed,
+21 ignored. The three refusals are pinned both at the library (typed
+variants and the JSON position) and through the window (distinct localized
+keys, no confirmed byte and untouched copy and original).
+
+---
+
 ## 2026-12-10 — STAB.3 parent navigation on upgraded profiles
 
 Starting from `9cd6844`, the application always asks the shared listing to

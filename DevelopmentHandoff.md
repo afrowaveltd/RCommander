@@ -1,3 +1,25 @@
+## 2026-12-10 — STAB.1 local live edit and protocol diagnostics
+
+The reviewed remote edit regressions are green with an Ollama protocol
+fixture. A real, local Gemma run over the synthetic 46,249-byte script then
+confirmed 26,486 bytes before supplying an unclosed edit block. An earlier
+run stopped at zero coverage. The app preserved both files and now reports
+the precise edit protocol refusal instead of one generic invalid report.
+The refusal is a typed library value, so the window names an unclosed
+block, a duplicate block and invalid replacement JSON separately in EN, CS
+and AR. Crate gates on this tree: fmt and strict Clippy clean, 3,464 passed
+for the workspace and 3,441 with all targets, 0 failed, 21 ignored. See
+[ImplementationStatus.md](ImplementationStatus.md) for the live-run record
+and the remaining acceptance.
+
+Continue STAB.1 with the owner's actual Ollama alias and sanitized request
+diagnostic when available, plus the remaining sourced cloud facts and shared
+capacity reporting. Use the already reviewed edit and progressive range
+owners for any further bounded recovery. Native Windows SFTP still needs
+the actual endpoint and failure phase. STAB.3 is covered on Linux, and
+the PDF extraction and preview slices already present on the branch are
+the starting point for the remaining STAB.4 work.
+
 ## 2026-12-10 — STAB.3 always-available parent row
 
 The current branch loads a legacy hidden-parent profile with a navigable

@@ -504,6 +504,7 @@ pub enum AnalysisError {
     InputTransportLimit,
     InvalidRange,
     InvalidReport,
+    InvalidEditReport(crate::workspace_edits::EditReportError),
     /// The file no longer holds the bytes the checkpoint covered.
     SourceChanged,
 }

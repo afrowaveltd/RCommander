@@ -326,21 +326,43 @@ fn a_reasoning_only_length_stop_can_recover_within_the_context_window() {
 #[test]
 fn malformed_edit_output_does_not_confirm_a_range_even_with_a_stop_reason() {
     let fence = "```";
-    let provider = StreamingProvider {
-        pieces: vec![format!(
-            "Proposed change.\n{fence}workspace-edits\n[{{\"before\": \"set mode=old\"}}, ...]\n{fence}"
-        )],
-        fail: None,
-        seen: Default::default(),
-        local_weights: true,
-        tool_support: false,
-    };
-    let (_root, model) = editing_model(Arc::new(provider), &[("a.txt", "set mode=old\n")]);
-    let coverage = model.chat_analysis_coverage().unwrap();
-    assert_eq!(coverage.covered_bytes, 0);
-    assert!(!coverage.complete);
-    assert!(model.chat_session.response_is_incomplete());
-    assert_eq!(model.workspace_recoveries().unwrap()[0].confirmed, 0);
+    let open = format!("{fence}workspace-edits\n");
+    let closed = format!("{open}[]\n{fence}");
+    for (report, reason) in [
+        (
+            format!("{open}[{{}}, ...]\n{fence}"),
+            "workspace.edits.report_json",
+        ),
+        (format!("{open}[]\n"), "workspace.edits.report_unclosed"),
+        (
+            format!("{closed}\n{closed}"),
+            "workspace.edits.report_multiple",
+        ),
+    ] {
+        let provider = StreamingProvider {
+            pieces: vec![report],
+            fail: None,
+            seen: Default::default(),
+            local_weights: true,
+            tool_support: false,
+        };
+        let (_root, model) = editing_model(Arc::new(provider), &[("a.txt", "set mode=old\n")]);
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert_eq!(coverage.covered_bytes, 0);
+        assert!(!coverage.complete);
+        assert!(model.chat_session.response_is_incomplete());
+        assert_eq!(model.workspace_recoveries().unwrap()[0].confirmed, 0);
+        assert_eq!(model.last_error.as_deref(), Some(reason));
+        let file = &model.workspace().unwrap().files[0];
+        assert_eq!(
+            std::fs::read_to_string(&file.copy).unwrap(),
+            "set mode=old\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file.original).unwrap(),
+            "set mode=old\n"
+        );
+    }
 }
 
 #[test]
@@ -546,13 +568,22 @@ fn live_local_model_edits_a_script_larger_than_its_context() {
             );
             let reply = self.0.chat(request);
             match &reply {
-                Ok(reply) => eprintln!(
-                    "REPLY content={} bytes reasoning={:?} done={:?} answer_tokens={:?}",
-                    reply.content.len(),
-                    reply.reasoning.as_ref().map(String::len),
-                    reply.done_reason,
-                    reply.answer_tokens
-                ),
+                Ok(reply) => {
+                    eprintln!(
+                        "REPLY content={} bytes reasoning={:?} done={:?} answer_tokens={:?}",
+                        reply.content.len(),
+                        reply.reasoning.as_ref().map(String::len),
+                        reply.done_reason,
+                        reply.answer_tokens
+                    );
+                    // This opt-in fixture creates its own synthetic input. Record the parser's
+                    // refusal separately so an unusable proposal is distinguishable from a
+                    // generation stop without dumping the reply.
+                    if let Err(error) = rc_runtime::workspace_edits::validate_report(&reply.content)
+                    {
+                        eprintln!("LIVE EDIT PROTOCOL: {error}");
+                    }
+                }
                 Err(error) => eprintln!("REPLY error={error}"),
             }
             reply

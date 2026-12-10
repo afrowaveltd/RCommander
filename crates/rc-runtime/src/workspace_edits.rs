@@ -24,6 +24,7 @@
 
 use crate::workspace_synthesis::RangeSpan;
 use serde::Deserialize;
+use std::fmt;
 use std::ops::Range;
 
 const START: &str = "\u{60}\u{60}\u{60}workspace-edits";
@@ -36,23 +37,50 @@ struct Replacement {
     after: String,
 }
 
-fn block(report: &str) -> Result<Option<&str>, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditReportError {
+    UnclosedBlock,
+    MultipleBlocks,
+    InvalidJson { line: usize, column: usize },
+}
+
+impl fmt::Display for EditReportError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnclosedBlock => out.write_str("The edit proposal is incomplete."),
+            Self::MultipleBlocks => {
+                out.write_str("The model returned multiple edit blocks for one range.")
+            }
+            Self::InvalidJson { line, column } => {
+                write!(
+                    out,
+                    "Invalid replacement JSON at line {line}, column {column}."
+                )
+            }
+        }
+    }
+}
+
+fn block(report: &str) -> Result<Option<&str>, EditReportError> {
     let Some((_, rest)) = report.split_once(START) else {
         return Ok(None);
     };
     let Some((json, remainder)) = rest.split_once(END) else {
-        return Err("The edit proposal is incomplete.".into());
+        return Err(EditReportError::UnclosedBlock);
     };
     if remainder.contains(START) {
-        return Err("The model returned multiple edit blocks for one range.".into());
+        return Err(EditReportError::MultipleBlocks);
     }
     Ok(Some(json))
 }
 
-fn replacements(report: &str) -> Result<Option<Vec<Replacement>>, String> {
+fn replacements(report: &str) -> Result<Option<Vec<Replacement>>, EditReportError> {
     block(report)?
         .map(|json| {
-            serde_json::from_str(json).map_err(|error| format!("Invalid edit proposal: {error}"))
+            serde_json::from_str(json).map_err(|error| EditReportError::InvalidJson {
+                line: error.line(),
+                column: error.column(),
+            })
         })
         .transpose()
 }
@@ -60,7 +88,7 @@ fn replacements(report: &str) -> Result<Option<Vec<Replacement>>, String> {
 /// Check the edit protocol before the analysis commits a report. A range that
 /// proposes no edits can still contain a finding. Review verifies the anchors
 /// against the actual candidate source version.
-pub fn validate_report(report: &str) -> Result<(), String> {
+pub fn validate_report(report: &str) -> Result<(), EditReportError> {
     replacements(report).map(|_| ())
 }
 
@@ -72,7 +100,7 @@ pub fn candidate<'a>(
 ) -> Result<Option<String>, String> {
     let mut changes = Vec::<(Range<usize>, String)>::new();
     for (span, report) in reports {
-        let Some(replacements) = replacements(report)? else {
+        let Some(replacements) = replacements(report).map_err(|error| error.to_string())? else {
             continue;
         };
         let start = usize::try_from(span.start).map_err(|error| error.to_string())?;
@@ -231,5 +259,37 @@ mod tests {
         // Text outside the confirmed range is not edited.
         let inside = RangeSpan { start: 6, end: 10 };
         assert!(candidate(text, [(inside, report("alpha", "ALPHA").as_str())]).is_err());
+    }
+
+    #[test]
+    fn the_protocol_names_which_part_of_the_block_was_unusable() {
+        // The window must be able to tell these refusals apart, so the type carries
+        // the reason rather than only a message the caller has to re-read.
+        let unclosed = format!("proposal\n{START}\n[\n");
+        assert_eq!(
+            validate_report(&unclosed),
+            Err(EditReportError::UnclosedBlock)
+        );
+        let repeated = format!("{}\n{}", report("alpha", "ALPHA"), report("beta", "BETA"));
+        assert_eq!(
+            validate_report(&repeated),
+            Err(EditReportError::MultipleBlocks)
+        );
+        // A malformed replacement reports a real position in its own JSON, so a
+        // regression to a placeholder would not read as a located answer.
+        let malformed = format!("proposal\n{START}\n[{{}}, ...]\n{END}");
+        match validate_report(&malformed) {
+            Err(EditReportError::InvalidJson { line, column }) => {
+                assert!(line >= 1, "line {line} is not a position in the block");
+                assert!(
+                    column >= 1,
+                    "column {column} is not a position in the block"
+                );
+            }
+            other => panic!("expected invalid replacement JSON, got {other:?}"),
+        }
+        // A complete block, and a report that proposes nothing, are both usable.
+        assert_eq!(validate_report(&report("alpha", "ALPHA")), Ok(()));
+        assert_eq!(validate_report("This range needs no edits."), Ok(()));
     }
 }
