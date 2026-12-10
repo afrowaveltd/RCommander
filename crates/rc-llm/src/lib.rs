@@ -1197,6 +1197,26 @@ impl OllamaProvider {
         }
         serde_json::from_str(&response.body).map_err(|error| LlmError::new(error.to_string()))
     }
+
+    fn loaded_local_context(
+        &self,
+        model: &str,
+        details: &OllamaModelDetails,
+    ) -> Result<Option<u64>, LlmError> {
+        // A proxy can know a cloud model's name and architecture without knowing the
+        // context allocated by the remote runner. /api/ps is evidence for local weights.
+        if !details.has_local_weights() {
+            return Ok(None);
+        }
+        let response = self.get("/api/ps")?;
+        if !response.is_success() {
+            return Err(LlmError::new(format!(
+                "model status returned {}",
+                response.status
+            )));
+        }
+        loaded_context_tokens(&response.body, model)
+    }
 }
 
 impl Provider for OllamaProvider {
@@ -1317,7 +1337,7 @@ impl Provider for OllamaProvider {
             details.has_local_weights(),
         );
         capabilities.effective_context = self
-            .model_context_tokens(model)
+            .loaded_local_context(model, &details)
             .ok()
             .flatten()
             .and_then(NonZeroU64::new)
@@ -1354,14 +1374,8 @@ impl Provider for OllamaProvider {
     }
 
     fn model_context_tokens(&self, model: &str) -> Result<Option<u64>, LlmError> {
-        let response = self.get("/api/ps")?;
-        if !response.is_success() {
-            return Err(LlmError::new(format!(
-                "model status returned {}",
-                response.status
-            )));
-        }
-        loaded_context_tokens(&response.body, model)
+        let details = self.show_model(model)?;
+        self.loaded_local_context(model, &details)
     }
 
     fn model_loaded(&self, model: &str) -> Result<Option<bool>, LlmError> {

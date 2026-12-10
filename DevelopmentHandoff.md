@@ -1,3 +1,17 @@
+## 2026-12-10 — STAB.1 Ollama proxy context
+
+The Ollama adapter now separates cloud or unverified weights from local
+runner context evidence. A same-name entry in the proxy's `/api/ps` can no
+longer set a cloud alias's effective context. A local model with verified
+weights still receives its loaded allocation. The test-first proof and
+the public provider documentation are in
+[ImplementationStatus.md](ImplementationStatus.md).
+
+Next, expose the approved context presets, Auto reset and exact input on the
+existing catalogue override. Continue with catalogue ingestion of model facts
+from authorized provider metadata and show their source and freshness. The
+owner's exact Ollama alias and live edit failure remain pending.
+
 ## 2026-12-10 — STAB.1 working context and transfer diagnostics
 
 The reviewed workspace path now applies the exact model binding's persisted

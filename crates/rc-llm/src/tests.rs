@@ -695,6 +695,44 @@ fn ollama_generation_uses_discovered_controls_and_distinct_context_evidence() {
 }
 
 #[test]
+fn ollama_proxy_does_not_assign_a_loaded_runner_context_to_a_cloud_alias() {
+    let server = FakeServer::start(vec![
+        (
+            "/api/show".into(),
+            200,
+            r#"{"details":{"format":"gguf"},"remote_model":"upstream-fixture","remote_host":"https://cloud.example","model_info":{"general.architecture":"fixture","fixture.context_length":1048576}}"#.into(),
+        ),
+        (
+            "/api/ps".into(),
+            200,
+            r#"{"models":[{"name":"fixture:cloud","context_length":4096}]}"#.into(),
+        ),
+    ]);
+    let provider = OllamaProvider::new(server.base_url);
+    let capabilities = provider.generation_capabilities("fixture:cloud").unwrap();
+    assert_eq!(
+        capabilities
+            .architecture_context
+            .map(std::num::NonZeroU64::get),
+        Some(1_048_576)
+    );
+    assert_eq!(capabilities.effective_context, None);
+    assert_eq!(
+        capabilities.runtime_context,
+        rc_core::generation::Support::Unknown
+    );
+    assert_eq!(
+        provider.model_context_tokens("fixture:cloud").unwrap(),
+        None
+    );
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests.as_slice(),
+        [r#"/api/show {"model":"fixture:cloud"}"#; 2]
+    );
+}
+
+#[test]
 fn ollama_generation_distinguishes_boolean_values_unsupported_and_unknown() {
     use rc_core::generation::*;
 

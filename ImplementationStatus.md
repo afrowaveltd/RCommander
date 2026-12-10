@@ -13,6 +13,30 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 Ollama proxy context evidence (partial)
+
+Starting from `a634fd0`, a loopback Ollama proxy fixture reproduced a false
+4,096-token effective context for a cloud alias. Its `/api/show` reply
+described remote weights and a 1,048,576-token architecture, while `/api/ps`
+contained a same-name entry. Both context lookup paths now require
+`/api/show` to establish local weights before using the runner's `/api/ps`
+allocation. The cloud alias keeps its separate architecture evidence and
+its effective context remains unknown. The existing local fixture still
+checks the exact runner context and the separately configured native options.
+
+The new fixture failed test-first with the false report, then passed.
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. No external
+inference or authenticated provider request was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rc-llm` | 69 passed, 0 failed, 8 ignored |
+| `cargo test --locked -p rcommander --lib chat` | 297 passed, 0 failed, 1 ignored |
+| `cargo clippy --locked -p rc-llm --all-targets -- -D warnings` | exit 0 |
+
+---
+
 ## 2026-12-10 — STAB.1 working context and reviewed transport (partial)
 
 Starting from `67699c2`, two application regressions showed that the reviewed
