@@ -1444,7 +1444,7 @@ authors = ["RCommander contributors"]
 "ai.remote.active" = "Approved remote analysis · {target}"
 "ai.remote.review" = "The contents of the selected files will be sent over the Internet. If they do not contain private information, you may continue. If you are unsure, decline this request.\n\nProvider: {target}\nFiles:\n{sources}\nQuestion: {question}\nMaximum requests: {exchanges}. Time limit: {minutes} minutes."
 "ai.remote.workspace_batches" = "This approval covers successive batches for this question. Later batches can include findings from earlier batches of the same analysis."
-"ai.remote.workspace_edits" = "The provider will be asked to propose edits to these copies. Applying any proposal requires a separate review."
+"ai.remote.workspace_edits" = "The provider will be asked to propose edits to these copies. If generation stops at its output limit, a retry may use more output tokens within the configured limits and the exchange count above. Applying any proposal requires a separate review."
 "ai.remote.scope_changed" = "The question, selected files or provider changed or are unavailable. Review the current selection and request remote analysis again."
 
 "ai.remote.need_setting" = "Allow remote models in Agent settings to analyze an original with a remote provider."

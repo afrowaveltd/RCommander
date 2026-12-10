@@ -1,6 +1,6 @@
 use super::super::{ChatLine, Speaker};
 use super::*;
-use crate::model::CommandOutcome;
+use crate::model::{CommandOutcome, Dialog, workspacereview::ReviewKind};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -144,6 +144,214 @@ fn reviewing_remote_workspace_edits_keeps_the_edit_protocol_behind_approval() {
     let requests = inference_bodies();
     assert!(!requests.is_empty());
     assert!(requests.iter().all(|body| body.contains("workspace-edits")));
+}
+
+const EDIT_MODEL: &str = "deepseek-fixture:cloud";
+const EDIT_ANSWER: &str = "upstream/DeepSeek-Revision";
+const EDIT_ANCHOR: &str = "mode=old";
+const EDIT_REPLACEMENT: &str = "mode=new";
+
+fn reasoning_edit_wire() -> ReviewedWire {
+    ReviewedWire::with_reply(Duration::ZERO, |start, body| {
+        assert!(start.starts_with("POST /api/chat "), "{start}");
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["model"], EDIT_MODEL);
+        assert!(payload.get("tools").is_none());
+        let system = payload["messages"][0]["content"].as_str().unwrap();
+        let edits = system.contains("workspace-edits");
+        let output = payload["options"]["num_predict"].as_u64().unwrap();
+        let (content, reasoning, reason, used) = if edits && output <= 4_096 {
+            (
+                String::new(),
+                "considering the requested edit",
+                "length",
+                output,
+            )
+        } else if edits && body.contains(EDIT_ANCHOR) {
+            let fence = "```";
+            let edit = serde_json::json!([{"before": EDIT_ANCHOR, "after": EDIT_REPLACEMENT}]);
+            (
+                format!("{fence}workspace-edits\n{edit}\n{fence}"),
+                "",
+                "stop",
+                45,
+            )
+        } else {
+            ("Reviewed this source.".into(), "", "stop", 5)
+        };
+        serde_json::json!({
+            "model": EDIT_ANSWER,
+            "message": {"content": content, "thinking": reasoning},
+            "done": true,
+            "done_reason": reason,
+            "prompt_eval_count": 100,
+            "eval_count": used
+        })
+        .to_string()
+            + "\n"
+    })
+}
+
+fn remote_edit_model(wire: &ReviewedWire, output_cap: u64) -> (Model, tempfile::TempDir) {
+    let (mut model, _, root) = routed_model(false, 100_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.connections[0].base_url.clone_from(&wire.url);
+    let profile = &mut catalogue.models[0];
+    profile.model_id = EDIT_MODEL.into();
+    profile.context_tokens = Some(512 * 1_024);
+    profile.provider_context_tokens = Some(1_048_576);
+    profile.max_output_tokens = Some(output_cap);
+    (model, root)
+}
+
+#[test]
+fn remote_workspace_edit_recovers_from_a_length_stop_and_requires_both_write_reviews() {
+    for padding in [0, 1_600] {
+        let wire = reasoning_edit_wire();
+        let (mut model, root) = remote_edit_model(&wire, 8_192);
+        let body = "retained record\r\n".repeat(padding) + EDIT_ANCHOR + "\r\n";
+        let original = root.path().join("settings.txt");
+        marked_panel(&mut model, root.path(), &[("settings.txt", &body)]);
+        assert_eq!(model.execute("cm_ProcessWithAgent"), CommandOutcome::Ok);
+        let copy = model.workspace().unwrap().files[0].copy.clone();
+
+        model.chat().input = "Read the setting".into();
+        model.chat().remote_model_selected = true;
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(wire.count() > 0);
+        assert_eq!(model.chat_session.answering_model(), Some(EDIT_ANSWER));
+        let analysis_calls = wire.count();
+
+        model.chat().input = "Change mode to new".into();
+        assert_eq!(model.execute("cm_EditWorkspace"), CommandOutcome::Ok);
+        assert!(model.chat_remote_review().is_some());
+        model.chat_cancel_remote_review();
+        assert_eq!(wire.count(), analysis_calls);
+        assert_eq!(model.execute("cm_EditWorkspace"), CommandOutcome::Ok);
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert!(coverage.complete, "{coverage:?}: {:?}", model.last_error);
+        assert_eq!(coverage.covered_bytes, body.len() as u64);
+        let requests = wire.bodies();
+        let edits = &requests[analysis_calls..];
+        assert!(edits.len() >= if padding == 0 { 2 } else { 3 });
+        for request in edits {
+            assert!(request.contains("workspace-edits"));
+            assert!(request.len() <= rc_network::egress::INFERENCE_REQUEST_BYTES);
+        }
+        let output = |index: usize| {
+            serde_json::from_str::<serde_json::Value>(&edits[index]).unwrap()["options"]
+                ["num_predict"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!(output(0), 4_096);
+        assert!(output(1) > output(0) && output(1) <= 8_192);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), body);
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), body);
+
+        assert_eq!(model.execute("cm_ReviewWorkspaceEdits"), CommandOutcome::Ok);
+        let Some(Dialog::WorkspaceReview(dialog)) = model.dialogs.pop() else {
+            panic!("expected the edit review");
+        };
+        assert_eq!(dialog.review.kind, ReviewKind::Edits);
+        let approved = dialog.review.approved();
+        assert_eq!(approved.len(), 1);
+        assert_eq!(approved[0].hunks.len(), 1);
+        assert!(approved[0].hunks[0].lines.iter().any(|line| matches!(
+            line,
+            rc_core::diff::DiffLine::Added(value) if value == EDIT_REPLACEMENT
+        )));
+        assert_eq!(
+            model.apply_workspace_review(&dialog.review),
+            CommandOutcome::Ok
+        );
+        let edited = body.replace(EDIT_ANCHOR, EDIT_REPLACEMENT);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), edited);
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), body);
+
+        assert_eq!(model.execute("cm_ReviewWorkspace"), CommandOutcome::Ok);
+        let Some(Dialog::WorkspaceReview(dialog)) = model.dialogs.pop() else {
+            panic!("expected the promotion review");
+        };
+        assert_eq!(dialog.review.kind, ReviewKind::Promotion);
+        assert_eq!(
+            model.apply_workspace_review(&dialog.review),
+            CommandOutcome::Ok
+        );
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), edited);
+    }
+}
+
+#[test]
+fn remote_workspace_edit_at_its_output_cap_reports_generation_exhaustion_without_writing() {
+    let wire = reasoning_edit_wire();
+    let (mut model, root) = remote_edit_model(&wire, 4_096);
+    let body = "mode=old\r\n";
+    marked_panel(&mut model, root.path(), &[("settings.txt", body)]);
+    assert_eq!(model.execute("cm_ProcessWithAgent"), CommandOutcome::Ok);
+    model.chat().input = "Change mode to new".into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.execute("cm_EditWorkspace"), CommandOutcome::Ok);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(wire.count(), 1);
+    assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
+    let budget = model.chat_analysis_budget().unwrap();
+    assert_eq!(budget.context, 512 * 1_024);
+    assert_eq!(budget.output_cap, 4_096);
+    let error = model.last_error.as_deref().unwrap();
+    assert!(
+        error.contains("generation allowance") && error.contains("4096"),
+        "{error}"
+    );
+    assert!(matches!(
+        model.execute("cm_ReviewWorkspaceEdits"),
+        CommandOutcome::Failed(_)
+    ));
+    let file = &model.workspace().unwrap().files[0];
+    assert_eq!(std::fs::read_to_string(&file.copy).unwrap(), body);
+    assert_eq!(std::fs::read_to_string(&file.original).unwrap(), body);
+}
+
+#[test]
+fn legacy_remote_workspace_edit_honors_the_selected_models_saved_output_limit() {
+    let wire = reasoning_edit_wire();
+    let (mut model, root) = reviewed_model(&wire);
+    model.settings.agent.model = EDIT_MODEL.into();
+    let binding =
+        rc_core::generation::GenerationBinding::new(None, "ollama", &wire.url, EDIT_MODEL).unwrap();
+    model.chat_save_generation_preferences(
+        binding,
+        None,
+        rc_core::generation::GenerationPreferences {
+            max_generated: std::num::NonZeroU64::new(512),
+            ..Default::default()
+        },
+    );
+    marked_panel(&mut model, root.path(), &[("settings.txt", "mode=old\r\n")]);
+    assert_eq!(model.execute("cm_ProcessWithAgent"), CommandOutcome::Ok);
+    model.chat().input = "Change mode to new".into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.execute("cm_EditWorkspace"), CommandOutcome::Ok);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let budget = model.chat_analysis_budget().unwrap();
+    assert_eq!(
+        budget.context,
+        rc_runtime::analysis_budget::FALLBACK_CONTEXT
+    );
+    assert_eq!(budget.output_cap, 512);
+    assert_eq!(wire.count(), 1);
+    let payload: serde_json::Value = serde_json::from_str(&wire.bodies()[0]).unwrap();
+    assert_eq!(payload["options"]["num_predict"], 512);
+    assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
 }
 
 #[test]

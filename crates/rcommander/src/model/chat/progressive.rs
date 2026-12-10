@@ -481,8 +481,13 @@ impl ProgressivePass {
                             .is_some_and(|text| !text.trim().is_empty());
                     let extend = length_limited
                         && (reported_reasoning || (self.session.workspace.is_some() && no_answer));
-                    // A reviewed remote grant continues on its original request budget.
-                    if reviewed.is_none() && retries < 2 {
+                    // The edit review covers bounded retries on the same files and objective.
+                    // Each attempt still has to fit the budget and pass the broker again.
+                    if retries < 2
+                        && reviewed.as_ref().is_none_or(|run| {
+                            self.session.edits && length_limited && run.access.can_continue()
+                        })
+                    {
                         let ordinary = ordinary_ceiling.min(fit_ceiling);
                         let next = if retries == 0 && ordinary > output_tokens {
                             ordinary

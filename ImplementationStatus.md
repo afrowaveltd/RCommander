@@ -13,6 +13,68 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 reviewed remote edit recovery (partial)
+
+The development branch started clean at `f6cecb43b916ad85ccc86980765513cabfe5fa35`
+and matched the fetched remote. PR #73 is an ancestor. The development branch
+already carries the adapted provider identity and reviewed DeepSeek work from
+#77 (`93c34b3`) and the Markdown work from #75 (`5da97b5`, `3e0a426`).
+The #78 documents are already present through `1ce3c56` and `8d00fae`.
+#79 is separate planning work against main. No PR was merged.
+
+The application test runs the file-panel workspace command and the chat's edit
+command. Normal analysis succeeds against a loopback Ollama fixture with a
+524,288-token (512K) working context and a recorded 1,048,576-token provider limit.
+Before the fix, the same provider's reasoning-only length stop at 4,096
+output tokens left the 10-byte edit source at zero confirmed coverage.
+The progressive reader allowed bounded retries for local edits but excluded
+reviewed workspace ranges. On a confirmed remote edit, it now reuses the same
+review for bounded retries within the existing per-request and broker limits.
+The confirmation text discloses this behavior in English, Czech and Arabic.
+The direct reviewed path also honors the exact binding's saved output cap.
+
+The regression covers 10-byte and 27,210-byte files, ordinary analysis, declined
+and confirmed disclosure, bounded payloads, a provider-reported answering
+identity, complete coverage, proposal diff, copy approval and separate original
+promotion. At a fixed cap it checks generation exhaustion, zero confirmed bytes
+and unchanged files. The legacy direct fixture checks the 4,096-token fallback
+and honors a saved 512-token generation cap without a metadata probe.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. The original
+remote workspace baseline passed 6 tests. The new workflow failed test-first
+with zero coverage, then passed. The first workspace checks caught the
+mismatch between crate and distribution locale packs. The translations
+were synchronized and all 68 locale tests passed.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rcommander --lib chat` | 295 passed, 0 failed, 1 ignored |
+| `cargo test --locked --workspace` | 3,456 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,433 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Provider documentation reviewed 2026-12-10 for the capacity follow-up. Ollama
+`/api/show` documents architecture metadata, `/api/ps` describes loaded
+models, and `num_ctx` controls runtime context for supported models. Ollama
+documents maximum context as the cloud default. This supplies no exact window
+for an unidentified cloud alias. DeepSeek's native `/models` example reports
+1,048,576 total tokens and a separate 393,216-token output cap for the listed
+DeepSeek V4.1 Flash and V4 Pro models. Those numbers describe native API
+examples. [Ollama model details](https://docs.ollama.com/api-reference/show-model-details),
+[Ollama running models](https://docs.ollama.com/api/ps),
+[Ollama context length](https://docs.ollama.com/context-length),
+[Ollama parameters](https://docs.ollama.com/modelfile),
+[DeepSeek model metadata](https://api-docs.deepseek.com/api/list-models/).
+
+Owner hardware, exact provider alias and live failure are still unverified.
+Verification used one coding agent and loopback fixtures, with no external
+inference or owner data. Shared capacity evidence, recommendation and presets
+remain in STAB.1.
+
+---
+
 ## 2026-12-10 — Owner-reported stabilization and continuation (documentation only)
 
 Owner authorized updating the shared development plan while no implementation

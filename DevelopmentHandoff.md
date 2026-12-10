@@ -1,3 +1,31 @@
+## 2026-12-10 — STAB.1 reviewed edit recovery
+
+Continue `development/saturday-workspace-followup` at this entry's commit.
+The assignment started at `f6cecb43b916ad85ccc86980765513cabfe5fa35`.
+The development branch already included the progressive edit work from #73
+and the adapted #75, #77 and #78 changes. PR #79 is a separate proposal against
+main.
+
+The edit command now recovers from a provider length stop using the existing
+progressive retry budget and current scoped disclosure. Retries preserve the
+provider binding, source versions, broker exchange limit and quota admission.
+A saved generation cap also applies to the legacy direct path. The existing
+copy and original approval commands were exercised against a local Ollama
+protocol fixture; the owner's actual variant and endpoint still need acceptance.
+The implementation and exact verification are in
+[ImplementationStatus.md](ImplementationStatus.md).
+
+Next in STAB.1, feed sourced context evidence into the existing catalogue
+and use its working capacity consistently for reviewed admission and generation.
+Preserve `context_tokens` overrides and exact legacy values. Use separately
+typed runtime/provider and architectural metadata, surface recommendation and
+presets, and ensure the Ollama proxy's loaded context cannot lend capacity to
+a cloud alias. The relevant owners are `rc-core::model_catalog`,
+`rc-core::generation`, `rc-runtime::analysis_budget`, the provider adapters,
+and `model/chat/generation.rs`. Provider references are in the status entry.
+STAB.2 still requires native Windows endpoint evidence. Later STAB entries
+remain in the authoritative plan.
+
 ## 2026-12-10 — Resume from the authoritative plan
 
 Owner-approved documentation continuation; no implementation or new runtime

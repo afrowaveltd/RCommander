@@ -2712,10 +2712,7 @@ impl Model {
             let can_probe =
                 remote.is_none() && (loopback || self.settings.agent.allow_remote_models);
             let generation_task = generation::task(progressive.is_some());
-            let binding = remote
-                .is_none()
-                .then(|| generation::direct_binding(provider.as_ref(), &request_model))
-                .flatten();
+            let binding = generation::direct_binding(provider.as_ref(), &request_model);
             if remote.is_none()
                 && let Some(next) = self
                     .chat_generation_override()
@@ -2738,6 +2735,11 @@ impl Model {
                     progressive.is_some().then_some(MAX_RETRY_OUTPUT),
                 )
             });
+            let reviewed_output_cap = remote
+                .as_ref()
+                .and_then(|_| generation_plan.as_ref()?.requested_output());
+            // The reviewed path uses the numeric cap without probing or sending runtime controls.
+            let generation_plan = generation_plan.filter(|_| remote.is_none());
             let context_too_small = self.t("ai.chat.context_too_small");
             let explicit_reader = original_round.is_some();
             let fallback_review = if history.review_on_local_failure && remote.is_none() {
@@ -2765,7 +2767,7 @@ impl Model {
                 effective_context: None,
                 connection: None,
                 provider_output_cap: None,
-                user_output_cap: None,
+                user_output_cap: reviewed_output_cap,
                 reasoning_reserve: 0,
             });
             let clipboard_local = self.t("ai.chat.clipboard.local_only");
@@ -8237,6 +8239,22 @@ mod tests {
         }
 
         fn start_for_model(delay: std::time::Duration, model: &str) -> Self {
+            let reply = serde_json::json!({
+                "model": model,
+                "message": {"content": "reviewed"},
+                "done": true,
+                "prompt_eval_count": 60,
+                "eval_count": 5
+            })
+            .to_string()
+                + "\n";
+            Self::with_reply(delay, move |_, _| reply.clone())
+        }
+
+        fn with_reply(
+            delay: std::time::Duration,
+            reply: impl Fn(&str, &str) -> String + Send + 'static,
+        ) -> Self {
             use std::io::{BufRead, BufReader, Read, Write};
             use std::net::TcpListener;
             use std::sync::atomic::{AtomicBool, Ordering};
@@ -8248,15 +8266,6 @@ mod tests {
             let received = requests.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let shutdown = stop.clone();
-            let reply = serde_json::json!({
-                "model": model,
-                "message": {"content": "reviewed"},
-                "done": true,
-                "prompt_eval_count": 60,
-                "eval_count": 5
-            })
-            .to_string()
-                + "\n";
             let server = std::thread::spawn(move || {
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 while !shutdown.load(Ordering::Acquire) && std::time::Instant::now() < until {
@@ -8291,18 +8300,18 @@ mod tests {
                     if reader.read_exact(&mut body).is_err() {
                         continue;
                     }
-                    received.lock().unwrap().push((
-                        start.trim_end().to_string(),
-                        String::from_utf8_lossy(&body).into_owned(),
-                    ));
+                    let start = start.trim_end();
+                    let body = String::from_utf8(body).unwrap();
+                    let response = reply(start, &body);
+                    received.lock().unwrap().push((start.to_owned(), body));
                     if !delay.is_zero() {
                         std::thread::sleep(delay);
                     }
                     // A stopped exchange closes the socket: that is the result under test.
                     let _ = write!(
                         socket,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                        reply.len()
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                        response.len()
                     );
                 }
             });
