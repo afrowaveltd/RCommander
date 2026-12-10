@@ -621,11 +621,9 @@ impl Model {
                     .iter()
                     .map(|finding| finding.report.clone())
                     .collect(),
-                covered_bytes: source
-                    .checkpoint
-                    .next_offset()
-                    .min(source.target.total_bytes()),
-                total_bytes: source.target.total_bytes(),
+                unit: source.unit(),
+                covered: source.covered_units(),
+                total: source.total_units(),
                 encoding: source.target.detected_encoding().map(str::to_string),
             });
         }

@@ -271,6 +271,7 @@ impl PageCheckpoint {
 }
 
 /// The fixed part of one page-range request, before the pages are known.
+#[derive(Clone)]
 pub struct PageInput {
     messages: Vec<Message>,
     first_page: u32,
@@ -301,6 +302,18 @@ impl PageInput {
     /// the range ends here.
     pub fn room_bytes(&self) -> usize {
         self.room
+    }
+
+    /// Bytes the page text itself may use, after the carried notes are paid for.
+    ///
+    /// [`Self::room_bytes`] is the whole room the request was given, and the continuity note and the
+    /// carried page tail are spent out of it. A caller choosing pages by `room_bytes` alone would
+    /// assemble a request that is over budget by exactly the notes it forgot, and the refusal would
+    /// arrive after the pages had already been extracted. This is the number that decides how many
+    /// pages fit.
+    pub fn available_for_pages(&self) -> usize {
+        self.room
+            .saturating_sub(self.overlap.len() + self.summary.len())
     }
 
     /// The budget this request was assembled within.
@@ -799,6 +812,70 @@ mod tests {
 
     fn input_room(budget: &AnalysisBudget) -> usize {
         budget.range_bytes + budget.overlap_bytes + budget.continuity_bytes
+    }
+
+    #[test]
+    fn the_room_offered_for_pages_already_pays_for_the_carried_notes() {
+        // A caller chooses pages by this number. If it were the whole room, a request assembled to
+        // exactly it would be over budget by the continuity note and the carried page tail, and the
+        // refusal would arrive after the pages had been extracted — the page reader's version of
+        // discovering a broken range halfway through it.
+        let budget = budget(16_384);
+        let mut checkpoint = PageCheckpoint::new();
+        let first = PageText::new(1, "The sentence begins here and continues onto page 2.");
+        let request = checkpoint
+            .prepare(
+                SourceRef::single("report.pdf"),
+                "Read.",
+                "Summarize.",
+                3,
+                &budget,
+                budget.range_output,
+            )
+            .unwrap()
+            .with_pages(std::slice::from_ref(&first))
+            .expect("the first page fits");
+        checkpoint
+            .accept(
+                &request.range(),
+                std::slice::from_ref(&first),
+                3,
+                "A rolling summary that will be carried into the next request.",
+                &budget,
+            )
+            .unwrap();
+        let input = checkpoint
+            .prepare(
+                SourceRef::single("report.pdf"),
+                "Read.",
+                "Summarize.",
+                3,
+                &budget,
+                budget.range_output,
+            )
+            .unwrap();
+        assert!(
+            input.available_for_pages() < input.room_bytes(),
+            "the carried notes are spent out of the room: {} vs {}",
+            input.available_for_pages(),
+            input.room_bytes()
+        );
+        // Exactly the offered room is accepted, and one byte more is refused.
+        let exact = "p".repeat(input.available_for_pages());
+        let page = PageText::new(2, exact);
+        assert!(
+            input
+                .clone()
+                .with_pages(std::slice::from_ref(&page))
+                .is_ok(),
+            "a page that exactly fills the offered room must fit"
+        );
+        let mut more = page.clone();
+        more.text.push('p');
+        assert!(
+            input.with_pages(std::slice::from_ref(&more)).is_err(),
+            "and one byte past it must be refused, not silently cut"
+        );
     }
 
     #[test]

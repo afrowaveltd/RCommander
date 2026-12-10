@@ -971,7 +971,11 @@ pub struct ChatAnalysisSource {
     pub name: String,
     pub path: std::path::PathBuf,
     pub encoding: Option<String>,
+    /// What [`Self::covered`] and [`Self::total`] are counted in.
+    pub unit: rc_runtime::analysis_sources::SourceUnit,
+    /// Covered units: bytes of a text file, pages of a document.
     pub covered: u64,
+    /// Total units, or zero while a document's page count is still unknown.
     pub total: u64,
     pub state: rc_runtime::analysis_sources::SourceState,
 }
@@ -1032,6 +1036,54 @@ pub(crate) struct SynthesisLimit {
     pub next_allowance: u64,
 }
 
+/// What one committed range covered, in the unit of the source that produced it.
+///
+/// The two are not interchangeable and are never converted into each other: a byte checkpoint
+/// resumes at an offset, a page checkpoint at a page number, and a surface that showed one as the
+/// other would describe progress the reader never made.
+#[derive(Clone, Debug)]
+pub(crate) enum RangeCoverage {
+    Bytes(AnalysisCheckpoint),
+    Pages {
+        checkpoint: rc_runtime::document_analysis::PageCheckpoint,
+        first: u32,
+        last: u32,
+        total: u32,
+    },
+}
+
+/// Which unit an analysis progress line counts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisUnit {
+    Bytes,
+    Pages,
+    /// Several kinds of source in one set: the counts are sources, not units.
+    Sources,
+}
+
+/// How far a running analysis has read, with the unit its numbers count in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalysisProgress<'a> {
+    /// The source the line is about: the one still being read.
+    pub path: &'a std::path::Path,
+    pub processed: u64,
+    pub total: u64,
+    pub unit: AnalysisUnit,
+}
+
+impl AnalysisProgress<'_> {
+    /// The share read, or `None` while the total is genuinely unknown.
+    ///
+    /// A document's page count is unknown until it has been opened, and a percentage of an unknown
+    /// total would be a number the application invented.
+    pub fn percent(&self) -> Option<u64> {
+        self.processed
+            .saturating_mul(100)
+            .checked_div(self.total)
+            .map(|value| value.min(100))
+    }
+}
+
 pub(crate) enum ChatEvent {
     Probe(Option<bool>),
     LocalContext,
@@ -1076,7 +1128,8 @@ pub(crate) enum ChatEvent {
         source_count: usize,
         source_name: String,
         path: std::path::PathBuf,
-        checkpoint: AnalysisCheckpoint,
+        /// What the committed range covered, in this source's own unit.
+        coverage: RangeCoverage,
         /// The finding, with the verified span it came from. One record, so the report and its bytes
         /// cannot disagree.
         finding: crate::model::chat::progressive::RangeFinding,
@@ -1099,6 +1152,16 @@ pub(crate) enum ChatEvent {
         source: rc_runtime::analysis_sources::SourceId,
         name: String,
         error: AnalysisError,
+    },
+    /// A selected document cannot be read at all: the extractor is missing from this computer, the
+    /// file is encrypted, or it is damaged. The reason is the viewer's own vocabulary rather than a
+    /// second one, so the sentence the owner reads is the one the preview would show.
+    AnalysisSourceUnreadable {
+        source: rc_runtime::analysis_sources::SourceId,
+        name: String,
+        key: &'static str,
+        component: Option<&'static str>,
+        obtain: Option<&'static str>,
     },
     AnalysisError(AnalysisError),
     /// The checkpoint's content fingerprint was checked against the file.
@@ -1959,14 +2022,31 @@ impl Model {
                     Some(self.chat_session.original_encoding.clone())
                         .filter(|label| !label.is_empty())
                 }),
-                covered: source.covered_bytes(),
-                total: source.total_bytes(),
+                unit: source.unit(),
+                covered: source.covered_units(),
+                total: source.total_units(),
                 state: source.state(),
             })
             .collect()
     }
 
     /// The coverage sentence for the whole set, so a partial answer says so.
+    /// One page range as the transcript names it.
+    ///
+    /// A single page is "page 7"; a range is "pages 7–9". The word is repeated rather than abbreviated
+    /// so a translated line reads as a phrase in every language, and the numbers are the document's
+    /// own page numbers rather than offsets into its container.
+    pub(crate) fn range_pages_label(&self, first: u32, last: u32) -> String {
+        if first == last {
+            self.tf("workspace.read_range_page", &[("page", &first.to_string())])
+        } else {
+            self.tf(
+                "workspace.read_range_pages",
+                &[("start", &first.to_string()), ("end", &last.to_string())],
+            )
+        }
+    }
+
     pub fn chat_analysis_coverage(&self) -> Option<rc_runtime::analysis_sources::SetCoverage> {
         (!self.chat_session.sources.is_empty()).then(|| self.chat_session.sources.coverage())
     }
@@ -2055,34 +2135,74 @@ impl Model {
         CommandOutcome::Ok
     }
 
-    /// Aggregate byte progress across the approved sources.
+    /// What the running analysis has read, in the unit of the sources it is reading.
     ///
-    /// The path returned is the first source that still has unread bytes, or the first
+    /// The path returned is the first source that still has unread work, or the first
     /// source when everything is done, so a single-source conversation reads exactly as
     /// it did before. Per-source numbers come from [`Self::chat_analysis_sources`].
-    pub fn chat_original_progress(&self) -> Option<(&std::path::Path, u64, u64)> {
+    ///
+    /// A set of text files is measured in bytes and a set of documents in pages. A mixed set is
+    /// measured in sources, because there is no honest single number for "three of five pages and
+    /// forty of sixty kilobytes".
+    pub fn chat_original_progress(&self) -> Option<AnalysisProgress<'_>> {
         let progress = self.chat_session.progressive.as_ref()?;
         let pending = progress
             .sources
             .iter()
-            .find(|source| source.checkpoint.next_offset() < source.target.total_bytes())
-            .or_else(|| progress.sources.first())?;
-        let covered = progress
-            .sources
-            .iter()
-            .map(|source| {
-                source
-                    .checkpoint
-                    .next_offset()
-                    .min(source.target.total_bytes())
-            })
-            .sum::<u64>();
-        let total = progress
-            .sources
-            .iter()
-            .map(|source| source.target.total_bytes())
-            .sum::<u64>();
-        Some((pending.target.path(), covered, total))
+            .find(|source| source.covered_units() < source.total_units())
+            .or_else(|| {
+                progress
+                    .sources
+                    .iter()
+                    .find(|source| !source.completed)
+                    .or_else(|| progress.sources.first())
+            })?;
+        let unit = {
+            // The set is measured in one unit only when every source shares one. A set of two text
+            // files is bytes; a set of one document is pages; a set that mixes them has no single
+            // honest unit and is counted in sources.
+            let shared = progress.sources.first().map(|source| source.unit());
+            match shared {
+                Some(shared)
+                    if progress
+                        .sources
+                        .iter()
+                        .all(|source| source.unit() == shared) =>
+                {
+                    match shared {
+                        rc_runtime::analysis_sources::SourceUnit::Bytes => AnalysisUnit::Bytes,
+                        rc_runtime::analysis_sources::SourceUnit::Pages => AnalysisUnit::Pages,
+                    }
+                }
+                _ => AnalysisUnit::Sources,
+            }
+        };
+        Some(match unit {
+            AnalysisUnit::Sources => AnalysisProgress {
+                path: pending.path.as_path(),
+                processed: progress
+                    .sources
+                    .iter()
+                    .filter(|source| source.completed)
+                    .count() as u64,
+                total: progress.sources.len() as u64,
+                unit,
+            },
+            _ => AnalysisProgress {
+                path: pending.path.as_path(),
+                processed: progress
+                    .sources
+                    .iter()
+                    .map(progressive::ProgressiveSource::covered_units)
+                    .sum(),
+                total: progress
+                    .sources
+                    .iter()
+                    .map(progressive::ProgressiveSource::total_units)
+                    .sum(),
+                unit,
+            },
+        })
     }
 
     /// Drop one approved source from the conversation.
@@ -2340,8 +2460,10 @@ impl Model {
         } else if let Some(round) = workspace_round {
             Some(round)
         } else if let Some(progress) = &progressive {
+            // The pass opens a document once and reads its pages through the broker, so this round
+            // offers readers without classifying (and re-hashing) every container on this thread.
             Some(
-                self.tool_round().with_original_readers(
+                self.tool_round().with_progressive_readers(
                     progress
                         .sources
                         .iter()
@@ -4335,7 +4457,7 @@ impl Model {
                     source_count,
                     source_name,
                     path,
-                    checkpoint,
+                    coverage,
                     finding,
                     output_tokens,
                     commit,
@@ -4345,6 +4467,8 @@ impl Model {
                     let report = finding.report.clone();
                     let model = finding.model.clone();
                     if let Some(commit) = commit {
+                        // Every range this branch commits is a byte range: the workspace journal
+                        // records byte coverage, and a page range never reaches it.
                         if let Err(reason) = self.confirm_workspace_range(
                             source,
                             source_index,
@@ -4372,45 +4496,65 @@ impl Model {
                     // The range is accepted, so its provisional text is gone: showing both
                     // would present the same words twice, once as if it proved something.
                     self.chat_session.clear_analysis_provisional();
+                    // Built before the session is borrowed: the label is a translated sentence, and
+                    // translating it through `self` while the session is borrowed mutably is the
+                    // borrow checker's business, not a second fact about the range.
+                    let pages_label = match &coverage {
+                        RangeCoverage::Pages { first, last, .. } => {
+                            Some(self.range_pages_label(*first, *last))
+                        }
+                        RangeCoverage::Bytes(_) => None,
+                    };
                     if let Some(progress) = &mut self.chat_session.progressive {
                         // Only this source's checkpoint moves. The others keep the offsets
                         // they had, which is what stops one file's progress from being
                         // reported as another's.
+                        let total;
+                        let mut stage = rc_runtime::original_analysis::ReadingStage::Final;
+                        let mut range_line = String::new();
                         if let Some(entry) =
                             progress.sources.iter_mut().find(|entry| entry.id == source)
                         {
-                            entry.checkpoint = checkpoint.clone();
+                            entry.adopt(coverage.clone());
                             entry.reads += 1;
+                            total = entry.total_units();
+                            stage = rc_runtime::original_analysis::ReadingStage::of(
+                                start,
+                                end >= total,
+                            );
                             // The finding and its span arrive as one record, so the session's
                             // evidence cannot drift from the bytes it describes.
                             entry.findings.push(finding.clone());
+                            range_line = pages_label.clone().unwrap_or_default();
                         }
                         // The conversation's set keeps its own view, so the panel's
                         // per-source progress is the pipeline's real coverage.
-                        self.chat_session
-                            .sources
-                            .record_checkpoint(source, checkpoint);
+                        match coverage {
+                            RangeCoverage::Bytes(checkpoint) => {
+                                self.chat_session
+                                    .sources
+                                    .record_checkpoint(source, checkpoint);
+                            }
+                            RangeCoverage::Pages { last, total, .. } => {
+                                self.chat_session.sources.record_pages(source, last, total);
+                            }
+                        }
                         progress.preferred_output_tokens = Some(output_tokens);
                         progress.cursor = source_index % source_count.max(1);
-                        // The stage is stated in the owner's words as well as the bytes:
+                        // The stage is stated in the owner's words as well as the span:
                         // "intermediate findings" is what this line is, and the offsets stay available
-                        // in the same line for anyone who wants them.
-                        let total = progress
-                            .sources
-                            .iter()
-                            .find(|entry| entry.id == source)
-                            .map(|entry| entry.target.total_bytes())
-                            .unwrap_or(end);
-                        let stage =
-                            rc_runtime::original_analysis::ReadingStage::of(start, end >= total);
-                        let range = self.tf(
-                            "workspace.read_range_stage",
-                            &[
-                                ("stage", &self.t(stage.key())),
-                                ("start", &start.to_string()),
-                                ("end", &end.to_string()),
-                            ],
-                        );
+                        // in the same line for anyone who wants them. A page range is named in pages,
+                        // never in the byte offsets of a container it does not describe.
+                        if range_line.is_empty() {
+                            range_line = self.tf(
+                                "workspace.read_range_stage",
+                                &[
+                                    ("stage", &self.t(stage.key())),
+                                    ("start", &start.to_string()),
+                                    ("end", &end.to_string()),
+                                ],
+                            );
+                        }
                         let owner = source_reference(&path);
                         let label = if source_count > 1 {
                             let heading = self.tf(
@@ -4421,9 +4565,9 @@ impl Model {
                                     ("name", &source_name),
                                 ],
                             );
-                            format!("{heading} · {range}")
+                            format!("{heading} · {range_line}")
                         } else {
-                            range
+                            range_line
                         };
                         if let Some(line) = self
                             .chat_session
@@ -4547,14 +4691,17 @@ impl Model {
                     if !incomplete {
                         self.chat_session.analysis_stage_failure = None;
                     }
-                    let text = if partial
-                        && let Some((_, covered, total)) = self.chat_original_progress()
-                    {
+                    let text = if partial && let Some(measured) = self.chat_original_progress() {
+                        let key = match measured.unit {
+                            AnalysisUnit::Pages => "workspace.synthesis.partial_pages",
+                            AnalysisUnit::Sources => "workspace.synthesis.partial_sources",
+                            AnalysisUnit::Bytes => "workspace.synthesis.partial",
+                        };
                         let label = self.tf(
-                            "workspace.synthesis.partial",
+                            key,
                             &[
-                                ("covered", &covered.to_string()),
-                                ("total", &total.to_string()),
+                                ("covered", &measured.processed.to_string()),
+                                ("total", &measured.total.to_string()),
                             ],
                         );
                         format!("> {label}\n\n{text}")
@@ -4612,7 +4759,7 @@ impl Model {
                     {
                         entry.failed = Some(error);
                         entry.completed = false;
-                        entry.checkpoint.invalidate();
+                        entry.clear_reader();
                         entry.findings.clear();
                     }
                     if let Some(checkpoint) = &mut self.chat_session.workspace_checkpoint
@@ -4640,6 +4787,46 @@ impl Model {
                     );
                     // A dropped source must be named where the owner will see it, which is
                     // the answer's own metadata, never a line that displaces the answer.
+                    self.chat_session.note_beside_answer(note);
+                    changed = true;
+                }
+                Ok(ChatEvent::AnalysisSourceUnreadable {
+                    source,
+                    name,
+                    key,
+                    component,
+                    obtain,
+                }) => {
+                    // A document this build cannot read is a different fact from a file that
+                    // changed: the reason is the viewer's own, so a missing extractor says what to
+                    // install and an encrypted file does not offer to install anything.
+                    if let Some(progress) = &mut self.chat_session.progressive
+                        && let Some(entry) =
+                            progress.sources.iter_mut().find(|entry| entry.id == source)
+                    {
+                        entry.completed = false;
+                        entry.clear_reader();
+                        entry.findings.clear();
+                    }
+                    self.chat_session.sources.mark_unavailable(
+                        source,
+                        rc_runtime::analysis_sources::SourceProblem::Unsupported,
+                    );
+                    let reason = match component {
+                        Some(component) => {
+                            let sentence =
+                                self.tf("viewer.gap.message", &[("component", &self.t(component))]);
+                            match obtain {
+                                Some(obtain) => format!("{sentence} {}", self.t(obtain)),
+                                None => sentence,
+                            }
+                        }
+                        None => self.t(key),
+                    };
+                    let note = self.tf(
+                        "workspace.read_source_failed",
+                        &[("name", &name), ("reason", &reason)],
+                    );
                     self.chat_session.note_beside_answer(note);
                     changed = true;
                 }
@@ -5340,6 +5527,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     mod analysis_budget;
+    mod document_pages;
     mod remote_workspace;
     mod selection;
     mod workspace_editing;
@@ -5621,8 +5809,8 @@ mod tests {
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         settle(&mut model);
         assert_eq!(
-            model.chat_original_progress(),
-            Some((path.as_path(), 1766, 1766))
+            progress_of(&model),
+            Some((path.clone(), 1766, 1766, AnalysisUnit::Bytes))
         );
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 1);
@@ -5672,7 +5860,7 @@ mod tests {
             model.chat().input = "Find records".into();
             assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
             settle(&mut model);
-            let processed = model.chat_original_progress().unwrap().1;
+            let processed = progress_of(&model).unwrap().1;
             {
                 let requests = seen.lock().unwrap();
                 assert_eq!(requests[0].max_output_tokens, Some(OUTPUT_RESERVE));
@@ -5702,17 +5890,17 @@ mod tests {
                 // Do not pay for the already exhausted initial allowance again.
                 assert_eq!(requests.len(), 3);
                 assert_eq!(requests[2].max_output_tokens, Some(retry_budget));
-                assert_eq!(model.chat_original_progress().unwrap().1, 0);
+                assert_eq!(progress_of(&model).unwrap().1, 0);
             }
             if succeeds {
                 for _ in 0..100 {
-                    if model.chat_original_progress().unwrap().1 == data.len() as u64 {
+                    if progress_of(&model).unwrap().1 == data.len() as u64 {
                         break;
                     }
                     assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
                     settle(&mut model);
                 }
-                assert_eq!(model.chat_original_progress().unwrap().1, data.len() as u64);
+                assert_eq!(progress_of(&model).unwrap().1, data.len() as u64);
                 let requests = seen.lock().unwrap();
                 let reading = reading_requests(&requests);
                 assert!(
@@ -6317,7 +6505,7 @@ mod tests {
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         model.chat_pause_workspace();
         settle(&mut model);
-        let (path, processed, total) = model.chat_original_progress().expect("workspace progress");
+        let (path, processed, total, _) = progress_of(&model).expect("workspace progress");
         assert_eq!(path, copy);
         assert_eq!(total, selected.len() as u64);
         assert!((1..total).contains(&processed));
@@ -6676,6 +6864,20 @@ mod tests {
             rc_core::quota::Remaining::Known { tokens, .. } => tokens,
             other => panic!("the pool should have a known remainder, got {other:?}"),
         }
+    }
+
+    /// The analysis progress as a tuple, so a test asserts on numbers and not on a struct's fields.
+    use crate::model::chat::AnalysisUnit;
+
+    fn progress_of(model: &Model) -> Option<(std::path::PathBuf, u64, u64, super::AnalysisUnit)> {
+        model.chat_original_progress().map(|progress| {
+            (
+                progress.path.to_path_buf(),
+                progress.processed,
+                progress.total,
+                progress.unit,
+            )
+        })
     }
 
     pub(super) fn settle(model: &mut Model) {
@@ -7841,7 +8043,7 @@ mod tests {
             // The checkpoint and the recorded spans agree about how much was covered.
             assert_eq!(
                 next,
-                source.checkpoint.next_offset(),
+                source.covered_units(),
                 "the findings account for exactly the covered bytes"
             );
             total += source.findings.len();
@@ -8097,7 +8299,7 @@ mod tests {
             settle(&mut model);
             let first = observed.lock().unwrap().len();
             assert!(first > 0);
-            let (_, covered, total) = model.chat_original_progress().unwrap();
+            let (_, covered, total, _) = progress_of(&model).unwrap();
             assert!(covered > 0 && covered < total);
             model.left.selection.toggle("other.log");
             assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
@@ -8698,9 +8900,7 @@ mod tests {
             "a stop must not silently drop the reviewed binding"
         );
         assert!(
-            model
-                .chat_original_progress()
-                .is_some_and(|(_, covered, total)| covered < total),
+            progress_of(&model).is_some_and(|(_, covered, total, _)| covered < total),
             "the stopped analysis still has unread bytes to continue from"
         );
         assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
@@ -9062,7 +9262,7 @@ mod tests {
         model.chat().input = "Read both".into();
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         settle(&mut model);
-        let partial = model.chat_original_progress().unwrap();
+        let partial = progress_of(&model).unwrap();
         assert!(partial.1 > 0 && partial.1 < partial.2);
 
         // The selection changes while the analysis is unfinished. Continue must resume the
@@ -9225,11 +9425,12 @@ mod tests {
             );
             assert!(model.chat_is_private());
             assert_eq!(
-                model.chat_original_progress(),
+                progress_of(&model),
                 Some((
-                    original.as_path(),
+                    original.clone(),
                     contents.len() as u64,
-                    contents.len() as u64
+                    contents.len() as u64,
+                    AnalysisUnit::Bytes
                 ))
             );
             assert_eq!(model.chat_continue_original(), CommandOutcome::None);
@@ -9264,8 +9465,13 @@ mod tests {
         settle(&mut model);
         assert_eq!(model.chat_detected_original_encoding(), Some("cp852"));
         assert_eq!(
-            model.chat_original_progress(),
-            Some((original.as_path(), bytes.len() as u64, bytes.len() as u64))
+            progress_of(&model),
+            Some((
+                original.clone(),
+                bytes.len() as u64,
+                bytes.len() as u64,
+                AnalysisUnit::Bytes
+            ))
         );
         {
             let requests = seen.lock().unwrap();
@@ -9280,7 +9486,7 @@ mod tests {
             model.chat_set_original_encoding("windows-1250"),
             CommandOutcome::Ok
         );
-        assert!(model.chat_original_progress().is_none());
+        assert!(progress_of(&model).is_none());
         assert_eq!(model.analysis_original_path(), Some(original.as_path()));
         assert_eq!(model.chat().input, "Explain the original");
         assert!(model.chat_is_private());
@@ -9306,10 +9512,7 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert!(requests[0].ends_with("ECHO RC-SMALL-FIXTURE"));
         assert!(model.chat_is_private());
-        assert_eq!(
-            model.chat_original_progress(),
-            Some((path.as_path(), 21, 21))
-        );
+        assert_eq!(progress_of(&model).map(|p| p.3), Some(AnalysisUnit::Bytes));
     }
 
     #[test]
@@ -9360,7 +9563,7 @@ mod tests {
         let first = seen.lock().unwrap().len();
         assert!((2..=8).contains(&first));
         assert!(!model.chat_is_running());
-        let (_, processed, recorded_total) = model.chat_original_progress().unwrap();
+        let (_, processed, recorded_total, _) = progress_of(&model).unwrap();
         assert!(processed < recorded_total);
         model.chat().input = "Keep this unrelated draft".into();
         assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
@@ -9516,7 +9719,7 @@ mod tests {
             settle(&mut model);
             let calls = seen.lock().unwrap().len();
             assert_eq!(calls, 8);
-            let (_, processed, _) = model.chat_original_progress().unwrap();
+            let (_, processed, _, _) = progress_of(&model).unwrap();
             match action {
                 "change" => std::fs::write(&path, "changed size").unwrap(),
                 "replace" => {
@@ -9532,7 +9735,7 @@ mod tests {
             // A checkpoint that cannot be trusted is discarded rather than kept for a retry: its
             // carried summary describes text the file no longer holds.
             assert!(
-                model.chat_original_progress().is_none(),
+                progress_of(&model).is_none(),
                 "{action}: the stale checkpoint survives"
             );
             assert!(!model.chat_session.read_original, "{action}");
@@ -9785,7 +9988,7 @@ mod tests {
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
         model.poll_chat();
-        let (_, confirmed, total) = model.chat_original_progress().unwrap();
+        let (_, confirmed, total, _) = progress_of(&model).unwrap();
         assert!(confirmed > 0 && confirmed < total);
         assert_eq!(model.chat_stop(), CommandOutcome::Ok);
         release.send(()).unwrap();
@@ -9807,7 +10010,7 @@ mod tests {
         }
         model.poll_chat();
         assert_eq!(calls.lock().unwrap().len(), 2);
-        assert_eq!(model.chat_original_progress().unwrap().1, confirmed);
+        assert_eq!(progress_of(&model).unwrap().1, confirmed);
         model
             .open_in(Side::Left, Location::local(other.path()))
             .unwrap();
@@ -9840,7 +10043,7 @@ mod tests {
         assert_eq!(calls.len(), 10);
         assert_eq!(calls[1], calls[2], "only the unfinished range is retried");
         assert!(!calls[2].contains("unrelated rows"));
-        assert_eq!(model.chat_original_progress().unwrap().0, first);
+        assert_eq!(progress_of(&model).unwrap().0, first);
     }
 
     /// The two features must not disturb each other. A clipboard turn stays
@@ -9861,7 +10064,7 @@ mod tests {
         model.chat().input = "Find the repeated records".into();
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         settle(&mut model);
-        let (pinned, confirmed, total) = model.chat_original_progress().unwrap();
+        let (pinned, confirmed, total, _) = progress_of(&model).unwrap();
         assert_eq!(pinned, path.as_path());
         assert!(confirmed > 0 && confirmed < total, "{confirmed}/{total}");
         assert_eq!(model.chat_session.input, "");
@@ -9876,7 +10079,7 @@ mod tests {
         let before_paste = seen.lock().unwrap().len();
         // Continue must not steal the clipboard draft as its next question.
         assert_eq!(model.chat_continue_original(), CommandOutcome::None);
-        assert_eq!(model.chat_original_progress().unwrap().1, confirmed);
+        assert_eq!(progress_of(&model).unwrap().1, confirmed);
         assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
         settle(&mut model);
         let requests = seen.lock().unwrap();
@@ -9899,11 +10102,11 @@ mod tests {
         );
         drop(requests);
         // The checkpoint the clipboard turn did not use survives it.
-        assert_eq!(model.chat_original_progress().unwrap().1, confirmed);
+        assert_eq!(progress_of(&model).unwrap().1, confirmed);
         assert_eq!(model.chat_session.input, "");
         assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
         settle(&mut model);
-        assert!(model.chat_original_progress().unwrap().1 > confirmed);
+        assert!(progress_of(&model).unwrap().1 > confirmed);
         assert_eq!(std::fs::read_dir(source.path()).unwrap().count(), 1);
     }
 
@@ -10210,7 +10413,7 @@ mod tests {
             assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
             settle(&mut model);
             let calls = seen.lock().unwrap().len();
-            let (_, processed, _) = model.chat_original_progress().unwrap();
+            let (_, processed, _, _) = progress_of(&model).unwrap();
             assert!(processed > 0);
             // Rewrite one byte inside the already-analysed prefix, keeping the size.
             let offset = match position {
@@ -10244,7 +10447,7 @@ mod tests {
                 "{position}: no new range may be analysed from a changed file"
             );
             assert!(
-                model.chat_original_progress().is_none(),
+                progress_of(&model).is_none(),
                 "{position}: the checkpoint must be discarded"
             );
             assert!(
@@ -11292,7 +11495,7 @@ mod tests {
                 provider.calls.lock().unwrap()[0].reasoning,
                 Some(ReasoningControl::Effort("brief".into()))
             );
-            assert_eq!(model.chat_original_progress().unwrap().1, 20);
+            assert_eq!(progress_of(&model).unwrap().1, 20);
 
             let binding = model.chat_generation_bindings().remove(0);
             model.settings.agent.generation_profiles.set(

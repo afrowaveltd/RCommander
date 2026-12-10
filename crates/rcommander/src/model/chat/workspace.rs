@@ -155,9 +155,14 @@ impl Model {
         {
             let verify = || {
                 source.target.validate(&policy, now)?;
+                // A workspace analysis is a byte reader: a container is refused at capture, so
+                // there is always a byte checkpoint here.
+                let checkpoint = source
+                    .byte_checkpoint()
+                    .ok_or_else(rc_core::content_identity::changed)?;
                 source
                     .target
-                    .verify_content(source.checkpoint.fingerprint(), &policy, now)
+                    .verify_content(checkpoint.fingerprint(), &policy, now)
             };
             let coverage = verify().map_err(|reason| {
                 self.tf(

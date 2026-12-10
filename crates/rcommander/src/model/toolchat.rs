@@ -21,6 +21,13 @@
 //! the turn with an explanation instead of running forever.
 
 mod document;
+
+/// What a path's own bytes are, for callers that must choose a reader before opening.
+pub(crate) use document::document_format;
+
+/// The synthetic multi-page document the tests analyse, built by the reader's own test fixture.
+#[cfg(test)]
+pub(crate) use document::synthetic_pdf_pages;
 mod original;
 
 use super::Model;

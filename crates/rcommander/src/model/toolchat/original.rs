@@ -8,6 +8,7 @@ use rc_core::original_text::{MAX_ANALYSIS_RANGE_BYTES, MAX_TEXT_BYTES, TextRead,
 use rc_core::policy::Policy;
 use rc_llm::StreamControl;
 use rc_runtime::{ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
+use rc_viewer::PdfText;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -51,6 +52,26 @@ impl OriginalReadTransport {
             documents: super::document::ApprovedDocuments::default(),
             policy,
             include_source_bytes,
+            max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
+        }
+    }
+
+    /// One already-opened document, for the application's own page-range read.
+    fn one_document(
+        spelling: String,
+        document: Arc<PdfText>,
+        policy: Policy,
+        max_bytes: usize,
+    ) -> Self {
+        Self {
+            targets: BTreeMap::new(),
+            documents: super::document::ApprovedDocuments::from_open(
+                spelling,
+                document,
+                max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
+            ),
+            policy,
+            include_source_bytes: false,
             max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
         }
     }
@@ -124,7 +145,22 @@ impl ToolRound {
     /// call, so cross-referencing a set never becomes an arbitrary path lookup: the
     /// enum is the whole vocabulary the model may mention, and the transport refuses
     /// anything outside it.
-    pub(in crate::model) fn with_original_readers(mut self, targets: Vec<Arc<TextTarget>>) -> Self {
+    pub(in crate::model) fn with_original_readers(self, targets: Vec<Arc<TextTarget>>) -> Self {
+        self.readers(targets, true)
+    }
+
+    /// The same readers, for the application's own progressive analysis.
+    ///
+    /// A progressive turn never offers its tool list to the model — the pass assembles every request
+    /// itself — so the only thing classifying documents here would achieve is opening (and hashing) a
+    /// PDF a second time on the path the owner is waiting on. The pass opens it once and reads page
+    /// ranges through the broker instead. A container is still kept away from the byte reader, so no
+    /// reader is ever offered a file it cannot honestly read.
+    pub(in crate::model) fn with_progressive_readers(self, targets: Vec<Arc<TextTarget>>) -> Self {
+        self.readers(targets, false)
+    }
+
+    fn readers(mut self, targets: Vec<Arc<TextTarget>>, open_documents: bool) -> Self {
         // Split by what each file's own bytes are, before either reader is offered. A document must
         // never reach the byte reader: decoding a PDF's container is not reading the document, and a
         // model given object syntax will reason about the container instead of its content.
@@ -137,7 +173,11 @@ impl ToolRound {
                 )
             })
             .collect();
-        let documents = super::document::ApprovedDocuments::classify(&approved);
+        let documents = if open_documents {
+            super::document::ApprovedDocuments::classify(&approved)
+        } else {
+            super::document::ApprovedDocuments::default()
+        };
         let document_tool = documents.offered();
         let targets: Vec<Arc<TextTarget>> = targets
             .into_iter()
@@ -266,6 +306,60 @@ impl ToolRound {
             ToolOutcome::Ran { result, .. } => {
                 serde_json::from_value(result).map_err(|error| error.to_string())
             }
+            ToolOutcome::Denied { denial, .. } => Err(denial.message),
+            ToolOutcome::NeedsApproval { question, .. } => Err(question),
+            ToolOutcome::Failed { error, .. } => Err(error),
+        }
+    }
+
+    /// Read one page range of an approved document on the application's own behalf.
+    ///
+    /// The same broker, audit and policy path the byte reader uses, with the page vocabulary on the
+    /// other side: a document read by the application is not a privileged operation that skips the
+    /// checks a selected file goes through. `max_bytes` is the analysis room this request may use, so
+    /// a schedule of page requests can carry more than the model-facing tool's single payload while
+    /// still being bounded by the budget that authorised it.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::model) fn read_document_range(
+        &self,
+        document: &Arc<PdfText>,
+        spelling: &str,
+        first: u32,
+        last: u32,
+        max_bytes: usize,
+        connection: Option<&str>,
+        control: &StreamControl,
+    ) -> Result<super::document::PageRead, String> {
+        let mut request = ToolCallRequest::new(
+            format!(
+                "analysis-document-{}-{}",
+                std::process::id(),
+                super::NEXT_TOOL_CALL.fetch_add(1, Ordering::Relaxed)
+            ),
+            SERVER,
+            super::document::TOOL,
+            json!({"path": spelling, "first_page": first, "last_page": last}),
+        );
+        request.danger = Some(Danger::ReadOnly);
+        request.trust = ToolTrust::Allow;
+        request.model.clone_from(&self.model);
+        request.connection_id = connection.map(str::to_string);
+        let mut audit = self.audit.clone();
+        let transport = OriginalReadTransport::one_document(
+            spelling.to_owned(),
+            document.clone(),
+            self.policy.clone(),
+            max_bytes,
+        );
+        match ToolBroker::new(transport).call_controlled(
+            &self.policy,
+            &mut audit,
+            &request,
+            control,
+            || chrono::Utc::now().timestamp(),
+            || self.admit(control),
+        ) {
+            ToolOutcome::Ran { result, .. } => super::document::PageRead::from_json(&result),
             ToolOutcome::Denied { denial, .. } => Err(denial.message),
             ToolOutcome::NeedsApproval { question, .. } => Err(question),
             ToolOutcome::Failed { error, .. } => Err(error),

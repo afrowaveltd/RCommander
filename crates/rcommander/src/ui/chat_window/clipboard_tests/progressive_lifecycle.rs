@@ -158,9 +158,10 @@ fn settled_original_analysis_consolidates_through_routed_chat_and_copies_one_ans
         let (mut harness, backend, total) = lifecycle_fixture(embedded);
         start_reading(&mut harness, embedded);
         let model = &harness.state().0;
-        let (_, covered, _) = model
+        let covered = model
             .chat_original_progress()
-            .unwrap_or_else(|| panic!("reading did not start: {:?}", model.last_error));
+            .unwrap_or_else(|| panic!("reading did not start: {:?}", model.last_error))
+            .processed;
         assert!(covered > 0 && covered < total);
         let prefix = model.chat_analysis_evidence(0).to_vec();
         assert_eq!(prefix.len(), rc_runtime::original_analysis::RANGES_PER_PASS);
@@ -180,7 +181,7 @@ fn settled_original_analysis_consolidates_through_routed_chat_and_copies_one_ans
         finish_reading(&mut harness);
 
         let model = &harness.state().0;
-        assert_eq!(model.chat_original_progress().unwrap().1, total);
+        assert_eq!(model.chat_original_progress().unwrap().processed, total);
         let evidence = model.chat_analysis_evidence(0);
         assert!(evidence.starts_with(&prefix));
         let end = evidence.iter().fold(0, |offset, finding| {
@@ -282,7 +283,7 @@ fn failed_automatic_synthesis_leaves_confirmed_findings_copyable_on_both_surface
         start_reading(&mut harness, embedded);
         finish_reading(&mut harness);
         let model = &harness.state().0;
-        assert_eq!(model.chat_original_progress().unwrap().1, total);
+        assert_eq!(model.chat_original_progress().unwrap().processed, total);
         assert!(model.chat_session.response_is_incomplete());
         assert!(model.chat_session.analysis_provisional().is_none());
         assert!(
@@ -332,7 +333,7 @@ fn partial_answer_uses_the_confirmed_prefix_and_reading_can_resume() {
         let (mut harness, backend, total) = lifecycle_fixture(embedded);
         start_reading(&mut harness, embedded);
         let model = &harness.state().0;
-        let covered = model.chat_original_progress().unwrap().1;
+        let covered = model.chat_original_progress().unwrap().processed;
         let prefix = model.chat_analysis_evidence(0).to_vec();
         let before = backend.requests.lock().unwrap().len();
 
@@ -340,7 +341,7 @@ fn partial_answer_uses_the_confirmed_prefix_and_reading_can_resume() {
         click(&mut harness, "workspace.synthesis.summarize");
         settle(&mut harness);
         let model = &harness.state().0;
-        assert_eq!(model.chat_original_progress().unwrap().1, covered);
+        assert_eq!(model.chat_original_progress().unwrap().processed, covered);
         assert!(covered < total);
         assert_eq!(model.chat_analysis_evidence(0), prefix);
         {
@@ -359,7 +360,7 @@ fn partial_answer_uses_the_confirmed_prefix_and_reading_can_resume() {
 
         finish_reading(&mut harness);
         let model = &harness.state().0;
-        assert_eq!(model.chat_original_progress().unwrap().1, total);
+        assert_eq!(model.chat_original_progress().unwrap().processed, total);
         assert!(model.chat_analysis_evidence(0).starts_with(&prefix));
         assert!(
             model
@@ -377,7 +378,12 @@ fn partial_answer_uses_the_confirmed_prefix_and_reading_can_resume() {
 fn ending_a_paused_analysis_keeps_coverage_and_disables_further_work() {
     let (mut harness, backend, total) = lifecycle_fixture(true);
     start_reading(&mut harness, true);
-    let covered = harness.state().0.chat_original_progress().unwrap().1;
+    let covered = harness
+        .state()
+        .0
+        .chat_original_progress()
+        .unwrap()
+        .processed;
     assert!(covered > 0 && covered < total);
     let before = backend.requests.lock().unwrap().len();
     let control = harness.state().0.t("workspace.synthesis.end");
@@ -389,7 +395,7 @@ fn ending_a_paused_analysis_keeps_coverage_and_disables_further_work() {
 
     let model = &harness.state().0;
     assert!(!model.chat_can_continue_analysis());
-    assert_eq!(model.chat_original_progress().unwrap().1, covered);
+    assert_eq!(model.chat_original_progress().unwrap().processed, covered);
     assert_eq!(backend.requests.lock().unwrap().len(), before);
     assert!(copied_response(&mut harness, true).contains("NORTH-ALDER"));
 }
@@ -403,7 +409,7 @@ fn retry_uses_evidence_without_reading_and_rejects_changed_sources() {
         start_reading(&mut harness, true);
         finish_reading(&mut harness);
         let model = &harness.state().0;
-        assert_eq!(model.chat_original_progress().unwrap().1, total);
+        assert_eq!(model.chat_original_progress().unwrap().processed, total);
         assert!(model.chat_session.response_is_incomplete());
         let before = backend.requests.lock().unwrap().len();
         if changed {
@@ -417,7 +423,7 @@ fn retry_uses_evidence_without_reading_and_rejects_changed_sources() {
         let recorded = backend.requests.lock().unwrap();
         if changed {
             assert_eq!(recorded.len(), before);
-            assert_eq!(model.chat_original_progress().unwrap().1, 0);
+            assert_eq!(model.chat_original_progress().unwrap().processed, 0);
             assert!(model.chat_analysis_evidence(0).is_empty());
             assert!(model.chat_session.response_fragments().next().is_none());
         } else {
@@ -427,7 +433,7 @@ fn retry_uses_evidence_without_reading_and_rejects_changed_sources() {
                     .iter()
                     .all(|(_, request)| !is_reading(request))
             );
-            assert_eq!(model.chat_original_progress().unwrap().1, total);
+            assert_eq!(model.chat_original_progress().unwrap().processed, total);
         }
         drop(recorded);
         if !changed {
@@ -481,7 +487,12 @@ fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
         let (mut harness, backend, _) = lifecycle_fixture(true);
         start_reading(&mut harness, true);
         let before = backend.requests.lock().unwrap().len();
-        let coverage = harness.state().0.chat_original_progress().unwrap().1;
+        let coverage = harness
+            .state()
+            .0
+            .chat_original_progress()
+            .unwrap()
+            .processed;
         let (entered, wait) = mpsc::channel();
         let (release, resume) = mpsc::channel();
         *backend.stage_gate.lock().unwrap() = Some(StageGate { entered, resume });
@@ -525,7 +536,7 @@ fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
                 .all(|line| !line.text.contains("Consolidated records:"))
         );
         if cancel {
-            assert_eq!(model.chat_original_progress().unwrap().1, coverage);
+            assert_eq!(model.chat_original_progress().unwrap().processed, coverage);
             assert!(!model.chat_can_continue_analysis());
             assert!(copied_response(&mut harness, true).contains("NORTH-ALDER"));
         } else {

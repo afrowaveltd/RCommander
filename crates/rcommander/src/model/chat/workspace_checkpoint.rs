@@ -407,7 +407,10 @@ impl LiveCheckpoint {
             if saved.changed
                 || saved.relative != source.name
                 || digest != saved.fingerprint
-                || &prefix != source.checkpoint.fingerprint()
+                || source
+                    .byte_checkpoint()
+                    .map(|checkpoint| checkpoint.fingerprint())
+                    != Some(&prefix)
             {
                 return Err((source.name.clone(), rc_core::content_identity::changed()));
             }
@@ -1096,7 +1099,7 @@ impl Model {
                 return Err(self.tf("workspace.checkpoint.changed", &[("source", &source.name)]));
             }
             if let Some(last) = saved.findings.last() {
-                source.checkpoint = AnalysisCheckpoint::restored(prefix, &last.text);
+                source.restore_byte_checkpoint(AnalysisCheckpoint::restored(prefix, &last.text));
                 // The durable record already pairs each span with its text; it becomes the same
                 // finding record the worker and the session use, so a restored analysis has
                 // consistent evidence rather than two collections that could disagree.
@@ -1114,7 +1117,10 @@ impl Model {
                     .collect();
                 source.reads = saved.findings.len() as u64;
                 source.completed = saved.complete();
-                sources.record_checkpoint(source.id, source.checkpoint.clone());
+                if let Some(checkpoint) = source.byte_checkpoint() {
+                    let checkpoint = checkpoint.clone();
+                    sources.record_checkpoint(source.id, checkpoint);
+                }
             }
         }
         if restart {

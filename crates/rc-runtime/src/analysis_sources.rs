@@ -29,6 +29,51 @@ use rc_core::original_text::TextTarget;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The unit a source's coverage is counted in.
+///
+/// A text file is read in bytes and a paginated document in pages, and the two are not
+/// interchangeable: `covered = 4, total = 10` means four of ten pages *or* four of ten bytes, and a
+/// sentence that says "4 of 10 bytes" about a document is wrong in the way that matters — it tells
+/// the owner the reader stopped almost immediately when it read four whole pages. The unit travels
+/// with the numbers so no surface has to guess it from the reader that produced them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceUnit {
+    #[default]
+    Bytes,
+    Pages,
+}
+
+impl SourceUnit {
+    /// The noun this unit's counts are measured in.
+    pub fn noun(self) -> &'static str {
+        match self {
+            SourceUnit::Bytes => "bytes",
+            SourceUnit::Pages => "pages",
+        }
+    }
+
+    /// The noun used where the source itself is described rather than its progress.
+    pub fn original(self) -> &'static str {
+        match self {
+            SourceUnit::Bytes => "original bytes",
+            SourceUnit::Pages => "pages",
+        }
+    }
+}
+
+/// Page coverage of one document source.
+///
+/// Pages are not derived from bytes and never converted to them: the document declares how many
+/// pages it has, and the reader commits one contiguous page range at a time. A source that has no
+/// text layer still has pages, which is why this is progress rather than an estimate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageCoverage {
+    /// Pages with a committed report.
+    pub covered: u32,
+    /// Pages the document declares.
+    pub total: u32,
+}
+
 /// How many sources one conversation may hold at once.
 pub const MAX_SOURCES: usize = 16;
 /// The aggregate original bytes one conversation may hold at once.
@@ -96,7 +141,11 @@ pub struct AnalysisSource {
     canonical: PathBuf,
     /// The pinned, policy-checked reader. `None` once the handle is released.
     target: Option<Arc<TextTarget>>,
+    /// Byte coverage of a text source. A document's progress is [`Self::pages`] instead; its byte
+    /// checkpoint stays empty because no byte of its container was ever read as text.
     checkpoint: AnalysisCheckpoint,
+    /// Page coverage of a document source, `None` for a text source.
+    pages: Option<PageCoverage>,
     state: SourceState,
     total_bytes: u64,
 }
@@ -154,8 +203,40 @@ impl AnalysisSource {
     }
 
     /// Original bytes with a committed report. This is coverage, not a guess.
+    ///
+    /// Zero for a document source: its container was never read as text, so claiming byte coverage
+    /// for it would be a number nobody measured.
     pub fn covered_bytes(&self) -> u64 {
         self.checkpoint.next_offset().min(self.total_bytes)
+    }
+
+    /// What this source's progress is counted in.
+    pub fn unit(&self) -> SourceUnit {
+        match self.pages {
+            Some(_) => SourceUnit::Pages,
+            None => SourceUnit::Bytes,
+        }
+    }
+
+    /// Page coverage of a document source.
+    pub fn pages(&self) -> Option<PageCoverage> {
+        self.pages
+    }
+
+    /// How much of this source is covered, in its own unit.
+    pub fn covered_units(&self) -> u64 {
+        match self.pages {
+            Some(pages) => u64::from(pages.covered),
+            None => self.covered_bytes(),
+        }
+    }
+
+    /// How much of this source exists, in its own unit.
+    pub fn total_units(&self) -> u64 {
+        match self.pages {
+            Some(pages) => u64::from(pages.total),
+            None => self.total_bytes,
+        }
     }
 
     pub fn checkpoint(&self) -> &AnalysisCheckpoint {
@@ -184,6 +265,7 @@ impl AnalysisSource {
     fn release(&mut self, state: SourceState) {
         self.target = None;
         self.checkpoint.invalidate();
+        self.pages = None;
         self.state = state;
     }
 }
@@ -230,13 +312,23 @@ impl Reconcile {
 }
 
 /// Per-source and aggregate progress, so a partial answer can say what is missing.
+///
+/// Byte and page totals are reported separately rather than added: a set can hold a text file and a
+/// document, and a single number that mixed them would describe neither. A surface shows the unit
+/// the open turn is actually reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SetCoverage {
     pub sources: usize,
     pub complete_sources: usize,
     pub covered_bytes: u64,
     pub total_bytes: u64,
-    /// True only when every source has analysed every byte.
+    /// Pages with a committed report, across the set's document sources.
+    pub covered_pages: u64,
+    /// Pages the set's document sources declare.
+    pub total_pages: u64,
+    /// How many sources of this set are documents read page by page.
+    pub page_sources: usize,
+    /// True only when every source has analysed every unit it holds.
     pub complete: bool,
 }
 
@@ -369,6 +461,7 @@ impl AnalysisSourceSet {
                 canonical,
                 target: Some(Arc::new(target)),
                 checkpoint: AnalysisCheckpoint::default(),
+                pages: None,
                 state: SourceState::Pending,
                 total_bytes,
             };
@@ -417,6 +510,9 @@ impl AnalysisSourceSet {
         for source in &mut self.sources {
             if source.target.is_some() {
                 source.checkpoint = AnalysisCheckpoint::default();
+                if let Some(pages) = &mut source.pages {
+                    pages.covered = 0;
+                }
                 source.state = SourceState::Pending;
             }
         }
@@ -557,10 +653,22 @@ impl AnalysisSourceSet {
     pub fn coverage(&self) -> SetCoverage {
         let mut covered: u64 = 0;
         let mut total: u64 = 0;
+        let mut covered_pages: u64 = 0;
+        let mut total_pages: u64 = 0;
+        let mut page_sources = 0usize;
         let mut complete_sources = 0usize;
         for source in &self.sources {
-            covered = covered.saturating_add(source.covered_bytes());
-            total = total.saturating_add(source.total_bytes());
+            match source.pages() {
+                Some(pages) => {
+                    covered_pages = covered_pages.saturating_add(u64::from(pages.covered));
+                    total_pages = total_pages.saturating_add(u64::from(pages.total));
+                    page_sources += 1;
+                }
+                None => {
+                    covered = covered.saturating_add(source.covered_bytes());
+                    total = total.saturating_add(source.total_bytes());
+                }
+            }
             if source.state.is_complete() {
                 complete_sources += 1;
             }
@@ -570,6 +678,9 @@ impl AnalysisSourceSet {
             complete_sources,
             covered_bytes: covered,
             total_bytes: total,
+            covered_pages,
+            total_pages,
+            page_sources,
             complete: !self.sources.is_empty()
                 && self.sources.iter().all(|source| source.state.is_complete()),
         }
@@ -622,6 +733,23 @@ impl AnalysisSourceSet {
             let total = source.total_bytes;
             source.checkpoint = checkpoint;
             source.state = if source.covered_bytes() >= total {
+                SourceState::Complete
+            } else {
+                SourceState::Reading
+            };
+        }
+    }
+
+    /// Adopt a page checkpoint the document reader has already validated and committed.
+    ///
+    /// The same contract as [`Self::record_checkpoint`] for a paginated source: the worker owns the
+    /// reading, and this keeps the conversation's own view of the set in step so the panel shows the
+    /// reader's real page coverage rather than a second reader's guess.
+    pub fn record_pages(&mut self, id: SourceId, covered: u32, total: u32) {
+        if let Some(source) = self.source_mut(id) {
+            let covered = covered.min(total);
+            source.pages = Some(PageCoverage { covered, total });
+            source.state = if covered >= total && total > 0 {
                 SourceState::Complete
             } else {
                 SourceState::Reading
@@ -970,6 +1098,55 @@ mod tests {
         assert_eq!(problems[0].0, ids[0]);
         assert_eq!(problems[0].2, SourceProblem::Missing);
         assert!(!set.coverage().complete);
+    }
+
+    #[test]
+    fn a_document_source_is_measured_in_pages_and_never_in_container_bytes() {
+        let fixture = Fixture::new();
+        // A document's container is only a few hundred bytes; its page count is what progress means.
+        let (_, a) = fixture.target("report.pdf", "a small container\n");
+        let (_, b) = fixture.target("notes.txt", "a text body\n");
+        let mut set = AnalysisSourceSet::new(SourceLimits::default());
+        let ids = set.add(vec![a, b]);
+        assert_eq!(set.source(ids[0]).unwrap().unit(), SourceUnit::Bytes);
+
+        // The reader reports two of five pages covered.
+        set.record_pages(ids[0], 2, 5);
+        let document = set.source(ids[0]).unwrap();
+        assert_eq!(document.unit(), SourceUnit::Pages);
+        assert_eq!(
+            document.pages(),
+            Some(PageCoverage {
+                covered: 2,
+                total: 5
+            })
+        );
+        assert_eq!(document.covered_units(), 2);
+        assert_eq!(document.total_units(), 5);
+        assert_eq!(
+            document.covered_bytes(),
+            0,
+            "no byte of the container was read as text"
+        );
+        assert_eq!(document.state(), SourceState::Reading);
+
+        let coverage = set.coverage();
+        // The two units are reported beside each other, not added together.
+        assert_eq!(coverage.page_sources, 1);
+        assert_eq!(coverage.covered_pages, 2);
+        assert_eq!(coverage.total_pages, 5);
+        assert_eq!(coverage.covered_bytes, 0);
+        assert_eq!(coverage.total_bytes, "a text body\n".len() as u64);
+        assert_eq!(coverage.complete_sources, 0);
+        assert!(!coverage.complete);
+
+        // The last page finishes the document and the set.
+        set.record_pages(ids[0], 5, 5);
+        assert_eq!(set.source(ids[0]).unwrap().state(), SourceState::Complete);
+        assert!(!set.coverage().complete, "the text source is still unread");
+        assert_eq!(set.coverage().complete_sources, 1);
+        // The text source's own progress is still bytes, and record_pages never touched it.
+        assert_eq!(set.source(ids[1]).unwrap().unit(), SourceUnit::Bytes);
     }
 
     #[test]

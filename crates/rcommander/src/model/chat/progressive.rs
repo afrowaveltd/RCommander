@@ -11,19 +11,22 @@
 mod synthesis;
 
 use super::generation::AnalysisContextDiagnostics;
-use super::{ChatEvent, RangeCommit};
+use super::{ChatEvent, RangeCommit, RangeCoverage};
 use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
 use rc_core::generation::WorkingContextSource;
-use rc_core::original_text::TextTarget;
+use rc_core::original_text::{TextRead, TextTarget};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
-use rc_runtime::analysis_sources::{SourceId, SourceSnapshot};
+use rc_runtime::analysis_sources::{SourceId, SourceSnapshot, SourceUnit};
+use rc_runtime::document_analysis::{PageCheckpoint, PageText};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
 };
 use rc_runtime::workspace_synthesis::SynthesisRequestBudget;
+use rc_viewer::PdfText;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// A workspace-relative name with `/` separators, as the manifest writes them.
 ///
@@ -39,11 +42,64 @@ fn portable_relative(path: &std::path::Path) -> String {
         .join("/")
 }
 
-/// One committed finding: the model's report and the verified byte span it was produced from.
+/// How one source is read, and everything that source's own progress depends on.
+///
+/// The two variants are two vocabularies, not two engines: a text file is read in bounded byte
+/// ranges and a paginated document in page ranges, and each keeps the checkpoint of the schedule it
+/// belongs to. Keeping them in one enum is what stops a PDF from being offered to the byte reader,
+/// which would decode its container and invite the model to reason about object syntax instead of
+/// the document.
+#[derive(Clone)]
+pub(super) enum SourceReader {
+    Bytes(AnalysisCheckpoint),
+    Pages(Box<PageSource>),
+}
+
+/// A document being read page by page.
+#[derive(Clone)]
+pub(super) struct PageSource {
+    /// Pages the document declares, once it has been opened.
+    ///
+    /// `None` until the worker opens it: opening runs the extractor and hashes the file, which must
+    /// not happen on the thread drawing the window.
+    pub total: Option<u32>,
+    pub checkpoint: PageCheckpoint,
+    /// The opened document, shared by every clone of this session so one turn opens it once.
+    pub document: Option<Arc<PdfText>>,
+    /// Set when the document cannot be read at all. The reason is a key in the viewer's own
+    /// vocabulary: a missing extractor is a gap in the installation and an encrypted file is not.
+    pub unreadable: Option<Unreadable>,
+}
+
+/// Why a document cannot take part in this analysis, in the words a surface localizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Unreadable {
+    /// What happened, e.g. `viewer.document.encrypted`.
+    pub key: &'static str,
+    /// The missing component, when something is missing from the installation.
+    pub component: Option<&'static str>,
+    /// How to obtain it, when there is something to obtain.
+    pub obtain: Option<&'static str>,
+}
+
+impl SourceReader {
+    fn unit(&self) -> SourceUnit {
+        match self {
+            SourceReader::Bytes(_) => SourceUnit::Bytes,
+            SourceReader::Pages(_) => SourceUnit::Pages,
+        }
+    }
+}
+
+/// One committed finding: the model's report and the verified span it was produced from.
 ///
 /// They are one record because they are one fact. Kept as two parallel collections — reports here,
 /// spans there — they can drift, and a drift is not cosmetic: `WorkspaceSynthesis` refuses a source
 /// whose reports and spans do not match, so a drifted analysis silently loses its answer.
+///
+/// The span is half-open and counted in the source's own unit: byte offsets of a text file, or
+/// zero-based pages (`start = 0` is page 1). It is zero-based for pages because contiguity is what
+/// the synthesis checks, and a schedule that starts at `1` would look like a gap.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeFinding {
     /// The verified span this finding covers, within its own source.
@@ -64,11 +120,11 @@ pub(super) struct ProgressiveSource {
     pub name: String,
     pub path: PathBuf,
     pub target: Arc<TextTarget>,
-    pub checkpoint: AnalysisCheckpoint,
+    pub reader: SourceReader,
     /// Set when this source stopped contributing, so the set can say which one and why
     /// while the remaining sources keep being read.
     pub failed: Option<AnalysisError>,
-    /// True once every byte of this source has a committed report.
+    /// True once every unit of this source has a committed report.
     pub completed: bool,
     /// How many ranges this source has committed. A verified empty original is a real
     /// result, so "no bytes left" alone would schedule it forever without ever asking
@@ -84,20 +140,59 @@ pub(super) struct ProgressiveSource {
 
 impl ProgressiveSource {
     fn pending(&self) -> bool {
-        self.failed.is_none()
-            && (self.reads == 0 || self.checkpoint.next_offset() < self.target.total_bytes())
+        if self.failed.is_some() {
+            return false;
+        }
+        match &self.reader {
+            SourceReader::Bytes(checkpoint) => {
+                self.reads == 0 || checkpoint.next_offset() < self.target.total_bytes()
+            }
+            SourceReader::Pages(pages) => match pages.total {
+                // Not opened yet is exactly "there is reading to do".
+                None => pages.unreadable.is_none(),
+                Some(total) => self.reads == 0 || !pages.checkpoint.complete(total),
+            },
+        }
     }
 
-    fn prompt_ref(&self) -> SourceRef<'_> {
-        SourceRef {
-            index: self.index,
-            count: self.count,
-            name: &self.name,
+    /// What this source's progress is counted in.
+    pub(super) fn unit(&self) -> SourceUnit {
+        self.reader.unit()
+    }
+
+    /// How much of this source has a committed report, in its own unit.
+    pub(super) fn covered_units(&self) -> u64 {
+        match &self.reader {
+            SourceReader::Bytes(checkpoint) => {
+                checkpoint.next_offset().min(self.target.total_bytes())
+            }
+            SourceReader::Pages(pages) => u64::from(pages.checkpoint.covered_pages()),
+        }
+    }
+
+    /// How much of this source exists, in its own unit.
+    ///
+    /// A document that has not been opened yet reports the pages it was last known to have, which is
+    /// none: claiming a page count before the document was read would be a guess presented as a
+    /// measurement.
+    pub(super) fn total_units(&self) -> u64 {
+        match &self.reader {
+            SourceReader::Bytes(_) => self.target.total_bytes(),
+            SourceReader::Pages(pages) => u64::from(pages.total.unwrap_or(0)),
         }
     }
 
     fn invalidate(&mut self, emit: &mut dyn FnMut(ChatEvent)) {
-        self.checkpoint.invalidate();
+        match &mut self.reader {
+            SourceReader::Bytes(checkpoint) => checkpoint.invalidate(),
+            SourceReader::Pages(pages) => {
+                pages.checkpoint.restart();
+                // A document that changed under the run has different pages, so the opened
+                // extraction is discarded rather than reused with an old page count.
+                pages.document = None;
+                pages.total = None;
+            }
+        }
         self.findings.clear();
         self.completed = false;
         self.failed = Some(AnalysisError::SourceChanged);
@@ -107,6 +202,146 @@ impl ProgressiveSource {
             error: AnalysisError::SourceChanged,
         });
     }
+
+    /// Commit one accepted report to this source's own schedule.
+    ///
+    /// The checkpoint validates the range it is given: a page or byte range that does not continue
+    /// where coverage ended is refused here rather than stored, so the next request cannot be built
+    /// on a span nothing read.
+    fn commit(
+        &mut self,
+        commit: &AttemptCommit,
+        report: &str,
+        budget: &AnalysisBudget,
+    ) -> Result<(), AnalysisError> {
+        match (commit, &mut self.reader) {
+            (AttemptCommit::Bytes { range, total }, SourceReader::Bytes(checkpoint)) => {
+                checkpoint.accept(range, *total, report, budget)
+            }
+            (
+                AttemptCommit::Pages {
+                    pages,
+                    range,
+                    total,
+                },
+                SourceReader::Pages(source),
+            ) => source
+                .checkpoint
+                .accept(range, pages, *total, report, budget),
+            _ => Err(AnalysisError::InvalidRange),
+        }
+    }
+
+    /// The coverage this commit established, for the window's own copy of the session.
+    ///
+    /// It is read back from the checkpoint after the commit rather than constructed from the range,
+    /// so the number the window shows is the number the reader will resume from.
+    fn coverage(&self, commit: &AttemptCommit) -> RangeCoverage {
+        match (&self.reader, commit) {
+            (SourceReader::Bytes(checkpoint), _) => RangeCoverage::Bytes(checkpoint.clone()),
+            (SourceReader::Pages(source), AttemptCommit::Pages { range, total, .. }) => {
+                RangeCoverage::Pages {
+                    checkpoint: source.checkpoint.clone(),
+                    first: range.first_page,
+                    last: range.last_page,
+                    total: *total,
+                }
+            }
+            // A byte commit cannot describe a page source. Reporting an empty page checkpoint is
+            // the only answer that claims nothing.
+            (SourceReader::Pages(_), _) => RangeCoverage::Pages {
+                checkpoint: PageCheckpoint::new(),
+                first: 1,
+                last: 0,
+                total: 0,
+            },
+        }
+    }
+
+    /// True when this source is a document that cannot be read at all.
+    fn is_unreadable(&self) -> bool {
+        match &self.reader {
+            SourceReader::Pages(pages) => pages.unreadable.is_some(),
+            SourceReader::Bytes(_) => false,
+        }
+    }
+
+    /// The byte checkpoint, when this source is read as text.
+    pub(super) fn byte_checkpoint(&self) -> Option<&AnalysisCheckpoint> {
+        match &self.reader {
+            SourceReader::Bytes(checkpoint) => Some(checkpoint),
+            SourceReader::Pages(_) => None,
+        }
+    }
+
+    /// Put a restored byte checkpoint back on a text source.
+    ///
+    /// A document has no byte checkpoint to restore: its progress is pages, and a workspace resume
+    /// never reaches this path because a container inside a workspace is refused rather than read.
+    pub(super) fn restore_byte_checkpoint(&mut self, checkpoint: AnalysisCheckpoint) {
+        if let SourceReader::Bytes(current) = &mut self.reader {
+            *current = checkpoint;
+        }
+    }
+
+    /// Discard this source's own progress without emitting anything.
+    ///
+    /// Used by the window when the failure has already been reported: the checkpoint must go, but a
+    /// second `AnalysisSourceFailed` for the same source would be a duplicate line in the transcript.
+    pub(super) fn clear_reader(&mut self) {
+        match &mut self.reader {
+            SourceReader::Bytes(checkpoint) => checkpoint.invalidate(),
+            SourceReader::Pages(pages) => {
+                pages.checkpoint.restart();
+                pages.document = None;
+                pages.total = None;
+            }
+        }
+    }
+
+    /// Adopt a checkpoint the worker committed for this source.
+    pub(super) fn adopt(&mut self, coverage: RangeCoverage) {
+        match (coverage, &mut self.reader) {
+            (RangeCoverage::Bytes(checkpoint), SourceReader::Bytes(current)) => {
+                *current = checkpoint;
+            }
+            (
+                RangeCoverage::Pages {
+                    checkpoint, total, ..
+                },
+                SourceReader::Pages(pages),
+            ) => {
+                pages.checkpoint = checkpoint;
+                pages.total = Some(total);
+            }
+            // A worker and a session that disagree about the reader is a defect, not a state to
+            // paper over: the checkpoint is dropped rather than applied to the wrong schedule.
+            (_, reader) => *reader = SourceReader::Bytes(AnalysisCheckpoint::default()),
+        }
+    }
+}
+
+/// The reader a selected path gets: page ranges for a document, byte ranges for text.
+///
+/// The decision is made from the file's own bytes rather than its name, and it is made once, when the
+/// turn is frozen, so no later request can change how a source is read. A container inside a
+/// workspace is refused rather than read as bytes: the workspace journal records byte coverage, and
+/// storing page numbers in it would make a resumed analysis claim a coverage it never had.
+fn reader_for(path: &std::path::Path, workspace: bool) -> SourceReader {
+    if crate::model::toolchat::document_format(path).is_none() {
+        return SourceReader::Bytes(AnalysisCheckpoint::default());
+    }
+    let unreadable = workspace.then_some(Unreadable {
+        key: "workspace.read_document_pending",
+        component: None,
+        obtain: None,
+    });
+    SourceReader::Pages(Box::new(PageSource {
+        total: None,
+        checkpoint: PageCheckpoint::new(),
+        document: None,
+        unreadable,
+    }))
 }
 
 #[derive(Clone)]
@@ -169,7 +404,7 @@ impl ProgressiveSession {
                     ),
                 path: frozen.path.clone(),
                 target: frozen.handle.clone(),
-                checkpoint: AnalysisCheckpoint::default(),
+                reader: reader_for(&frozen.path, workspace.is_some()),
                 failed: None,
                 completed: false,
                 reads: 0,
@@ -330,9 +565,14 @@ impl ProgressivePass {
 
     /// Read up to one pass worth of ranges and hand the session back.
     ///
-    /// The session is returned because what it accumulated — every report, with the byte span it
-    /// covers — is the input of the consolidation that follows; the caller owns both halves of the
-    /// lifecycle.
+    /// The session is returned because what it accumulated — every report, with the span it covers —
+    /// is the input of the consolidation that follows; the caller owns both halves of the lifecycle.
+    ///
+    /// One loop serves both readers. What differs between a text file and a document is how a
+    /// request is prepared and committed, not how a turn is run: the retry policy, the length-stop
+    /// handling, the admission checks and the cancellation path are the same facts for both, and
+    /// stating them twice is how one of the two readers ends up with a weaker guarantee than the
+    /// other.
     fn run<F, R>(
         &mut self,
         round: &ToolRound,
@@ -350,6 +590,8 @@ impl ProgressivePass {
         // make: it survives a same-size rewrite with a restored modification time, and
         // on Windows it is the only content check available at all.
         self.verify_checkpoints(round, control, emit)?;
+        // A document is opened once, here, and every page range of this pass reuses it.
+        self.open_documents(round, control, emit)?;
         let mut last_reply = None;
         let budget = self.budget();
         // The turn's numbers, before any request is built: what a failure reports later is then
@@ -396,112 +638,55 @@ impl ProgressivePass {
             let mut retries = 0;
             let mut reduced_to_fit = false;
             loop {
-                let source = &mut self.session.sources[position];
-                let total = source.target.total_bytes();
-                let prompt_ref = source.prompt_ref();
-                let failed = |emit: &mut dyn FnMut(ChatEvent), error| {
-                    emit(ChatEvent::AnalysisError(error));
-                    RoundError::Reported
-                };
-                let input = match source.checkpoint.prepare_measured(
-                    prompt_ref,
+                let attempt = match self.prepare_attempt(
+                    position,
+                    round,
                     instructions,
-                    &self.session.objective,
-                    total,
+                    control,
+                    emit,
                     &budget,
                     output_tokens,
+                    retries,
+                    reduced_to_fit,
                 ) {
-                    Ok(input) => input,
-                    Err((error, refusal)) => {
-                        // What the attempt measured travels with the refusal, so the surface can say
-                        // which bytes were already spent on instructions and how little was left for
-                        // source text. The typed error alone says only which kind of limit it was.
-                        emit(ChatEvent::AnalysisRangeRefused(refusal));
-                        // A window too small for the instructions is a refusal, never an
-                        // over-budget request. Try the smallest output reserve that still
-                        // has room before giving up.
-                        if error == AnalysisError::InputTransportLimit
-                            || reduced_to_fit
-                            || retries != 0
-                        {
-                            return Err(failed(emit, error));
-                        }
-                        let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
-                        if smaller >= output_tokens {
-                            return Err(failed(emit, error));
-                        }
+                    Ok(attempt) => attempt,
+                    Err(AttemptRefusal::RetryBelow(smaller)) => {
                         output_tokens = smaller;
                         reduced_to_fit = true;
                         continue;
                     }
-                };
-                let validate = |target: &TextTarget| {
-                    target.validate(&round.policy, chrono::Utc::now().timestamp())
-                };
-                let range = match round.read_original_range(
-                    &source.target,
-                    source.checkpoint.next_offset(),
-                    input.maximum_bytes,
-                    budget.range_bytes,
-                    self.connection.as_deref(),
-                    control,
-                ) {
-                    Ok(range) => range,
-                    Err(_) if validate(&source.target).is_err() => {
-                        source.invalidate(emit);
-                        if let Some(run) = &reviewed {
-                            run.access.revoke();
-                            return Err(RoundError::Reported);
-                        }
-                        break;
+                    Err(AttemptRefusal::SourceStopped) => break,
+                    Err(AttemptRefusal::Stop) => return Err(RoundError::Reported),
+                    Err(AttemptRefusal::Message(message)) => {
+                        return Err(RoundError::Message(message));
                     }
-                    Err(error) => return Err(RoundError::Message(error)),
                 };
-                if let Some(run) = &reviewed {
-                    let version = run
-                        .workspace_versions
-                        .as_ref()
-                        .and_then(|versions| versions.get(position));
-                    if !version.is_some_and(|version| {
-                        source
-                            .target
-                            .verify_reviewed_range(
-                                &version.fingerprint,
-                                &range,
-                                &round.policy,
-                                chrono::Utc::now().timestamp(),
-                            )
-                            .is_ok()
-                    }) {
-                        run.access.revoke();
-                        source.invalidate(emit);
-                        return Err(RoundError::Reported);
-                    }
-                }
-                let fit_ceiling = input.output_ceiling.min(max_range_output);
-                let request = input.with_range(&range);
-                let range_budget = request.range_budget();
-                let messages = request.into_messages();
+                let source = &self.session.sources[position];
+                let name = source.name.clone();
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
-                if automatic {
+                if automatic && let AttemptCommit::Bytes { range, .. } = &attempt.commit {
                     let (recorded, durable) = std::sync::mpsc::channel();
                     emit(ChatEvent::WorkspaceRangeStarted {
                         source_index: position,
-                        name: source.name.clone(),
+                        name: name.clone(),
                         start: range.start_offset,
                         end: range.next_offset,
                         recorded,
                     });
                     wait_for_checkpoint(durable, control)?;
                 }
-                emit(ChatEvent::AnalysisRangeBudget(range_budget));
+                emit(ChatEvent::AnalysisRangeBudget(attempt.range_budget));
                 let RoundReply { reply, metrics, .. } =
-                    call_once(&messages, &[], Some(output_tokens))?.into();
+                    call_once(&attempt.messages, &[], Some(output_tokens))?.into();
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
+                let source = &mut self.session.sources[position];
+                let validate = |target: &TextTarget| {
+                    target.validate(&round.policy, chrono::Utc::now().timestamp())
+                };
                 if validate(&source.target).is_err() {
                     source.invalidate(emit);
                     if let Some(run) = &reviewed {
@@ -534,11 +719,11 @@ impl ProgressivePass {
                             self.session.edits && length_limited && run.access.can_continue()
                         })
                     {
-                        let ordinary = ordinary_ceiling.min(fit_ceiling);
+                        let ordinary = ordinary_ceiling.min(attempt.output_ceiling);
                         let next = if retries == 0 && ordinary > output_tokens {
                             ordinary
                         } else if extend {
-                            fit_ceiling
+                            attempt.output_ceiling
                         } else {
                             0
                         };
@@ -553,7 +738,7 @@ impl ProgressivePass {
                     }
                     if length_limited || reply.answer_tokens.is_some_and(|n| n >= output_tokens) {
                         emit(ChatEvent::AnalysisOutputLimit {
-                            range: range_budget,
+                            range: attempt.range_budget,
                             generated: reply.answer_tokens,
                             reasoning: metrics.reasoning_tokens,
                             visible: reply.content.chars().count(),
@@ -561,7 +746,8 @@ impl ProgressivePass {
                         });
                         return Err(RoundError::Reported);
                     }
-                    return Err(failed(emit, AnalysisError::InvalidReport));
+                    emit(ChatEvent::AnalysisError(AnalysisError::InvalidReport));
+                    return Err(RoundError::Reported);
                 }
                 if reply.wants_tools()
                     || matches!(
@@ -571,24 +757,25 @@ impl ProgressivePass {
                         )
                     )
                 {
-                    return Err(failed(emit, AnalysisError::InvalidReport));
+                    emit(ChatEvent::AnalysisError(AnalysisError::InvalidReport));
+                    return Err(RoundError::Reported);
                 }
                 if self.session.edits
                     && let Err(error) = rc_runtime::workspace_edits::validate_report(&reply.content)
                 {
-                    return Err(failed(emit, AnalysisError::InvalidEditReport(error)));
+                    emit(ChatEvent::AnalysisError(AnalysisError::InvalidEditReport(
+                        error,
+                    )));
+                    return Err(RoundError::Reported);
                 }
-                source
-                    .checkpoint
-                    .accept(&range, total, &reply.content, &budget)
-                    .map_err(|error| failed(emit, error))?;
+                if let Err(error) = source.commit(&attempt.commit, &reply.content, &budget) {
+                    emit(ChatEvent::AnalysisError(error));
+                    return Err(RoundError::Reported);
+                }
                 // The worker keeps the finding so a pass can consolidate what it read, and hands the
                 // same record to the window so the session's copy says exactly the same thing.
                 let finding = RangeFinding {
-                    span: rc_runtime::workspace_synthesis::RangeSpan {
-                        start: range.start_offset,
-                        end: range.next_offset,
-                    },
+                    span: attempt.commit.span(),
                     report: reply.content.clone(),
                     model: reply.model.clone(),
                 };
@@ -601,13 +788,19 @@ impl ProgressivePass {
                 } else {
                     (None, None)
                 };
+                let coverage = source.coverage(&attempt.commit);
+                let source_id = source.id;
+                let source_index = source.index;
+                let source_count = source.count;
+                let source_name = source.name.clone();
+                let path = source.path.clone();
                 emit(ChatEvent::AnalysisRange {
-                    source: source.id,
-                    source_index: source.index,
-                    source_count: source.count,
-                    source_name: source.name.clone(),
-                    path: source.path.clone(),
-                    checkpoint: source.checkpoint.clone(),
+                    source: source_id,
+                    source_index,
+                    source_count,
+                    source_name,
+                    path,
+                    coverage,
                     finding,
                     output_tokens,
                     commit,
@@ -619,7 +812,6 @@ impl ProgressivePass {
                 source.reads += 1;
                 let exhausted = !source.pending();
                 source.completed = exhausted;
-                let finished_id = source.id;
                 completed += 1;
                 self.session.preferred_output_tokens = Some(output_tokens);
                 // Move on whether or not this source is finished: fairness comes from
@@ -627,9 +819,7 @@ impl ProgressivePass {
                 let count = self.session.sources.len();
                 self.session.cursor = (position + 1) % count;
                 if exhausted {
-                    emit(ChatEvent::AnalysisSourceComplete {
-                        source: finished_id,
-                    });
+                    emit(ChatEvent::AnalysisSourceComplete { source: source_id });
                 }
                 break;
             }
@@ -638,12 +828,316 @@ impl ProgressivePass {
             .session
             .sources
             .iter()
-            .all(|source| source.failed.is_some())
+            .all(|source| source.failed.is_some() || source.is_unreadable())
         {
-            emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
+            // A document that could not be read at all has already been reported in its own words.
+            // Adding "the source changed" beside it would name a cause the extractor never gave, so
+            // the extra sentence is reserved for a set that stopped because a file changed.
+            if self
+                .session
+                .sources
+                .iter()
+                .any(|source| source.failed.is_some())
+            {
+                emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
+            }
             return Err(RoundError::Reported);
         }
         Ok(last_reply)
+    }
+
+    /// Open every document this pass has to read, once.
+    ///
+    /// The opening runs an extractor and hashes the file, so it happens on the worker thread and
+    /// never on the thread drawing the window. A document that cannot be opened is reported in the
+    /// viewer's own vocabulary — a missing extractor is a gap in the installation and an encrypted
+    /// file is not — and stops contributing instead of failing the whole turn.
+    fn open_documents(
+        &mut self,
+        round: &ToolRound,
+        control: &StreamControl,
+        emit: &mut dyn FnMut(ChatEvent),
+    ) -> Result<(), RoundError> {
+        for position in 0..self.session.sources.len() {
+            // A document is opened when this pass has no extraction for it: the first pass, and
+            // every later dispatch, because the opened handle is the worker's and does not survive
+            // the turn. Reopening is also the page-count check: a document that changed under a
+            // continuation has a different page count, and its page checkpoint describes pages that
+            // are no longer there.
+            let opening = {
+                let source = &self.session.sources[position];
+                match &source.reader {
+                    SourceReader::Pages(pages)
+                        if pages.document.is_none() && pages.unreadable.is_none() =>
+                    {
+                        Some((
+                            source.id,
+                            source.name.clone(),
+                            source.target.clone(),
+                            pages.total,
+                        ))
+                    }
+                    _ => None,
+                }
+            };
+            let Some((id, name, target, previous_total)) = opening else {
+                continue;
+            };
+            // The same policy revalidation a byte read goes through before it is allowed to look at
+            // the file: a source the owner removed or a policy that changed since approval must not
+            // be read because it was approved a minute ago.
+            let now = chrono::Utc::now().timestamp();
+            if target.validate(&round.policy, now).is_err() {
+                self.session.sources[position].invalidate(emit);
+                continue;
+            }
+            round
+                .admit(control)
+                .map_err(|denial| RoundError::Message(denial.message))?;
+            // The extractor has its own deadline; this flag makes an already-cancelled turn read
+            // nothing at all rather than start an extraction it will discard.
+            let cancel = AtomicBool::new(control.is_cancelled());
+            let mut changed = false;
+            match PdfText::open(target.path(), &cancel) {
+                Ok(document) => {
+                    let total = document.pages();
+                    changed = previous_total.is_some_and(|previous| previous != total);
+                    if let SourceReader::Pages(pages) = &mut self.session.sources[position].reader {
+                        pages.total = Some(total);
+                        pages.document = Some(Arc::new(document));
+                    }
+                }
+                Err(error) => {
+                    let unreadable = unreadable_of(&error);
+                    if let SourceReader::Pages(pages) = &mut self.session.sources[position].reader {
+                        pages.unreadable = Some(unreadable);
+                    }
+                    emit(ChatEvent::AnalysisSourceUnreadable {
+                        source: id,
+                        name,
+                        key: unreadable.key,
+                        component: unreadable.component,
+                        obtain: unreadable.obtain,
+                    });
+                }
+            }
+            if changed {
+                // The page count moved, so the checkpoint covers pages of a document that no longer
+                // exists. Discarding it is the same decision a byte reader makes when the bytes it
+                // covered are not the bytes in the file any more.
+                self.session.sources[position].invalidate(emit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Assemble one request for the source at `position`.
+    ///
+    /// The two readers meet here and nowhere else: a byte range asks the checkpoint for the next
+    /// offset, a page range asks the document for the next pages, and both end as the same
+    /// [`Attempt`] so the loop around them cannot tell them apart.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_attempt(
+        &mut self,
+        position: usize,
+        round: &ToolRound,
+        instructions: &str,
+        control: &StreamControl,
+        emit: &mut dyn FnMut(ChatEvent),
+        budget: &AnalysisBudget,
+        output_tokens: u64,
+        retries: u32,
+        reduced_to_fit: bool,
+    ) -> Result<Attempt, AttemptRefusal> {
+        // Read before the source is borrowed mutably: the objective belongs to the session and the
+        // source is a field of it.
+        let objective = self.session.objective.clone();
+        let source = &mut self.session.sources[position];
+        // A name of its own: the prompt reference borrows it for the duration of the preparation,
+        // and the source is borrowed mutably for the checkpoint behind it.
+        let name = source.name.clone();
+        let prompt_ref = SourceRef {
+            index: source.index,
+            count: source.count,
+            name: &name,
+        };
+        let target = source.target.clone();
+        let total_bytes = target.total_bytes();
+        match &mut source.reader {
+            SourceReader::Bytes(checkpoint) => {
+                let input = match checkpoint.prepare_measured(
+                    prompt_ref,
+                    instructions,
+                    &objective,
+                    total_bytes,
+                    budget,
+                    output_tokens,
+                ) {
+                    Ok(input) => input,
+                    Err((error, refusal)) => {
+                        emit(ChatEvent::AnalysisRangeRefused(refusal));
+                        // A window too small for the instructions is a refusal, never an
+                        // over-budget request. Try the smallest output reserve that still
+                        // has room before giving up.
+                        if error == AnalysisError::InputTransportLimit
+                            || reduced_to_fit
+                            || retries != 0
+                        {
+                            return Err(AttemptRefusal::report(emit, error));
+                        }
+                        let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
+                        if smaller >= output_tokens {
+                            return Err(AttemptRefusal::report(emit, error));
+                        }
+                        return Err(AttemptRefusal::RetryBelow(smaller));
+                    }
+                };
+                let range = match round.read_original_range(
+                    &target,
+                    checkpoint.next_offset(),
+                    input.maximum_bytes,
+                    budget.range_bytes,
+                    self.connection.as_deref(),
+                    control,
+                ) {
+                    Ok(range) => range,
+                    Err(_)
+                        if target
+                            .validate(&round.policy, chrono::Utc::now().timestamp())
+                            .is_err() =>
+                    {
+                        source.invalidate(emit);
+                        if let Some(run) = &self.session.remote
+                            && run.workspace_versions.is_some()
+                        {
+                            run.access.revoke();
+                            return Err(AttemptRefusal::Stop);
+                        }
+                        return Err(AttemptRefusal::SourceStopped);
+                    }
+                    Err(error) => return Err(AttemptRefusal::Message(error)),
+                };
+                if let Some(run) = &self.session.remote
+                    && run.workspace_versions.is_some()
+                {
+                    let version = run
+                        .workspace_versions
+                        .as_ref()
+                        .and_then(|versions| versions.get(position));
+                    if !version.is_some_and(|version| {
+                        target
+                            .verify_reviewed_range(
+                                &version.fingerprint,
+                                &range,
+                                &round.policy,
+                                chrono::Utc::now().timestamp(),
+                            )
+                            .is_ok()
+                    }) {
+                        run.access.revoke();
+                        source.invalidate(emit);
+                        return Err(AttemptRefusal::Stop);
+                    }
+                }
+                // The ceiling a retry may grow to, bounded by what this turn may spend at all.
+                let output_ceiling = input.output_ceiling.min(budget.output_cap);
+                let request = input.with_range(&range);
+                let range_budget = request.range_budget();
+                Ok(Attempt {
+                    messages: request.into_messages(),
+                    range_budget,
+                    // The ceiling a retry may grow to; never the one already refused.
+                    output_ceiling,
+                    commit: AttemptCommit::Bytes {
+                        range,
+                        total: total_bytes,
+                    },
+                })
+            }
+            SourceReader::Pages(pages) => {
+                let (Some(document), Some(total)) = (pages.document.clone(), pages.total) else {
+                    // Not opened, or opened and refused: either way there is nothing to read.
+                    return Err(AttemptRefusal::SourceStopped);
+                };
+                let input = match pages.checkpoint.prepare(
+                    prompt_ref,
+                    instructions,
+                    &objective,
+                    total,
+                    budget,
+                    output_tokens,
+                ) {
+                    Ok(input) => input,
+                    Err((error, refusal)) => {
+                        emit(ChatEvent::AnalysisRangeRefused(refusal));
+                        if error == AnalysisError::InputTransportLimit
+                            || reduced_to_fit
+                            || retries != 0
+                        {
+                            return Err(AttemptRefusal::report(emit, error));
+                        }
+                        let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
+                        if smaller >= output_tokens {
+                            return Err(AttemptRefusal::report(emit, error));
+                        }
+                        return Err(AttemptRefusal::RetryBelow(smaller));
+                    }
+                };
+                let first = input.first_page();
+                if first > total {
+                    return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
+                }
+                // One page of slack over the room: a page that does not fit is still returned, so
+                // the refusal that names its size comes from the schedule and not from the reader.
+                // A page larger than the slack itself is refused by the reader, which names the
+                // page and the bound.
+                let max_bytes = input.available_for_pages().saturating_add(PAGE_SLACK_BYTES);
+                let read = match round.read_document_range(
+                    &document,
+                    &target.path().to_string_lossy(),
+                    first,
+                    first.saturating_add(PAGES_PER_REQUEST - 1).min(total),
+                    max_bytes,
+                    self.connection.as_deref(),
+                    control,
+                ) {
+                    Ok(read) => read,
+                    Err(error) => return Err(AttemptRefusal::Message(error)),
+                };
+                if read.pages.is_empty() {
+                    return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
+                }
+                let room = input.available_for_pages();
+                let mut chosen = Vec::new();
+                let mut used = 0usize;
+                for page in read.pages {
+                    if !chosen.is_empty() && used + page.bytes() > room {
+                        break;
+                    }
+                    used += page.bytes();
+                    chosen.push(PageText::new(page.number, page.text));
+                }
+                let request = match input.with_pages(&chosen) {
+                    Ok(request) => request,
+                    Err((error, refusal)) => {
+                        emit(ChatEvent::AnalysisRangeRefused(refusal));
+                        return Err(AttemptRefusal::report(emit, error));
+                    }
+                };
+                let range = request.range();
+                let range_budget = request.range_budget();
+                Ok(Attempt {
+                    messages: request.messages().to_vec(),
+                    range_budget,
+                    output_ceiling: budget.output_cap,
+                    commit: AttemptCommit::Pages {
+                        pages: chosen,
+                        range,
+                        total,
+                    },
+                })
+            }
+        }
     }
 
     /// Re-read what every checkpoint covers and refuse to continue if a file changed.
@@ -652,6 +1146,11 @@ impl ProgressivePass {
     /// describe bytes that are no longer there. `Coverage` is reported so a caller can say how much
     /// was actually compared: a very large prefix is checked by window, and claiming otherwise
     /// would be false.
+    ///
+    /// A document is verified by its own reader: every page read checks the extraction's stamp, so a
+    /// change between two page ranges is reported by the page that would have described it. What is
+    /// checked here is the part the extractor cannot see — that the policy still allows this file and
+    /// that it is still the file the owner approved.
     fn verify_checkpoints(
         &mut self,
         round: &ToolRound,
@@ -661,10 +1160,27 @@ impl ProgressivePass {
         let resume_fingerprints = self.session.resume_fingerprints.take();
         for (index, source) in self.session.sources.iter_mut().enumerate() {
             let expected = resume_fingerprints.as_ref().map(|digests| &digests[index]);
+            let checkpoint = match &source.reader {
+                SourceReader::Bytes(checkpoint) => Some(checkpoint),
+                SourceReader::Pages(_) => None,
+            };
+            let Some(checkpoint) = checkpoint else {
+                if source.failed.is_none() && source.reads > 0 {
+                    round
+                        .admit(control)
+                        .map_err(|denial| RoundError::Message(denial.message))?;
+                    if source
+                        .target
+                        .validate(&round.policy, chrono::Utc::now().timestamp())
+                        .is_err()
+                    {
+                        source.invalidate(emit);
+                    }
+                }
+                continue;
+            };
             if source.failed.is_some()
-                || (expected.is_none()
-                    && !source.checkpoint.has_coverage()
-                    && source.findings.is_empty())
+                || (expected.is_none() && !checkpoint.has_coverage() && source.findings.is_empty())
             {
                 continue;
             }
@@ -673,7 +1189,7 @@ impl ProgressivePass {
                 .map_err(|denial| RoundError::Message(denial.message))?;
             let now = chrono::Utc::now().timestamp();
             if let Some(expected) = expected {
-                let delivered = source.checkpoint.next_offset();
+                let delivered = checkpoint.next_offset();
                 let verified = source
                     .target
                     .checkpoint_identity(&round.policy, now, delivered);
@@ -696,7 +1212,7 @@ impl ProgressivePass {
                 }
                 continue;
             }
-            let fingerprint = source.checkpoint.fingerprint();
+            let fingerprint = checkpoint.fingerprint();
             let verified = if fingerprint.is_empty() {
                 source
                     .target
@@ -733,6 +1249,98 @@ impl ProgressivePass {
             }
         }
         Ok(())
+    }
+}
+
+/// One prepared request, before it is sent.
+struct Attempt {
+    messages: Vec<Message>,
+    range_budget: rc_runtime::original_analysis::AnalysisRangeBudget,
+    /// The largest reserve this request could grow to on a retry.
+    output_ceiling: u64,
+    commit: AttemptCommit,
+}
+
+/// What a committed request covered, so it can be committed to the right checkpoint.
+enum AttemptCommit {
+    Bytes {
+        range: TextRead,
+        total: u64,
+    },
+    Pages {
+        pages: Vec<PageText>,
+        range: rc_runtime::document_analysis::PageRange,
+        total: u32,
+    },
+}
+
+impl AttemptCommit {
+    /// The verified span this attempt covers, in its source's own unit.
+    ///
+    /// A page span is zero-based and half-open so that contiguity — which is what the synthesis
+    /// checks — is the same arithmetic for both readers: page 1 is `0..1`.
+    fn span(&self) -> rc_runtime::workspace_synthesis::RangeSpan {
+        match self {
+            AttemptCommit::Bytes { range, .. } => rc_runtime::workspace_synthesis::RangeSpan {
+                start: range.start_offset,
+                end: range.next_offset,
+            },
+            AttemptCommit::Pages { range, .. } => rc_runtime::workspace_synthesis::RangeSpan {
+                start: u64::from(range.first_page.saturating_sub(1)),
+                end: u64::from(range.last_page),
+            },
+        }
+    }
+}
+
+/// Why one attempt did not become a request.
+enum AttemptRefusal {
+    /// The same source may be tried again with this smaller output allowance; the refusal was
+    /// already reported with its measurements.
+    RetryBelow(u64),
+    /// The source stopped contributing. The rest of the set keeps being read.
+    SourceStopped,
+    /// The turn is over; the reason has already been emitted.
+    Stop,
+    /// A transport or broker failure, which the round reports as its own message.
+    Message(String),
+}
+
+impl AttemptRefusal {
+    /// Report a typed refusal and end the turn: the numbers were already shown beside it.
+    fn report(emit: &mut dyn FnMut(ChatEvent), error: AnalysisError) -> Self {
+        emit(ChatEvent::AnalysisError(error));
+        AttemptRefusal::Stop
+    }
+}
+
+/// Most pages one request may ask the reader for.
+///
+/// The room decides how many actually fit; this bounds the work a request can cause when the pages
+/// are small. Extraction costs one program run per page, so asking for a hundred pages to use four
+/// is a cost the owner pays in wall time for nothing.
+const PAGES_PER_REQUEST: u32 = 16;
+
+/// Extra text a page read may carry beyond the request's room.
+///
+/// It buys the measurement rather than the text: a page that overflows the room is still extracted,
+/// so the refusal that follows can name the page's size instead of the reader's payload bound. One
+/// page of slack, not a second budget: anything larger would extract pages this request cannot use.
+const PAGE_SLACK_BYTES: usize = 16 * 1024;
+
+/// The reader's own vocabulary for a document it could not open.
+fn unreadable_of(error: &rc_viewer::DocumentError) -> Unreadable {
+    match rc_viewer::CapabilityGap::of(error) {
+        Some(gap) => Unreadable {
+            key: error.key(),
+            component: Some(gap.component.key()),
+            obtain: Some(gap.component.obtain()),
+        },
+        None => Unreadable {
+            key: error.key(),
+            component: None,
+            obtain: None,
+        },
     }
 }
 

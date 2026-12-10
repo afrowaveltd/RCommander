@@ -1,0 +1,275 @@
+//! A selected PDF is analysed as pages, not as the bytes of its container.
+//!
+//! The defect these tests pin down is not a missing feature: a PDF selected for *Analyze with AI*
+//! reached the byte reader, which refuses NUL bytes and, when it did not refuse, handed the model
+//! compressed object syntax and called it a document. The page schedule existed in `rc-runtime` and
+//! the page tool existed for the agent path; what was missing was the connection between the
+//! application's own progressive reader and that schedule.
+//!
+//! So the assertions are about what the provider was actually sent — page text, page numbers, no
+//! container bytes — and about what the owner is shown: page coverage in the controls and the source
+//! list, and a page range in the transcript. (The consolidation request and the generated document's
+//! provenance are pinned where they are written, in `rc-runtime`, because those sentences are the
+//! application's own.) A test that only checked "the analysis finished" would pass with a PDF
+//! decoded as mojibake.
+
+use super::*;
+use crate::model::chat::AnalysisUnit;
+use crate::model::{CommandOutcome, Panel, Side};
+
+/// Poppler is an optional program; a machine without it cannot read a PDF at all, and that is a
+/// different fact from this test failing.
+fn poppler() -> bool {
+    ["pdftotext", "pdfinfo"].iter().all(|program| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|dir| dir.join(program).is_file())
+    })
+}
+
+/// A multi-page document whose pages say different things.
+fn report() -> Vec<u8> {
+    crate::model::toolchat::synthetic_pdf_pages(&[
+        "PAGE ONE: the quarterly figures are preliminary.",
+        "PAGE TWO: the audit opinion is unqualified.",
+        "PAGE THREE: the appendix lists every adjustment.",
+    ])
+}
+
+/// A model that answers every range request and records exactly what it was sent.
+fn page_model() -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
+    let (mut model, calls, dir) = routed_model_with(true, 400_000, Some(8_192), Some(512));
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "PAGE FINDING: a fact read from this page.".into(),
+        calls: calls.clone(),
+        second_call: None,
+    }));
+    (model, calls, dir)
+}
+
+/// Mark one path in the left panel as the analysis source.
+fn mark(model: &mut Model, dir: &std::path::Path, name: &str) {
+    model.left = Panel::new(Location::local(dir), &model.settings);
+    model.left.selection.toggle(name);
+    model.focus = Side::Left;
+    model.settings.agent.profile = "user".into();
+    model.refresh_policy();
+}
+
+/// Run the analysis to its end, continuing one pass at a time.
+fn analyse(model: &mut Model, objective: &str) {
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = objective.into();
+    assert_eq!(
+        model.chat_send_from(Some(Side::Right)),
+        CommandOutcome::Ok,
+        "{:?}",
+        model.last_error
+    );
+    settle(model);
+    for _ in 0..8 {
+        if !model.chat_can_continue_analysis() {
+            break;
+        }
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(model);
+    }
+}
+
+#[test]
+fn a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    // Every request carries page text with page labels, and not one carries the container.
+    for request in requests.iter() {
+        assert!(
+            !request.contains("%PDF-") && !request.contains("endstream"),
+            "a PDF's container must never be handed to the model: {request}"
+        );
+        assert!(
+            !request.contains('\u{0}'),
+            "the byte reader's NUL refusal is not how a document should be read"
+        );
+    }
+    let first = &requests[0];
+    assert!(first.contains("--- page 1 ---"), "{first}");
+    assert!(first.contains("PAGE ONE"), "{first}");
+    assert!(
+        first.contains("Document pages: 3"),
+        "the reader states the document's own page count: {first}"
+    );
+
+    // Every page was read, in order, and the reading reached the last one.
+    let all = requests.join("\n");
+    for marker in ["PAGE ONE", "PAGE TWO", "PAGE THREE"] {
+        assert!(all.contains(marker), "{marker} was never read");
+    }
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("This is the last page")),
+        "the final page is named as the end of the document"
+    );
+
+    // What the owner is shown counts pages, not bytes of a container.
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::Pages);
+    assert_eq!(progress.2, 3, "three pages, as the document declares");
+    assert_eq!(progress.1, 3, "every page has a committed report");
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(coverage.total_pages, 3);
+    assert_eq!(coverage.covered_pages, 3);
+    // The source list in the panel shows the same progress, in the same unit.
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        rc_runtime::analysis_sources::SourceUnit::Pages
+    );
+    assert_eq!((listed[0].covered, listed[0].total), (3, 3));
+
+    // The transcript names the page range each report came from.
+    let lines: Vec<&str> = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect();
+    let transcript = lines.join("\n");
+    assert!(
+        transcript.contains("page 1") || transcript.contains("pages 1"),
+        "a page range must be named in pages: {transcript}"
+    );
+    assert!(
+        !transcript.contains("bytes 0"),
+        "no byte offset of a container may appear in a page analysis: {transcript}"
+    );
+}
+
+#[test]
+fn a_long_document_is_read_across_several_requests_without_repeating_a_page() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    // Twenty pages of ~3.2 KiB against an 8 KiB range: two pages fit one request, so the document
+    // needs ten requests — more than one pass of eight ranges. That is the case a continuation has to
+    // reopen the document for, and the case where a page could be read twice if the checkpoint and
+    // the extraction drifted apart.
+    let page_count = 20u32;
+    let pages: Vec<String> = (1..=page_count)
+        .map(|number| format!("PAGE {number}: {}", "detail ".repeat(450)))
+        .collect();
+    let borrowed: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("long.pdf"),
+        crate::model::toolchat::synthetic_pdf_pages(&borrowed),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "long.pdf");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(
+        model.chat_can_continue_analysis(),
+        "ten page requests cannot finish in one pass of eight"
+    );
+    let mut passes = 1;
+    while model.chat_can_continue_analysis() && passes < 8 {
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+        passes += 1;
+    }
+    assert!(
+        passes >= 2,
+        "the document needed more than the first pass: {passes}"
+    );
+    assert!(!model.chat_can_continue_analysis(), "the reading finished");
+
+    let requests = calls.lock().unwrap();
+    assert!(
+        requests.len() >= 10,
+        "twenty pages of this size need at least ten requests: {}",
+        requests.len()
+    );
+    // Each page is read exactly once, and the continuation starts where the previous pass ended.
+    let mut seen: Vec<u32> = Vec::new();
+    for request in requests.iter() {
+        for number in 1..=page_count {
+            if request.contains(&format!("--- page {number} ---")) {
+                assert!(
+                    !seen.contains(&number),
+                    "page {number} was sent to the model twice"
+                );
+                seen.push(number);
+            }
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        page_count as usize,
+        "every page exactly once: {seen:?}"
+    );
+    let mut ordered = seen.clone();
+    ordered.sort_unstable();
+    assert_eq!(ordered, (1..=page_count).collect::<Vec<_>>());
+    // And the schedule itself advanced one page range at a time.
+    let progress = progress_of(&model).expect("progress");
+    assert_eq!(progress.3, AnalysisUnit::Pages);
+    assert_eq!(
+        (progress.1, progress.2),
+        (u64::from(page_count), u64::from(page_count))
+    );
+}
+
+#[test]
+fn a_document_that_cannot_be_read_says_which_capability_is_missing() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    // A file that announces itself as a PDF and is not one. The extractor's own vocabulary has the
+    // sentence for this, and the point is that the analysis reports it instead of decoding the bytes.
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("broken.pdf"), b"%PDF-1.4\nnot a document\n").unwrap();
+    mark(&mut model, dir.path(), "broken.pdf");
+    analyse(&mut model, "Summarize the report");
+
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "an unreadable document must not be sent as bytes instead"
+    );
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("damaged") || transcript.contains("could not be read"),
+        "the reason the extractor gave must reach the owner: {transcript}"
+    );
+    // The document never became a source of inference, so the analysis reports the reason and stops
+    // rather than answering from a document nothing read.
+    assert!(
+        !model.chat_is_running(),
+        "a document that cannot be read must not leave the turn waiting"
+    );
+    assert!(
+        model
+            .chat_analysis_coverage()
+            .is_none_or(|coverage| !coverage.complete),
+        "nothing was read, so nothing is covered"
+    );
+}

@@ -2,7 +2,7 @@
 
 use super::{ChatUi, row};
 use crate::model::chat::{
-    ChatAnalysisSource, SourceConsent, analysis_error_key, generation::AnalysisStop,
+    AnalysisUnit, ChatAnalysisSource, SourceConsent, analysis_error_key, generation::AnalysisStop,
 };
 use crate::{model::Model, theme::Palette};
 use egui::RichText;
@@ -73,7 +73,11 @@ pub(super) fn controls(
         // progress enquiry, because a workspace with no analysis yet still needs the workflow.
         workspace_editing_actions(ui, model, palette);
     }
-    let (_, processed, total) = model.chat_original_progress()?;
+    let measured = model.chat_original_progress()?;
+    let (processed, total) = (measured.processed, measured.total);
+    let complete = model
+        .chat_analysis_coverage()
+        .is_some_and(|coverage| coverage.complete);
     let active = model.chat_workspace_active_range();
     let progress = if model.chat_workspace_is_progressive() {
         let processing = active.map_or(0, |(_, bytes)| bytes);
@@ -91,35 +95,53 @@ pub(super) fn controls(
                 ),
             ],
         )
+    } else if total == 0 && !complete {
+        // A document's page count is unknown until it has been opened. Reporting "0/0 pages" or a
+        // percentage of nothing would be a number this application invented. A finished analysis of
+        // an empty source is the other case: it has a real total of zero and says so.
+        model.t("ai.chat.analysis_starting")
     } else {
+        let key = match measured.unit {
+            AnalysisUnit::Bytes => "ai.chat.analysis_coverage",
+            AnalysisUnit::Pages => "ai.chat.analysis_coverage_pages",
+            AnalysisUnit::Sources => "ai.chat.analysis_sources_coverage",
+        };
         model.tf(
-            "ai.chat.analysis_coverage",
+            key,
             &[
                 ("processed", &processed.to_string()),
                 ("total", &total.to_string()),
             ],
         )
     };
-    // What is happening, in the owner's terms: a percentage rather than byte offsets, and one of four
-    // stages rather than whatever the last event happened to be called (Phase 43.3).
-    let percent = processed
-        .saturating_mul(100)
-        .checked_div(total)
-        .map_or(100, |value| value.min(100));
-    let description = if model
-        .chat_analysis_coverage()
-        .is_some_and(|coverage| coverage.complete)
-    {
-        model.tf("workspace.read_complete", &[("total", &total.to_string())])
-    } else {
-        model.tf(
-            "workspace.read_percent",
-            &[
-                ("percent", &percent.to_string()),
-                ("processed", &processed.to_string()),
-                ("total", &total.to_string()),
-            ],
-        )
+    // What is happening, in the owner's terms: a percentage rather than offsets, and one of four
+    // stages rather than whatever the last event happened to be called (Phase 43.3). The noun is the
+    // one the numbers are counted in, so a page range is never described as bytes.
+    let percent = measured.percent();
+    let description = match (complete, percent.is_some()) {
+        (true, _) => {
+            let key = match measured.unit {
+                AnalysisUnit::Pages => "workspace.read_complete_pages",
+                _ => "workspace.read_complete",
+            };
+            model.tf(key, &[("total", &total.to_string())])
+        }
+        (false, true) => {
+            let key = match measured.unit {
+                AnalysisUnit::Bytes => "workspace.read_percent",
+                AnalysisUnit::Pages => "workspace.read_percent_pages",
+                AnalysisUnit::Sources => "workspace.read_percent_sources",
+            };
+            model.tf(
+                key,
+                &[
+                    ("percent", &percent.unwrap_or_default().to_string()),
+                    ("processed", &processed.to_string()),
+                    ("total", &total.to_string()),
+                ],
+            )
+        }
+        (false, false) => model.t("ai.chat.analysis_starting"),
     };
     let detail = active.map_or(description.clone(), |(name, _)| {
         format!("{name}\n{description}")
@@ -291,20 +313,22 @@ pub(super) fn details(
                 ui.add(egui::Label::new(model.t("workspace.read_limit")).wrap());
                 encoding(ui, model, running, rtl);
             }
-            if let Some((_, processed, total)) = model.chat_original_progress() {
-                let key = if model
+            if let Some(measured) = model.chat_original_progress() {
+                let complete = model
                     .chat_analysis_coverage()
-                    .is_some_and(|coverage| coverage.complete)
-                {
-                    "workspace.read_complete"
-                } else {
-                    "workspace.read_progress"
+                    .is_some_and(|coverage| coverage.complete);
+                let key = match (complete, measured.unit) {
+                    (true, AnalysisUnit::Pages) => "workspace.read_complete_pages",
+                    (true, _) => "workspace.read_complete",
+                    (false, AnalysisUnit::Pages) => "workspace.read_progress_pages",
+                    (false, AnalysisUnit::Sources) => "workspace.read_progress_sources",
+                    (false, AnalysisUnit::Bytes) => "workspace.read_progress",
                 };
                 ui.label(model.tf(
                     key,
                     &[
-                        ("processed", &processed.to_string()),
-                        ("total", &total.to_string()),
+                        ("processed", &measured.processed.to_string()),
+                        ("total", &measured.total.to_string()),
                     ],
                 ));
             }
@@ -544,8 +568,12 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
                         .color(palette.hidden),
                 ));
             }
+            let hint = match source.unit {
+                rc_runtime::analysis_sources::SourceUnit::Pages => "ai.chat.source_pages_hint",
+                rc_runtime::analysis_sources::SourceUnit::Bytes => "ai.chat.source_bytes_hint",
+            };
             ui.add(egui::Label::new(RichText::new(source_progress(model, source)).small()).wrap())
-                .on_hover_text(model.t("ai.chat.source_bytes_hint"));
+                .on_hover_text(model.t(hint));
             if model.chat_session.read_original
                 && listed.len() > 1
                 && !running
@@ -626,13 +654,21 @@ fn source_status(model: &Model, source: &ChatAnalysisSource) -> String {
 }
 
 fn source_progress(model: &Model, source: &ChatAnalysisSource) -> String {
-    model.tf(
-        "ai.chat.source_bytes",
-        &[
-            ("covered", &source.covered.to_string()),
-            ("total", &source.total.to_string()),
-        ],
-    )
+    let covered = source.covered.to_string();
+    let total = source.total.to_string();
+    let counts = [("covered", covered.as_str()), ("total", total.as_str())];
+    match source.unit {
+        // A document's page count is unknown until it has been opened. "0 of 0 pages" would be a
+        // number this application invented, so the row says nothing about progress until there is a
+        // total to compare against.
+        rc_runtime::analysis_sources::SourceUnit::Pages if source.total == 0 => String::new(),
+        rc_runtime::analysis_sources::SourceUnit::Pages => {
+            model.tf("ai.chat.source_pages", &counts)
+        }
+        rc_runtime::analysis_sources::SourceUnit::Bytes => {
+            model.tf("ai.chat.source_bytes", &counts)
+        }
+    }
 }
 
 /// The Add / Replace / Keep / Cancel question for a changed selection.

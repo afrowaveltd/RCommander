@@ -304,12 +304,12 @@ impl WorkspaceSynthesis {
                 }
                 let mut next = 0;
                 for range in ranges {
-                    if range.start != next || range.end < next || range.end > source.covered_bytes {
+                    if range.start != next || range.end < next || range.end > source.covered {
                         return true;
                     }
                     next = range.end;
                 }
-                next != source.covered_bytes
+                next != source.covered
             })
         {
             return Err(LlmError::new(
@@ -920,8 +920,9 @@ mod tests {
                 name: "reader.rs".into(),
                 path: "/tmp/reader.rs".into(),
                 reports: reports.iter().map(|report| (*report).to_string()).collect(),
-                covered_bytes: next,
-                total_bytes: next,
+                unit: crate::analysis_sources::SourceUnit::Bytes,
+                covered: next,
+                total: next,
                 encoding: None,
             }],
         };

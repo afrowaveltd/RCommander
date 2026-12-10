@@ -1,3 +1,58 @@
+## 2026-12-10 — STAB.4 the page schedule reaches the analysis the owner runs
+
+On `development/saturday-workspace-followup` from `35e2b8a`, a PDF selected for *Analyze with AI* is
+read by its pages. The previous slice left the page schedule in `rc-runtime` with nothing calling it,
+and recorded a live defect: the app handed the PDF to the byte reader, which refuses NUL bytes and
+otherwise decodes compressed object syntax. Both halves are now connected. The status entry holds the
+evidence and the gaps. [ImplementationStatus.md](ImplementationStatus.md)
+
+**The shape of the change.** A source carries the reader that matches its own bytes — decided once,
+when the turn is frozen — and the checkpoint that belongs to that reader: `AnalysisCheckpoint` for
+text, `PageCheckpoint` for pages. The pass keeps a single loop, and the two readers meet in one
+`Attempt`: only preparing a request and committing its report know which vocabulary is in play. That
+is what keeps the retry policy, the length-stop handling, the admission checks and the cancellation
+path identical for both, instead of a page reader with weaker guarantees bolted beside a byte reader
+that was already tested.
+
+Three things were wrong in ways that only show up when the two are joined:
+
+* **Classification ran on the window thread.** `with_original_readers` offered the document tool by
+  opening (and hashing) every PDF at dispatch, and the reader then opened it again. A progressive turn
+  never offers its tool list to the model, so for that turn the classification bought nothing; a new
+  `with_progressive_readers` keeps containers away from the byte reader without opening them. The one
+  open now happens on the worker, once per pass.
+* **`PageInput::room_bytes()` is not the room pages may use.** The carried continuity note and page
+  tail are spent out of the same room, so a caller choosing pages by it assembles a request that is
+  over budget by exactly the notes it forgot — and finds out after the pages were extracted. The
+  runtime now offers `available_for_pages()`, pinned by a test that fills it exactly and is refused
+  one byte past it.
+* **The synthesis and provenance sentences were the last place bytes could survive.** `DraftSource`
+  carried `covered_bytes`/`total_bytes` with no unit. It now carries `covered`/`total` and a
+  `SourceUnit`, and the two generated sentences read "Coverage: 3 of 12 pages read" and "3 of 12
+  pages analysed". A page count printed as "original bytes" is the kind of sentence a reader
+  believes, so it could not be left for later.
+
+**What is honest to say about it.** The pages are synthetic, written by a fixture in the test module,
+and the model is a recording backend: what is proved is that page text with page labels reaches the
+provider and that container bytes never do. A real PDF of the owner's, a scanned document and a paid
+inference are all unverified here. A document inside a *workspace* is refused with a reason rather
+than read: the workspace journal's coverage field is bytes, and putting page numbers in it would make
+a resumed analysis claim coverage it never had. That is the next slice if workspace PDFs are wanted,
+along with a typed `SourceChanged` when a document changes between two page ranges (today the
+extractor's change is reported as a read error).
+
+A continuation reopens the document, because the opened handle belongs to the worker and does not
+survive the turn — and reopening is also the page-count check: a document whose page count moved
+invalidates the checkpoint instead of continuing to number pages of a document that no longer exists.
+The twenty-page test drives two passes for exactly that reason.
+
+Next, in order: a document that changes *without* changing its page count (the extractor's stamp
+catches it, but it surfaces as a read error rather than as the typed `SourceChanged` that would mark
+the source unavailable and discard its findings), then the workspace journal's unit or an explicit
+refusal surfaced in the analysis flow, then Office extraction through the same `rc_viewer` document
+contract, then the remaining STAB.5 work (deterministic search/fetch/extraction as registered tools)
+and STAB.6 attribution.
+
 ## 2026-12-10 — STAB.5 the documented effort levels and the capacity evidence record
 
 On `development/saturday-workspace-followup` from `7b3ac43`, the DeepSeek

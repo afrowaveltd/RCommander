@@ -11,6 +11,7 @@
 //! the provenance section names every source that contributed, every source that did not,
 //! and why.
 
+use crate::analysis_sources::SourceUnit;
 use rc_llm::Message;
 
 /// The most characters of report text one source may contribute to a synthesis request.
@@ -33,17 +34,20 @@ pub struct DraftSource {
     pub path: String,
     /// The reports committed for this source, in reading order.
     pub reports: Vec<String>,
-    pub covered_bytes: u64,
-    pub total_bytes: u64,
+    /// What [`Self::unit`] says this source's coverage is counted in.
+    pub unit: SourceUnit,
+    /// Covered units of [`Self::unit`]: bytes of a text file, pages of a document.
+    pub covered: u64,
+    /// Total units of [`Self::unit`], as the source itself declares them.
+    pub total: u64,
     /// The decoder this source was read with, when it was known.
     pub encoding: Option<String>,
 }
 
 impl DraftSource {
-    /// True only when every byte of this source has a committed report.
+    /// True only when every unit of this source has a committed report.
     pub fn complete(&self) -> bool {
-        self.total_bytes == self.covered_bytes
-            && self.reports.iter().any(|report| !report.trim().is_empty())
+        self.total == self.covered && self.reports.iter().any(|report| !report.trim().is_empty())
     }
 
     /// The reports, joined and bounded, so the request stays inside its budget.
@@ -180,11 +184,12 @@ pub fn synthesis_request(
     for source in &draft.sources {
         let (excerpt, is_shortened) = source.excerpt();
         let block = format!(
-            "Source {}: {}\nCoverage: {} of {} original bytes read ({}).\nReports:\n{}",
+            "Source {}: {}\nCoverage: {} of {} {} read ({}).\nReports:\n{}",
             source.index,
             source.name,
-            source.covered_bytes,
-            source.total_bytes,
+            source.covered,
+            source.total,
+            source.unit.original(),
             if source.complete() {
                 "complete"
             } else {
@@ -267,10 +272,11 @@ pub fn provenance(draft: &DocumentDraft) -> String {
             .filter(|encoding| !encoding.is_empty())
             .map_or_else(String::new, |encoding| format!(", {encoding}"));
         text.push_str(&format!(
-            "- **{}** — {} of {} bytes analysed{} ({})\n",
+            "- **{}** — {} of {} {} analysed{} ({})\n",
             source.name,
-            source.covered_bytes,
-            source.total_bytes,
+            source.covered,
+            source.total,
+            source.unit.noun(),
             encoding,
             if source.complete() {
                 "complete"
@@ -334,8 +340,9 @@ mod tests {
             name: name.to_string(),
             path: format!("/synthetic/{name}"),
             reports: vec![report.to_string()],
-            covered_bytes: covered,
-            total_bytes: total,
+            unit: SourceUnit::Bytes,
+            covered,
+            total,
             encoding: Some("utf-8".into()),
         }
     }
@@ -397,6 +404,38 @@ mod tests {
         assert!(provenance.contains("Partial analysis: 1 of 3 sources fully analysed."));
         assert!(provenance.contains("**beta.log** — 40 of 100 bytes analysed"));
         assert!(provenance.contains("No report was produced for: gamma.log."));
+    }
+
+    #[test]
+    fn a_page_source_is_described_in_pages_and_not_in_bytes() {
+        // The consolidation is the one place where the numbers a person reads are written by the
+        // application rather than by the model. A document read page by page that is described as
+        // "3 of 12 original bytes" tells the owner the reader stopped at the first line when it read
+        // three whole pages, so the unit travels with the counts.
+        let pages = DraftSource {
+            index: 1,
+            name: "report.pdf".into(),
+            path: "/synthetic/report.pdf".into(),
+            reports: vec!["PAGE FINDING".into()],
+            unit: SourceUnit::Pages,
+            covered: 3,
+            total: 12,
+            encoding: None,
+        };
+        let draft = draft(vec![pages]);
+        assert!(!draft.complete());
+        let request = synthesis_request(&draft, "Base instructions.", 8_192).unwrap();
+        let body = &request.messages[1].content;
+        assert!(
+            body.contains("Coverage: 3 of 12 pages read (partial)"),
+            "{body}"
+        );
+        assert!(!body.contains("original bytes"), "{body}");
+        let provenance = provenance(&draft);
+        assert!(
+            provenance.contains("**report.pdf** — 3 of 12 pages analysed"),
+            "{provenance}"
+        );
     }
 
     #[test]

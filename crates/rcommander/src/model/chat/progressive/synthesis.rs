@@ -82,8 +82,9 @@ impl ProgressivePass {
                         .iter()
                         .map(|finding| finding.report.clone())
                         .collect(),
-                    covered_bytes: source.checkpoint.next_offset(),
-                    total_bytes: source.target.total_bytes(),
+                    unit: source.unit(),
+                    covered: source.covered_units(),
+                    total: source.total_units(),
                     encoding: None,
                 })
                 .collect(),

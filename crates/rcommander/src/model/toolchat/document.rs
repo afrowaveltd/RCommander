@@ -87,7 +87,9 @@ pub(crate) fn document_format(path: &Path) -> Option<DocumentFormat> {
 struct Approved {
     /// The spelling the model was given.
     spelling: String,
-    pdf: PdfText,
+    /// Shared with the application's own schedule when it opened the document itself, so the two
+    /// readers are the same extraction and not two of them.
+    pdf: Arc<PdfText>,
 }
 
 impl std::fmt::Debug for Approved {
@@ -131,7 +133,7 @@ impl ApprovedDocuments {
                             spelling.clone(),
                             Arc::new(Approved {
                                 spelling: spelling.clone(),
-                                pdf,
+                                pdf: Arc::new(pdf),
                             }),
                         );
                     }
@@ -152,6 +154,22 @@ impl ApprovedDocuments {
             }
         }
         documents
+    }
+
+    /// The same reader for a document the application has already opened.
+    ///
+    /// The progressive analysis opens a document once per turn and reuses it for every page range; a
+    /// second open would hash the file again on the path the owner is waiting on. `max_bytes` is the
+    /// caller's own ceiling, which is what lets a schedule of requests carry more text than the
+    /// single payload the model-facing tool is bounded to.
+    pub(super) fn from_open(spelling: String, pdf: Arc<PdfText>, max_bytes: usize) -> Self {
+        let mut open = BTreeMap::new();
+        open.insert(spelling.clone(), Arc::new(Approved { spelling, pdf }));
+        Self {
+            open,
+            unopenable: BTreeMap::new(),
+            max_bytes,
+        }
     }
 
     /// True when the turn approved at least one document, openable or not.
@@ -245,6 +263,19 @@ impl ApprovedDocuments {
         {
             return Err("Unsupported document-reading argument.".into());
         }
+        let first = page_argument(args.get("first_page"), 1)?;
+        let wanted = page_argument(args.get("last_page"), first)?;
+        let read = self.read(spelling, first, wanted)?;
+        Ok(read.to_json())
+    }
+
+    /// Read a page range, in the vocabulary a caller can act on.
+    ///
+    /// This is the one reader behind both callers: the model-facing tool that answers in JSON, and
+    /// the application's own progressive schedule, which needs the page blocks themselves so it can
+    /// choose the largest range that fits its request. Extraction, the page cap, the byte bound and
+    /// the revision check live here so neither caller can be more permissive than the other.
+    pub(super) fn read(&self, spelling: &str, first: u32, wanted: u32) -> Result<PageRead, String> {
         let Some(document) = self.open.get(spelling) else {
             return match self.unopenable.get(spelling) {
                 Some(error) => Err(describe(error)),
@@ -253,13 +284,11 @@ impl ApprovedDocuments {
             };
         };
         let total = document.pdf.pages();
-        let first = page_argument(args.get("first_page"), 1)?;
         if first > total {
             return Err(format!(
                 "First page must be between 1 and {total}, the document's page count."
             ));
         }
-        let wanted = page_argument(args.get("last_page"), first)?;
         if wanted < first {
             return Err("Last page cannot be before the first page.".into());
         }
@@ -287,18 +316,14 @@ impl ApprovedDocuments {
                 break;
             }
             bytes += block.text.len();
-            pages.push(json!({
-                "page": number,
-                "text": block.text,
-                "has_text": block.content == Content::Text,
-            }));
+            pages.push(crate::model::toolchat::document::PageText {
+                number,
+                text: block.text,
+                has_text: block.content == Content::Text,
+            });
         }
         // A range cut short by the page cap still has a next page even when the bytes fitted.
-        let covered_to = pages
-            .last()
-            .and_then(|page| page.get("page"))
-            .and_then(Value::as_u64)
-            .map_or(first, |page| page as u32);
+        let covered_to = pages.last().map_or(first, |page| page.number);
         // A call that stopped before the end always says where the next one starts, whatever stopped
         // it: the model asked for a bounded reader, and a reader with no next pointer cannot be
         // continued.
@@ -309,33 +334,166 @@ impl ApprovedDocuments {
         });
         // A range that produced no text at all is the one case where the model must be told the
         // *document* may not be text at all, rather than concluding from silence that it is empty.
-        let no_text_layer = pages
-            .iter()
-            .all(|page| page.get("has_text").and_then(Value::as_bool) != Some(true));
-        let unsupported: Vec<&'static str> = if no_text_layer {
+        let no_text_layer = pages.iter().all(|page| !page.has_text);
+        Ok(PageRead {
+            path: document.spelling.clone(),
+            revision: document.pdf.source().revision.clone(),
+            total,
+            first,
+            last: covered_to,
+            pages,
+            text_bytes: bytes,
+            maximum_bytes: self.max_bytes,
+            truncated: covered_to < wanted.min(total),
+            next_page,
+            no_text_layer,
+        })
+    }
+}
+
+/// One page of a read range: its number, its text, and whether it had a text layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageText {
+    pub number: u32,
+    pub text: String,
+    pub has_text: bool,
+}
+
+impl PageText {
+    /// Bytes of text this page carries.
+    pub(crate) fn bytes(&self) -> usize {
+        self.text.len()
+    }
+}
+
+/// A page range as it was actually read, with everything a schedule needs to continue.
+///
+/// The typed form exists so the application's own reader never has to parse the model-facing JSON to
+/// find out which pages it received: a caller that re-reads its own answer through a second
+/// representation can disagree with itself, and here that would mean committing a range it did not
+/// read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageRead {
+    pub path: String,
+    /// The document revision these pages came from.
+    pub revision: String,
+    pub total: u32,
+    pub first: u32,
+    pub last: u32,
+    pub pages: Vec<PageText>,
+    pub text_bytes: usize,
+    pub maximum_bytes: usize,
+    pub truncated: bool,
+    pub next_page: Option<u32>,
+    pub no_text_layer: bool,
+}
+
+impl PageRead {
+    /// The same facts in the shape the model-facing tool returns.
+    pub(crate) fn to_json(&self) -> Value {
+        let unsupported: Vec<&'static str> = if self.no_text_layer {
             vec!["viewer.document.ocr_required"]
         } else {
             Vec::new()
         };
-        Ok(json!({
-            "path": document.spelling,
+        json!({
+            "path": self.path,
             "format": "pdf",
-            "revision": document.pdf.source().revision,
-            "pages_total": total,
-            "first_page": first,
-            "last_page": covered_to,
-            "pages": pages,
-            "text_bytes": bytes,
-            "maximum_bytes": self.max_bytes,
+            "revision": self.revision,
+            "pages_total": self.total,
+            "first_page": self.first,
+            "last_page": self.last,
+            "pages": self
+                .pages
+                .iter()
+                .map(|page| json!({
+                    "page": page.number,
+                    "text": page.text,
+                    "has_text": page.has_text,
+                }))
+                .collect::<Vec<_>>(),
+            "text_bytes": self.text_bytes,
+            "maximum_bytes": self.maximum_bytes,
             // True when the call returned less than the range it was asked for, which is the only
             // reading a caller can act on: pages remaining past the asked range is `next_page`'s
             // business, not a truncation of this call.
-            "truncated": covered_to < wanted.min(total),
-            "next_page": next_page,
-            "eof": covered_to >= total,
-            "no_text_layer": no_text_layer,
+            "truncated": self.truncated,
+            "next_page": self.next_page,
+            "eof": self.last >= self.total,
+            "no_text_layer": self.no_text_layer,
             "unsupported": unsupported,
-        }))
+        })
+    }
+
+    /// Read back from the tool's own JSON, for the application's broker-routed call.
+    pub(crate) fn from_json(value: &Value) -> Result<Self, String> {
+        let page_list = value
+            .get("pages")
+            .and_then(Value::as_array)
+            .ok_or("The document reader returned no page list.")?;
+        let mut pages = Vec::with_capacity(page_list.len());
+        for page in page_list {
+            let number = page
+                .get("page")
+                .and_then(Value::as_u64)
+                .and_then(|number| u32::try_from(number).ok())
+                .ok_or("The document reader returned a page without a number.")?;
+            let text = page
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or("The document reader returned a page without text.")?;
+            let has_text = page
+                .get("has_text")
+                .and_then(Value::as_bool)
+                .unwrap_or(!text.is_empty());
+            pages.push(PageText {
+                number,
+                text: text.to_owned(),
+                has_text,
+            });
+        }
+        let page = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|number| u32::try_from(number).ok())
+        };
+        Ok(Self {
+            path: value
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            revision: value
+                .get("revision")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            total: page("pages_total").ok_or("The document reader returned no page count.")?,
+            first: page("first_page").ok_or("The document reader returned no first page.")?,
+            last: page("last_page").ok_or("The document reader returned no last page.")?,
+            pages,
+            text_bytes: value
+                .get("text_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or_default() as usize,
+            maximum_bytes: value
+                .get("maximum_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or_default() as usize,
+            truncated: value
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            next_page: value
+                .get("next_page")
+                .and_then(Value::as_u64)
+                .and_then(|number| u32::try_from(number).ok()),
+            no_text_layer: value
+                .get("no_text_layer")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
     }
 }
 
@@ -369,6 +527,12 @@ pub(super) fn pdf_fixture_for_tests(text: Option<&str>, pages: u32) -> Vec<u8> {
     tests::synthetic_pdf(text, pages)
 }
 
+/// A multi-page document whose pages carry different text, for the analysis tests.
+#[cfg(test)]
+pub(crate) fn synthetic_pdf_pages(texts: &[&str]) -> Vec<u8> {
+    tests::synthetic_pdf_pages(texts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +547,81 @@ mod tests {
     /// The same, with the text on every page rather than only the first.
     fn synthetic_pdf_all(text: Option<&str>, pages: u32) -> Vec<u8> {
         synthetic_pdf_with(text, pages, true)
+    }
+
+    /// A document whose pages carry different text, one content stream per page.
+    ///
+    /// A page reader is only proved by a document in which each page says something the others do
+    /// not: a fixture that repeats one string cannot show which page a finding came from.
+    pub(crate) fn synthetic_pdf_pages(texts: &[&str]) -> Vec<u8> {
+        let page_first = 3u32;
+        let pages = texts.len() as u32;
+        let first_content = page_first + pages;
+        let font_id = first_content + pages;
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+                (0..pages)
+                    .map(|index| format!("{} 0 R", page_first + index))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        ];
+        for index in 0..pages {
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {} 0 R /Resources << /Font << /F1 {font_id} 0 R >> /ProcSet [/PDF /Text] >> >>",
+                first_content + index
+            ));
+        }
+        for text in texts {
+            let escaped = text
+                .replace('\\', "\\\\")
+                .replace('(', "\\(")
+                .replace(')', "\\)");
+            let mut stream = String::from("BT /F1 10 Tf 12 TL 20 780 Td ");
+            let mut rest = escaped.as_str();
+            while !rest.is_empty() {
+                let mut end = rest.len().min(64);
+                while !rest.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let (line, tail) = rest.split_at(end);
+                stream.push_str(&format!("({line}) Tj T* "));
+                rest = tail;
+            }
+            stream.push_str("ET");
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            ));
+        }
+        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string());
+        assemble(objects)
+    }
+
+    /// One valid PDF from a list of object bodies, with a cross-reference table computed from the
+    /// real byte offsets.
+    fn assemble(objects: Vec<String>) -> Vec<u8> {
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", index + 1));
+        }
+        let xref = out.len();
+        out.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in &offsets {
+            out.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        out.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        out.into_bytes()
     }
 
     fn synthetic_pdf_with(text: Option<&str>, pages: u32, text_on_every_page: bool) -> Vec<u8> {

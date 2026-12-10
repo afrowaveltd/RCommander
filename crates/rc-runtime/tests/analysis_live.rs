@@ -238,8 +238,9 @@ fn a_real_model_reads_and_consolidates_a_czech_transcript_within_the_budget() {
             name: "transcript.txt".into(),
             path: path.display().to_string(),
             reports: findings,
-            covered_bytes: total,
-            total_bytes: total,
+            unit: rc_runtime::analysis_sources::SourceUnit::Bytes,
+            covered: total,
+            total,
             encoding: Some("utf-8".into()),
         }],
     };

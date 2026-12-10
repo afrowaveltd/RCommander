@@ -921,7 +921,8 @@ fn analysis_details_and_progressive_copy_survive_failure_and_continuation() {
         click(&mut harness, "ai.chat.send");
         settle(&mut harness);
         assert!(harness.query_by_label(encoding).is_none());
-        let (_, covered, total) = harness.state().0.chat_original_progress().unwrap();
+        let progress = harness.state().0.chat_original_progress().unwrap();
+        let (covered, total) = (progress.processed, progress.total);
         assert!(covered > 0 && covered < total);
         let mode = harness.state().0.t("ai.chat.analysis_local");
         harness.get_by_label(&mode);
@@ -954,7 +955,8 @@ fn analysis_details_and_progressive_copy_survive_failure_and_continuation() {
             click(&mut harness, "workspace.read_continue");
             settle(&mut harness);
             assert!(harness.query_by_label(encoding).is_none());
-            let (_, covered, total) = harness.state().0.chat_original_progress().unwrap();
+            let progress = harness.state().0.chat_original_progress().unwrap();
+            let (covered, total) = (progress.processed, progress.total);
             if covered == total {
                 break;
             }

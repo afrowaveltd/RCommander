@@ -13,6 +13,118 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.4 a selected PDF is analysed by page (partial)
+
+Starting from `35e2b8a` on `development/saturday-workspace-followup`, the page schedule added in the
+previous slice is connected to the application's own progressive reader. The defect recorded then is
+closed: a PDF chosen for *Analyze with AI* no longer reaches the byte reader, so it is neither
+refused for containing NUL bytes nor decoded into a stream of compressed object syntax that the model
+is invited to treat as a document. What the model receives is page text with page labels; what the
+owner sees is page coverage, a page range, and a page count.
+
+**What reads a document now.** The reader a source gets is decided once, when the turn is frozen,
+from the file's own bytes rather than its name, and it is carried in the session as a `SourceReader`
+with the checkpoint that belongs to it: `AnalysisCheckpoint` for text, `PageCheckpoint` for pages.
+The pass keeps one loop for both. What differs is how an attempt is prepared and committed — a byte
+range asks the checkpoint for the next offset, a page range asks the document for the next pages —
+and both end as the same `Attempt`, so the retry policy, the length-stop handling, the admission
+checks and the cancellation path cannot be weaker for one reader than for the other. That sharing is
+the reason this is a connection rather than a second analysis engine.
+
+A document is opened once per pass, on the worker thread: opening runs the extractor and hashes the
+file, and the previous behaviour of classifying documents at dispatch did it on the thread drawing
+the window (twice, in fact — once for the tool offer and once for the reader). Page requests go
+through the same broker, policy check and audit as a byte read, with the room this analysis budget
+allows rather than the 8 KiB single-payload bound the model-facing tool keeps. A *continuation*
+reopens it, because the opened handle belongs to the worker and does not survive the turn; reopening
+is also the page-count check, and a document whose page count moved invalidates the checkpoint rather
+than continuing to number pages of a document that no longer exists.
+
+**What the owner sees.** Coverage is counted in the unit the sources are read in: `12/34 pages
+reviewed` for a document, the existing byte line for text, and `2/3 sources reviewed` for a set that
+mixes them — there is no honest single number for "three of five pages and forty of sixty
+kilobytes". A document's page count is unknown until it has been opened, and until then the line says
+*Reading…* rather than `0/0 pages` or 100 %. The transcript names the range as `pages 7–9`, not as
+the byte offsets of a container. The consolidation request and the provenance section of a generated
+document say `Coverage: 3 of 12 pages read` and `4 of 10 pages analysed`, because those sentences are
+written by the application and were the last place a page count could have been printed as bytes.
+`DraftSource` now carries its unit; its `covered_bytes`/`total_bytes` fields were renamed
+`covered`/`total` so the field names cannot contradict the unit beside them.
+
+**A document that cannot be read at all** is reported in the viewer's own vocabulary through a new
+`AnalysisSourceUnreadable` event: a missing extractor names the component and how to obtain it, an
+encrypted file says it is encrypted, a damaged one says it is damaged. It stops contributing instead
+of failing the whole turn, and the misleading `SourceChanged` sentence is no longer emitted when the
+only reason a set stopped was that nothing could be read.
+
+Tests, first written to fail against the old behaviour and then to pass:
+
+* `model::chat::tests::document_pages::a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes`
+  — three real PDF pages through a recording backend: every request carries page text and page
+  labels, none carries `%PDF-` or `endstream` or a NUL byte, the last page is named as the end of the
+  document, progress and the source list report 3 of 3 pages, the panel's coverage is complete, and
+  the transcript contains a page range and no byte offset.
+* `…::a_long_document_is_read_across_several_requests_without_repeating_a_page` — twenty pages of
+  ~3.2 KiB against an 8 KiB window: at least ten requests, more than the eight ranges one pass
+  carries, so a continuation has to reopen the document; every page is read exactly once and none is
+  sent twice.
+* `…::a_document_that_cannot_be_read_says_which_capability_is_missing` — a file that announces itself
+  as a PDF and is not one: no request is made, the extractor's reason reaches the owner, nothing is
+  claimed as covered.
+* `rc-runtime::document_draft::tests::a_page_source_is_described_in_pages_and_not_in_bytes` — the
+  consolidation request and the provenance line use the source's unit.
+* `rc-runtime::document_analysis::tests::the_room_offered_for_pages_already_pays_for_the_carried_notes`
+  — the room a caller chooses pages by has the carried notes paid for; exactly that many bytes fit
+  and one more is refused rather than cut.
+* `rc-runtime::analysis_sources::tests::a_document_source_is_measured_in_pages_and_never_in_container_bytes`
+  — page coverage is stored, byte coverage stays at zero for a container, and the aggregate reports
+  the two units beside each other instead of adding them.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories, real `pdftotext`/`pdfinfo`
+25.03.0 on this machine (the tests skip with a printed reason where poppler is absent). No inference
+was made: the transport is a recording backend.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 3 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib document_analysis` | 10 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib document_draft` | 13 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib analysis_sources` | 14 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib` | 932 passed, 0 failed, 1 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo test --locked --workspace` | 3,502 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,479 passed, 0 failed, 21 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+
+**Deliberately not done, and why.**
+
+* **A document inside a workspace is refused, with a reason, rather than read as bytes.** The
+  workspace journal records byte coverage per source and resumes from it; storing page numbers in
+  that field would make a resumed analysis claim a coverage it never had. The source is marked
+  unsupported with `workspace.read_document_pending`, which tells the owner to select the original
+  and analyse it directly. Extending the journal to a unit is the next slice if workspace PDFs are
+  wanted.
+* **DOCX/XLSX/PPTX/ODF are still not extracted.** They are recognised as containers and reported as
+  a missing Office extractor, which is what the tool path already did.
+* **No OCR.** A page with no text layer is covered and said in words; a document whose every page is
+  like that is reported as needing OCR. Reading the pictures is a separate optional capability.
+* **Extraction is one program run per page**, which is what the existing tool path does. A bounded
+  batch (`pdftotext -f F -l L`, split on form feeds) would make one run per request; the request
+  asks for at most 16 pages so the waste is bounded, and the change belongs to `rc_viewer` with its
+  own tests rather than to this wiring.
+* **No live acceptance.** No real PDF of the owner's was analysed and no paid inference was made;
+  the pages are synthetic, written by the fixture, and the model is a recording backend.
+
+Next in STAB.4: a document that changes *without* changing its page count, between two page ranges.
+The extractor's stamp catches it and reports `DocumentError::Changed`, but that currently surfaces as
+a read error rather than as the typed `SourceChanged` the byte reader produces, so the source is not
+marked unavailable and its findings are not discarded. Then the Office formats through the existing
+`rc_viewer` document contract.
+
+---
+
 ## 2026-12-10 — STAB.5 the documented effort levels reach the DeepSeek adapter
 
 Starting from `7b3ac43` on `development/saturday-workspace-followup`, a
