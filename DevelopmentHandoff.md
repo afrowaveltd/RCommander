@@ -6,7 +6,7 @@ schema — instead of one sentence about the question and its tool results.
 An unusable request is no longer reported as an exhausted window. The
 refusal is a typed value from `rc_runtime::chat_context`, and both
 application call sites use it. Gates on this tree: fmt and strict Clippy
-clean, 3,468 passed for the workspace and 3,445 with all targets, 0
+clean, 3,469 passed for the workspace and 3,446 with all targets, 0
 failed, 21 ignored. See [ImplementationStatus.md](ImplementationStatus.md).
 
 Next for STAB.1: put the measured share (selected model, limit source,

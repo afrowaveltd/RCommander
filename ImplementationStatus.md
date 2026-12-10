@@ -32,10 +32,13 @@ report the component that failed, in EN, CS and AR. No limit, admission or
 disclosure rule changed: a refused turn still sends nothing.
 
 The library regression names each shortfall with its measured numbers. The
-application regression sends a question larger than a 2,048-token window
-and confirms that nothing reached the provider, that the question came
-back to the input for editing, and that the turn is named rather than the
-generic sentence.
+application regressions send a question larger than a 2,048-token window
+and, separately, a short question whose reserved 8,192-token allowance
+cannot sit beside it. Each confirms that nothing reached the provider, that
+the question came back to the input for editing, and that the named
+component is the failed one rather than the generic sentence. The
+tool-schema shortfall is covered at the library level only; reaching it
+through the window needs a tool round this fixture does not set up.
 
 Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. Fixtures are
 loopback; no external inference was made.
@@ -43,8 +46,8 @@ loopback; no external inference was made.
 | Command | Result |
 | --- | --- |
 | `cargo fmt --all --check` | exit 0 |
-| `cargo test --locked --workspace` | 3,468 passed, 0 failed, 21 ignored |
-| `cargo test --locked --workspace --all-targets` | 3,445 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace` | 3,469 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,446 passed, 0 failed, 21 ignored |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 
 Remaining STAB.1 work includes showing the measured share itself (selected

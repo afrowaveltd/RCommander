@@ -11083,6 +11083,35 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_allowance_larger_than_the_window_is_named_as_the_cause() {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+
+        let (_dir, mut model, provider) = generation_fixture(false, 20_000);
+        let binding = model.chat_generation_bindings().remove(0);
+        model.settings.agent.generation_profiles.set(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(2048),
+                max_generated: NonZeroU64::new(8_192),
+                ..GenerationPreferences::default()
+            },
+        );
+        // A short question that would fit easily: the reserved allowance is what cannot. The
+        // owner is told to lower the answer length, not to shorten the question.
+        let question = "Current question.".to_string();
+        model.chat().input = question.clone();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        assert_eq!(provider.calls.lock().unwrap().len(), 0);
+        assert_eq!(model.chat().input.trim(), question.trim());
+        let expected = model.t("ai.chat.context_reserve_too_large");
+        assert_eq!(model.last_error.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
     fn a_request_build_refusal_names_the_share_that_did_not_fit() {
         use rc_runtime::chat_context::{ProjectionError, WindowShare};
 
