@@ -285,7 +285,10 @@ Požadavek na sloučení zpráv uvádí svou fázi, přesné vstupní bajty rozd
 instrukce s cílem a na podklady, které nese, dále rezervu na výstup a zbývající
 místo. U schváleného přenosu se zobrazí také limity pro vstupní text a zakódovaný
 požadavek. Když rozsah nelze připravit, zůstanou viditelné rozpočet i důvod
-odmítnutí.
+odmítnutí spolu s tím, co pokus naměřil: kolik bajtů už zabírají instrukce,
+kolik chtěl rozsah nést, kolik místa skutečně zbylo, jaké minimum rozsah
+potřebuje a kolik místa zbylo ve schváleném přenosu, pokud se použil.
+Odmítnutý pokus nic neodešle.
 
 ## Nástroje MCP v chatu
 

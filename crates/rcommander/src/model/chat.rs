@@ -34,7 +34,7 @@ use rc_core::admission::Refusal;
 use rc_llm::{ChatReply, ChatRequest, Message, StreamControl, StreamEvent};
 pub use rc_runtime::chat_context::estimate_prompt_tokens;
 use rc_runtime::original_analysis::{
-    AnalysisCheckpoint, AnalysisError, AnalysisRangeBudget, OUTPUT_RESERVE,
+    AnalysisCheckpoint, AnalysisError, AnalysisRangeBudget, OUTPUT_RESERVE, RangeRefusal,
 };
 use rc_runtime::{DispatchOutcome, DispatchRequest, Dispatcher, Receipt};
 use selection::TurnSelection;
@@ -1048,6 +1048,8 @@ pub(crate) enum ChatEvent {
     /// The consolidation budget this turn works within, reported before any stage runs.
     AnalysisBudget(Box<AnalysisContextDiagnostics>),
     AnalysisRangeBudget(AnalysisRangeBudget),
+    /// A range could not be assembled, with the numbers that decided it.
+    AnalysisRangeRefused(RangeRefusal),
     /// One consolidation stage did not finish, named with the limits that were in force.
     SynthesisOutputLimit(Box<SynthesisLimit>),
     /// An ordinary answer was assembled from more than one generation because the provider reached
@@ -4456,6 +4458,14 @@ impl Model {
                 Ok(ChatEvent::AnalysisRangeBudget(range)) => {
                     if let Some(context) = &mut self.chat_session.analysis_context {
                         context.range = Some(range);
+                    }
+                    changed = true;
+                }
+                Ok(ChatEvent::AnalysisRangeRefused(refusal)) => {
+                    // The typed error that follows says which kind of limit refused the range;
+                    // these are the measurements behind that sentence.
+                    if let Some(context) = &mut self.chat_session.analysis_context {
+                        context.refusal = Some(refusal);
                     }
                     changed = true;
                 }

@@ -1129,6 +1129,62 @@ fn analysis_details_report_the_consolidation_request_measurement() {
 }
 
 #[test]
+fn analysis_details_report_a_refused_range_measurement() {
+    use rc_core::generation::GenerationPreferences;
+    use std::num::NonZeroU64;
+
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, vec![]);
+        let model = &mut harness.state_mut().0;
+        original(model);
+        model.settings.agent.model = "selected:1b".into();
+        let binding = model.chat_generation_bindings().remove(0);
+        // A window too small for the instructions themselves, so the turn is refused rather than
+        // read: the surface must still say what the attempt measured.
+        model.chat_save_generation_preferences(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(1_024),
+                ..Default::default()
+            },
+        );
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: Arc::new(Mutex::new(0)),
+            fail_at: None,
+        })));
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+
+        let refusal = harness
+            .state()
+            .0
+            .chat_analysis_context()
+            .and_then(|context| context.refusal)
+            .unwrap_or_else(|| panic!("{language}: the refused attempt was measured"));
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        let transport = refusal.transport_room.map_or_else(
+            || model.t("workspace.budget.unset"),
+            |room| room.to_string(),
+        );
+        harness.get_by_label(&model.tf(
+            "workspace.budget.range_refused",
+            &[
+                ("instructions", &refusal.instruction_bytes.to_string()),
+                ("planned", &refusal.planned_bytes.to_string()),
+                ("available", &refusal.available_bytes.to_string()),
+                ("minimum", &refusal.minimum_bytes.to_string()),
+                ("output", &refusal.output_tokens.to_string()),
+                ("window", &refusal.window_room.to_string()),
+                ("transport", &transport),
+            ],
+        ));
+    }
+}
+
+#[test]
 fn generation_dialog_shows_the_context_of_a_refused_request() {
     use rc_core::generation::GenerationPreferences;
     use std::num::NonZeroU64;

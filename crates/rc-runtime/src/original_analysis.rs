@@ -194,6 +194,26 @@ impl AnalysisCheckpoint {
         budget: &AnalysisBudget,
         output: u64,
     ) -> Result<AnalysisInput, AnalysisError> {
+        self.prepare_measured(source, instructions, objective, total, budget, output)
+            .map_err(|(error, _)| error)
+    }
+
+    /// The same, reporting the numbers that made the attempt impossible when it is refused.
+    ///
+    /// A successful request has carried its measurement since PA.1 ([`AnalysisRangeBudget`]); a
+    /// refused one carried only a typed reason, so a window that could not hold the instructions
+    /// and a reviewed transport cap that left no room for source bytes produced the same kind of
+    /// sentence with nothing to act on. The refusal is the *last* attempt: the compact guidance is
+    /// what failed here, because the full one failed first.
+    pub fn prepare_measured(
+        &self,
+        source: SourceRef<'_>,
+        instructions: &str,
+        objective: &str,
+        total: u64,
+        budget: &AnalysisBudget,
+        output: u64,
+    ) -> Result<AnalysisInput, (AnalysisError, RangeRefusal)> {
         // The full guidance explains the process and how to carry a split structure forward. A window
         // too small to hold it is not a window too small to analyse: the essential fact — that a
         // boundary is artificial — survives in the compact form, and the stage line says it again for
@@ -213,7 +233,7 @@ impl AnalysisCheckpoint {
         budget: &AnalysisBudget,
         output: u64,
         full: bool,
-    ) -> Result<AnalysisInput, AnalysisError> {
+    ) -> Result<AnalysisInput, (AnalysisError, RangeRefusal)> {
         let several = source.count > 1;
         let mut messages = vec![
             Message::system(format!(
@@ -248,12 +268,31 @@ impl AnalysisCheckpoint {
         let carriage = (budget.range_bytes + budget.overlap_bytes + budget.continuity_bytes) as u64;
         let available = budget.source_room(output, overhead).min(carriage) as usize;
         if available < MIN_RANGE_BYTES {
-            let error = if budget.room(overhead).saturating_sub(output) < MIN_RANGE_BYTES as u64 {
+            let window_room = budget.room(overhead).saturating_sub(output);
+            let error = if window_room < MIN_RANGE_BYTES as u64 {
                 AnalysisError::ContextTooSmall
             } else {
                 AnalysisError::InputTransportLimit
             };
-            return Err(error);
+            return Err((
+                error,
+                RangeRefusal {
+                    instruction_bytes: overhead as usize,
+                    planned_bytes: carriage as usize,
+                    available_bytes: available,
+                    minimum_bytes: MIN_RANGE_BYTES,
+                    output_tokens: output,
+                    window_room,
+                    // The room the transport cap actually left for source bytes, which is what
+                    // `source_room` used: the cap, less the fixed messages and the range metadata
+                    // the request has to carry as well.
+                    transport_room: budget.prompt_byte_limit().map(|limit| {
+                        limit
+                            .saturating_sub(overhead)
+                            .saturating_sub(RANGE_METADATA_RESERVE)
+                    }),
+                },
+            ));
         }
         // The two notes are paid for out of the same room as the range, and each is capped by the
         // budget rather than by a constant here: a window that can carry a 32 KiB range can also
@@ -488,6 +527,42 @@ impl AnalysisRangeBudget {
     }
 }
 
+/// The numbers that made a range request impossible, beside the typed reason.
+///
+/// It describes the last attempt — the compact guidance, because the full one failed first — and
+/// every figure in it was measured during that attempt rather than inferred afterwards. The
+/// distinction that matters to an owner is `window_room` against `available_bytes`: a window that
+/// cannot hold the instructions is a different problem from a reviewed transport cap that leaves no
+/// room for source bytes, and neither is answered by asking for a shorter report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeRefusal {
+    /// Bytes the fixed messages of the attempt already take: instructions, objective, the
+    /// continuity label and the source header.
+    pub instruction_bytes: usize,
+    /// Bytes the attempt wanted to carry: the range, its overlap and the continuity note.
+    pub planned_bytes: usize,
+    /// Bytes the window and the transport cap actually left for those three.
+    pub available_bytes: usize,
+    /// The smallest range worth sending, which `available_bytes` did not reach.
+    pub minimum_bytes: usize,
+    /// Output allowance the attempt asked for, in tokens.
+    pub output_tokens: u64,
+    /// Room the window left after the fixed messages and that allowance.
+    pub window_room: u64,
+    /// Room the reviewed transport cap left for source bytes, when one applies.
+    ///
+    /// It is stated the way the attempt spent it — the cap less the fixed messages and the range
+    /// metadata the request also carries — so it can be compared with `available_bytes` directly.
+    pub transport_room: Option<u64>,
+}
+
+impl RangeRefusal {
+    /// Room the attempt was short by, which is what a different model or setting has to provide.
+    pub fn shortfall_bytes(&self) -> u64 {
+        (self.minimum_bytes as u64).saturating_sub(self.available_bytes as u64)
+    }
+}
+
 /// One assembled range request, with the measurements a diagnostic reports.
 pub struct AnalysisRequest {
     messages: Vec<Message>,
@@ -622,6 +697,95 @@ mod tests {
             measured.context_remaining,
             8_192 - bytes as u64 - 512 - CHAT_FRAMING_RESERVE,
         );
+    }
+
+    #[test]
+    fn a_refused_range_reports_the_numbers_that_refused_it() {
+        // A window that cannot hold the instructions. No shorter report fixes this, and before this
+        // measurement the owner was told only that the context was too small.
+        let tiny = budget(1_024);
+        let (error, refusal) = AnalysisCheckpoint::default()
+            .prepare_measured(
+                SourceRef::single("fixture.txt"),
+                "Inspect the file",
+                "Explain it",
+                10_000,
+                &tiny,
+                tiny.range_output,
+            )
+            .err()
+            .expect("a 1 KiB window cannot carry a range");
+        assert_eq!(error, AnalysisError::ContextTooSmall);
+        assert!(
+            refusal.instruction_bytes > 0,
+            "the fixed messages were measured"
+        );
+        assert!(refusal.planned_bytes > 0, "the attempt planned a range");
+        assert!(
+            refusal.available_bytes < refusal.minimum_bytes,
+            "{} available of {} needed",
+            refusal.available_bytes,
+            refusal.minimum_bytes
+        );
+        assert_eq!(refusal.minimum_bytes, MIN_RANGE_BYTES);
+        assert_eq!(refusal.output_tokens, tiny.range_output);
+        assert!(refusal.shortfall_bytes() > 0);
+        assert!(
+            refusal.window_room < MIN_RANGE_BYTES as u64,
+            "the window itself is the refusal: {}",
+            refusal.window_room
+        );
+        assert!(
+            refusal.transport_room.is_none(),
+            "no reviewed transport cap applies"
+        );
+        // Every number reproduces the decision it describes: recompute the available room from the
+        // public budget functions and the reported instruction bytes.
+        let recomputed = tiny
+            .source_room(refusal.output_tokens, refusal.instruction_bytes as u64)
+            .min(refusal.planned_bytes as u64) as usize;
+        assert_eq!(refusal.available_bytes, recomputed);
+    }
+
+    #[test]
+    fn a_reviewed_transport_cap_is_named_as_what_refused_the_range() {
+        // A capable window whose reviewed transport cap is smaller than the range metadata reserve,
+        // so it cannot leave room for a single source byte whatever the instructions weigh. The
+        // window is not the problem, and telling the owner "the context is too small" would send
+        // them shopping for a bigger model instead of a larger transfer allowance.
+        let cap = 200;
+        let capped = budget(32_768).with_prompt_byte_limit(cap);
+        let (error, refusal) = AnalysisCheckpoint::default()
+            .prepare_measured(
+                SourceRef::single("fixture.txt"),
+                "Inspect the file",
+                "Explain it",
+                100_000,
+                &capped,
+                capped.range_output,
+            )
+            .err()
+            .expect("a 200-byte transport cap cannot carry a range");
+        assert_eq!(error, AnalysisError::InputTransportLimit);
+        assert!(
+            refusal.window_room >= MIN_RANGE_BYTES as u64,
+            "the window itself had room: {}",
+            refusal.window_room
+        );
+        assert_eq!(
+            refusal.transport_room,
+            Some(
+                cap.saturating_sub(refusal.instruction_bytes as u64)
+                    .saturating_sub(RANGE_METADATA_RESERVE)
+            ),
+            "the transport room is stated after the fixed messages and metadata"
+        );
+        assert_eq!(
+            capped.prompt_byte_limit(),
+            Some(cap),
+            "the cap itself is reported beside the refusal"
+        );
+        assert_eq!(refusal.available_bytes, 0);
     }
 
     #[test]

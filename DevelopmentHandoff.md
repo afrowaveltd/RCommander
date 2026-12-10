@@ -1,3 +1,26 @@
+## 2026-12-10 — STAB.1 refused range attempt measurement
+
+On `development/saturday-workspace-followup` from `a7e47a4`, a range that
+cannot be assembled reports what refused it: the fixed instruction bytes, the
+bytes the attempt wanted to carry, the bytes actually left, the minimum a range
+needs, the requested output allowance, the window room and the reviewed
+transport room when a cap applies. `AnalysisCheckpoint::prepare_measured`
+returns it with the unchanged typed error and `prepare` is unchanged for every
+existing caller, so the refusal is measured where it happened rather than
+inferred by the caller. Generation settings and Analysis details render it in
+English, Czech and Arabic; a refused attempt still sends nothing. The status
+entry records the library, application and headless UI evidence.
+[ImplementationStatus.md](ImplementationStatus.md)
+
+This was the last measurement gap the previous two entries named. What remains
+in STAB.1 now needs evidence only the owner can supply: the live Ollama alias
+carrying an actual edit through the reviewed application, and the model-specific
+cloud capacity facts for the exact provider and version in use. STAB.2 needs the
+same in kind — the real Windows binary against the endpoint that fails, with
+`SshFailure::report()` from that run. Nothing in this slice may be read as a
+substitute for those. STAB.3's parent row and STAB.4's PDF extraction remain
+ahead of any optional plugin work (STAB.6, STAB.7).
+
 ## 2026-12-10 — STAB.1 consolidation request measurement
 
 On `development/saturday-workspace-followup` from `7ceb804`, a consolidation

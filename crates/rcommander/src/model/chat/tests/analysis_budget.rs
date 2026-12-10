@@ -12,9 +12,9 @@
 //! and exactly what it reported afterwards.
 
 use super::*;
-use crate::model::chat::Speaker;
+use crate::model::chat::{AnalysisStop, Speaker};
 use rc_llm::{GenerationMetrics, StreamEvent};
-use rc_runtime::original_analysis::AnalysisCheckpoint;
+use rc_runtime::original_analysis::{AnalysisCheckpoint, AnalysisError};
 use rc_runtime::workspace_synthesis::SynthesisStages;
 
 /// The owner's own transcript size, in bytes.
@@ -435,6 +435,69 @@ fn a_consolidation_request_reports_the_bytes_it_carried() {
     );
     assert_eq!(stage.attempt, 0, "the first attempt at that stage");
     drop(sent);
+}
+
+#[test]
+fn a_refused_range_reports_the_bytes_that_refused_it() {
+    // A window too small for the attempt itself. Before this measurement the owner was given the
+    // budget and the sentence "the context is too small" — accurate, and impossible to act on,
+    // because it never said whether the instructions had already spent the window or whether there
+    // was nothing left for source text.
+    let (mut model, calls, dir) = capable_model();
+    let binding = model.chat_generation_bindings().remove(0);
+    model.chat_save_generation_preferences(
+        binding,
+        None,
+        rc_core::generation::GenerationPreferences {
+            working_context: std::num::NonZeroU64::new(1_024),
+            ..Default::default()
+        },
+    );
+    let model = analyse_transcript(
+        model,
+        calls.clone(),
+        &dir,
+        "this stage is never requested",
+        "Explain the transcript",
+    );
+
+    let context = model
+        .chat_analysis_context()
+        .expect("the turn reported its diagnostics");
+    assert_eq!(context.budget.context, 1_024);
+    let refusal = context
+        .refusal
+        .expect("the refused attempt reported its measurements");
+    assert_eq!(
+        context.stop,
+        Some(AnalysisStop::Range(AnalysisError::ContextTooSmall)),
+        "the typed reason is unchanged"
+    );
+    assert!(
+        refusal.instruction_bytes > 0,
+        "the instructions were measured before the refusal"
+    );
+    assert!(
+        refusal.planned_bytes > refusal.available_bytes,
+        "the attempt wanted more than the window left: {} vs {}",
+        refusal.planned_bytes,
+        refusal.available_bytes
+    );
+    assert!(
+        refusal.available_bytes < refusal.minimum_bytes,
+        "the refusal is the minimum range: {} < {}",
+        refusal.available_bytes,
+        refusal.minimum_bytes
+    );
+    assert!(
+        refusal.shortfall_bytes() > 0,
+        "the shortfall is what a different model or setting has to provide"
+    );
+    // The refusal is honest about sending nothing: no request reached the provider.
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "a refused range is not a metered call"
+    );
 }
 
 #[test]

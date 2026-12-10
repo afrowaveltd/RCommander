@@ -2298,6 +2298,7 @@ authors = ["RCommander contributors"]
 "workspace.budget.request" = "Latest range input · {input} bytes · Instructions and metadata {overhead} · New source {range} · Overlap {overlap} · Continuity {continuity}"
 "workspace.budget.request_allowance" = "Latest range allowance · {output} output tokens · {remaining} estimated tokens left in the model window"
 "workspace.budget.stage_request" = "Latest consolidation request · {stage} · {input} bytes · Instructions and objective {framing} · Evidence {payload} · {output} output tokens · {remaining} estimated tokens left in the model window"
+"workspace.budget.range_refused" = "Last range that could not be prepared · Instructions {instructions} bytes · Wanted to carry {planned} bytes · Room left {available} bytes · At least {minimum} bytes are needed · {output} output tokens · Window room {window} · Reviewed transport room {transport}"
 "workspace.budget.transport" = "Reviewed transfer limits · {prompt} bytes of prompt text · {request} bytes per encoded request body"
 "workspace.budget.output_stop" = "The range reached its generation limit before returning a complete report."
 "workspace.budget.unreported" = "not reported"

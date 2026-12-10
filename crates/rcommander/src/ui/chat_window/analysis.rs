@@ -480,6 +480,28 @@ pub(super) fn budget(ui: &mut egui::Ui, model: &Model) {
             ],
         ));
     }
+    if let Some(refusal) = context.refusal {
+        // The attempt that was refused, in the same terms as one that was admitted: the bytes the
+        // instructions already take, the bytes the range wanted, and the little that was left.
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.budget.range_refused",
+                    &[
+                        ("instructions", &refusal.instruction_bytes.to_string()),
+                        ("planned", &refusal.planned_bytes.to_string()),
+                        ("available", &refusal.available_bytes.to_string()),
+                        ("minimum", &refusal.minimum_bytes.to_string()),
+                        ("output", &refusal.output_tokens.to_string()),
+                        ("window", &refusal.window_room.to_string()),
+                        ("transport", &number(refusal.transport_room, &unset)),
+                    ],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+    }
     if let Some(stop) = context.stop {
         ui.label(model.t(match stop {
             AnalysisStop::Range(error) => analysis_error_key(error),

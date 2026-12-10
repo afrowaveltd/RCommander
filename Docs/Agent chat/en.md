@@ -296,7 +296,10 @@ belongs to, its exact input bytes split between the instructions and objective
 framing and the evidence it carries, the output allowance it reserved, and the
 room it left. A reviewed send also shows the prompt text
 and encoded request limits. If no range could be prepared, the budget and
-the refusal are still visible.
+the typed refusal are still visible, together with what the attempt measured:
+the bytes the instructions already take, the bytes the range wanted to carry,
+the room that was actually left, the minimum a range needs, and the reviewed
+transport room when one applies. A refusal sends nothing.
 
 ## MCP tools in chat
 

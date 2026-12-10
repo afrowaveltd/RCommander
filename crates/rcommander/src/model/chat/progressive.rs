@@ -306,6 +306,7 @@ impl ProgressivePass {
                     .map_or(WorkingContextSource::Fallback, |(_, source)| source),
                 budget,
                 range: None,
+                refusal: None,
                 stage,
                 stop: None,
             },
@@ -402,7 +403,7 @@ impl ProgressivePass {
                     emit(ChatEvent::AnalysisError(error));
                     RoundError::Reported
                 };
-                let input = match source.checkpoint.prepare(
+                let input = match source.checkpoint.prepare_measured(
                     prompt_ref,
                     instructions,
                     &self.session.objective,
@@ -411,7 +412,11 @@ impl ProgressivePass {
                     output_tokens,
                 ) {
                     Ok(input) => input,
-                    Err(error) => {
+                    Err((error, refusal)) => {
+                        // What the attempt measured travels with the refusal, so the surface can say
+                        // which bytes were already spent on instructions and how little was left for
+                        // source text. The typed error alone says only which kind of limit it was.
+                        emit(ChatEvent::AnalysisRangeRefused(refusal));
                         // A window too small for the instructions is a refusal, never an
                         // over-budget request. Try the smallest output reserve that still
                         // has room before giving up.

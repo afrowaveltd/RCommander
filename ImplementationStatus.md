@@ -13,6 +13,63 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 refused range attempt measurement (partial)
+
+Starting from `a7e47a4` on `development/saturday-workspace-followup`, a range
+that could not be assembled reports the measurements that refused it. The
+boundary this closes is the last one named by the previous entry: a requested
+range that *was* built had a measurement, and a requested range that was
+refused had only a typed reason, so "the window is too small" could not
+distinguish instructions that had already spent the window from a reviewed
+transport cap that left nothing for source bytes. Those are different
+problems with different answers, and asking for a shorter report fixes
+neither.
+
+`rc_runtime::original_analysis::RangeRefusal` carries the fixed instruction
+bytes, the bytes the attempt planned to carry (range, overlap, continuity),
+the bytes actually left, the minimum a range needs, the output allowance it
+asked for, the room the window left, and the room the reviewed transport left
+when a cap applies. Every figure is measured during the attempt that failed;
+`AnalysisCheckpoint::prepare_measured` returns it with the unchanged typed
+error, and `prepare` remains the same call for every existing caller. The
+reported attempt is the compact-guidance one, because the full guidance was
+tried first — which is what makes the numbers a floor rather than an
+overestimate.
+
+The application emits the refusal on the existing event channel before the
+typed error, records it beside the budget, and renders it in Generation
+settings and Analysis details in English, Czech and Arabic, in both locale
+trees. A refused attempt still sends nothing.
+
+Tests: the library pins a window refusal and a reviewed transport refusal,
+checks that the reported available room recomputes from the public budget
+functions and the reported instruction bytes, and that the transport refusal
+names the cap rather than the window. The application test reads the refusal
+from a real turn at a 1,024-token working context and confirms no inference
+call was made. The headless UI fixture renders the line in all three
+languages.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories.
+Fixtures are loopback; no external inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib original_analysis` | 18 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib analysis_budget` | 13 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,484 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,461 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Model-specific cloud capacity research and the owner's live Ollama edit
+acceptance remain open, and native Windows SFTP verification still requires
+the actual binary and endpoint failure phase. Those three need the owner's
+own evidence; nothing in this slice substitutes for it.
+
+---
+
 ## 2026-12-10 — STAB.1 consolidation request measurement (partial)
 
 Starting from `7ceb804` on `development/saturday-workspace-followup`, a
