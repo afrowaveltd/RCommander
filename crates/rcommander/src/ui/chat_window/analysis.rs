@@ -465,6 +465,21 @@ pub(super) fn budget(ui: &mut egui::Ui, model: &Model) {
             ],
         ));
     }
+    if let Some(stage) = context.stage {
+        // The consolidation half of the turn: which stage asked, what the evidence weighed beside
+        // the instructions, and what room was left for its answer.
+        ui.label(model.tf(
+            "workspace.budget.stage_request",
+            &[
+                ("stage", &model.t(stage.stage.key())),
+                ("input", &stage.input_bytes.to_string()),
+                ("framing", &stage.framing_bytes.to_string()),
+                ("payload", &stage.payload_bytes.to_string()),
+                ("output", &stage.output_tokens.to_string()),
+                ("remaining", &stage.context_remaining.to_string()),
+            ],
+        ));
+    }
     if let Some(stop) = context.stop {
         ui.label(model.t(match stop {
             AnalysisStop::Range(error) => analysis_error_key(error),

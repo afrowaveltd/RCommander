@@ -13,6 +13,66 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 consolidation request measurement (partial)
+
+Starting from `7ceb804` on `development/saturday-workspace-followup`, a
+consolidation request reports the same shape of measurement a range request
+has reported since PA.1. The reading half of an analysis turn was already
+described by the window, the source of that limit and its allowances; the
+consolidation half was described only by the allowance a stage asked for.
+"This stage ran out of room" therefore could not be separated from "the
+evidence handed to this stage was already too large for the window", and
+those two need different decisions: continue the answer, or use a model that
+can hold the findings at all.
+
+`rc_runtime::workspace_synthesis::SynthesisRequestBudget` is measured from
+the messages that are built rather than estimated beside them: the exact
+input bytes, the split between the stage instructions and the objective
+framing and the evidence carried (findings, summaries, or the answer tail of
+a continuation), the reserved output allowance, the attempt number, and the
+room left. The room figure is the composer's own admission expression, so it
+reaches zero exactly when a request would have been refused rather than being
+a separately invented figure. `SynthesisRequest` carries it.
+
+The application records the last measurement inside the synthesis pass's
+inference closure and reports it once the stages have run, on both the failed
+and the completed path, so a refusal and a finished answer describe the same
+request. Generation settings and Analysis details render it with the stage
+name in English, Czech and Arabic, in both locale trees.
+
+The library tests compare the measurement with the messages a provider would
+receive, so the breakdown has to add up exactly, and pin a continuation as its
+own request at attempt 1 whose evidence includes the carried answer. The
+application tests compare the reported input with the exact bytes a recording
+backend received during a real multi-range consolidation, and confirm that a
+single-range turn reports no consolidation request rather than inventing one.
+The headless UI fixture renders the line in all three languages after a real
+consolidation.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories.
+Fixtures are loopback; no external inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib workspace_synthesis` | 22 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib analysis_budget` | 12 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib -- clipboard_tests` | 25 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,480 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,457 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+A refusal that happens before any range request is assembled still reports
+only the budget and its typed reason: the numbers that made the attempt
+impossible are computed inside the range preparation and are not carried out
+on the error yet. Model-specific cloud capacity research and the owner's live
+Ollama edit acceptance remain open, and native Windows SFTP verification still
+requires the actual binary and endpoint failure phase.
+
+---
+
 ## 2026-12-10 — STAB.1 progressive request budgets in Generation settings (partial)
 
 Starting from `14642a5` on `development/saturday-workspace-followup`,

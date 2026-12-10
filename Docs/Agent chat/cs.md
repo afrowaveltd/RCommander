@@ -281,7 +281,9 @@ dostupný v okně **Nastavení generování** i v **Podrobnostech analýzy**.
 Zobrazuje pracovní okno a zdroj jeho limitu, rezervy na výstup a počty bajtů
 v posledním připraveném rozsahu pro instrukce, text zdroje, přesah a návaznost.
 Pro odhad zbývajícího místa používá čtečka konzervativní výpočet v bajtech.
-U schváleného přenosu se zobrazí také limity pro vstupní text a zakódovaný
+Požadavek na sloučení zpráv uvádí svou fázi, přesné vstupní bajty rozdělené na
+instrukce s cílem a na podklady, které nese, dále rezervu na výstup a zbývající
+místo. U schváleného přenosu se zobrazí také limity pro vstupní text a zakódovaný
 požadavek. Když rozsah nelze připravit, zůstanou viditelné rozpočet i důvod
 odmítnutí.
 

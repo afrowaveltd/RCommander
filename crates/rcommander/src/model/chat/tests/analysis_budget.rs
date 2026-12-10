@@ -171,6 +171,77 @@ fn capable_model() -> (Model, CallLog, tempfile::TempDir) {
     (model, calls, dir)
 }
 
+/// A backend that answers every request completely and records the exact bytes it was given.
+///
+/// `input_bytes` is the sum of the message contents a provider would receive, which is what the
+/// request measurement must equal: a diagnostic that reports an estimate of the request rather than
+/// the request is a diagnostic the owner cannot act on.
+#[derive(Debug)]
+struct RecordingBackend {
+    /// The exact input bytes of every request, in order.
+    inputs: Arc<Mutex<Vec<usize>>>,
+    /// The exact evidence bytes of every request: the messages after the first (instructions).
+    evidence: Arc<Mutex<Vec<usize>>>,
+}
+
+impl rc_runtime::Backend for RecordingBackend {
+    fn has_local_weights(&self, _resolved: &rc_core::providers::ResolvedModel) -> bool {
+        true
+    }
+
+    fn chat(
+        &self,
+        resolved: &rc_core::providers::ResolvedModel,
+        request: &ChatRequest,
+    ) -> Result<ChatReply, LlmError> {
+        let mut sink = |_event: StreamEvent<'_>| {};
+        self.chat_stream(
+            resolved,
+            request,
+            &rc_llm::StreamControl::default(),
+            &mut sink,
+        )
+    }
+
+    fn chat_stream(
+        &self,
+        _resolved: &rc_core::providers::ResolvedModel,
+        request: &ChatRequest,
+        control: &rc_llm::StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        assert!(!control.is_cancelled(), "a cancelled request must not run");
+        self.inputs.lock().unwrap().push(
+            request
+                .messages
+                .iter()
+                .map(|message| message.content.len())
+                .sum(),
+        );
+        self.evidence.lock().unwrap().push(
+            request
+                .messages
+                .iter()
+                .skip(1)
+                .map(|message| message.content.len())
+                .sum(),
+        );
+        // A short, complete report: this fixture is about the measurement, and a report that fits
+        // the final request is what makes one consolidation request the whole synthesis.
+        let content = "The array is a contiguous block and the pointer walks it.";
+        on_event(StreamEvent::Text(content));
+        Ok(ChatReply {
+            content: content.into(),
+            model: request.model.clone(),
+            done_reason: Some("stop".into()),
+            prompt_tokens: Some(120),
+            answer_tokens: Some(20),
+            tool_calls: Vec::new(),
+            reasoning: None,
+        })
+    }
+}
+
 /// A small-window model: 8K, so the same transcript needs several ranges and a real consolidation.
 fn small_window_model() -> (Model, CallLog, tempfile::TempDir) {
     let (model, _calls, dir) = routed_model_with(true, 400_000, Some(8_192), None);
@@ -272,6 +343,120 @@ fn the_turn_reports_the_budget_it_actually_assembles_requests_with() {
         input.maximum_bytes >= TRANSCRIPT_BYTES,
         "one range carries the whole transcript: {}",
         input.maximum_bytes
+    );
+}
+
+#[test]
+fn a_consolidation_request_reports_the_bytes_it_carried() {
+    // The reading half of this turn has reported its measurements since PA.1; the consolidation
+    // half reported only the allowance it asked for. An owner told "the consolidation stopped"
+    // could not tell whether the failure came from the evidence it was handed or from the room
+    // left for its answer, and those need different decisions: continue the answer, or use a
+    // model that can hold the findings at all.
+    let (mut model, _calls, dir) = small_window_model();
+    let inputs = Arc::new(Mutex::new(Vec::new()));
+    let evidence = Arc::new(Mutex::new(Vec::new()));
+    model.ai_backend = Some(Arc::new(RecordingBackend {
+        inputs: inputs.clone(),
+        evidence: evidence.clone(),
+    }));
+    marked_panel(&mut model, dir.path(), &[("transcript.txt", &transcript())]);
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Explain the transcript".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    for _ in 0..8 {
+        if !model.chat_can_continue_analysis() {
+            break;
+        }
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+    }
+
+    let context = model
+        .chat_analysis_context()
+        .expect("the turn reported its diagnostics");
+    let stage = context
+        .stage
+        .expect("the consolidation request was measured");
+    let budget = context.budget;
+    assert_eq!(
+        stage.stage,
+        rc_runtime::workspace_synthesis::SynthesisStage::Final,
+        "an 8K window reduces this source and then answers from the reduction"
+    );
+
+    // The measured input is the request the provider actually received, byte for byte.
+    let sent = inputs.lock().unwrap();
+    assert!(
+        sent.len() >= 2,
+        "one range plus one consolidation at least: {}",
+        sent.len()
+    );
+    assert_eq!(
+        stage.input_bytes,
+        *sent.last().unwrap(),
+        "the reported input is the last request's exact bytes"
+    );
+    let evidence_bytes = *evidence.lock().unwrap().last().unwrap();
+    // The evidence never exceeds the messages it is part of, and it is not the whole of them: the
+    // instructions and the objective are framing, and they are counted separately.
+    assert!(stage.payload_bytes > 0, "the stage carried findings");
+    assert!(
+        stage.payload_bytes <= evidence_bytes,
+        "the payload is part of the request: {} > {evidence_bytes}",
+        stage.payload_bytes
+    );
+    assert!(
+        stage.framing_bytes > 0,
+        "the stage carried its instructions and objective"
+    );
+    assert_eq!(
+        stage.framing_bytes + stage.payload_bytes,
+        stage.input_bytes,
+        "the breakdown accounts for every byte exactly once"
+    );
+
+    // The allowance and the room it left are the request's own, stated beside it.
+    assert_eq!(stage.output_tokens, budget.final_output);
+    assert!(
+        stage.context_remaining < budget.context,
+        "a request reserves room inside the window it fits in: {} of {}",
+        stage.context_remaining,
+        budget.context
+    );
+    assert!(
+        stage.input_bytes as u64 + stage.output_tokens + stage.context_remaining <= budget.context,
+        "the request, its allowance and the room left fit the window {}: {} + {} + {}",
+        budget.context,
+        stage.input_bytes,
+        stage.output_tokens,
+        stage.context_remaining
+    );
+    assert_eq!(stage.attempt, 0, "the first attempt at that stage");
+    drop(sent);
+}
+
+#[test]
+fn a_single_range_turn_reports_no_consolidation_request() {
+    // The measurement is not invented when no consolidation happened: a capable model reads this
+    // source in one range and that range's report is already the answer.
+    let (model, calls, dir) = capable_model();
+    let model = analyse_transcript(
+        model,
+        calls,
+        &dir,
+        "this stage is never requested",
+        "Explain the transcript",
+    );
+    let context = model
+        .chat_analysis_context()
+        .expect("the range turn reported");
+    assert!(context.range.is_some(), "the range request was measured");
+    assert!(
+        context.stage.is_none(),
+        "no consolidation request was made, so none is reported: {:?}",
+        context.stage
     );
 }
 

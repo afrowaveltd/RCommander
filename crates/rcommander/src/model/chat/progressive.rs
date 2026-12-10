@@ -21,6 +21,7 @@ use rc_runtime::analysis_sources::{SourceId, SourceSnapshot};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
 };
+use rc_runtime::workspace_synthesis::SynthesisRequestBudget;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -282,6 +283,21 @@ impl ProgressivePass {
         budget: AnalysisBudget,
         emit: &mut dyn FnMut(ChatEvent),
     ) {
+        self.report_measured_budget(round, budget, None, emit);
+    }
+
+    /// The same report, carrying the last consolidation request this turn built.
+    ///
+    /// The range half of the turn is measured before the first request; a consolidation request
+    /// only exists once the composer has built one, so the diagnostics are reported again with the
+    /// measurement rather than guessed in advance.
+    fn report_measured_budget(
+        &self,
+        round: &ToolRound,
+        budget: AnalysisBudget,
+        stage: Option<SynthesisRequestBudget>,
+        emit: &mut dyn FnMut(ChatEvent),
+    ) {
         emit(ChatEvent::AnalysisBudget(Box::new(
             AnalysisContextDiagnostics {
                 model: round.model.clone(),
@@ -290,6 +306,7 @@ impl ProgressivePass {
                     .map_or(WorkingContextSource::Fallback, |(_, source)| source),
                 budget,
                 range: None,
+                stage,
                 stop: None,
             },
         )));

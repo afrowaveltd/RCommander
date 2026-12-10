@@ -2241,6 +2241,7 @@ authors = ["RCommander contributors"]
 "workspace.budget.limits" = "الحدود: المزوّد {provider}، المستخدم {owner}، سقف التحليل {ceiling}"
 "workspace.budget.request" = "مدخلات آخر نطاق · {input} بايت · التعليمات والبيانات الوصفية {overhead} · نص المصدر الجديد {range} · التداخل {overlap} · الاستمرارية {continuity}"
 "workspace.budget.request_allowance" = "حصة آخر نطاق · {output} رمزًا للإخراج · {remaining} رمزًا متبقيًا في نافذة النموذج حسب التقدير"
+"workspace.budget.stage_request" = "آخر طلب توحيد · {stage} · {input} بايت · التعليمات والهدف {framing} · الأدلة {payload} · {output} رمزًا للإخراج · {remaining} رمزًا متبقيًا في نافذة النموذج حسب التقدير"
 "workspace.budget.transport" = "حدود النقل بعد المراجعة · {prompt} بايت من نص الإدخال · {request} بايت لكل متن طلب مرمّز"
 "workspace.budget.output_stop" = "بلغ النطاق حد التوليد قبل إرجاع تقرير كامل."
 "workspace.budget.unreported" = "غير مُبلَّغ عنه"

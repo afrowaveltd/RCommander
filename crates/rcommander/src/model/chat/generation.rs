@@ -13,6 +13,7 @@ use rc_llm::{ChatRequest, LlmError, Message, Provider, ToolSpec};
 use rc_runtime::analysis_budget::AnalysisBudget;
 use rc_runtime::chat_context::{ProjectionError, WindowShare, WindowShortfall};
 use rc_runtime::original_analysis::{AnalysisError, AnalysisRangeBudget};
+use rc_runtime::workspace_synthesis::SynthesisRequestBudget;
 use rc_runtime::{Backend, DispatchRequest, LlmBackend};
 use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc::Sender};
@@ -276,6 +277,9 @@ pub(crate) struct AnalysisContextDiagnostics {
     pub source: WorkingContextSource,
     pub budget: AnalysisBudget,
     pub range: Option<AnalysisRangeBudget>,
+    /// The last consolidation request this turn built, measured. `None` until one is made, and for
+    /// a turn whose single range report is already the answer.
+    pub stage: Option<SynthesisRequestBudget>,
     pub stop: Option<AnalysisStop>,
 }
 

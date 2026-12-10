@@ -47,6 +47,38 @@ pub struct SynthesisRequest {
     /// Which attempt at this stage this is: 0 for the first, and higher after an output-limited
     /// retry or a continuation. A caller that meters work can report or bill it accordingly.
     pub attempt: u32,
+    /// What this request measured, in the same shape a range request reports.
+    pub budget: SynthesisRequestBudget,
+}
+
+/// What one consolidation request actually carried, beside the allowance it was given.
+///
+/// A range request has reported this since PA.1, and a consolidation stage did not: a stage could
+/// only be described by the allowance it asked for, so "this stage ran out of room" could not be
+/// separated from "the evidence handed to this stage was already larger than the window". The
+/// numbers here are measured from the messages themselves, at the point they are built, so a
+/// report cannot disagree with the request the provider received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SynthesisRequestBudget {
+    pub stage: SynthesisStage,
+    /// Exact UTF-8 bytes of the messages this request carries.
+    pub input_bytes: usize,
+    /// Bytes of evidence: the findings, summaries or carried answer this request is about.
+    pub payload_bytes: usize,
+    /// The rest of `input_bytes`: stage instructions, the objective, the coverage sentence and any
+    /// continuation framing.
+    pub framing_bytes: usize,
+    /// Output allowance reserved inside the same window, in tokens.
+    pub output_tokens: u64,
+    /// Room left in the working window after this request and its allowance.
+    ///
+    /// It is the same expression the composer uses to decide whether a request is admitted
+    /// (`Composer::room`), which is why it is `0` exactly when this request would have been
+    /// refused rather than a separately invented figure. The conservative byte estimate is used
+    /// here as everywhere else in this module: one input byte is treated as one token.
+    pub context_remaining: u64,
+    /// Which attempt at this stage this is, so a retry and a continuation are distinguishable.
+    pub attempt: u32,
 }
 
 /// Why a consolidation stage did not produce an acceptable reply.
@@ -583,6 +615,9 @@ where
     /// that is what the answer is about. When it does not fit, the answer's own tail wins: the model
     /// has already read the evidence, and what it needs to finish a sentence is the sentence. That
     /// is also what lets a small window continue an answer it could never have re-sent whole.
+    ///
+    /// The second value is the evidence this request carries — the findings it still keeps plus the
+    /// answer tail — which is what the measurement calls its payload.
     fn continuation_messages(
         &self,
         stage: &str,
@@ -618,7 +653,7 @@ where
             tail,
             &boundary,
         );
-        Some((messages, tail.len()))
+        Some((messages, carried_input.len() + tail.len()))
     }
 
     /// Ask one stage, preserving and continuing an answer that stops at its allowance.
@@ -669,8 +704,8 @@ where
         }
         loop {
             let continuing = !answer.is_empty();
-            let messages = if continuing {
-                let Some((messages, _)) =
+            let (messages, payload_bytes) = if continuing {
+                let Some((messages, payload)) =
                     self.continuation_messages(instructions, input, &answer, allowance)
                 else {
                     // The answer so far is still the owner's: it is returned, and said to be short.
@@ -681,21 +716,37 @@ where
                         continuation: Some(record),
                     });
                 };
-                messages
+                (messages, payload)
             } else {
                 if input.len() > self.capacity(instructions, allowance) {
                     return Err(context_error());
                 }
                 let characters = reply_limit(allowance) / BYTES_PER_CHAR as usize;
-                self.messages(instructions, input, characters).to_vec()
+                (
+                    self.messages(instructions, input, characters).to_vec(),
+                    input.len(),
+                )
             };
             let characters = reply_limit(allowance) / BYTES_PER_CHAR as usize;
+            // Measured from the messages the provider will receive, so the breakdown and the
+            // request cannot disagree: framing is whatever the evidence does not account for.
+            let input_bytes: usize = messages.iter().map(|message| message.content.len()).sum();
+            let payload_bytes = payload_bytes.min(input_bytes);
             let request = SynthesisRequest {
                 messages,
                 stage,
                 output_tokens: allowance,
                 reply_characters: characters,
                 attempt,
+                budget: SynthesisRequestBudget {
+                    stage,
+                    input_bytes,
+                    payload_bytes,
+                    framing_bytes: input_bytes - payload_bytes,
+                    output_tokens: allowance,
+                    context_remaining: self.room(input_bytes as u64, allowance) as u64,
+                    attempt,
+                },
             };
             attempt += 1;
             match (self.infer)(request) {
@@ -928,6 +979,148 @@ mod tests {
             },
         );
         (outcome, seen, stages)
+    }
+
+    /// One request as the composer measured it, beside the messages it actually built.
+    struct Measured {
+        budget: SynthesisRequestBudget,
+        messages: Vec<rc_llm::Message>,
+    }
+
+    /// The same run, keeping each request's own measurement so a test can hold it against the
+    /// messages the provider would have received.
+    fn measured(
+        reports: &[&str],
+        span: u64,
+        context: u64,
+        scripts: Vec<Result<&str, SynthesisFailure>>,
+    ) -> Vec<Measured> {
+        let (draft, ranges) = draft(reports, span);
+        let synthesis = WorkspaceSynthesis::new(draft, ranges).unwrap();
+        let mut kept = Vec::new();
+        let mut scripts = scripts.into_iter();
+        let _ = synthesis.compose_in_stages(
+            "You assist in RCommander.",
+            &budget(context),
+            SynthesisStages::ANSWER,
+            |request| {
+                kept.push(Measured {
+                    budget: request.budget,
+                    messages: request.messages.clone(),
+                });
+                scripts
+                    .next()
+                    .unwrap_or(Ok("the rest of the answer."))
+                    .map(str::to_string)
+            },
+        );
+        kept
+    }
+
+    /// Every consolidation request states what it carried, where those bytes went, and what room
+    /// it left — the numbers an owner needs to decide whether to retry, and the ones no stage
+    /// reported before. A range request has had this since PA.1; a consolidation had only its
+    /// allowance, so "the stage ran out of room" could not be separated from "the evidence it was
+    /// given was already too large".
+    #[test]
+    fn a_consolidation_request_reports_the_bytes_it_carried_and_the_room_it_left() {
+        // Findings too large to consolidate in one request at this window, so the per-file stage is
+        // a real reduction rather than the single answer-stage passthrough.
+        let reports: Vec<String> = (0..3)
+            .map(|index| format!("{index}{}", "y".repeat(2_000)))
+            .collect();
+        let borrowed: Vec<&str> = reports.iter().map(String::as_str).collect();
+        let requests = measured(&borrowed, 2_000, 8_192, Vec::new());
+        assert!(
+            requests.len() >= 2,
+            "the staged reduction is the subject: {} request(s)",
+            requests.len()
+        );
+        for (index, request) in requests.iter().enumerate() {
+            let bytes: usize = request
+                .messages
+                .iter()
+                .map(|message| message.content.len())
+                .sum();
+            // The measurement is the request's own bytes, not an estimate of them.
+            assert_eq!(request.budget.input_bytes, bytes, "request {index}");
+            // And the breakdown adds up: framing plus evidence is everything the provider sees.
+            assert_eq!(
+                request.budget.framing_bytes + request.budget.payload_bytes,
+                request.budget.input_bytes,
+                "request {index}"
+            );
+            // It carried evidence, and it named the allowance it carried it against.
+            assert!(
+                request.budget.payload_bytes > 0,
+                "request {index} carried no evidence"
+            );
+            assert!(
+                request.budget.framing_bytes > 0,
+                "request {index} carried no instructions"
+            );
+        }
+        // The last request of this composition is the answer, and it consolidates the reduction.
+        let last = requests.last().unwrap();
+        assert_eq!(last.budget.stage, SynthesisStage::Final);
+        assert_eq!(last.budget.attempt, 0, "the first attempt at that stage");
+
+        // The room it left is measured by the same expression that decides admission, so a request
+        // that was admitted cannot report a negative or invented slack.
+        let budget = budget(8_192);
+        for request in &requests {
+            let overhead = request.budget.input_bytes as u64;
+            assert!(
+                overhead <= request.budget.context_remaining + 8_192,
+                "the request cannot have consumed more than the window"
+            );
+            let slack = budget
+                .context
+                .saturating_sub(overhead)
+                .saturating_sub(request.budget.output_tokens + FRAMING_BYTES);
+            assert_eq!(request.budget.context_remaining, slack);
+        }
+    }
+
+    /// A continuation is its own request with its own measurement, and it says which attempt at the
+    /// stage it was: the evidence it carries is the answer so far plus whatever evidence still fits.
+    #[test]
+    fn a_continued_stage_reports_the_tail_it_carried_as_evidence() {
+        let requests = measured(
+            &["first findings", "second findings"],
+            512,
+            16_384,
+            vec![
+                Err(SynthesisFailure::output_limited_with(
+                    LlmError::new("the provider reported length"),
+                    "The reader validates the target before every read",
+                )),
+                Ok(", and commits the finding afterward."),
+            ],
+        );
+        assert_eq!(requests.len(), 2, "one continuation");
+        assert_eq!(requests[0].budget.attempt, 0);
+        assert_eq!(
+            requests[1].budget.attempt, 1,
+            "the continuation is attempt 1"
+        );
+        // The continuation carries the answer so far, so its evidence is not empty even though the
+        // findings themselves may no longer fit beside the tail.
+        assert!(requests[1].budget.payload_bytes > 0);
+        let tail = "The reader validates the target before every read";
+        let payload: String = requests[1]
+            .messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect();
+        assert!(
+            payload.contains(tail),
+            "the measurement's evidence includes the carried answer"
+        );
+        assert_eq!(
+            requests[1].budget.framing_bytes + requests[1].budget.payload_bytes,
+            requests[1].budget.input_bytes
+        );
     }
 
     #[test]

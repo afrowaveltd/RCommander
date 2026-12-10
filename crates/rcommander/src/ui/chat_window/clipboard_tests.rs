@@ -1078,6 +1078,57 @@ fn generation_dialog_shows_the_progressive_request_budget() {
 }
 
 #[test]
+fn analysis_details_report_the_consolidation_request_measurement() {
+    use rc_core::generation::GenerationPreferences;
+    use std::num::NonZeroU64;
+
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, vec![]);
+        let model = &mut harness.state_mut().0;
+        original(model);
+        model.settings.agent.model = "selected:1b".into();
+        let binding = model.chat_generation_bindings().remove(0);
+        // A window in which this source needs several ranges, so the turn really consolidates and
+        // the measurement is of a request that was made.
+        model.chat_save_generation_preferences(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(8_192),
+                ..Default::default()
+            },
+        );
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: Arc::new(Mutex::new(0)),
+            fail_at: None,
+        })));
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+
+        let measured = harness
+            .state()
+            .0
+            .chat_analysis_context()
+            .and_then(|context| context.stage)
+            .unwrap_or_else(|| panic!("{language}: the consolidation request was measured"));
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        harness.get_by_label(&model.tf(
+            "workspace.budget.stage_request",
+            &[
+                ("stage", &model.t(measured.stage.key())),
+                ("input", &measured.input_bytes.to_string()),
+                ("framing", &measured.framing_bytes.to_string()),
+                ("payload", &measured.payload_bytes.to_string()),
+                ("output", &measured.output_tokens.to_string()),
+                ("remaining", &measured.context_remaining.to_string()),
+            ],
+        ));
+    }
+}
+
+#[test]
 fn generation_dialog_shows_the_context_of_a_refused_request() {
     use rc_core::generation::GenerationPreferences;
     use std::num::NonZeroU64;

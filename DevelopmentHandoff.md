@@ -1,3 +1,25 @@
+## 2026-12-10 — STAB.1 consolidation request measurement
+
+On `development/saturday-workspace-followup` from `7ceb804`, a consolidation
+request now reports what it carried: exact input bytes split into instructions
+and objective framing versus the evidence, the reserved output allowance, the
+attempt number and the room it left. The room figure is the composer's own
+admission expression, so it is zero exactly when a request would have been
+refused. `SynthesisRequest` carries the measurement, and Generation settings
+and Analysis details render it with the stage name in English, Czech and
+Arabic. The status entry records the library, application and headless UI
+evidence. [ImplementationStatus.md](ImplementationStatus.md)
+
+The gap this closes was named in the previous entry: a reading request had a
+measurement and a consolidation request had only an allowance, so "the stage
+ran out of room" could not be told apart from "the evidence handed to it was
+already too large". The same sentence now applies to a refusal that happens
+before any range request is assembled, which reports the budget and the typed
+reason but not the numbers that made its attempt impossible; that is the next
+small slice. Model-specific cloud capacity facts, the owner's live Ollama
+alias and the native Windows SFTP endpoint all still need the owner's own
+evidence, not a mock.
+
 ## 2026-12-10 — STAB.1 progressive analysis and reviewed edit budgets
 
 On `development/saturday-workspace-followup` from `14642a5`,

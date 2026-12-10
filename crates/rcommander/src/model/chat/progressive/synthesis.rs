@@ -99,10 +99,15 @@ impl ProgressivePass {
         let mut last_reply = None;
         let mut dispatch_error = None;
         let mut stage_failure: Option<StageFailure> = None;
+        // The measurement of the most recent consolidation request. It can only be known once the
+        // composer has built one, so it is recorded by the inference closure and reported after the
+        // stages run, beside the budget they were assembled within.
+        let measured = std::cell::Cell::new(None);
         // A Continue action finishes the answer the owner already has. Read before the inference
         // closure takes its borrow of the session.
         let prior = self.session.synthesis_partial.take();
         let mut infer = |request: SynthesisRequest| {
+            measured.set(Some(request.budget));
             if control.is_cancelled() {
                 return Err(SynthesisFailure::other(LlmError::new(
                     "Synthesis was cancelled.",
@@ -191,6 +196,9 @@ impl ProgressivePass {
                 &mut infer,
             ),
         };
+        // Reported before anything can return: a refusal, a failed stage and a completed answer all
+        // describe the same request, and the numbers must not depend on which way it ended.
+        self.report_measured_budget(round, budget, measured.get(), emit);
         if control.is_cancelled() {
             return Err(RoundError::Message("Synthesis was cancelled.".into()));
         }

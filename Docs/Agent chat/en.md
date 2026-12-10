@@ -291,7 +291,10 @@ available in **Generation settings** and **Analysis details**. It shows the
 working window and its source, the analysis output allowances, and the
 latest prepared range's input bytes for instructions, source text, overlap,
 and continuity. The remaining context estimate uses the analysis reader's
-conservative byte accounting. A reviewed send also shows the prompt text
+conservative byte accounting. A consolidation request reports the stage it
+belongs to, its exact input bytes split between the instructions and objective
+framing and the evidence it carries, the output allowance it reserved, and the
+room it left. A reviewed send also shows the prompt text
 and encoded request limits. If no range could be prepared, the budget and
 the refusal are still visible.
 

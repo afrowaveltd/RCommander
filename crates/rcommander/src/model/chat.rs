@@ -4442,10 +4442,15 @@ impl Model {
                     // A turn may enter synthesis with larger stage allowances. Keep the range
                     // measurements from that same turn.
                     let budget = context.budget;
-                    self.chat_session
-                        .analysis_context
-                        .get_or_insert(*context)
-                        .budget = budget;
+                    let stage = context.stage;
+                    let stored = self.chat_session.analysis_context.get_or_insert(*context);
+                    stored.budget = budget;
+                    // A consolidation request is measured after the range that fed it, so this
+                    // arrives as a later report of the same turn. A report without one leaves the
+                    // measurement already recorded alone.
+                    if stage.is_some() {
+                        stored.stage = stage;
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisRangeBudget(range)) => {

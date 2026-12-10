@@ -2294,6 +2294,7 @@ authors = ["RCommander contributors"]
 "workspace.budget.limits" = "Limity: poskytovatel {provider}, uživatel {owner}, strop analýzy {ceiling}"
 "workspace.budget.request" = "Vstup posledního rozsahu · {input} bajtů · Instrukce a metadata {overhead} · Nový text ze zdroje {range} · Přesah {overlap} · Návaznost {continuity}"
 "workspace.budget.request_allowance" = "Výstup posledního rozsahu · {output} tokenů · Odhad volného místa v okně modelu {remaining} tokenů"
+"workspace.budget.stage_request" = "Poslední požadavek na sloučení · {stage} · {input} bajtů · Instrukce a cíl {framing} · Podklady {payload} · {output} tokenů na výstup · Odhad volného místa v okně modelu {remaining} tokenů"
 "workspace.budget.transport" = "Limity schváleného přenosu · {prompt} bajtů vstupního textu · {request} bajtů na zakódované tělo požadavku"
 "workspace.budget.output_stop" = "Rozsah dosáhl limitu generování před dokončením zprávy."
 "workspace.budget.unreported" = "neuvedeno"
