@@ -22,6 +22,32 @@ The project owner determines scope and accepts the final result.
   welcome corrections, and preserve unresolved objections. Do not claim work
   performed by someone else as your own. Prefer concise, durable handoffs.
 
+### Plan-driven continuation and visible attribution (owner direction, 2026-12-10)
+
+- An owner instruction such as "continue implementation according to the plan"
+  is sufficient to resume the next dependency-ready approved slice. Read the
+  authoritative current integration sequence (including STAB), status, latest
+  DevelopmentHandoff and open changes; reconcile the actual code and tests.
+  Do not demand a new detailed prompt for each already-approved step. Work
+  incrementally, preserve scope, commit verified slices and update status and
+  handoff with the next ready step. Stop or ask only for a material blocker,
+  new scope or a decision/authorization genuinely reserved for the human.
+  The generic continuation instruction grants no new permission for paid calls,
+  data disclosure, privileged operations or deployment.
+- Research missing technical facts using existing provider metadata and
+  approved authoritative web/documentation tools; record source, version,
+  date and uncertainty, rather than inventing answers. Prefer a shared native
+  capability that smaller models and non-AI workflows can reuse (SELF.4/STAB.5).
+  Recommended configuration is a default, not an instruction to overwrite
+  the owner's explicit settings.
+- Give third-party tools visible credit in their relevant UI views: a small,
+  readable attribution naming the tool and author/project, with an explicit
+  clickable link to the verified official author/project page. Support multiple
+  credits through the shared plugin metadata (STAB.6). This applies to
+  integrated tools in Afrowave projects as a standing principle; it is in
+  addition to retaining licenses, copyright, NOTICE and provenance, and never
+  implies endorsement or ownership of someone else's work.
+
 ### Change governance (owner decision, 2026-11-29)
 
 - Before adding a request, inspect plan, status, architecture and dependencies.
