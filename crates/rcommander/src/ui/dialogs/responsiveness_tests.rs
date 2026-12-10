@@ -234,6 +234,92 @@ impl Fixture {
     }
 }
 
+#[test]
+fn models_and_routing_saves_exact_and_preset_working_contexts_and_returns_to_auto() {
+    let Fixture {
+        _profile: profile,
+        mut model,
+        ..
+    } = fixture();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let original = &mut model.settings.agent.model_catalog.models[0];
+    original.context_tokens = Some(137_777);
+    original.provider_context_tokens = Some(1_048_576);
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let mut harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    let open = |harness: &mut Harness<'_, (Model, OptionsState)>| {
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Maximum working context")
+            .click();
+        harness.run();
+    };
+    open(&mut harness);
+    for (preset, tokens) in [
+        (4, 4_096),
+        (512, 524_288),
+        (1024, 1_048_576),
+        (2048, 2_097_152),
+    ] {
+        assert!(
+            harness
+                .query_by_label(&format!("{preset}K ({tokens} tokens)"))
+                .is_some()
+        );
+    }
+    harness.get_by_label("512K (524288 tokens)").click();
+    harness.run();
+    let path = profile.path().join("settings.toml");
+    harness.state().1.draft.save(&path).unwrap();
+    let reloaded = Settings::load(&path).unwrap();
+    let saved = &reloaded.agent.model_catalog.models[0];
+    assert_eq!(saved.context_tokens, Some(524_288));
+    assert_eq!(saved.effective_context_tokens(), Some(524_288));
+    assert_eq!(
+        harness.state().0.settings.agent.model_catalog.models[0].context_tokens,
+        Some(137_777)
+    );
+
+    harness.get_by_label("Custom context").click();
+    harness.run();
+    harness.get_by_label("Exact token count").click();
+    harness.run();
+    harness
+        .get_by_label("Exact token count")
+        .type_text("128001");
+    harness.run();
+    harness.get_by_label("Set exact context").click();
+    harness.run();
+    assert_eq!(
+        harness.state().1.draft.agent.model_catalog.models[0].context_tokens,
+        Some(128_001)
+    );
+
+    open(&mut harness);
+    harness.get_by_label("2048K (2097152 tokens)").click();
+    harness.run();
+    harness.get_by_label("The provider reports a lower limit of 1048576 tokens.");
+    assert_eq!(
+        harness.state().1.draft.agent.model_catalog.models[0].effective_context_tokens(),
+        Some(1_048_576)
+    );
+
+    open(&mut harness);
+    harness
+        .get_by_label("Auto / Recommended (1048576 tokens)")
+        .click();
+    harness.run();
+    let automatic = &harness.state().1.draft.agent.model_catalog.models[0];
+    assert_eq!(automatic.context_tokens, None);
+    assert_eq!(automatic.effective_context_tokens(), Some(1_048_576));
+}
+
 /// Render one configuration page, returning what the page asked the application to do.
 ///
 /// The harness owns the model while it runs, so the fixture is rebuilt around it afterwards.

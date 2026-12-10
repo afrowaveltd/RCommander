@@ -1,3 +1,17 @@
+## 2026-12-10 — STAB.1 catalogue working context selector
+
+The Models and Routing settings page now presents Auto/Recommended, the
+approved presets, and an exact custom working limit. It edits the existing
+per-model catalogue value. A high override preserves the requested number
+and shows the effective provider cap. Then confirm or cancel the enclosing
+Options dialog as usual. The UI fixture and verification are in
+[ImplementationStatus.md](ImplementationStatus.md).
+
+Next, populate the provider capacity already consumed by the selector from
+authoritative discovery metadata, including source, date and revision where
+reported. The confirmed Ollama proxy behavior is in the next entry. The
+owner's exact alias and end-to-end live acceptance remain pending.
+
 ## 2026-12-10 — STAB.1 Ollama proxy context
 
 The Ollama adapter now separates cloud or unverified weights from local

@@ -13,6 +13,37 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 catalogue context selector (partial)
+
+Starting from `126926b`, Models and Routing now edits the existing per-model
+`context_tokens` field. The selector offers Auto, the approved 4K through
+2048K presets in powers of two, and a custom exact setting. Available provider
+capacity is shown as the Auto recommendation. A conflicting override is kept
+in the profile and the row shows the lower effective limit. When no capacity
+is reported, a manual number is identified as a working assumption. The
+selector controls the application's working budget through the catalogue.
+
+The headless application UI test failed before the selector existed. It now
+selects 512K against a reported 1M capacity, saves and reloads the settings,
+replaces an arbitrary legacy value with an exact number, observes the
+provider ceiling at 2048K, and returns to Auto. During implementation the UI
+test also exposed the last preset being below the default popup viewport.
+The popup shows the presets at ordinary window sizes and remains scrollable.
+The draft edits leave the running settings intact until the owner applies
+them. Resources in both locale directories were updated for EN, CS and AR.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. Verification
+used one agent and a headless UI harness.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rcommander --lib ui::dialogs` | 18 passed, 0 failed |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed |
+| `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | exit 0 |
+
+---
+
 ## 2026-12-10 — STAB.1 Ollama proxy context evidence (partial)
 
 Starting from `a634fd0`, a loopback Ollama proxy fixture reproduced a false

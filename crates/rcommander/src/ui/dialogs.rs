@@ -2353,6 +2353,7 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
 enum CatalogueEdit {
     ModelEnabled(String, bool),
     ModelPrice(String, Option<u8>),
+    ModelContext(String, Option<u64>),
     ModelQuotas(String, String),
     Quota(
         String,
@@ -2471,8 +2472,99 @@ fn model_rows(
                 edits.push(CatalogueEdit::ModelQuotas(row.id.clone(), text));
             }
         });
+        model_context_control(ui, model, palette, &row, &mut edits);
     }
     apply_edits(model, state, edits);
+}
+
+fn model_context_control(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &crate::theme::Palette,
+    row: &ModelRow,
+    edits: &mut Vec<CatalogueEdit>,
+) {
+    const PRESETS_K: [u64; 10] = [4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
+    let tokens = |context: u64| {
+        model.tf(
+            "ai.route.context_tokens",
+            &[("tokens", &context.to_string())],
+        )
+    };
+    let auto = row.reported_context.map_or_else(
+        || model.t("ai.route.context_auto"),
+        |context| {
+            model.tf(
+                "ai.route.context_recommended",
+                &[("limit", &tokens(context))],
+            )
+        },
+    );
+    let selected = row.context.map_or_else(|| auto.clone(), tokens);
+    let mut choice = row.context;
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(model.t("ai.route.context_maximum"));
+        egui::ComboBox::from_id_salt(("model-context", &row.id))
+            .selected_text(selected)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice, None, auto);
+                for size in PRESETS_K {
+                    let context = size * 1024;
+                    let label = format!("{size}K ({})", tokens(context));
+                    ui.selectable_value(&mut choice, Some(context), label);
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        if let Some((owner, reported)) = row.context.zip(row.reported_context)
+            && owner > reported
+        {
+            let warning = model.tf("ai.route.context_clamped", &[("limit", &tokens(reported))]);
+            ui.label(RichText::new(warning).small().color(palette.warning));
+        } else if row.context.is_some() && row.reported_context.is_none() {
+            ui.label(RichText::new(model.t("ai.route.context_assumed")).small());
+        }
+    });
+    egui::CollapsingHeader::new(model.t("ai.route.context_custom"))
+        .id_salt(("custom-model-context", &row.id))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let id = ui.make_persistent_id(("exact-model-context", &row.id));
+                let mut exact = ui
+                    .data_mut(|data| data.get_temp::<String>(id))
+                    .unwrap_or_default();
+                let label = ui.label(model.t("ai.route.context_exact"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut exact)
+                        .desired_width(135.0)
+                        .id(id),
+                )
+                .labelled_by(label.id);
+                // Settings use signed TOML integers.
+                let value = exact.trim().parse::<i64>().ok().filter(|n| *n > 0);
+                if ui
+                    .add_enabled(
+                        value.is_some(),
+                        egui::Button::new(model.t("ai.route.context_set")),
+                    )
+                    .clicked()
+                {
+                    choice = value.map(|n| n as u64);
+                }
+                if !exact.is_empty() && value.is_none() {
+                    ui.label(
+                        RichText::new(model.t("ai.route.context_invalid"))
+                            .small()
+                            .color(palette.warning),
+                    );
+                }
+                ui.data_mut(|data| data.insert_temp(id, exact));
+            });
+        });
+    if choice != row.context {
+        edits.push(CatalogueEdit::ModelContext(row.id.clone(), choice));
+    }
 }
 
 /// One model as the page shows it, copied out so the draft can stay borrowed immutably.
@@ -2488,6 +2580,8 @@ struct ModelRow {
     locality_note: Option<String>,
     price: Option<u8>,
     context: Option<u64>,
+    reported_context: Option<u64>,
+    effective_context: Option<u64>,
     output: Option<u64>,
     quotas: String,
     features: usize,
@@ -2507,6 +2601,8 @@ impl ModelRow {
             locality_note: evidence.detail.clone(),
             price: entry.price_class,
             context: entry.context_tokens,
+            reported_context: entry.provider_context_tokens,
+            effective_context: entry.effective_context_tokens(),
             output: entry.max_output_tokens,
             quotas: entry.quota_ids.join(", "),
             features: entry
@@ -2518,7 +2614,7 @@ impl ModelRow {
     }
 
     fn context_text(&self, unstated: &str) -> String {
-        self.context
+        self.effective_context
             .map(|value| value.to_string())
             .unwrap_or_else(|| unstated.to_string())
     }
@@ -2792,6 +2888,14 @@ fn apply_edits(model: &Model, state: &mut OptionsState, edits: Vec<CatalogueEdit
 
             CatalogueEdit::ModelPrice(id, price) => {
                 model.set_model_price(&mut catalogue, &id, price)
+            }
+            CatalogueEdit::ModelContext(id, context) => {
+                let output = catalogue
+                    .models
+                    .iter()
+                    .find(|row| row.id == id)
+                    .and_then(|row| row.max_output_tokens);
+                model.set_model_limits(&mut catalogue, &id, context, output)
             }
             CatalogueEdit::ModelQuotas(id, text) => {
                 model.set_model_quotas(&mut catalogue, &id, &text)
