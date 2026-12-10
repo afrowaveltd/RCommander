@@ -1,3 +1,33 @@
+## 2026-12-10 — STAB.4 the page-range analysis schedule
+
+On `development/saturday-workspace-followup` from `de2046a`,
+`rc_runtime::document_analysis` adds the page unit to the progressive analysis
+engine: the same budget, the same refusal vocabulary, the same measurement shape,
+in pages instead of bytes. Coverage advances contiguously and a gap or repeat is
+refused; a page is never truncated; a page with no text layer is covered and said
+in words to carry no text. The status entry records the evidence and, plainly,
+what it does not do. [ImplementationStatus.md](ImplementationStatus.md)
+
+**The defect this slice documents rather than fixes.** A PDF selected for
+analysis still reaches the byte reader. `TextTarget::read_bounded` refuses NUL
+bytes, so the run either fails with an unrelated reader error or decodes part of
+the container as text, depending on the range — and the document tool's
+`read_document_pages` already avoids both, which is why the analysis path is the
+one place left. Wiring this schedule into the progressive reader is the next
+slice and it needs four things at once: a source kind, page coverage in the
+session and the sources panel, page numbers in the finding span and the
+transcript line (which currently says "bytes N–M"), and page-based synthesis
+labels. Doing only part of that would print byte offsets for pages, so it is a
+slice of its own rather than a patch on the end of this one.
+
+STAB.5 comes next for the part that needs no owner: research the publicly
+documented model capacity facts through provider metadata and official vendor
+documentation, and record source URL, date, exact units, architectural/runtime/
+output scope and confidence in one place, so a later catalogue mechanism reads
+evidence instead of a default someone guessed. Owner-dependent acceptance stays
+pending throughout: the live Ollama alias edit, the exact cloud provider facts
+for the owner's own model, and the native Windows SFTP endpoint.
+
 ## 2026-12-10 — STAB.1 refused range attempt measurement
 
 On `development/saturday-workspace-followup` from `a7e47a4`, a range that

@@ -32,6 +32,7 @@ pub mod broker;
 pub mod capacity;
 pub mod chat_context;
 pub mod dispatch;
+pub mod document_analysis;
 pub mod document_draft;
 pub mod local_service;
 pub mod model_install;

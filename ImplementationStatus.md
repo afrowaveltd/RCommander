@@ -13,6 +13,68 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.4 the page-range analysis schedule (partial, library)
+
+Starting from `de2046a` on `development/saturday-workspace-followup`, the
+progressive analysis engine has a second *unit*. `rc_runtime::document_analysis`
+schedules a paginated document one page range at a time and is the schedule the
+progressive reader will use for a PDF; it is deliberately the same schedule as
+`rc_runtime::original_analysis` in a different unit rather than a second analysis
+engine.
+
+It reuses the existing owners instead of restating them: `AnalysisBudget` decides
+the report ceiling, the overlap and continuity bounds and the room a request may
+use; `AnalysisError` is the refusal vocabulary; `RangeRefusal` is the measured
+refusal, with the page itself named as the minimum sendable unit; and
+`AnalysisRangeBudget` is the measurement shape, so a diagnostic surface can
+describe a page request with the same words it already uses for a byte range.
+`SourceRef` remains the source identity inside a prompt.
+
+Three inherited rules are pinned by tests, and each is one this reader must not
+bend: coverage advances contiguously from page 1, and a gap or a repeat is
+refused rather than committed; a page is never truncated, so a page whose text
+does not fit the room is refused with its measurements; and a page with no text
+layer is covered and *said to be empty in words*, so a scan is never reported as
+a blank page or filled in from an assumption. A restarted checkpoint carries
+nothing from the previous revision, and a range reaching the last page says so.
+
+What this slice does **not** do is make PDF analysis available. The app still
+hands a selected PDF to the byte reader, and that is a live defect rather than a
+pending feature: `TextTarget::read_bounded` refuses NUL bytes, so an analysis of
+a PDF either fails with an unrelated reader error or decodes part of the
+container as text, depending on which bytes fall in the range. It is recorded
+rather than worked around because the honest fix is to wire this schedule into
+the progressive reader — the next slice — not to refuse the file. Nothing
+user-visible changed here: no locale key, help text or behaviour.
+
+Tests exercise the schedule across twelve synthetic pages, a page with no text
+layer, a 40 000-byte page against an 8 192-token window, a window too small for
+the instructions, a skipped and a repeated range, an oversized report, the
+bounded continuity note and carried page tail, and a restart. The request's
+measured input is compared with the messages a provider would receive.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories. Page
+texts are synthetic; no document was extracted and no inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib document_analysis` | 9 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,493 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,470 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Next STAB.4 slice, in this order: make the app capture a PDF as an analysis
+source and read it through this schedule (source kind, page coverage in the
+session and the panel, page numbers in the finding span and the transcript line,
+page-based synthesis labels), then verify a multipage PDF, a changed source, a
+scanned document and remote disclosure against real extraction. DOCX/XLSX/PPTX/
+ODF remain a separate increment through the existing `rc_viewer` document
+contract, which already names those locations.
+
+---
+
 ## 2026-12-10 — STAB.1 refused range attempt measurement (partial)
 
 Starting from `a7e47a4` on `development/saturday-workspace-followup`, a range
