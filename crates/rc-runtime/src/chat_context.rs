@@ -42,10 +42,8 @@ fn message_chars(message: &Message) -> u64 {
         + message.tool_call_id.as_ref().map_or(0, |id| id.len() + 16)) as u64
 }
 
-/// The parts of a model window that one request competes for, as measured here.
-///
-/// The numbers are the ones the projection acted on, so a refusal can name the
-/// component that decided it instead of reporting a single "too small" verdict.
+/// Estimated tokens by component of the projected request, or its mandatory portion
+/// when the projection refused it. These are the numbers used to fit the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowShare {
     /// The window the request must fit in.
@@ -54,8 +52,13 @@ pub struct WindowShare {
     pub reserved_output: u64,
     /// Tokens the tool schema occupies, when tools are offered.
     pub tool_schema: u64,
-    /// System instructions plus the active turn, including message framing.
-    pub required: u64,
+    /// Room held back for tool results when tools are offered.
+    pub tool_result_reserve: u64,
+    pub instructions: u64,
+    /// Current user turn and any required tool results, including framing.
+    pub active_turn: u64,
+    /// Retained messages and excerpts, including framing.
+    pub history: u64,
 }
 
 /// The part of the request whose own budget pushed the total past the window.
@@ -70,12 +73,28 @@ pub enum WindowShortfall {
 }
 
 impl WindowShare {
+    pub fn required(&self) -> u64 {
+        self.instructions.saturating_add(self.active_turn)
+    }
+
+    fn occupied(&self) -> u64 {
+        self.required()
+            .saturating_add(self.reserved_output)
+            .saturating_add(self.tool_schema)
+            .saturating_add(self.tool_result_reserve)
+            .saturating_add(self.history)
+    }
+
+    pub fn remaining(&self) -> u64 {
+        self.window.saturating_sub(self.occupied())
+    }
+
     /// The last component, in the order the projection spends the window, whose
     /// own budget carried the total past it.
-    pub fn shortfall(&self) -> WindowShortfall {
-        if self.required > self.window {
+    fn shortfall(&self) -> WindowShortfall {
+        if self.required() > self.window {
             WindowShortfall::Turn
-        } else if self.required.saturating_add(self.reserved_output) > self.window {
+        } else if self.required().saturating_add(self.reserved_output) > self.window {
             WindowShortfall::AnswerReserve
         } else {
             WindowShortfall::ToolSchema
@@ -90,11 +109,17 @@ pub enum ProjectionError {
     /// not be measured. This says nothing about the model's window, so it must
     /// never be reported to the owner as an exhausted one.
     Incomplete,
-    /// The request does not fit: `required + reserved_output + tool_schema > window`.
+    /// The mandatory input and reservations exceed the window.
     TooSmall {
         share: WindowShare,
         shortfall: WindowShortfall,
     },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Projection {
+    pub messages: Vec<Message>,
+    pub share: WindowShare,
 }
 
 /// Keep the system instructions and the entire current turn. Fit eligible
@@ -108,7 +133,7 @@ pub fn project(
     context: u64,
     output: u64,
     tools: &[ToolSpec],
-) -> Result<Vec<Message>, ProjectionError> {
+) -> Result<Projection, ProjectionError> {
     // The active turn begins after the system instructions, so an index at the
     // system message or beyond the list is a caller error rather than a statement
     // about how much the model can hold.
@@ -118,32 +143,44 @@ pub fn project(
     let system = messages.first().ok_or(ProjectionError::Incomplete)?;
     let question = messages.get(current).ok_or(ProjectionError::Incomplete)?;
     let active = &messages[current..];
-    let schema = if tools.is_empty() {
-        0
+    let (tool_schema, tool_result_reserve) = if tools.is_empty() {
+        (0, 0)
     } else {
         let serialized = serde_json::to_string(tools).map_err(|_| ProjectionError::Incomplete)?;
-        (serialized.chars().count() as u64).div_ceil(4) + TOOL_RESULT_RESERVE.min(context / 8)
+        (
+            (serialized.chars().count() as u64).div_ceil(4),
+            TOOL_RESULT_RESERVE.min(context / 8),
+        )
     };
-    let mandatory = framed_prompt_tokens(std::iter::once(system).chain(active));
-    let share = WindowShare {
+    let mut share = WindowShare {
         window: context,
         reserved_output: output,
-        tool_schema: schema,
-        required: mandatory,
+        tool_schema,
+        tool_result_reserve,
+        instructions: message_tokens(system),
+        active_turn: framed_prompt_tokens(active),
+        history: 0,
     };
-    let mut remaining = context
-        .checked_sub(output.saturating_add(schema).saturating_add(mandatory))
-        .ok_or(ProjectionError::TooSmall {
-            shortfall: share.shortfall(),
-            share,
-        })?;
+    let mut remaining =
+        context
+            .checked_sub(share.occupied())
+            .ok_or_else(|| ProjectionError::TooSmall {
+                shortfall: share.shortfall(),
+                share,
+            })?;
     let prior = messages
         .get(1..current)
         .ok_or(ProjectionError::Incomplete)?;
-    if prior.iter().map(message_tokens).sum::<u64>() <= remaining {
-        return Ok(messages.to_vec());
+    let prior_tokens = framed_prompt_tokens(prior);
+    if prior_tokens <= remaining {
+        share.history = prior_tokens;
+        return Ok(Projection {
+            messages: messages.to_vec(),
+            share,
+        });
     }
 
+    let history_room = remaining;
     let terms = keywords(&question.content);
     let mut groups = Vec::new();
     let mut start = 0;
@@ -186,7 +223,11 @@ pub fn project(
     let mut projected = vec![system.clone()];
     projected.extend(chosen.into_iter().flat_map(|(_, messages)| messages));
     projected.extend_from_slice(active);
-    Ok(projected)
+    share.history = history_room - remaining;
+    Ok(Projection {
+        messages: projected,
+        share,
+    })
 }
 
 fn keywords(text: &str) -> BTreeSet<String> {
@@ -216,6 +257,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn projected_request_reports_only_the_history_it_kept() {
+        let messages = [
+            Message::system("Always preserve the original."),
+            Message::user("An unrelated item. ".repeat(120)),
+            Message::user("Current question."),
+        ];
+        let tool = ToolSpec::new("inspect", "Inspect an item", serde_json::json!({}));
+        let projection = project(&messages, 2, 140, 32, std::slice::from_ref(&tool)).unwrap();
+        let share = projection.share;
+        assert_eq!(
+            projection.messages,
+            [messages[0].clone(), messages[2].clone()]
+        );
+        assert_eq!(share.instructions, message_tokens(&messages[0]));
+        assert_eq!(share.active_turn, message_tokens(&messages[2]));
+        assert_eq!(share.history, 0);
+        assert_eq!(
+            share.tool_schema,
+            (serde_json::to_string(&[tool]).unwrap().chars().count() as u64).div_ceil(4)
+        );
+        assert_eq!(share.tool_result_reserve, 17);
+        assert_eq!(share.reserved_output, 32);
+        assert_eq!(
+            share.remaining(),
+            140 - share.instructions - share.active_turn - share.tool_schema - 17 - 32
+        );
+    }
+
+    #[test]
     fn a_small_window_keeps_exact_relevant_evidence_and_the_active_turn() {
         let messages = vec![
             Message::system("Owner constraint: keep files read-only."),
@@ -228,7 +298,8 @@ mod tests {
             Message::user("What is the Quartz decision?"),
             Message::tool("Current verified result"),
         ];
-        let context = project(&messages, 3, 140, 32, &[]).unwrap();
+        let projection = project(&messages, 3, 140, 32, &[]).unwrap();
+        let context = projection.messages;
         assert_eq!(context.len(), 4);
         assert_eq!(context[0], messages[0]);
         assert_eq!(&context[2..], &messages[3..]);
@@ -239,6 +310,11 @@ mod tests {
                 .contains("Quartz is deferred. See design-note #19.")
         );
         assert!(!context[1].content.contains("background"));
+        assert_eq!(projection.share.history, message_tokens(&context[1]));
+        assert_eq!(
+            projection.share.remaining(),
+            140 - 32 - framed_prompt_tokens(&context)
+        );
     }
 
     #[test]
@@ -273,7 +349,8 @@ mod tests {
         assert_eq!(shortfall, WindowShortfall::AnswerReserve);
         assert_eq!(share.window, 120);
         assert_eq!(share.reserved_output, 200);
-        assert!(share.required + share.reserved_output > share.window);
+        assert!(share.required() + share.reserved_output > share.window);
+        assert_eq!(share.remaining(), 0);
 
         // The tool schema fits neither once the turn and its reserve are paid for.
         let tool = ToolSpec::new("inspect", "description ".repeat(40), serde_json::json!({}));
@@ -284,7 +361,7 @@ mod tests {
         };
         assert_eq!(shortfall, WindowShortfall::ToolSchema);
         assert!(share.tool_schema > 0);
-        assert!(share.required + share.reserved_output <= share.window);
+        assert!(share.required() + share.reserved_output <= share.window);
 
         // A tool result the caller requires is part of the turn, so the turn is to blame.
         let with_result = [
@@ -298,7 +375,7 @@ mod tests {
             panic!("a required result larger than the window must refuse");
         };
         assert_eq!(shortfall, WindowShortfall::Turn);
-        assert!(share.required > share.window);
+        assert!(share.required() > share.window);
     }
 
     #[test]

@@ -6,11 +6,11 @@ use rc_core::generation::{
     ContextCapacity, ContextSource, GenerationBinding, GenerationCapabilities, GenerationError,
     GenerationLimits, GenerationPreferences, GenerationTask, PREFERRED_WORKING_CONTEXT,
     Preferences, ReasoningControl, ReasoningSource, ResolvedGeneration, Support,
-    resolve_generation,
+    WorkingContextSource, resolve_generation,
 };
 use rc_core::providers::{ProviderConnection, ResolvedModel};
-use rc_llm::{ChatRequest, LlmError, Provider};
-use rc_runtime::chat_context::{ProjectionError, WindowShortfall};
+use rc_llm::{ChatRequest, LlmError, Message, Provider, ToolSpec};
+use rc_runtime::chat_context::{ProjectionError, WindowShare, WindowShortfall};
 use rc_runtime::{Backend, DispatchRequest, LlmBackend};
 use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc::Sender};
@@ -44,6 +44,7 @@ pub(super) struct GenerationPlan {
     model_task: Option<GenerationPreferences>,
     next: Option<GenerationPreferences>,
     configured_context: Option<NonZeroU64>,
+    configured_context_source: Option<WorkingContextSource>,
     hard_output: Option<NonZeroU64>,
 }
 
@@ -52,7 +53,7 @@ impl GenerationPlan {
         app: &Model,
         binding: GenerationBinding,
         task: GenerationTask,
-        context: Option<u64>,
+        context: Option<(u64, WorkingContextSource)>,
         hard_output: Option<u64>,
     ) -> Self {
         let profiles = &app.settings.agent.generation_profiles;
@@ -68,7 +69,8 @@ impl GenerationPlan {
             model,
             model_task,
             next,
-            configured_context: context.and_then(NonZeroU64::new),
+            configured_context: context.and_then(|(tokens, _)| NonZeroU64::new(tokens)),
+            configured_context_source: context.map(|(_, source)| source),
             hard_output: hard_output.and_then(NonZeroU64::new),
         }
     }
@@ -128,12 +130,16 @@ impl GenerationPlan {
                 .or_else(|| {
                     self.configured_context.map(|tokens| ContextCapacity {
                         tokens,
-                        source: ContextSource::Configured,
+                        source: match self.configured_context_source {
+                            Some(WorkingContextSource::Provider) => ContextSource::ProviderReported,
+                            _ => ContextSource::Configured,
+                        },
                     })
                 });
         }
         let limits = GenerationLimits {
             max_working_context: self.configured_context,
+            max_working_context_source: self.configured_context_source,
             max_generated: self.hard_output,
             // An analysis gets the window the model actually has. `PREFERRED_WORKING_CONTEXT` is
             // the chat default, where a larger window buys nothing but cost; for a progressive
@@ -181,15 +187,9 @@ impl GenerationPlan {
 }
 
 impl GenerationDiagnostics {
-    pub(super) fn project(
-        &self,
-        messages: &[rc_llm::Message],
-        current: usize,
-        tools: &[rc_llm::ToolSpec],
-    ) -> Result<Vec<rc_llm::Message>, ProjectionError> {
-        let Some(window) = self.resolved.working_context else {
-            return Ok(messages.to_vec());
-        };
+    pub(super) fn projection_budget(&self) -> Option<ProjectionBudget> {
+        let window = self.resolved.working_context?.get();
+        let source = self.resolved.working_context_source?;
         // Even when generation is entirely provider-managed, keep the prompt
         // inside the chosen context and leave room for an answer.
         let reserved = self
@@ -197,7 +197,7 @@ impl GenerationDiagnostics {
             .max_generated
             .or(self.resolved.answer_reserve)
             .map_or(1, NonZeroU64::get);
-        rc_runtime::chat_context::project(messages, current, window.get(), reserved, tools)
+        Some(ProjectionBudget::new((window, source), reserved))
     }
 
     pub(super) fn direct(&self, mut request: ChatRequest) -> ChatRequest {
@@ -239,6 +239,85 @@ impl GenerationDiagnostics {
         pass.provider_output_cap = self.capabilities.max_generated.map(NonZeroU64::get);
         pass.user_output_cap = self.requested_output_cap;
         pass.reasoning_reserve = budget;
+    }
+}
+
+pub(super) fn catalogue_context(
+    entry: &rc_core::model_catalog::ModelProfile,
+) -> Option<(u64, WorkingContextSource)> {
+    let tokens = entry.effective_context_tokens()?;
+    let source = if entry.reported_context_tokens() == Some(tokens) {
+        WorkingContextSource::Provider
+    } else {
+        WorkingContextSource::Owner
+    };
+    Some((tokens, source))
+}
+
+/// Numeric evidence from the most recent request projection. It carries no prompt text.
+#[derive(Clone, Debug)]
+pub(crate) struct RequestContextDiagnostics {
+    pub model: String,
+    pub source: WorkingContextSource,
+    pub share: WindowShare,
+    pub shortfall: Option<WindowShortfall>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ProjectionBudget {
+    window: u64,
+    source: WorkingContextSource,
+    reserved: u64,
+}
+
+impl ProjectionBudget {
+    pub fn new((window, source): (u64, WorkingContextSource), reserved: u64) -> Self {
+        Self {
+            window,
+            source,
+            reserved,
+        }
+    }
+}
+
+pub(super) fn project_request(
+    budget: Option<ProjectionBudget>,
+    model: &str,
+    messages: &[Message],
+    current: usize,
+    tools: &[ToolSpec],
+    sender: &Sender<ChatEvent>,
+) -> Result<Vec<Message>, ProjectionError> {
+    let Some(budget) = budget else {
+        return Ok(messages.to_vec());
+    };
+    let report = |share, shortfall| {
+        let _ = sender.send(ChatEvent::RequestContext(Box::new(
+            RequestContextDiagnostics {
+                model: model.to_owned(),
+                source: budget.source,
+                share,
+                shortfall,
+            },
+        )));
+    };
+    match rc_runtime::chat_context::project(
+        messages,
+        current,
+        budget.window,
+        budget.reserved,
+        tools,
+    ) {
+        Ok(projection) => {
+            report(projection.share, None);
+            Ok(projection.messages)
+        }
+        Err(error) => {
+            if let ProjectionError::TooSmall { share, shortfall } = error {
+                report(share, Some(shortfall));
+            }
+            Err(error)
+        }
     }
 }
 
@@ -373,6 +452,10 @@ impl Model {
 
     pub(crate) fn chat_generation_diagnostics(&self) -> Option<&GenerationDiagnostics> {
         self.chat_session.generation_diagnostics.as_ref()
+    }
+
+    pub(crate) fn chat_request_context(&self) -> Option<&RequestContextDiagnostics> {
+        self.chat_session.request_context.as_ref()
     }
 
     pub(crate) fn chat_generation_override(&self) -> Option<&GenerationOverride> {

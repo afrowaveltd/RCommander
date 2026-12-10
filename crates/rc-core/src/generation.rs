@@ -19,6 +19,17 @@ pub enum ContextSource {
     Configured,
 }
 
+/// What set the working budget after applying the limits for this request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkingContextSource {
+    Provider,
+    Owner,
+    TaskDefault,
+    Fallback,
+    RuntimeAllocation,
+    Architecture,
+}
+
 /// Whether the adapter can prove that a capability is supported for this model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Support<T> {
@@ -112,6 +123,8 @@ pub enum ReasoningSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GenerationLimits {
     pub max_working_context: Option<NonZeroU64>,
+    /// Origin of the configured maximum, when recorded separately from an owner setting.
+    pub max_working_context_source: Option<WorkingContextSource>,
     pub max_runtime_context: Option<NonZeroU64>,
     pub max_generated: Option<NonZeroU64>,
     pub default_working_context: Option<NonZeroU64>,
@@ -132,23 +145,59 @@ impl GenerationLimits {
         requested: Option<NonZeroU64>,
         runtime: Option<NonZeroU64>,
     ) -> Option<NonZeroU64> {
+        self.working_context_with_source(capabilities, requested, runtime)
+            .map(|(tokens, _)| tokens)
+    }
+
+    fn working_context_with_source(
+        &self,
+        capabilities: &GenerationCapabilities,
+        requested: Option<NonZeroU64>,
+        runtime: Option<NonZeroU64>,
+    ) -> Option<(NonZeroU64, WorkingContextSource)> {
+        use WorkingContextSource::*;
         let known = capabilities
             .effective_context
-            .map(|capacity| capacity.tokens)
+            .map(|capacity| {
+                let source = match capacity.source {
+                    ContextSource::ProviderReported => Provider,
+                    ContextSource::Configured => Owner,
+                };
+                (capacity.tokens, source)
+            })
             .into_iter()
-            .chain(self.max_working_context)
-            .min();
-        let preferred = requested.or(self.default_working_context.filter(|_| known.is_some()));
-        let budget = preferred.into_iter().chain(known).min().or_else(|| {
-            self.unknown_context_budget
-                .map(|fallback| fallback.min(self.default_working_context.unwrap_or(fallback)))
+            .chain(
+                self.max_working_context
+                    .map(|tokens| (tokens, self.max_working_context_source.unwrap_or(Owner))),
+            )
+            .min_by_key(|&(tokens, _)| tokens);
+        let preferred = requested.map(|tokens| (tokens, Owner)).or_else(|| {
+            self.default_working_context
+                .filter(|_| known.is_some())
+                .map(|tokens| (tokens, TaskDefault))
         });
-        budget.map(|window| {
-            [runtime, capabilities.architecture_context]
-                .into_iter()
-                .flatten()
-                .fold(window, NonZeroU64::min)
-        })
+        let budget = known
+            .into_iter()
+            .chain(preferred)
+            .min_by_key(|&(tokens, _)| tokens)
+            .or_else(|| {
+                self.unknown_context_budget.map(|fallback| {
+                    (
+                        fallback.min(self.default_working_context.unwrap_or(fallback)),
+                        Fallback,
+                    )
+                })
+            })?;
+        [
+            Some(budget),
+            runtime.map(|tokens| (tokens, RuntimeAllocation)),
+            capabilities
+                .architecture_context
+                .map(|tokens| (tokens, Architecture)),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|&(tokens, _)| tokens)
     }
 }
 
@@ -156,6 +205,7 @@ impl GenerationLimits {
 pub struct ResolvedGeneration {
     pub effective_context: Option<ContextCapacity>,
     pub working_context: Option<NonZeroU64>,
+    pub working_context_source: Option<WorkingContextSource>,
     pub requested_runtime_context: Option<NonZeroU64>,
     /// Maximum total generation, including reasoning if the provider counts it.
     pub max_generated: Option<NonZeroU64>,
@@ -230,11 +280,12 @@ pub fn resolve_generation(
         }
     }
 
-    let working_context = limits.working_context(
+    let working_limit = limits.working_context_with_source(
         capabilities,
         tokens(|preferences| preferences.working_context),
         requested_runtime_context,
     );
+    let working_context = working_limit.map(|(tokens, _)| tokens);
     let output_room = working_context.map(|context| context.get() - 1);
     let max_generation_limit = [capabilities.max_generated, limits.max_generated]
         .into_iter()
@@ -283,6 +334,7 @@ pub fn resolve_generation(
     let resolved = ResolvedGeneration {
         effective_context: capabilities.effective_context,
         working_context,
+        working_context_source: working_limit.map(|(_, source)| source),
         requested_runtime_context,
         max_generated,
         answer_reserve,

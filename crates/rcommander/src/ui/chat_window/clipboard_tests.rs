@@ -1038,6 +1038,55 @@ fn narrow_chat_keeps_actions_in_bounds_in_all_three_languages() {
 }
 
 #[test]
+fn generation_dialog_shows_the_context_of_a_refused_request() {
+    use rc_core::generation::GenerationPreferences;
+    use std::num::NonZeroU64;
+
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, Vec::new());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let model = &mut harness.state_mut().0;
+        model.settings.agent.model = "advisor:1b".into();
+        model.set_ai_provider(Some(Arc::new(Advisor(calls.clone()))));
+        let binding = model.chat_generation_bindings().remove(0);
+        model.settings.agent.generation_profiles.set(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(2048),
+                ..Default::default()
+            },
+        );
+        model.chat().input = "Synthetic question text. ".repeat(600);
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+        assert!(calls.lock().unwrap().is_empty());
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        let context = model.chat_request_context().unwrap();
+        let caption = model.tf(
+            "ai.generation.request_context",
+            &[
+                ("model", &context.model),
+                ("window", "2048"),
+                ("source", &model.t("ai.generation.configured")),
+            ],
+        );
+        harness.get_by_label(&caption);
+        harness.get_by_label(&model.t("ai.generation.shortfall_turn"));
+        harness.get_by_label(&model.tf(
+            "ai.generation.context_reservations",
+            &[
+                ("output", "1"),
+                ("results", &context.share.tool_result_reserve.to_string()),
+                ("remaining", "0"),
+            ],
+        ));
+    }
+}
+
+#[test]
 fn generation_editor_lists_verified_controls_and_applies_one_turn() {
     use rc_core::generation::ReasoningControl;
 

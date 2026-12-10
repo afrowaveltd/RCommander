@@ -1,3 +1,23 @@
+## 2026-12-10 — STAB.1 projected chat context in Generation settings
+
+On `development/saturday-workspace-followup` from `5721a2d`, the shared
+Generation settings dialog now reports the latest context projection in
+direct and routed chat. It names the model and the source of the working
+limit and shows the estimated input, output and tool reservations, remaining
+room and any refusal. It also shows refusals for which no provider request was
+made. The runtime projection supplies the figures, and the diagnostic
+contains no chat or file text. The status entry records verification and
+the chat guide explains how to open the diagnostic.
+[ImplementationStatus.md](ImplementationStatus.md) · [Agent chat](Docs/Agent%20chat/en.md)
+
+Continue STAB.1 by exposing the existing progressive analysis and reviewed
+edit budgets in this diagnostic surface. Use the analysis budget's byte
+accounting for source and continuity, and keep the reviewed transport cap
+visible alongside the window. Early routing refusals still use the admission
+message. Sourced model-specific cloud metadata and live acceptance on the
+owner's Ollama alias remain pending. STAB.2 still needs the actual native
+Windows binary and SFTP failure phase.
+
 ## 2026-12-10 — STAB.1 request-build refusal names the failing part
 
 A chat turn that does not fit the working context now says which component

@@ -13,6 +13,53 @@ cargo test --workspace
 
 ---
 
+## 2026-12-10 — STAB.1 projected chat context in Generation settings (partial)
+
+Starting from `5721a2d` on `development/saturday-workspace-followup`, the
+Generation settings dialog reports the latest completed or refused context
+projection for direct and routed chat. The shared runtime projection emits
+the estimated system instructions, active turn, retained history, tool
+schemas, answer and tool-result reservations, and remaining room. The
+generation resolver carries the provenance of the working limit it chose.
+A routed request using a catalogue limit also reports whether the provider
+or the owner supplied it. The numbers are local budget estimates. Provider
+usage and quota receipts still report their own counts.
+
+The headless test first failed to compile because a successful projection
+returned only messages. The passing regression checks request components,
+history trimming and tool headroom. The application tests exercise both
+workers, a routed request using recorded provider capacity, and an answer
+reserve refusal that sends no inference and restores the draft. The
+Generation settings fixture opens the dialog after an oversized turn is
+refused and reads the diagnostic in English, Czech and Arabic.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories. The
+first workspace run caught three mismatches between the bundled and portable
+locale packs. The matching translations were added to the portable packs,
+then the workspace gates were rerun. Application acceptance used fixtures
+and a headless UI harness. Live providers and native Windows were untested.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib chat_context` | 5 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-core --test generation` | 11 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib -- context generation_preferences_reach_both_workers_and_reserve_the_real_output an_answer_allowance_larger_than_the_window_is_named_as_the_cause routed_chat_reports_a_recorded_provider_limit_without_generation_preferences` | 19 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,472 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,449 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Progressive analysis and reviewed edits still report their own analysis
+budgets. The next STAB.1 slice can expose their source and continuity costs,
+output allowance, and the applicable context and reviewed transport limits
+in the shared view. Direct chat with no resolved window and routing
+refusals before projection have no projection figures. Model-specific
+cloud metadata and live acceptance on the owner's Ollama alias remain open.
+
+---
+
 ## 2026-12-10 — STAB.1 request-build refusal names the failing part (partial)
 
 Starting from `4fc1e2e`, a chat turn that did not fit the model's working

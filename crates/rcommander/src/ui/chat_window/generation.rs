@@ -5,8 +5,9 @@ use egui::{Context, RichText};
 use rc_core::generation::{
     ContextSource, GenerationBinding, GenerationCapabilities, GenerationPreferences,
     GenerationTask, PREFERRED_WORKING_CONTEXT, ReasoningControl, ReasoningSetting, ReasoningSource,
-    Support,
+    Support, WorkingContextSource,
 };
+use rc_runtime::chat_context::WindowShortfall;
 use std::num::NonZeroU64;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -118,6 +119,7 @@ impl GenerationUi {
         bindings: Vec<GenerationBinding>,
         task: GenerationTask,
     ) -> bool {
+        request_context(ui, model);
         let Some(binding) = self.selection.clone() else {
             ui.label(model.t("ai.generation.no_binding"));
             return false;
@@ -541,5 +543,52 @@ fn diagnostics(ui: &mut egui::Ui, model: &Model, latest: &GenerationDiagnostics)
             "ai.generation.requested",
             &[("tokens", &requested.to_string())],
         ));
+    }
+}
+
+fn request_context(ui: &mut egui::Ui, model: &Model) {
+    let Some(context) = model.chat_request_context() else {
+        return;
+    };
+    let share = context.share;
+    let source = model.t(match context.source {
+        WorkingContextSource::Provider => "ai.generation.measured",
+        WorkingContextSource::Owner => "ai.generation.configured",
+        WorkingContextSource::TaskDefault => "ai.generation.task_default",
+        WorkingContextSource::Fallback => "ai.generation.context_fallback",
+        WorkingContextSource::RuntimeAllocation => "ai.generation.context_runtime",
+        WorkingContextSource::Architecture => "ai.generation.context_architecture",
+    });
+    ui.label(model.tf(
+        "ai.generation.request_context",
+        &[
+            ("model", &context.model),
+            ("window", &share.window.to_string()),
+            ("source", &source),
+        ],
+    ));
+    ui.label(model.tf(
+        "ai.generation.context_input",
+        &[
+            ("instructions", &share.instructions.to_string()),
+            ("turn", &share.active_turn.to_string()),
+            ("history", &share.history.to_string()),
+            ("schemas", &share.tool_schema.to_string()),
+        ],
+    ));
+    ui.label(model.tf(
+        "ai.generation.context_reservations",
+        &[
+            ("output", &share.reserved_output.to_string()),
+            ("results", &share.tool_result_reserve.to_string()),
+            ("remaining", &share.remaining().to_string()),
+        ],
+    ));
+    if let Some(shortfall) = context.shortfall {
+        ui.label(model.t(match shortfall {
+            WindowShortfall::Turn => "ai.generation.shortfall_turn",
+            WindowShortfall::AnswerReserve => "ai.generation.shortfall_output",
+            WindowShortfall::ToolSchema => "ai.generation.shortfall_tools",
+        }));
     }
 }

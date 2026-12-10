@@ -18,7 +18,9 @@ mod workspace;
 mod workspace_checkpoint;
 pub(crate) use workspace_checkpoint::WorkspaceRecoveryInfo;
 
-use generation::{GenerationDiagnostics, GenerationOverride, GenerationPlan};
+use generation::{
+    GenerationDiagnostics, GenerationOverride, GenerationPlan, RequestContextDiagnostics,
+};
 use rc_core::generation::GenerationBinding;
 
 use super::{CommandOutcome, Model, Side};
@@ -201,6 +203,7 @@ pub struct ChatSession {
     latest_response: Option<ChatResponse>,
     generation_override: Option<GenerationOverride>,
     generation_diagnostics: Option<GenerationDiagnostics>,
+    request_context: Option<RequestContextDiagnostics>,
     /// The budget the running (or last) analysis turn works within.
     ///
     /// Reported by the worker before its first request and kept for the analysis details, so the
@@ -530,6 +533,7 @@ impl ChatSession {
         self.latest_response = None;
         self.generation_override = None;
         self.generation_diagnostics = None;
+        self.request_context = None;
         self.provider_metrics = Default::default();
         self.latest_reasoning.clear();
         self.analysis_provisional.clear();
@@ -1122,6 +1126,7 @@ pub(crate) enum ChatEvent {
     /// for an owner decision; ordinary private history and clipboard turns cannot.
     PrivateTurnRefused(String, Option<Box<remote::Target>>),
     Generation(Box<GenerationDiagnostics>),
+    RequestContext(Box<RequestContextDiagnostics>),
     GenerationRefused(&'static str),
     GenerationContext(rc_core::generation::ContextCapacity),
     /// A tool round produced something worth telling the transcript about.
@@ -2623,6 +2628,7 @@ impl Model {
         self.chat_session.last_usage = None;
         self.chat_session.last_receipt = None;
         self.chat_session.generation_diagnostics = None;
+        self.chat_session.request_context = None;
         self.chat_session.provider_metrics = Default::default();
         // Each turn has its own reasoning; the previous turn's must not appear under it.
         self.chat_session.latest_reasoning.clear();
@@ -2940,6 +2946,10 @@ impl Model {
                     generation.constrain_pass(pass);
                 }
                 let progressive = pass.is_some();
+                let projection_budget = generation
+                    .as_ref()
+                    .filter(|_| !progressive)
+                    .and_then(GenerationDiagnostics::projection_budget);
                 let mut emit = |event: ChatEvent| {
                     let _ = sender.send(event);
                 };
@@ -2975,12 +2985,14 @@ impl Model {
                                 super::toolchat::RoundError::Message(denial.message)
                             })?;
                         }
-                        let projected = match &generation {
-                            Some(generation) if !progressive => {
-                                generation.project(messages, current, tools)
-                            }
-                            _ => Ok(messages.to_vec()),
-                        };
+                        let projected = generation::project_request(
+                            projection_budget,
+                            &request_model,
+                            messages,
+                            current,
+                            tools,
+                            &stream_sender,
+                        );
                         let messages = match projected {
                             Ok(messages) => messages,
                             Err(error) => {
@@ -3401,7 +3413,7 @@ impl Model {
                 self,
                 binding,
                 generation_task,
-                candidate.effective_context_tokens(),
+                generation::catalogue_context(candidate),
                 candidate.max_output_tokens,
             );
             let requested = plan.requested_output().unwrap_or(baseline_output);
@@ -3546,7 +3558,7 @@ impl Model {
             self,
             GenerationBinding::routed(&resolved),
             generation_task,
-            entry.effective_context_tokens(),
+            generation::catalogue_context(&entry),
             hard_output,
         );
         let max_output = generation_plan
@@ -3831,6 +3843,12 @@ impl Model {
                 generation.constrain_pass(pass);
             }
             let progressive = pass.is_some();
+            let projection_budget = match &generation {
+                _ if progressive => None,
+                Some(generation) => generation.projection_budget(),
+                None => generation::catalogue_context(&entry)
+                    .map(|limit| generation::ProjectionBudget::new(limit, max_output)),
+            };
             let dispatcher = Dispatcher::new(backend.clone());
             let mut rounds = 0u64;
             let emit_sender = worker_sender.clone();
@@ -3859,13 +3877,14 @@ impl Model {
                 if let Some(output) = output {
                     one.max_output_tokens = output;
                 }
-                let projected = match (&generation, entry.effective_context_tokens(), progressive) {
-                    (Some(generation), _, false) => generation.project(messages, current, tools),
-                    (None, Some(context), false) => rc_runtime::chat_context::project(
-                        messages, current, context, max_output, tools,
-                    ),
-                    _ => Ok(messages.to_vec()),
-                };
+                let projected = generation::project_request(
+                    projection_budget,
+                    &entry.model_id,
+                    messages,
+                    current,
+                    tools,
+                    &worker_sender,
+                );
                 let projected = match projected {
                     Ok(projected) => projected,
                     Err(error) => {
@@ -4806,6 +4825,10 @@ impl Model {
                         diagnostics.capabilities.effective_context = Some(context);
                         changed = true;
                     }
+                }
+                Ok(ChatEvent::RequestContext(context)) => {
+                    self.chat_session.request_context = Some(*context);
+                    changed = true;
                 }
                 Ok(ChatEvent::GenerationRefused(key)) => {
                     let question = self.chat_session.lines[job.turn_lines..]
@@ -10995,6 +11018,19 @@ mod tests {
             );
             assert_eq!(diagnostics.resolved.working_context, NonZeroU64::new(520));
             assert_eq!(diagnostics.requested_output, Some(64));
+            let context = model.chat_request_context().expect("projected request");
+            assert_eq!(context.model, request.model);
+            assert_eq!(context.source, WorkingContextSource::Owner);
+            assert_eq!(context.shortfall, None);
+            assert_eq!(context.share.window, 520);
+            assert_eq!(context.share.reserved_output, 64);
+            assert_eq!(
+                context.share.remaining(),
+                520 - 64
+                    - rc_runtime::chat_context::framed_prompt_tokens(&request.messages)
+                    - context.share.tool_schema
+                    - context.share.tool_result_reserve
+            );
             assert!(model.chat_generation_override().is_none());
             if routed {
                 let receipt = model.chat_session.last_receipt.as_ref().unwrap();
@@ -11006,6 +11042,29 @@ mod tests {
                 assert_eq!(booked(&model), 108);
             }
         }
+    }
+
+    #[test]
+    fn routed_chat_reports_a_recorded_provider_limit_without_generation_preferences() {
+        let (_dir, mut model, provider) = generation_fixture(true, 20_000);
+        let entry = &mut model.settings.agent.model_catalog.models[0];
+        entry.context_tokens = Some(8_192);
+        entry.provider_context_tokens = Some(4_096);
+        model.chat().input = "Current question.".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        assert_eq!(provider.calls.lock().unwrap().len(), 1);
+        assert!(model.chat_generation_diagnostics().is_none());
+        let context = model.chat_request_context().expect("projected request");
+        assert_eq!(context.model, "tiny:1b");
+        assert_eq!(
+            context.source,
+            rc_core::generation::WorkingContextSource::Provider
+        );
+        assert_eq!(context.share.window, 4_096);
+        assert_eq!(context.share.reserved_output, 256);
+        assert_eq!(context.shortfall, None);
     }
 
     #[test]
@@ -11109,33 +11168,47 @@ mod tests {
         assert_eq!(model.chat().input.trim(), question.trim());
         let expected = model.t("ai.chat.context_reserve_too_large");
         assert_eq!(model.last_error.as_deref(), Some(expected.as_str()));
+        let context = model.chat_request_context().expect("refused request");
+        assert_eq!(
+            context.shortfall,
+            Some(rc_runtime::chat_context::WindowShortfall::AnswerReserve)
+        );
+        assert_eq!(context.source, WorkingContextSource::Owner);
+        assert_eq!(context.share.window, 2048);
+        assert!(context.share.active_turn > 0);
+        assert!(context.share.reserved_output > context.share.window - context.share.required());
+        assert_eq!(context.share.remaining(), 0);
     }
 
     #[test]
     fn a_request_build_refusal_names_the_share_that_did_not_fit() {
-        use rc_runtime::chat_context::{ProjectionError, WindowShare};
+        use rc_runtime::chat_context::{ProjectionError, WindowShare, WindowShortfall};
 
-        let too_small = |window: u64, reserved_output: u64, tool_schema: u64, required: u64| {
-            let share = WindowShare {
-                window,
-                reserved_output,
-                tool_schema,
-                required,
+        let too_small =
+            |shortfall, reserved_output, tool_schema, active_turn| ProjectionError::TooSmall {
+                shortfall,
+                share: WindowShare {
+                    window: 100,
+                    reserved_output,
+                    tool_schema,
+                    active_turn,
+                    instructions: 0,
+                    history: 0,
+                    tool_result_reserve: 0,
+                },
             };
-            ProjectionError::TooSmall {
-                shortfall: share.shortfall(),
-                share,
-            }
-        };
         // Each component in turn is the one whose own budget carried the request past the window.
         for (error, key) in [
-            (too_small(100, 10, 0, 200), "ai.chat.context_turn_too_large"),
             (
-                too_small(100, 120, 0, 10),
+                too_small(WindowShortfall::Turn, 10, 0, 200),
+                "ai.chat.context_turn_too_large",
+            ),
+            (
+                too_small(WindowShortfall::AnswerReserve, 120, 0, 10),
                 "ai.chat.context_reserve_too_large",
             ),
             (
-                too_small(100, 10, 120, 10),
+                too_small(WindowShortfall::ToolSchema, 10, 120, 10),
                 "ai.chat.context_tools_too_large",
             ),
         ] {

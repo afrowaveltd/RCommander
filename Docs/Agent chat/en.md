@@ -274,11 +274,17 @@ prefers a direct or low-effort answer where supported. Ordinary chat uses its
 normal defaults until configured.
 
 The working context is RCommander's budget for fitting the input and reserving
-output. It starts at up to 16,384 tokens for file analysis when capacity is
-known, with a conservative budget for unknown capacity. A requested runtime
-context is a separate setting that can reload the model and consume more
-memory. The diagnostics show the reported capacity, the context and generation
-limits used by the last request, and the token reservation for routed calls.
+output. File analysis uses the known working limit or a conservative allowance
+when capacity is unknown. A requested runtime context can reload the model and
+consume more memory.
+
+Open **Generation settings** after a chat request to inspect its context budget when
+RCommander used a known or configured window. The details name the model, the
+source of the limit, the estimated tokens for instructions, the current turn,
+retained history and tools, the reservations, and the remaining room. If the
+request could not fit, the details identify the component that exceeded the
+budget. Provider-reported usage and routed quota reservations have their own
+figures in the same dialog.
 
 ## MCP tools in chat
 

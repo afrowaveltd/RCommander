@@ -265,11 +265,16 @@ poskytovatele** nechá rozhodnout server. Analýza souboru upřednostňuje pří
 odpověď nebo nízkou úroveň uvažování tam, kde to model podporuje.
 
 Pracovní kontext je rozpočet, do kterého RCommander vkládá vstup a rezervu pro
-výstup. Pro analýzu souboru nabízí až 16 384 tokenů podle zjištěné kapacity.
-Při neznámé kapacitě používá konzervativní rozpočet. Požadavek na přidělený
-kontext může vyvolat nové načtení modelu a vyžádat více paměti. Diagnostika
-ukáže zjištěnou kapacitu, limity posledního požadavku a rezervaci tokenů pro
-směrované volání.
+výstup. Při analýze souboru se řídí známým pracovním limitem. Při neznámé
+kapacitě používá konzervativní rozpočet. Požadavek na přidělený kontext může
+vyvolat nové načtení modelu a vyžádat více paměti.
+
+Pokud RCommander použil známý nebo nastavený limit kontextu, najdete po pokusu
+o odeslání chatového požadavku jeho rozpočet v okně **Nastavení generování**.
+Zobrazí se model, zdroj limitu, odhady pro instrukce, aktuální výměnu,
+ponechanou historii a nástroje, rezervy a zbývající místo. Pokud se požadavek
+nevešel, okno ukáže, která část překročila rozpočet. Spotřeba hlášená
+poskytovatelem a rezervace kvóty při směrování mají v témže okně vlastní údaje.
 
 ## Nástroje MCP v chatu
 

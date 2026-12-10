@@ -293,10 +293,10 @@ fn an_explicit_working_context_is_an_assumption_until_capacity_is_known() {
         working_context: Some(tokens(524_288)),
         ..Default::default()
     };
-    for (reported, working) in [
-        (None, 524_288),
-        (Some(1_048_576), 524_288),
-        (Some(131_072), 131_072),
+    for (reported, working, source) in [
+        (None, 524_288, WorkingContextSource::Owner),
+        (Some(1_048_576), 524_288, WorkingContextSource::Owner),
+        (Some(131_072), 131_072, WorkingContextSource::Provider),
     ] {
         let capabilities = GenerationCapabilities {
             effective_context: reported.map(|capacity| ContextCapacity {
@@ -315,6 +315,7 @@ fn an_explicit_working_context_is_an_assumption_until_capacity_is_known() {
         )
         .unwrap();
         assert_eq!(resolved.working_context, Some(tokens(working)));
+        assert_eq!(resolved.working_context_source, Some(source));
         assert_eq!(resolved.effective_context, capabilities.effective_context);
         assert_eq!(resolved.requested_runtime_context, None);
     }
