@@ -1730,6 +1730,10 @@ through ordinary path navigation; full TeX is not claimed.
   headless connect outcome, cancellation and typed error propagation.
   Do not mark Phase 7 or 13 complete yet.
 
+## Handoff — Brainstorm, room memory and delegation (2026-12-10)
+
+Planning only: [owner extension](Docs/Brainstorm-RoomMemory-Delegation-2026-12-10.md) records shared SQLite room state, indexed references, group knowledge, role prompts, one session consent and later RED/RED+/GOD and use-only wallet/elevation. No runtime changes or tests claimed. Integrate with Phase 16/25/31 and PR #78 after current work; first tool-free room slice is independent of elevated execution. Current implementation evidence below is unchanged.
+
 ## Handoff — collective collaboration / group chat (2026-11-27)
 
 Planned only. The owner approved group chat with multiple logical agents and

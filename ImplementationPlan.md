@@ -4155,6 +4155,8 @@ No live collective experiment or results are claimed by this specification.
 
 #### Collective collaboration and group chat (owner decision, 2026-11-27)
 
+**Owner extension (2026-12-10):** [Brainstorm, room memory and explicit user delegation](Docs/Brainstorm-RoomMemory-Delegation-2026-12-10.md) defines the early tool-free room vertical, SQLite board/references, role prompts, knowledge extraction, session consent and later RED/GOD/wallet contracts. Its explicit room/session grants refine the confirmation cadence below; stronger authority modes require a separately reviewed implementation. Preserve the existing broker and delivery dependencies.
+
 Expose the existing team coordinator and durable Meeting Rooms (25.6/25.10)
 through the chat UI; do not create a second orchestration or permissions system.
 The normal one-agent chat remains unchanged. Participants have stable agent
