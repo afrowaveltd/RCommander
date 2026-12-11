@@ -41,6 +41,93 @@ using fixtures from earlier configuration formats.
 
 **Owner decision, 2026-11-29:** [Controlled self-development and cross-phase extensions](Docs/OwnerDecisions-2026-11-29.md) defines the 1.0 end-to-end gate, additive work items R1–R9 and revised integration priorities. [Independent source review](Docs/NetworkResearchReview-2026-11-29.md) defines the blocking hardening queue before public research/download exposure. Preserve existing phase IDs and historical status; the addendum supersedes conflicting earlier release scope or ordering.
 
+### Multimodal completion of the creative capability loop (owner decision, 2026-12-11)
+
+**Planned, not implemented.** After the active document/PDF stabilization
+and its required acceptance gates, prioritize media capabilities over adding
+more text-only inference engines. Extend Phase 24, Stage J, and the existing
+provider, plugin, workload, scheduler and checkpoint contracts (Stages B–F;
+Phases 16, 18, 25, 32). This is an additive roadmap priority, not an instruction
+to interrupt current STAB work or silently mark other requirements complete.
+Do not require media dependencies for ordinary file management.
+
+- **MEDIA.0 — Research and integration contracts.** Support reading,
+  analysis, creation, editing and export of images, audio and video, using
+  local engines, user-hosted servers and configured public APIs. Reuse
+  capability discovery, routing, provider budgets, approval, cancellation,
+  egress and attribution. A text agent can delegate media work; no single
+  model must support everything. Investigate Craft Suite interfaces and
+  deterministic tools before duplicating their functionality. Candidate
+  engines (not selected or verified): Ollama vision, stable-diffusion.cpp,
+  whisper.cpp, Piper, FFmpeg and ComfyUI; research public APIs separately.
+  Verify engine and model licenses, actual Windows/Linux compatibility,
+  CPU/AMD GPU options, documented APIs/CLI, integrity, maintenance and
+  resource requirements. Prefer lightweight native engines and ready-made
+  binaries where practical. Show visible author/project credit and link in
+  the relevant UI in addition to license compliance.
+- **MEDIA.1 — One-confirmation provisioning.** Extend the existing local
+  engine manager: detect installed engines and hardware, offer an appropriate
+  compatible engine and model, show download size, disk/RAM/VRAM requirements,
+  license and any cost before approval; download from verified sources,
+  verify integrity, install, smoke-test, register, start and resume the
+  original task. Keep engine and model installation separate; no implicit
+  elevation, remote transfer or paid fallback. Support existing installations,
+  custom endpoints, updates, rollback and removal. Explain failure and offer
+  alternatives without requiring technical knowledge. Coordinate resource
+  allocation with text inference and other jobs.
+- **MEDIA.2 — Images both directions.** Vision/OCR, metadata and screenshot
+  analysis; generate, edit, restore, colorize, resize, convert and compose
+  images through appropriate models or Craft tools. Keep editable sources
+  when appropriate and preserve originals by default.
+- **MEDIA.3 — Audio both directions.** Speech recognition, timestamps,
+  translation, synthesis, audio editing, mixing and export; optional voice
+  interaction. Support dubbing: transcribe and segment original dialogue,
+  identify speaker turns where possible, translate with meaning and duration
+  constraints, assign consistent synthetic or authorized voices, synthesize,
+  align, mix with retained music/effects where separable, preview, correct
+  individual segments and export alternate audio tracks and subtitles.
+  Do not assume speaker separation or exact lip-sync is always possible.
+  Voice imitation requires appropriate authorization; distinguish synthetic
+  output and retain provenance.
+- **MEDIA.4 — Video both directions.** Read visual scenes, audio, subtitles,
+  metadata and timestamps; create, edit, assemble and export media, including
+  generated clips when supported. Use bounded frame/scene processing rather
+  than extracting every frame up front. Preserve timing, variable frame rate
+  where applicable, audio synchronization and original sources. Offer
+  black-and-white film colorization as an advanced acceptance workflow:
+  reference/key frames, object/scene tracking, persistent color identities
+  and palettes across frames and shots, user-approved references and targeted
+  corrections. Distinguish inferred colors from historical facts; avoid
+  flicker while allowing natural lighting changes. Do not equate independent
+  image generation with temporal consistency.
+- **MEDIA.5 — Durable media jobs and live preview (mandatory from the first
+  long-running media slice).** Reuse shared persistent workload/checkpoint
+  services. Pause at a safe unit, stop/cancel, clean shutdown and crash
+  recovery; resume after app/PC restart without repeating confirmed work.
+  Store source identity/revision, model versions and settings, frame/scene
+  or audio-segment boundaries, references, color/voice continuity state,
+  output hashes, usage and intermediate manifests atomically. Validate
+  recovery, handle source/model changes explicitly, and avoid duplicate
+  external charges or effects; reconcile unknown remote job outcomes.
+  Schedule opt-in idle/off-hours work, enforce storage and compute budgets,
+  release resources when paused where possible. Show live latest completed
+  result, original/result comparison, completed-segment playback and
+  inspectable detail; allow preview off. Preview uses existing committed
+  results, not extra inference, and must not block processing (coalesce/drop
+  stale UI updates). Support correction and invalidation of dependent ranges
+  without recomputing unrelated work. Show confirmed units, measured speed,
+  estimated remaining compute time and safe-to-close status.
+- **MEDIA.6 — Integrated acceptance.** Start with test-first headless
+  contracts, local fixture workflows, UI and agent access through the same
+  services, then additional providers. Demonstrate image read/create,
+  audio transcription/synthesis, translated dubbing and a short colorization
+  sequence with consistent colors, interruption/restart and preview.
+  Test denied egress, cancellation, corrupt checkpoints, changed source,
+  missing dependencies, resource pressure, no duplicate work, localization,
+  accessibility and legacy settings. Verify Linux and Windows independently;
+  report real local/remote tests separately from mocks and benchmarks.
+  No claim of full film quality or hardware speed from a short fixture.
+
 ### Compact chat and original-analysis details (owner request, 2026-12-02)
 
 **Ready, small independent usability slice:** [#62](https://github.com/afrowaveltd/RCommander/issues/62), Stage A/K, cross-reference 14.8/14.9 and 16 chat UI. Build on the verified original-analysis foundation (#56/#60/#61). No dependency on multi-file analysis (#57), document creation (#58), or the provider-independent generation settings follow-up (#53).
