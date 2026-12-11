@@ -1,3 +1,42 @@
+## 2026-12-11 — Shift handoff: three STAB.4 slices, hosted gates green
+
+The branch `development/saturday-workspace-followup` is clean and synchronized
+with GitHub at `7312369`. Three verified slices were added in this session on
+top of the two verification slices below:
+
+* `4f699f9` — the progressive schedule counts the document's own unit (pages,
+  sections), with every generated sentence built from it; page output unchanged.
+* `3940b18` — Word documents are read natively as sections and analysed in them,
+  and the model-facing tool became `read_document_units` because its old
+  contract described every document in pages.
+* `7312369` — an empty Word document is not reported as a scan, so OCR is only
+  ever offered for a PDF.
+
+**Hosted gates passed on the final tip `7312369`**: Linux workspace, the Windows
+authentication guard (all 13 steps) and the Windows test build, with the optional
+live-SFTP and UI-snapshot jobs skipped by design.
+[Run](https://github.com/afrowaveltd/RCommander/actions/runs/48887122906)
+
+**Local gates at the same revision.** Workspace tests 3,534 passed with 21
+opt-in ignores; all-targets 3,510 passed; `cargo fmt --all --check`, strict
+Clippy, the release build and the Windows GNU cross-check all exit 0.
+
+**What is honestly not verified.** No real Word document was read: the fixtures
+are synthetic containers written by the tests, so tracked changes, footnotes,
+comments, numbered lists, hyperlinks, embedded objects and style ids that are not
+`Heading1`…`Heading9` are untested and possibly unread. No spreadsheet,
+presentation or OpenDocument format is read yet, the document viewer's text mode
+is still PDF-only, the workspace still refuses document copies, and native
+Windows PDF acceptance remains unverified even though the Windows job is green
+(it builds and tests, it does not exercise a real PDF on a Windows desktop).
+
+**Next, in the documented order.** `Docs/OfficeExtractionDesign-2026-12-11.md`
+slices t3 (XLSX, with the `SheetRanges` unit), t4 (PPTX, with `Slides`) and t5
+(ODT/ODS/ODP) — each through the same `Source::pin` and `Document` door, each
+adding its unit to `SourceUnit` only when something can emit it. After that the
+remaining STAB.4 items (workspace page/section persistence, OCR, native Windows
+PDF acceptance), then STAB.5's registered tools and STAB.6 attribution.
+
 ## 2026-12-11 — STAB.4 a Word document is analysed in its own sections
 
 Continued the Office plan with its second half. A selected `.docx` is now read
