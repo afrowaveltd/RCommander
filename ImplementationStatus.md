@@ -33,6 +33,12 @@ the application opens documents through: it reports which unit a document has,
 so the schedule, the model-facing tool and the owner's panel all take the unit
 from the document instead of assuming pages.
 
+A Word document with no text is reported as an empty document and never as a
+scan: OCR is advice about a page that is a picture of a page, and offering it for
+an empty `.docx` would send the owner to install an engine for a problem they do
+not have. The tool's `unsupported` list carries `viewer.document.ocr_required`
+only for a PDF.
+
 The model-facing tool changed with it. It was `read_document_pages`, and its
 whole contract was page-shaped — arguments `first_page`/`last_page`, results
 `pages_total` and one `page` per entry, and a description telling the model to
@@ -47,7 +53,7 @@ authorise the new one.
 | --- | --- |
 | `cargo test --locked -p rc-viewer` | 177 passed, 0 failed, 0 ignored (8 new Word-document tests), plus 5 doctests |
 | `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
-| `cargo test --locked -p rcommander --lib` | 946 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib` | 947 passed, 0 failed, 1 opt-in live test ignored |
 | `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 15 passed, 0 failed, 0 ignored, including the end-to-end Word analysis |
 | `cargo test --locked --workspace` | 3,533 passed, 0 failed, 21 ignored |
 | `cargo test --locked --workspace --all-targets` | 3,510 passed, 0 failed, 21 ignored |

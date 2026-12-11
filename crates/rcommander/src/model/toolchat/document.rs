@@ -451,11 +451,15 @@ pub(crate) struct UnitRead {
 impl UnitRead {
     /// The same facts in the shape the model-facing tool returns.
     pub(crate) fn to_json(&self) -> Value {
-        let unsupported: Vec<&'static str> = if self.no_text_layer {
-            vec!["viewer.document.ocr_required"]
-        } else {
-            Vec::new()
-        };
+        // OCR is advice about a *scan*: a page that is a picture of a page. A word-processing
+        // document with no text is an empty document, and telling the owner to OCR it would send
+        // them to install an engine for a problem they do not have.
+        let unsupported: Vec<&'static str> =
+            if self.no_text_layer && self.format == DocumentFormat::Pdf {
+                vec!["viewer.document.ocr_required"]
+            } else {
+                Vec::new()
+            };
         json!({
             "path": self.path,
             "format": self.format.suffix(),
@@ -1169,6 +1173,33 @@ mod tests {
         assert!(
             workbook_error.contains("viewer.gap.office"),
             "{workbook_error}"
+        );
+    }
+
+    /// A Word document with no text is empty, not a scan: the reader never asks for OCR.
+    #[test]
+    fn an_empty_word_document_is_not_a_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.docx");
+        std::fs::write(
+            &path,
+            super::tests::synthetic_docx_sections(&[("Appendix", "")]),
+        )
+        .unwrap();
+        let documents =
+            ApprovedDocuments::classify(&[(path.to_string_lossy().into_owned(), path.clone())]);
+        let result = documents
+            .call(TOOL, &json!({"path": path.to_string_lossy()}))
+            .expect("an empty document still reads");
+        assert_eq!(result["unit"], "section");
+        assert_eq!(result["units_total"], 1);
+        assert_eq!(result["units"][0]["name"], "Appendix");
+        assert_eq!(result["units"][0]["has_text"], false);
+        assert_eq!(result["no_text_layer"], true);
+        assert_eq!(
+            result["unsupported"].as_array().unwrap().len(),
+            0,
+            "a Word file is never a scan: {result}"
         );
     }
 
