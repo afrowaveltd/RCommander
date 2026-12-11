@@ -705,6 +705,37 @@ fn creating_a_document_refuses_a_text_source_that_changed_after_its_analysis() {
     );
 }
 
+/// A source that no longer exists is a source that no longer holds what was read from it.
+///
+/// Deleting, moving or replacing a file is one situation for the owner — the findings describe
+/// something they can no longer see — so it is the same refusal, naming the source and the remedy.
+#[test]
+fn creating_a_document_refuses_a_source_that_disappeared() {
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "NOTES: read once.\n".repeat(8),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "notes.txt");
+    analyse(&mut model, "Summarize the notes");
+    let analysed = calls.lock().unwrap().len();
+    std::fs::remove_file(dir.path().join("notes.txt")).unwrap();
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    let CommandOutcome::Failed(message) =
+        model.chat_document_begin(&out, "report.md", "Write one report")
+    else {
+        panic!("a document was composed from a source that is gone");
+    };
+    assert!(
+        message.contains("notes.txt") && message.contains("analysed"),
+        "the refusal must name the source and the remedy: {message}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), analysed);
+}
+
 /// The refusal is about the evidence, not about documents: an unchanged document still composes.
 #[test]
 fn creating_a_document_from_an_unchanged_pdf_still_composes() {

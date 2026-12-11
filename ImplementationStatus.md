@@ -39,12 +39,16 @@ and the whole-document digest for a document, because a page number cannot
 establish the identity of a file that may have been replaced. The refusal is a
 new message in English, Czech and Arabic that names the source and the remedy.
 An unchanged source still composes, asserted through the composition path itself
-for a PDF as well as by the existing text-source composition tests.
+for a PDF as well as by the existing text-source composition tests. A source that
+was deleted, moved or replaced by another file is the same refusal: the reader
+cannot establish the identity of what it read, so nothing is composed from it.
+That case has its own test, added after the implementation commit; the counts
+below are from the revision that contains both.
 
 | Command | Result |
 | --- | --- |
-| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 12 passed, 0 failed, 0 ignored. The first run had the two new refusal tests failing on the private-evidence message, which is what showed the evidence was never compared. |
-| `cargo test --locked -p rcommander --lib model::chat` | 223 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 13 passed, 0 failed, 0 ignored. The first run had the two new refusal tests failing on the private-evidence message, which is what showed the evidence was never compared. |
+| `cargo test --locked -p rcommander --lib model::chat` | 224 passed, 0 failed, 1 opt-in live test ignored |
 | `cargo test --locked -p rc-i18n` | 83 passed, 0 failed across the three binaries |
 | `cargo fmt --all --check` and `git diff --check` | exit 0 |
 | `cargo clippy --locked -p rcommander --lib -- -D warnings` | exit 0 |

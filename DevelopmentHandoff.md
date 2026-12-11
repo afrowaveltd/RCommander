@@ -1,11 +1,11 @@
 ## 2026-12-11 — Shift handoff after two STAB.4 verification slices
 
 The branch `development/saturday-workspace-followup` is clean and synchronized
-with GitHub at `1c93523`. Three commits were added in this session:
-`e8d9ebd` makes the PDF extraction read the revision it reports,
-`2853efc` revalidates the evidence behind a new document, and `1c93523` is
-the design note for the Office and OpenDocument slices. Each implementation
-commit carries its own status entry and evidence.
+with GitHub. Two verified implementation slices were added in this session:
+`e8d9ebd` makes the PDF extraction read the revision it reports, and
+`2853efc` revalidates the evidence behind a new document; the commits after it
+add a disappeared-source case, the design note for the Office and OpenDocument
+slices, and this handoff. Each implementation commit has its own status entry.
 [GitHub checkpoint](https://github.com/afrowaveltd/RCommander/commit/1c93523)
 
 **What changed, in one line each.** Extraction now reads an application-owned
@@ -15,9 +15,11 @@ recorded evidence with its source and refuses a changed one by name.
 [Extraction status](ImplementationStatus.md#2026-12-11--stab4-extraction-reads-the-revision-it-reports-partial) ·
 [Composition status](ImplementationStatus.md#2026-12-11--stab4-create-document-revalidates-its-evidence-partial)
 
-**Local gates at `1c93523`.** Workspace tests passed 3,520 with 21 opt-in
-ignores; all-targets passed 3,497 with 21 ignores. Formatting, strict Clippy,
-the release build and the Windows GNU cross-check all exited 0. Both test
+**Local gates at the branch tip.** Workspace tests passed 3,521 with 21 opt-in
+ignores; all-targets passed 3,498 with 21 ignores. Formatting, strict Clippy,
+the release build and the Windows GNU cross-check all exited 0. The two
+implementation commits alone carried 3,517 and 3,520 respectively; the
+disappeared-source test is the difference. Both test
 suites were green *after* a `cargo clean -p rcommander`: an earlier gate run
 was killed mid-build (by me, to stop a mixed-tree run), which left a partially
 written rlib and made every rcommander test binary fail to link with
