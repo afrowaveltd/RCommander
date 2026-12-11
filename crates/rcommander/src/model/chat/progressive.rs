@@ -193,7 +193,7 @@ impl ProgressiveSource {
     }
 
     /// Revalidate the guarded source against the evidence this pass can use.
-    fn still_current(&self, policy: &rc_core::policy::Policy, now: i64) -> bool {
+    pub(super) fn still_current(&self, policy: &rc_core::policy::Policy, now: i64) -> bool {
         match &self.reader {
             SourceReader::Bytes(_) => self.target.validate(policy, now).is_ok(),
             SourceReader::Pages(pages) => pages

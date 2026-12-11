@@ -1458,6 +1458,7 @@ authors = ["RCommander contributors"]
 "ai.document.created" = "Created {path}"
 "ai.document.no_sources" = "Analyse one or more files first; a document is built from their reports."
 "ai.document.no_reports" = "No analysed report is available yet. Run the analysis first."
+"ai.document.source_changed" = "{name} changed after it was analysed, so the findings no longer describe it. Analyse it again before creating this document."
 "ai.document.no_objective" = "Describe what the new document should contain."
 "ai.document.busy" = "A document is already being composed."
 "ai.document.empty" = "The model returned no document body. The draft and the sources are unchanged."

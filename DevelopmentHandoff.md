@@ -1,3 +1,30 @@
+## 2026-12-11 — STAB.4 Create document revalidates its evidence
+
+The trace the previous handoff asked for reached the *Create document*
+workflow and found the composition path asking a workspace-only revalidation,
+which answered "verified" for an ordinary selected original without comparing
+anything. A document could therefore cite page numbers of a revision the owner
+had already replaced, or bytes of a text file that had been rewritten. Two
+tests recorded it first: a same-length, same-modification-time PDF rewrite and
+a text rewrite both reached the composing provider after their analysis, stopped
+only by the unrelated private-evidence gate.
+
+`verify_evidence` now asks the same question of both kinds of source: a
+workspace copy through its checkpoint's byte record, an ordinary selected
+original through the handle pinned for it — the delivered prefix for a text
+file, the whole-document digest for a document. A source that moved refuses the
+workflow by name, in a new English, Czech and Arabic message that also names
+the remedy; an unchanged source still composes, which the test asserts for a
+PDF as well as through the existing text-source composition tests. The status
+entry records the evidence and the remaining gaps.
+[Implementation status](ImplementationStatus.md#2026-12-11--stab4-create-document-revalidates-its-evidence-partial)
+
+Next in STAB.4: page-aware workspace persistence, native Windows PDF
+acceptance and the Office/OpenDocument extractors — each needs its own
+evidence before it can be called done. After STAB.4, the remaining STAB.5
+work (deterministic search, fetch and extraction as registered tools) and
+STAB.6 attribution are the documented order.
+
 ## 2026-12-11 — STAB.4 the extraction reads the revision it reports
 
 The GitHub branch `development/saturday-workspace-followup` was clean and

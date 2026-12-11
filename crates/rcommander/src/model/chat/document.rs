@@ -109,8 +109,8 @@ pub enum DraftRefusal {
     NoSources,
     /// Nothing has been reported yet.
     NoReports,
-    /// The workspace sources could not be revalidated for this document.
-    WorkspaceSource(String),
+    /// The evidence behind this document could not be revalidated against its source.
+    Evidence(String),
     /// The destination cannot be written, with a localized reason.
     Destination(String),
     /// The folder cannot host guarded placement, with the platform's own reason.
@@ -304,7 +304,7 @@ impl Model {
         let context = self.document_context_budget();
         if let Some(checkpoint) = &self.chat_session.workspace_checkpoint {
             let synthesis = WorkspaceSynthesis::new(draft, checkpoint.document_ranges())
-                .map_err(|error| DraftRefusal::WorkspaceSource(error.to_string()))?;
+                .map_err(|error| DraftRefusal::Evidence(error.to_string()))?;
             let note = (!fully_verified).then(|| self.t("workspace.read_verified_partial"));
             return self.start_composition(
                 guarded,
@@ -608,8 +608,8 @@ impl Model {
             return Err(DraftRefusal::NoSources);
         }
         let fully_verified = self
-            .verify_workspace_findings(progress)
-            .map_err(DraftRefusal::WorkspaceSource)?;
+            .verify_evidence(progress)
+            .map_err(DraftRefusal::Evidence)?;
         let mut sources = Vec::new();
         for source in &progress.sources {
             sources.push(DraftSource {
@@ -658,7 +658,7 @@ impl Model {
         match refusal {
             DraftRefusal::NoSources => self.t("ai.document.no_sources"),
             DraftRefusal::NoReports => self.t("ai.document.no_reports"),
-            DraftRefusal::WorkspaceSource(message) => message.clone(),
+            DraftRefusal::Evidence(message) => message.clone(),
             DraftRefusal::Destination(reason) => {
                 self.tf("artifact.destination.unusable", &[("reason", reason)])
             }

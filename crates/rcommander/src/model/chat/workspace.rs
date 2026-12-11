@@ -125,13 +125,21 @@ impl Model {
         Ok(round)
     }
 
-    /// Revalidate the evidence a report will use, against the workspace that produced it.
-    pub(super) fn verify_workspace_findings(
-        &self,
-        progress: &ProgressiveSession,
-    ) -> Result<bool, String> {
+    /// Revalidate the evidence a report, edit or document will use, against its own source.
+    ///
+    /// Two kinds of source answer one question — does what was recorded still describe what is on
+    /// disk? — and both are asked before anything is built from the answer. A workspace copy is
+    /// verified through the checkpoint's own byte record. An ordinary selected original is verified
+    /// through the handle pinned for it: the delivered prefix of a text file, and the whole-document
+    /// digest of a document, because a page number cannot establish the identity of a file that may
+    /// have been replaced.
+    ///
+    /// Returns whether the evidence was verified *in full*: a very large text prefix is compared by
+    /// window, and a caller that presents the result has to say so rather than imply complete
+    /// verification.
+    pub(super) fn verify_evidence(&self, progress: &ProgressiveSession) -> Result<bool, String> {
         let Some(workspace) = &progress.workspace else {
-            return Ok(true);
+            return self.verify_original_evidence(progress);
         };
         if self.workspace() != Some(workspace) {
             return Err(self.t("workspace.read_changed"));
@@ -172,6 +180,52 @@ impl Model {
                     &[("name", &source.name), ("reason", &reason)],
                 )
             })?;
+            complete &= coverage.is_complete();
+        }
+        Ok(complete)
+    }
+
+    /// The same revalidation for an ordinary selection of local originals.
+    ///
+    /// Nothing here is a workspace copy, so the checkpoint that proves the evidence is the one the
+    /// source itself carries: a byte schedule's content fingerprint, or a document's pinned
+    /// revision. A source whose evidence no longer matches is refused by name rather than dropped,
+    /// because a document or an edit built without it would still be presented as an answer about
+    /// it.
+    fn verify_original_evidence(&self, progress: &ProgressiveSession) -> Result<bool, String> {
+        use rc_core::content_identity::Coverage;
+        let now = chrono::Utc::now().timestamp();
+        let policy = &self.policy;
+        let mut complete = true;
+        for source in progress
+            .sources
+            .iter()
+            .filter(|source| !source.findings.is_empty())
+        {
+            let changed = || {
+                self.tf(
+                    "ai.document.source_changed",
+                    &[("name", source.name.as_str())],
+                )
+            };
+            let Some(checkpoint) = source.byte_checkpoint() else {
+                // A document is named by the digest of the whole file it was read from, so the
+                // pages recorded from it can only be used while that digest still names the file.
+                if !source.still_current(policy, now) {
+                    return Err(changed());
+                }
+                continue;
+            };
+            let fingerprint = checkpoint.fingerprint();
+            let verified = if fingerprint.is_empty() {
+                source
+                    .target
+                    .validate(policy, now)
+                    .map(|()| Coverage::Full { bytes: 0 })
+            } else {
+                source.target.verify_content(fingerprint, policy, now)
+            };
+            let coverage = verified.map_err(|_| changed())?;
             complete &= coverage.is_complete();
         }
         Ok(complete)

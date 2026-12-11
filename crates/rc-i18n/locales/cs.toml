@@ -1454,6 +1454,7 @@ authors = ["RCommander contributors"]
 "ai.document.created" = "Vytvořeno {path}"
 "ai.document.no_sources" = "Nejprve analyzujte jeden nebo více souborů; dokument se staví z jejich zpráv."
 "ai.document.no_reports" = "Zatím není k dispozici žádná zpráva z analýzy. Nejprve spusťte analýzu."
+"ai.document.source_changed" = "{name} se po analýze změnil, takže zjištění už tento soubor nepopisují. Před vytvořením dokumentu jej analyzujte znovu."
 "ai.document.no_objective" = "Popište, co má nový dokument obsahovat."
 "ai.document.busy" = "Dokument se už sestavuje."
 "ai.document.empty" = "Model nevrátil žádné tělo dokumentu. Koncept ani zdroje se nezměnily."

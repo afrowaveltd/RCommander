@@ -591,3 +591,147 @@ fn a_document_that_cannot_be_read_says_which_capability_is_missing() {
         "nothing was read, so nothing is covered"
     );
 }
+
+/// The destination a document may be created in: only this user can write there.
+///
+/// The guarded placement refuses a folder another account can write to, and a plain
+/// `create_dir` is group-writable under this machine's umask — so a test that ignored the rule
+/// would fail for a reason that has nothing to do with the evidence it is checking.
+fn guarded_output_directory(path: &std::path::Path) {
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder.create(path).expect("a destination folder");
+}
+
+/// The same document, one word of page one changed — the same length, so only content moved.
+fn amended_report() -> Vec<u8> {
+    let amended = crate::model::toolchat::synthetic_pdf_pages(&[
+        "PAGE ONE: the quarterly figures are provisional.",
+        "PAGE TWO: the audit opinion is unqualified.",
+        "PAGE THREE: the appendix lists every adjustment.",
+    ]);
+    assert_eq!(
+        amended.len(),
+        report().len(),
+        "the fixture must differ only in content: a length change would be caught by metadata"
+    );
+    amended
+}
+
+/// *Create document* revalidates the evidence it is about to present.
+///
+/// Each page range is proved at its own request boundary, and the synthesis checks again. Nothing
+/// checked the time between the end of the analysis and the moment the owner asks for a document:
+/// the composition path asked a workspace-only revalidation, which answered "verified" for an
+/// ordinary selected original without comparing a single byte. A document composed then cites page
+/// numbers of a revision the owner has already replaced.
+#[test]
+fn creating_a_document_refuses_a_pdf_that_changed_after_its_analysis() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+    let analysed = calls.lock().unwrap().len();
+    assert!(analysed > 0, "the analysis must have read something");
+
+    // A document of the same length and modification time replaces the analysed one.
+    rewrite_preserving_size_and_mtime(&dir.path().join("report.pdf"), amended_report());
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    let outcome = model.chat_document_begin(&out, "report.md", "Write one report");
+    let CommandOutcome::Failed(message) = outcome else {
+        panic!("a document was composed from findings nobody can check: {outcome:?}");
+    };
+    assert!(
+        message.contains("report.pdf"),
+        "the refusal must name the source that moved: {message}"
+    );
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        analysed,
+        "a refused composition must not reach the provider"
+    );
+    assert!(
+        !out.join("report.md").exists(),
+        "no document may be written from unverifiable evidence"
+    );
+}
+
+/// The same rule for a text source: a file rewritten after its analysis is not composed from.
+#[test]
+fn creating_a_document_refuses_a_text_source_that_changed_after_its_analysis() {
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "NOTES: the first revision of the notes.\n".repeat(4),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "notes.txt");
+    analyse(&mut model, "Summarize the notes");
+    let analysed = calls.lock().unwrap().len();
+    assert!(analysed > 0, "the analysis must have read something");
+
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "NOTES: a different revision, written after the analysis.\n".repeat(4),
+    )
+    .unwrap();
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    let outcome = model.chat_document_begin(&out, "report.md", "Write one report");
+    let CommandOutcome::Failed(message) = outcome else {
+        panic!("a document was composed from findings nobody can check: {outcome:?}");
+    };
+    assert!(
+        message.contains("notes.txt"),
+        "the refusal must name the source that moved: {message}"
+    );
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        analysed,
+        "a refused composition must not reach the provider"
+    );
+}
+
+/// The refusal is about the evidence, not about documents: an unchanged document still composes.
+#[test]
+fn creating_a_document_from_an_unchanged_pdf_still_composes() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, _calls, dir) = page_model();
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+    // The analysis ran through the recording backend above; composing a document asks the
+    // provider that states local weights, which private evidence requires.
+    model.set_ai_provider(Some(Arc::new(super::StreamingProvider {
+        pieces: vec!["A composed report body.".into()],
+        fail: None,
+        seen: Default::default(),
+        local_weights: true,
+        tool_support: true,
+    })));
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    assert_eq!(
+        model.chat_document_begin(&out, "report.md", "Write one report"),
+        CommandOutcome::Ok,
+        "{:?}",
+        model.last_error
+    );
+}

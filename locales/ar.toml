@@ -1401,6 +1401,7 @@ authors = ["RCommander contributors"]
 "ai.document.created" = "تم إنشاء {path}"
 "ai.document.no_sources" = "حلّل ملفًا واحدًا أو أكثر أولًا؛ فالمستند يُبنى من تقاريرها."
 "ai.document.no_reports" = "لا يتوفر تقرير محلَّل بعد. شغّل التحليل أولًا."
+"ai.document.source_changed" = "تغيّر {name} بعد تحليله، لذا لم تعد النتائج تصفه. أعد تحليله قبل إنشاء هذا المستند."
 "ai.document.no_objective" = "صِف ما يجب أن يحتويه المستند الجديد."
 "ai.document.busy" = "يجري بالفعل إنشاء مستند."
 "ai.document.empty" = "لم يرجع النموذج نص المستند. لم تتغير المسودة ولا المصادر."

@@ -102,7 +102,7 @@ impl Model {
             .progressive
             .as_ref()
             .ok_or_else(|| self.t("workspace.edits.none"))?;
-        self.verify_workspace_findings(progress)?;
+        self.verify_evidence(progress)?;
         let directory = self.config_dir().join("agent-workspaces").join(format!(
             "edits-{}",
             chrono::Local::now().format("%Y%m%d-%H%M%S-%6f")

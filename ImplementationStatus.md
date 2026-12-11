@@ -13,6 +13,57 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 Create document revalidates its evidence (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the extraction slice below. Composing a document from a finished
+analysis now compares every source's recorded evidence with its source before
+the composing request is assembled. A source that changed after its analysis
+refuses the workflow by name, instead of being described from findings nobody
+can check.
+
+The trace the previous handoff asked for found the gap.
+`verify_workspace_findings` verified a workspace copy and answered `true` for
+every other source without comparing a single byte, and the document path
+treated that answer as "fully verified". Two tests recorded what that meant in
+practice: after an analysis finished, a PDF of the same length and modification
+time was rewritten, and a text file was rewritten; *Create document* reached the
+composing provider in both cases and was stopped only by the unrelated
+private-evidence gate. Both now assert that the refusal names the changed source
+and that no request reached the provider.
+
+`verify_evidence` asks one question of both kinds of source. A workspace copy is
+verified through its checkpoint's byte record. An ordinary selected original is
+verified through the handle pinned for it: the delivered prefix for a text file,
+and the whole-document digest for a document, because a page number cannot
+establish the identity of a file that may have been replaced. The refusal is a
+new message in English, Czech and Arabic that names the source and the remedy.
+An unchanged source still composes, asserted through the composition path itself
+for a PDF as well as by the existing text-source composition tests.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 12 passed, 0 failed, 0 ignored. The first run had the two new refusal tests failing on the private-evidence message, which is what showed the evidence was never compared. |
+| `cargo test --locked -p rcommander --lib model::chat` | 223 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed across the three binaries |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked -p rcommander --lib -- -D warnings` | exit 0 |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and real Poppler 25.03.0. The
+documents are synthetic PDFs from the test fixture and a recording inference
+backend; no live provider and no owner document was involved. The full
+workspace gates for the revision containing this slice are recorded in the
+handoff entry for it.
+
+**Remaining acceptance.** The revalidation is proven for a text file and a PDF
+through this one workflow. The edit-review path shares the same check but is
+workspace-only in this build, so its non-workspace behaviour is untested and
+unreachable. Live-provider acceptance, native Windows PDF extraction,
+page-aware workspace persistence, OCR and the Office/OpenDocument extractors
+all remain open in STAB.4.
+
+---
+
 ## 2026-12-11 — STAB.4 extraction reads the revision it reports (partial)
 
 Implemented and verified locally at the revision after `663bc55` on
