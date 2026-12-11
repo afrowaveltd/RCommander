@@ -308,7 +308,7 @@ fn a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes() {
     let listed = model.chat_analysis_sources();
     assert_eq!(
         listed[0].unit,
-        rc_runtime::analysis_sources::SourceUnit::Pages
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages)
     );
     assert_eq!((listed[0].covered, listed[0].total), (3, 3));
 
@@ -790,5 +790,90 @@ fn creating_a_document_from_an_unchanged_pdf_still_composes() {
         CommandOutcome::Ok,
         "{:?}",
         model.last_error
+    );
+}
+
+/// A Word document is analysed in sections — the unit its own format has — and never in pages.
+///
+/// A `.docx` carries no page: pagination happens when a word processor lays it out, so a page count
+/// for one is a number this application would have invented. What it does carry is headings, and the
+/// schedule counts those. This test is the end-to-end proof of that: what the provider was sent, what
+/// the owner is shown, and what the transcript attributes a finding to.
+#[test]
+fn a_selected_word_document_is_read_in_sections() {
+    let sections = [
+        (
+            "Introduction",
+            "The quarterly figures in this note are preliminary.",
+        ),
+        (
+            "Audit opinion",
+            "The audit opinion recorded here is unqualified.",
+        ),
+        (
+            "Appendix",
+            "The appendix lists every adjustment made during the period.",
+        ),
+    ];
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("report.docx"),
+        crate::model::toolchat::synthetic_docx_sections(&sections),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "report.docx");
+    analyse(&mut model, "Summarize the report");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    let all = requests.join("\n");
+    // The request is labelled the way the document is: sections, with the heading a reader would
+    // find it under, and no page vocabulary anywhere.
+    assert!(all.contains("Document sections: 3"), "{all}");
+    assert!(all.contains("--- section 1: Introduction ---"), "{all}");
+    assert!(all.contains("--- section 2: Audit opinion ---"), "{all}");
+    assert!(all.contains("Cite section numbers"), "{all}");
+    assert!(
+        !all.contains("page"),
+        "a Word document has no pages to cite: {all}"
+    );
+    assert!(all.contains("preliminary") && all.contains("unqualified"));
+    // The container itself is never handed over.
+    assert!(!all.contains("word/document.xml"), "{all}");
+    assert!(!all.contains("<w:p"), "{all}");
+
+    // The owner's progress is counted in sections too.
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::Sections);
+    assert_eq!((progress.1, progress.2), (3, 3));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections),
+        "the set reports the unit its document is counted in"
+    );
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections)
+    );
+    assert_eq!((listed[0].covered, listed[0].total), (3, 3));
+
+    // And the transcript attributes the finding to a section of this document.
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("section"),
+        "the range must be named in sections: {transcript}"
+    );
+    assert!(
+        !transcript.contains("page 1") && !transcript.contains("pages 1"),
+        "no page may be named for a document that has none: {transcript}"
     );
 }

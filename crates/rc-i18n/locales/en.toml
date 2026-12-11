@@ -1418,6 +1418,7 @@ authors = ["RCommander contributors"]
 "ai.chat.source_pages_hint" = "Pages with a committed report, counted from the document itself. A page is covered when a request that carried it was accepted with a report."
 "ai.chat.source_sections" = "{covered} of {total} sections"
 "ai.chat.source_sections_hint" = "Sections with a committed report, counted from the document itself. A section is covered when a request that carried it was accepted with a report."
+"ai.chat.source_unit_unknown_hint" = "This document's own unit is not known yet: this build cannot read its format, so nothing has been measured."
 "ai.chat.analysis_coverage_sections" = "{processed}/{total} sections reviewed"
 "workspace.read_complete_sections" = "Source coverage complete. Reviewed all {total} sections."
 "workspace.read_percent_sections" = "Reading document — {percent}% complete ({processed} of {total} sections)."

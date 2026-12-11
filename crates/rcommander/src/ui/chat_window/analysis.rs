@@ -573,11 +573,16 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
                 ));
             }
             let hint = match source.unit {
-                rc_runtime::analysis_sources::SourceUnit::Pages => "ai.chat.source_pages_hint",
-                rc_runtime::analysis_sources::SourceUnit::Sections => {
+                Some(rc_runtime::analysis_sources::SourceUnit::Pages) => {
+                    "ai.chat.source_pages_hint"
+                }
+                Some(rc_runtime::analysis_sources::SourceUnit::Sections) => {
                     "ai.chat.source_sections_hint"
                 }
-                rc_runtime::analysis_sources::SourceUnit::Bytes => "ai.chat.source_bytes_hint",
+                Some(rc_runtime::analysis_sources::SourceUnit::Bytes) => {
+                    "ai.chat.source_bytes_hint"
+                }
+                None => "ai.chat.source_unit_unknown_hint",
             };
             ui.add(egui::Label::new(RichText::new(source_progress(model, source)).small()).wrap())
                 .on_hover_text(model.t(hint));
@@ -664,23 +669,25 @@ fn source_progress(model: &Model, source: &ChatAnalysisSource) -> String {
     let covered = source.covered.to_string();
     let total = source.total.to_string();
     let counts = [("covered", covered.as_str()), ("total", total.as_str())];
+    // A document's own count is unknown until it has been opened. "0 of 0 pages" would be a number
+    // this application invented, so the row says nothing about progress until there is a total to
+    // compare against — and says nothing at all for a document whose unit it does not know.
+    if source.unit.is_some_and(|unit| {
+        !matches!(unit, rc_runtime::analysis_sources::SourceUnit::Bytes) && source.total == 0
+    }) {
+        return String::new();
+    }
     match source.unit {
-        // A document's page count is unknown until it has been opened. "0 of 0 pages" would be a
-        // number this application invented, so the row says nothing about progress until there is a
-        // total to compare against.
-        rc_runtime::analysis_sources::SourceUnit::Pages if source.total == 0 => String::new(),
-        rc_runtime::analysis_sources::SourceUnit::Pages => {
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages) => {
             model.tf("ai.chat.source_pages", &counts)
         }
-        // The same rule as pages: a document's section count is unknown until it has been opened,
-        // so the row says nothing rather than inventing a total.
-        rc_runtime::analysis_sources::SourceUnit::Sections if source.total == 0 => String::new(),
-        rc_runtime::analysis_sources::SourceUnit::Sections => {
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections) => {
             model.tf("ai.chat.source_sections", &counts)
         }
-        rc_runtime::analysis_sources::SourceUnit::Bytes => {
+        Some(rc_runtime::analysis_sources::SourceUnit::Bytes) => {
             model.tf("ai.chat.source_bytes", &counts)
         }
+        None => String::new(),
     }
 }
 

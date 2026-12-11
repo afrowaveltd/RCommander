@@ -920,7 +920,7 @@ mod tests {
                 name: "reader.rs".into(),
                 path: "/tmp/reader.rs".into(),
                 reports: reports.iter().map(|report| (*report).to_string()).collect(),
-                unit: crate::analysis_sources::SourceUnit::Bytes,
+                unit: Some(crate::analysis_sources::SourceUnit::Bytes),
                 covered: next,
                 total: next,
                 encoding: None,

@@ -5,7 +5,7 @@
 //! stream of compressed object syntax and is invited to reason about it. That is both useless and
 //! dishonest: the model was never shown the document, only its container.
 //!
-//! So a document is read through [`rc_viewer::PdfText`], the same extraction the preview uses, and
+//! So a document is read through [`rc_viewer::Document`], the same extraction the preview uses, and
 //! the tool answers in the vocabulary the document actually has: pages. Every result carries the
 //! document's revision, the page numbers it covers, whether each page had a text layer, and an
 //! explicit next page, so a finding is attributed to "page 12" of a named revision rather than to an
@@ -15,7 +15,7 @@
 //!
 //! * **Only the documents the turn approved can be read.** The argument is an enum of the approved
 //!   spellings, exactly as `read_selected_text` does, and anything else is refused.
-//! * **A document is opened once per turn.** Page reads reuse the opened [`PdfText`], so reading ten
+//! * **A document is opened once per turn.** Unit reads reuse the opened [`Document`], so reading ten
 //!   pages hashes the file once rather than ten times — and every page of one turn belongs to one
 //!   revision or the read fails rather than silently re-attributing.
 //! * **Nothing is fabricated.** A page with no text layer says so; a range with no text anywhere
@@ -24,7 +24,7 @@
 
 use super::OfferedTool;
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
-use rc_viewer::{Content, DocumentError, DocumentFormat, PdfText};
+use rc_viewer::{Content, Document, DocumentError, DocumentFormat};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,13 +32,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub(super) const SERVER: &str = rc_runtime::native::BUILTIN_SERVER;
-pub(super) const TOOL: &str = "read_document_pages";
+pub(super) const TOOL: &str = "read_document_units";
 
 /// Largest page range one call may ask for.
 ///
 /// A range is bounded by pages as well as by bytes: a model that asks for "the whole document" of a
 /// nine-hundred-page manual is not making a request this application serves in one payload.
-const MAX_PAGES_PER_CALL: u32 = 32;
+const MAX_UNITS_PER_CALL: u32 = 32;
 
 /// Bytes of document text one call may return.
 ///
@@ -95,20 +95,20 @@ fn document_format_from_header(path: &Path, head: &[u8]) -> Option<DocumentForma
     None
 }
 
-/// One approved document, opened once so page reads do not re-hash it.
+/// One approved document, opened once so unit reads do not re-hash it.
 struct Approved {
     /// The spelling the model was given.
     spelling: String,
     /// Shared with the application's own schedule when it opened the document itself, so the two
     /// readers are the same extraction and not two of them.
-    pdf: Arc<PdfText>,
+    document: Arc<Document>,
 }
 
 impl std::fmt::Debug for Approved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Approved")
             .field("spelling", &self.spelling)
-            .field("pages", &self.pdf.pages())
+            .field("units", &self.document.units())
             .finish()
     }
 }
@@ -138,31 +138,24 @@ impl ApprovedDocuments {
             max_bytes: MAX_CALL_BYTES,
         };
         for (spelling, path) in targets {
-            match document_format(path) {
-                Some(DocumentFormat::Pdf) => match PdfText::open(path, &cancel) {
-                    Ok(pdf) => {
-                        documents.open.insert(
-                            spelling.clone(),
-                            Arc::new(Approved {
-                                spelling: spelling.clone(),
-                                pdf: Arc::new(pdf),
-                            }),
-                        );
-                    }
-                    Err(error) => {
-                        documents.unopenable.insert(spelling.clone(), error);
-                    }
-                },
-                // Recognised as a document, but nothing in this build reads its structure yet.
-                Some(_) => {
-                    documents.unopenable.insert(
+            let Some(format) = document_format(path) else {
+                continue;
+            };
+            // `Document::open` is the one place that knows which formats this build can read, and it
+            // refuses the rest with the missing component's own name instead of failing on the file.
+            match Document::open(path, format, &cancel) {
+                Ok(document) => {
+                    documents.open.insert(
                         spelling.clone(),
-                        DocumentError::MissingTool {
-                            component: rc_viewer::Component::OfficeExtractor,
-                        },
+                        Arc::new(Approved {
+                            spelling: spelling.clone(),
+                            document: Arc::new(document),
+                        }),
                     );
                 }
-                None => {}
+                Err(error) => {
+                    documents.unopenable.insert(spelling.clone(), error);
+                }
             }
         }
         documents
@@ -174,9 +167,9 @@ impl ApprovedDocuments {
     /// second open would hash the file again on the path the owner is waiting on. `max_bytes` is the
     /// caller's own ceiling, which is what lets a schedule of requests carry more text than the
     /// single payload the model-facing tool is bounded to.
-    pub(super) fn from_open(spelling: String, pdf: Arc<PdfText>, max_bytes: usize) -> Self {
+    pub(super) fn from_open(spelling: String, document: Arc<Document>, max_bytes: usize) -> Self {
         let mut open = BTreeMap::new();
-        open.insert(spelling.clone(), Arc::new(Approved { spelling, pdf }));
+        open.insert(spelling.clone(), Arc::new(Approved { spelling, document }));
         Self {
             open,
             unopenable: BTreeMap::new(),
@@ -198,25 +191,58 @@ impl ApprovedDocuments {
             .collect()
     }
 
+    /// What the units of this turn's documents are called, for the tool description.
+    ///
+    /// A model told "read pages" while holding a Word file will ask for pages. The description says
+    /// which unit each format is read in, so the request it builds is the one this reader serves.
+    fn units_named(&self) -> String {
+        let mut nouns: Vec<&'static str> = Vec::new();
+        for approved in self.open.values() {
+            let noun = match approved.document.unit() {
+                rc_viewer::LocationUnit::Page => "units",
+                rc_viewer::LocationUnit::Section => "sections",
+                rc_viewer::LocationUnit::Slide => "slides",
+                rc_viewer::LocationUnit::SheetRange => "sheet ranges",
+            };
+            if !nouns.contains(&noun) {
+                nouns.push(noun);
+            }
+        }
+        match nouns.as_slice() {
+            [] => "a document this build cannot read".to_string(),
+            [one] => format!("documents read in {one}"),
+            many => format!("documents read in {}", many.join(" and ")),
+        }
+    }
+
     /// The tool offered for these documents, or `None` when the turn approved none.
     pub(super) fn offered(&self) -> Option<OfferedTool> {
         if self.is_empty() {
             return None;
         }
         let single = self.spellings().len() == 1;
+        // The unit is the document's, so the description names both what this turn holds and what
+        // the tool returns: a PDF is read in pages, a Word file in sections, and the model is told
+        // which before it asks for a range.
+        let units = self.units_named();
         let description = if single {
-            "Read pages of the selected document (PDF) through its own text layer. Pages are 1-based. \
-             Omit last_page for one page; one call returns at most 32 pages and 8192 bytes of text. \
-             Continue at next_page until eof. Cite the page number and the revision with every \
-             finding. A page with has_text=false has no text layer, which is not the same as being \
-             empty; never claim a page was read when it was not returned. Read-only, local only."
+            format!(
+                "Read a document through the structure it has. This turn holds {units}; `unit` in \
+                 every result names which, and positions are 1-based. Omit last_unit for one unit; \
+                 one call returns at most 32 units and 8192 bytes of text. Continue at next_unit \
+                 until eof. Cite the unit and the revision with every finding. A unit with \
+                 has_text=false carries no text, which is not the same as being empty; never claim \
+                 a unit was read when it was not returned. Read-only, local only."
+            )
         } else {
-            "Read pages of one of the selected documents (PDF), named by `path`. Pages are 1-based. \
-             Omit last_page for one page; one call returns at most 32 pages and 8192 bytes of text. \
-             Continue at next_page until eof, per document. Cite the page number and the revision \
-             with every finding. A page with has_text=false has no text layer, which is not the same \
-             as being empty; never claim a page was read when it was not returned. Read-only, local \
-             only."
+            format!(
+                "Read one of the selected documents, named by `path`. This turn holds {units}; \
+                 `unit` in every result names which, and positions are 1-based. Omit last_unit for \
+                 one unit; one call returns at most 32 units and 8192 bytes of text. Continue at \
+                 next_unit until eof, per document. Cite the unit and the revision with every \
+                 finding. A unit with has_text=false carries no text, which is not the same as being \
+                 empty; never claim a unit was read when it was not returned. Read-only, local only."
+            )
         };
         Some(OfferedTool {
             offered_name: format!("{SERVER}__{TOOL}"),
@@ -227,7 +253,7 @@ impl ApprovedDocuments {
             trust: ToolTrust::Allow,
             danger: Some(Danger::ReadOnly),
             reaches_network: false,
-            description: description.into(),
+            description,
             definition: ToolDefinition {
                 input_schema: json!({
                     "type": "object",
@@ -236,28 +262,28 @@ impl ApprovedDocuments {
                             "type": "string",
                             "enum": self.spellings()
                         },
-                        "first_page": {
+                        "first_unit": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "First page of the range, 1-based. Omit on the first call."
+                            "description": "First unit of the range, 1-based. Omit on the first call."
                         },
-                        "last_page": {
+                        "last_unit": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "Last page of the range; omit for a single page. Capped at 32 pages and 8192 bytes."
+                            "description": "Last unit of the range; omit for a single unit. Capped at 32 units and 8192 bytes."
                         }
                     },
                     "required": ["path"],
                     "additionalProperties": false
                 })
                 .to_string(),
-                fingerprint: "builtin-document-text-v1".into(),
+                fingerprint: "builtin-document-text-v2".into(),
             },
             configuration: None,
         })
     }
 
-    /// Answer one `read_document_pages` call.
+    /// Answer one `read_document_units` call.
     pub(super) fn call(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
         if tool != TOOL {
             return Err("Only the exact approved documents may be read.".into());
@@ -271,136 +297,158 @@ impl ApprovedDocuments {
             .ok_or("Name one of the approved documents with `path`.")?;
         if args
             .keys()
-            .any(|key| !matches!(key.as_str(), "path" | "first_page" | "last_page"))
+            .any(|key| !matches!(key.as_str(), "path" | "first_unit" | "last_unit"))
         {
             return Err("Unsupported document-reading argument.".into());
         }
-        let first = page_argument(args.get("first_page"), 1)?;
-        let wanted = page_argument(args.get("last_page"), first)?;
+        let first = unit_argument(args.get("first_unit"), 1)?;
+        let wanted = unit_argument(args.get("last_unit"), first)?;
         let read = self.read(spelling, first, wanted)?;
         Ok(read.to_json())
     }
 
-    /// Read a page range, in the vocabulary a caller can act on.
+    /// Read a unit range, in the vocabulary a caller can act on.
     ///
     /// This is the one reader behind both callers: the model-facing tool that answers in JSON, and
-    /// the application's own progressive schedule, which needs the page blocks themselves so it can
-    /// choose the largest range that fits its request. Extraction, the page cap, the byte bound and
-    /// the revision check live here so neither caller can be more permissive than the other.
-    pub(super) fn read(&self, spelling: &str, first: u32, wanted: u32) -> Result<PageRead, String> {
-        let Some(document) = self.open.get(spelling) else {
+    /// the application's own progressive schedule, which needs the units themselves so it can choose
+    /// the largest range that fits its request. Extraction, the unit cap, the byte bound and the
+    /// revision check live here so neither caller can be more permissive than the other.
+    pub(super) fn read(&self, spelling: &str, first: u32, wanted: u32) -> Result<UnitRead, String> {
+        let Some(approved) = self.open.get(spelling) else {
             return match self.unopenable.get(spelling) {
                 Some(error) => Err(describe(error)),
                 // Not an approved spelling at all: the model named a document it was not given.
                 None => Err("Only the exact approved documents may be read.".into()),
             };
         };
-        let total = document.pdf.pages();
+        let document = approved.document.as_ref();
+        let unit = document.unit();
+        let noun = unit_noun(unit);
+        let total = document.units();
         if first > total {
             return Err(format!(
-                "First page must be between 1 and {total}, the document's page count."
+                "First {noun} must be between 1 and {total}, the document's own count."
             ));
         }
         if wanted < first {
-            return Err("Last page cannot be before the first page.".into());
+            return Err(format!("Last {noun} cannot be before the first one."));
         }
-        let ceiling = wanted.min(first.saturating_add(MAX_PAGES_PER_CALL - 1));
+        let ceiling = wanted.min(first.saturating_add(MAX_UNITS_PER_CALL - 1));
         let cancel = AtomicBool::new(false);
-        let mut pages = Vec::new();
+        let mut units = Vec::new();
         let mut bytes = 0usize;
-        let mut next_page = None;
+        let mut next_unit = None;
         for number in first..=ceiling.min(total) {
             let block = document
-                .pdf
-                .page(number, &cancel)
+                .unit_at(number, &cancel)
                 .map_err(|error| describe(&error))?;
             if block.text.len() > self.max_bytes {
-                // One page bigger than the whole payload. Returning it would break the bound the
-                // caller was promised; returning part of it would present a fragment as a page.
+                // One unit bigger than the whole payload. Returning it would break the bound the
+                // caller was promised; returning part of it would present a fragment as a unit.
                 return Err(format!(
-                    "Page {number} carries {} bytes of text, more than one read may return ({}).",
+                    "That {noun} carries {} bytes of text, more than one read may return ({}).",
                     block.text.len(),
                     self.max_bytes
                 ));
             }
-            if !pages.is_empty() && bytes + block.text.len() > self.max_bytes {
-                next_page = Some(number);
+            if !units.is_empty() && bytes + block.text.len() > self.max_bytes {
+                next_unit = Some(number);
                 break;
             }
             bytes += block.text.len();
-            pages.push(crate::model::toolchat::document::PageText {
+            units.push(ReadUnit {
                 number,
+                name: block.location.name(),
                 text: block.text,
                 has_text: block.content == Content::Text,
             });
         }
-        // A range cut short by the page cap still has a next page even when the bytes fitted.
-        let covered_to = pages.last().map_or(first, |page| page.number);
+        // A range cut short by the unit cap still has a next one even when the bytes fitted.
+        let covered_to = units.last().map_or(first, |unit| unit.number);
         // A call that stopped before the end always says where the next one starts, whatever stopped
         // it: the model asked for a bounded reader, and a reader with no next pointer cannot be
         // continued.
-        let next_page = next_page.or(if covered_to < total {
+        let next_unit = next_unit.or(if covered_to < total {
             Some(covered_to + 1)
         } else {
             None
         });
         // A range that produced no text at all is the one case where the model must be told the
         // *document* may not be text at all, rather than concluding from silence that it is empty.
-        let no_text_layer = pages.iter().all(|page| !page.has_text);
-        Ok(PageRead {
-            path: document.spelling.clone(),
-            revision: document.pdf.source().revision.clone(),
+        let no_text_layer = units.iter().all(|unit| !unit.has_text);
+        Ok(UnitRead {
+            path: approved.spelling.clone(),
+            format: document.source().format,
+            unit,
+            revision: document.source().revision.clone(),
             total,
             first,
             last: covered_to,
-            pages,
+            units,
             text_bytes: bytes,
             maximum_bytes: self.max_bytes,
             truncated: covered_to < wanted.min(total),
-            next_page,
+            next_unit,
             no_text_layer,
         })
     }
 }
 
-/// One page of a read range: its number, its text, and whether it had a text layer.
+/// The noun one unit of this document is called, for the sentences a model reads.
+fn unit_noun(unit: rc_viewer::LocationUnit) -> &'static str {
+    match unit {
+        rc_viewer::LocationUnit::Page => "page",
+        rc_viewer::LocationUnit::Section => "section",
+        rc_viewer::LocationUnit::SheetRange => "sheet range",
+        rc_viewer::LocationUnit::Slide => "slide",
+    }
+}
+
+/// One unit of a read range: its position, the document's name for it, its text, and whether it
+/// carried any text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PageText {
+pub(crate) struct ReadUnit {
     pub number: u32,
+    /// The document's own name for this place — a section heading, a cell range — when it has one.
+    pub name: Option<String>,
     pub text: String,
     pub has_text: bool,
 }
 
-impl PageText {
-    /// Bytes of text this page carries.
+impl ReadUnit {
+    /// Bytes of text this unit carries.
     pub(crate) fn bytes(&self) -> usize {
         self.text.len()
     }
 }
 
-/// A page range as it was actually read, with everything a schedule needs to continue.
+/// A unit range as it was actually read, with everything a schedule needs to continue.
 ///
 /// The typed form exists so the application's own reader never has to parse the model-facing JSON to
-/// find out which pages it received: a caller that re-reads its own answer through a second
+/// find out which units it received: a caller that re-reads its own answer through a second
 /// representation can disagree with itself, and here that would mean committing a range it did not
 /// read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PageRead {
+pub(crate) struct UnitRead {
     pub path: String,
-    /// The document revision these pages came from.
+    /// The format the range was read from, which decides the unit below.
+    pub format: DocumentFormat,
+    /// What one position in this range is: a page, a section, a slide, a sheet range.
+    pub unit: rc_viewer::LocationUnit,
+    /// The document revision these units came from.
     pub revision: String,
     pub total: u32,
     pub first: u32,
     pub last: u32,
-    pub pages: Vec<PageText>,
+    pub units: Vec<ReadUnit>,
     pub text_bytes: usize,
     pub maximum_bytes: usize,
     pub truncated: bool,
-    pub next_page: Option<u32>,
+    pub next_unit: Option<u32>,
     pub no_text_layer: bool,
 }
 
-impl PageRead {
+impl UnitRead {
     /// The same facts in the shape the model-facing tool returns.
     pub(crate) fn to_json(&self) -> Value {
         let unsupported: Vec<&'static str> = if self.no_text_layer {
@@ -410,27 +458,29 @@ impl PageRead {
         };
         json!({
             "path": self.path,
-            "format": "pdf",
+            "format": self.format.suffix(),
+            "unit": unit_noun(self.unit),
             "revision": self.revision,
-            "pages_total": self.total,
-            "first_page": self.first,
-            "last_page": self.last,
-            "pages": self
-                .pages
+            "units_total": self.total,
+            "first_unit": self.first,
+            "last_unit": self.last,
+            "units": self
+                .units
                 .iter()
-                .map(|page| json!({
-                    "page": page.number,
-                    "text": page.text,
-                    "has_text": page.has_text,
+                .map(|unit| json!({
+                    "unit": unit.number,
+                    "name": unit.name,
+                    "text": unit.text,
+                    "has_text": unit.has_text,
                 }))
                 .collect::<Vec<_>>(),
             "text_bytes": self.text_bytes,
             "maximum_bytes": self.maximum_bytes,
             // True when the call returned less than the range it was asked for, which is the only
-            // reading a caller can act on: pages remaining past the asked range is `next_page`'s
+            // reading a caller can act on: units remaining past the asked range is `next_unit`'s
             // business, not a truncation of this call.
             "truncated": self.truncated,
-            "next_page": self.next_page,
+            "next_unit": self.next_unit,
             "eof": self.last >= self.total,
             "no_text_layer": self.no_text_layer,
             "unsupported": unsupported,
@@ -439,36 +489,58 @@ impl PageRead {
 
     /// Read back from the tool's own JSON, for the application's broker-routed call.
     pub(crate) fn from_json(value: &Value) -> Result<Self, String> {
-        let page_list = value
-            .get("pages")
+        let list = value
+            .get("units")
             .and_then(Value::as_array)
-            .ok_or("The document reader returned no page list.")?;
-        let mut pages = Vec::with_capacity(page_list.len());
-        for page in page_list {
-            let number = page
-                .get("page")
+            .ok_or("The document reader returned no unit list.")?;
+        let mut units = Vec::with_capacity(list.len());
+        for unit in list {
+            let number = unit
+                .get("unit")
                 .and_then(Value::as_u64)
                 .and_then(|number| u32::try_from(number).ok())
-                .ok_or("The document reader returned a page without a number.")?;
-            let text = page
+                .ok_or("The document reader returned a unit without a position.")?;
+            let text = unit
                 .get("text")
                 .and_then(Value::as_str)
-                .ok_or("The document reader returned a page without text.")?;
-            let has_text = page
+                .ok_or("The document reader returned a unit without text.")?;
+            let has_text = unit
                 .get("has_text")
                 .and_then(Value::as_bool)
                 .unwrap_or(!text.is_empty());
-            pages.push(PageText {
+            let name = unit
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string);
+            units.push(ReadUnit {
                 number,
+                name,
                 text: text.to_owned(),
                 has_text,
             });
         }
-        let page = |key: &str| {
+        let number = |key: &str| {
             value
                 .get(key)
                 .and_then(Value::as_u64)
                 .and_then(|number| u32::try_from(number).ok())
+        };
+        let format = value
+            .get("format")
+            .and_then(Value::as_str)
+            .and_then(DocumentFormat::from_suffix)
+            .ok_or("The document reader returned no format.")?;
+        let unit = match value.get("unit").and_then(Value::as_str) {
+            Some("page") => rc_viewer::LocationUnit::Page,
+            Some("section") => rc_viewer::LocationUnit::Section,
+            Some("slide") => rc_viewer::LocationUnit::Slide,
+            Some("sheet range") => rc_viewer::LocationUnit::SheetRange,
+            other => {
+                return Err(format!(
+                    "The document reader returned no unit (saw {other:?})."
+                ));
+            }
         };
         Ok(Self {
             path: value
@@ -476,15 +548,17 @@ impl PageRead {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            format,
+            unit,
             revision: value
                 .get("revision")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            total: page("pages_total").ok_or("The document reader returned no page count.")?,
-            first: page("first_page").ok_or("The document reader returned no first page.")?,
-            last: page("last_page").ok_or("The document reader returned no last page.")?,
-            pages,
+            total: number("units_total").ok_or("The document reader returned no unit count.")?,
+            first: number("first_unit").ok_or("The document reader returned no first unit.")?,
+            last: number("last_unit").ok_or("The document reader returned no last unit.")?,
+            units,
             text_bytes: value
                 .get("text_bytes")
                 .and_then(Value::as_u64)
@@ -497,10 +571,7 @@ impl PageRead {
                 .get("truncated")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            next_page: value
-                .get("next_page")
-                .and_then(Value::as_u64)
-                .and_then(|number| u32::try_from(number).ok()),
+            next_unit: number("next_unit"),
             no_text_layer: value
                 .get("no_text_layer")
                 .and_then(Value::as_bool)
@@ -509,8 +580,8 @@ impl PageRead {
     }
 }
 
-/// One 1-based page argument, or the stated default.
-fn page_argument(value: Option<&Value>, default: u32) -> Result<u32, String> {
+/// One 1-based unit argument, or the stated default./// One 1-based unit argument, or the stated default.
+fn unit_argument(value: Option<&Value>, default: u32) -> Result<u32, String> {
     let Some(value) = value else {
         return Ok(default);
     };
@@ -545,6 +616,13 @@ pub(crate) fn synthetic_pdf_pages(texts: &[&str]) -> Vec<u8> {
     tests::synthetic_pdf_pages(texts)
 }
 
+/// A word-processing document whose headings open sections with their own text, for the analysis
+/// tests.
+#[cfg(test)]
+pub(crate) fn synthetic_docx_sections(sections: &[(&str, &str)]) -> Vec<u8> {
+    tests::synthetic_docx_sections(sections)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,6 +637,49 @@ mod tests {
     /// The same, with the text on every page rather than only the first.
     fn synthetic_pdf_all(text: Option<&str>, pages: u32) -> Vec<u8> {
         synthetic_pdf_with(text, pages, true)
+    }
+
+    /// A synthetic Word document: one section per `(heading, body)` pair, written through the ZIP
+    /// writer so the fixture is the same shape as a real container and says what it contains.
+    pub(crate) fn synthetic_docx_sections(sections: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut body = String::new();
+        for (heading, text) in sections {
+            if !heading.is_empty() {
+                body.push_str(&format!(
+                    "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>\
+                     <w:r><w:t>{heading}</w:t></w:r></w:p>"
+                ));
+            }
+            for paragraph in text.split('\n') {
+                if paragraph.is_empty() {
+                    continue;
+                }
+                body.push_str(&format!(
+                    "<w:p><w:r><w:t xml:space=\"preserve\">{paragraph}</w:t></w:r></w:p>"
+                ));
+            }
+        }
+        let document = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             <w:body>{body}</w:body></w:document>"
+        );
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut out);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, content) in [
+                ("[Content_Types].xml", "<Types/>"),
+                ("word/document.xml", document.as_str()),
+            ] {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(content.as_bytes()).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        out.into_inner()
     }
 
     /// A document whose pages carry different text, one content stream per page.
@@ -776,7 +897,7 @@ mod tests {
         assert_eq!(offered.tool, TOOL);
         assert_eq!(
             offered.offered_name,
-            "rcommander_builtin__read_document_pages"
+            "rcommander_builtin__read_document_units"
         );
         assert_eq!(offered.danger, Some(Danger::ReadOnly));
         assert!(!offered.reaches_network);
@@ -807,23 +928,23 @@ mod tests {
         let (dir, documents) = approved(3, Some("Hello from page one"));
         let path = dir.path().join("doc.pdf").to_string_lossy().into_owned();
         let result = documents
-            .call(TOOL, &json!({"path": path, "first_page": 1}))
+            .call(TOOL, &json!({"path": path, "first_unit": 1}))
             .expect("page one reads");
         assert_eq!(result["format"], "pdf");
-        assert_eq!(result["pages_total"], 3);
-        assert_eq!(result["first_page"], 1);
-        assert_eq!(result["last_page"], 1);
+        assert_eq!(result["units_total"], 3);
+        assert_eq!(result["first_unit"], 1);
+        assert_eq!(result["last_unit"], 1);
         assert_eq!(result["eof"], false);
         assert_eq!(result["truncated"], false, "one page was asked for");
         assert_eq!(
-            result["next_page"], 2,
+            result["next_unit"], 2,
             "pages remain, so the read says where to continue"
         );
         let revision = result["revision"].as_str().unwrap();
         assert!(revision.starts_with("sha256:"), "{revision}");
-        let pages = result["pages"].as_array().unwrap();
+        let pages = result["units"].as_array().unwrap();
         assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0]["page"], 1);
+        assert_eq!(pages[0]["unit"], 1);
         assert_eq!(pages[0]["has_text"], true);
         assert!(
             pages[0]["text"]
@@ -848,10 +969,10 @@ mod tests {
         let blank = documents
             .call(
                 TOOL,
-                &json!({"path": path, "first_page": 2, "last_page": 3}),
+                &json!({"path": path, "first_unit": 2, "last_unit": 3}),
             )
             .expect("pages two and three read");
-        let pages = blank["pages"].as_array().unwrap();
+        let pages = blank["units"].as_array().unwrap();
         assert_eq!(pages.len(), 2);
         for page in pages {
             assert_eq!(page["has_text"], false);
@@ -861,8 +982,8 @@ mod tests {
         assert_eq!(blank["unsupported"][0], "viewer.document.ocr_required");
         // The pages still exist: the model knows how long the document is and which pages it
         // could not read as text.
-        assert_eq!(blank["pages_total"], 3);
-        assert_eq!(blank["last_page"], 3);
+        assert_eq!(blank["units_total"], 3);
+        assert_eq!(blank["last_unit"], 3);
     }
 
     /// A range is bounded by bytes and by pages, and says where to continue.
@@ -882,10 +1003,10 @@ mod tests {
         let result = documents
             .call(
                 TOOL,
-                &json!({"path": path, "first_page": 1, "last_page": 4}),
+                &json!({"path": path, "first_unit": 1, "last_unit": 4}),
             )
             .expect("the range reads");
-        let pages = result["pages"].as_array().unwrap();
+        let pages = result["units"].as_array().unwrap();
         assert!(
             result["text_bytes"].as_u64().unwrap() <= MAX_CALL_BYTES as u64,
             "the payload bound holds"
@@ -896,11 +1017,11 @@ mod tests {
             "text_bytes={} pages={} next={}",
             result["text_bytes"],
             pages.len(),
-            result["next_page"]
+            result["next_unit"]
         );
         assert_eq!(
-            result["next_page"].as_u64().unwrap(),
-            pages.last().unwrap()["page"].as_u64().unwrap() + 1,
+            result["next_unit"].as_u64().unwrap(),
+            pages.last().unwrap()["unit"].as_u64().unwrap() + 1,
             "the next page continues immediately after the last one returned"
         );
         // The page cap bounds the ask even when the bytes would have fitted.
@@ -909,16 +1030,16 @@ mod tests {
         let capped = documents
             .call(
                 TOOL,
-                &json!({"path": path, "first_page": 1, "last_page": 900}),
+                &json!({"path": path, "first_unit": 1, "last_unit": 900}),
             )
             .expect("a large range is capped, not refused");
         assert_eq!(
-            capped["pages"].as_array().unwrap().len(),
-            MAX_PAGES_PER_CALL as usize,
+            capped["units"].as_array().unwrap().len(),
+            MAX_UNITS_PER_CALL as usize,
             "{capped}"
         );
         assert_eq!(capped["truncated"], true);
-        assert_eq!(capped["next_page"], u64::from(MAX_PAGES_PER_CALL) + 1);
+        assert_eq!(capped["next_unit"], u64::from(MAX_UNITS_PER_CALL) + 1);
     }
 
     /// Pages come back in document order, one entry each, with no gaps invented or filled.
@@ -932,19 +1053,19 @@ mod tests {
         let result = documents
             .call(
                 TOOL,
-                &json!({"path": path, "first_page": 2, "last_page": 4}),
+                &json!({"path": path, "first_unit": 2, "last_unit": 4}),
             )
             .expect("the range reads");
-        let numbers: Vec<u64> = result["pages"]
+        let numbers: Vec<u64> = result["units"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|page| page["page"].as_u64().unwrap())
+            .map(|page| page["unit"].as_u64().unwrap())
             .collect();
         assert_eq!(numbers, vec![2, 3, 4]);
-        assert_eq!(result["first_page"], 2);
-        assert_eq!(result["last_page"], 4);
-        assert_eq!(result["pages_total"], 5);
+        assert_eq!(result["first_unit"], 2);
+        assert_eq!(result["last_unit"], 4);
+        assert_eq!(result["units_total"], 5);
         assert_eq!(result["eof"], false, "pages remain after the range");
     }
 
@@ -958,11 +1079,11 @@ mod tests {
         let path = dir.path().join("doc.pdf").to_string_lossy().into_owned();
         for arguments in [
             json!({"path": "/etc/passwd"}),
-            json!({"path": path, "first_page": 0}),
-            json!({"path": path, "first_page": 3}),
-            json!({"path": path, "first_page": 2, "last_page": 1}),
+            json!({"path": path, "first_unit": 0}),
+            json!({"path": path, "first_unit": 3}),
+            json!({"path": path, "first_unit": 2, "last_unit": 1}),
             json!({"path": path, "offset": 0}),
-            json!({"first_page": 1}),
+            json!({"first_unit": 1}),
         ] {
             assert!(
                 documents.call(TOOL, &arguments).is_err(),
@@ -979,20 +1100,42 @@ mod tests {
 
     /// A document that cannot be opened is remembered with its reason, so the model is told what
     /// would have to change instead of being told the file does not exist.
+    ///
+    /// Three failures are told apart, because they need different advice: a damaged container, a
+    /// format this build does not read yet, and a format whose reader is not installed.
     #[test]
     fn an_unopenable_document_reports_its_reason() {
         let dir = tempfile::tempdir().unwrap();
         let broken = dir.path().join("broken.pdf");
         std::fs::write(&broken, b"%PDF-1.4\nnot a document\n").unwrap();
-        let docx = dir.path().join("report.docx");
-        std::fs::write(&docx, b"PK\x03\x04 zipped").unwrap();
+        // A Word file that is a ZIP but not a document: this build reads Word files, so the honest
+        // failure is that this one is damaged, not that the format is unsupported.
+        let damaged_word = dir.path().join("damaged.docx");
+        let mut zip = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut writer = zip::ZipWriter::new(&mut zip);
+            writer
+                .start_file("readme.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"not a document").unwrap();
+            writer.finish().unwrap();
+        }
+        std::fs::write(&damaged_word, zip.into_inner()).unwrap();
+        // A format this build recognises but does not read yet.
+        let workbook = dir.path().join("figures.xlsx");
+        std::fs::write(&workbook, b"PK\x03\x04 zipped").unwrap();
         let targets = vec![
             (broken.to_string_lossy().into_owned(), broken.clone()),
-            (docx.to_string_lossy().into_owned(), docx.clone()),
+            (
+                damaged_word.to_string_lossy().into_owned(),
+                damaged_word.clone(),
+            ),
+            (workbook.to_string_lossy().into_owned(), workbook.clone()),
         ];
         let documents = ApprovedDocuments::classify(&targets);
         assert!(!documents.is_empty());
-        // Both are offered, because both were approved, and each refusal names its own reason.
+        // All are offered, because all were approved, and each refusal names its own reason.
         let offered = documents.offered().expect("approved documents are offered");
         let schema: Value = serde_json::from_str(&offered.definition.input_schema).unwrap();
         assert_eq!(
@@ -1000,7 +1143,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            3
         );
         let broken_error = documents
             .call(TOOL, &json!({"path": broken.to_string_lossy()}))
@@ -1009,13 +1152,23 @@ mod tests {
             broken_error.contains("viewer.document.malformed"),
             "{broken_error}"
         );
-        let docx_error = documents
-            .call(TOOL, &json!({"path": docx.to_string_lossy()}))
-            .expect_err("an unreadable format cannot be read");
-        assert!(docx_error.contains("viewer.gap.office"), "{docx_error}");
+        let word_error = documents
+            .call(TOOL, &json!({"path": damaged_word.to_string_lossy()}))
+            .expect_err("a damaged Word file cannot be read");
         assert!(
-            !docx_error.contains("viewer.gap.poppler"),
-            "a Word document must not be reported as a missing PDF reader: {docx_error}"
+            word_error.contains("viewer.document.malformed"),
+            "{word_error}"
+        );
+        assert!(
+            !word_error.contains("viewer.gap.poppler"),
+            "a Word document must not be reported as a missing PDF reader: {word_error}"
+        );
+        let workbook_error = documents
+            .call(TOOL, &json!({"path": workbook.to_string_lossy()}))
+            .expect_err("a format this build does not read cannot be read");
+        assert!(
+            workbook_error.contains("viewer.gap.office"),
+            "{workbook_error}"
         );
     }
 

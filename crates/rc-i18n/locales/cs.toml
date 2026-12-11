@@ -1414,6 +1414,7 @@ authors = ["RCommander contributors"]
 "ai.chat.source_pages_hint" = "Strany s potvrzenou zprávou, počítané z dokumentu samotného. Strana je prošlá, když byl přijat požadavek s jejím obsahem a zprávou."
 "ai.chat.source_sections" = "{covered} z {total} oddílů"
 "ai.chat.source_sections_hint" = "Oddíly s potvrzenou zprávou, počítané z dokumentu samotného. Oddíl je pokryt, když byl požadavek, který jej nesl, přijat i se zprávou."
+"ai.chat.source_unit_unknown_hint" = "Vlastní jednotka tohoto dokumentu zatím není známá: tato verze neumí jeho formát číst, takže nebylo nic změřeno."
 "ai.chat.analysis_coverage_sections" = "Zkontrolováno {processed}/{total} oddílů"
 "workspace.read_complete_sections" = "Pokrytí zdroje je úplné. Zkontrolovány všechny oddíly ({total})."
 "workspace.read_percent_sections" = "Čtení dokumentu — dokončeno {percent} % ({processed} z {total} oddílů)."

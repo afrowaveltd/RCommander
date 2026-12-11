@@ -8,7 +8,7 @@ use rc_core::original_text::{MAX_ANALYSIS_RANGE_BYTES, MAX_TEXT_BYTES, TextRead,
 use rc_core::policy::Policy;
 use rc_llm::StreamControl;
 use rc_runtime::{ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
-use rc_viewer::{DocumentError, PdfText};
+use rc_viewer::{Document, DocumentError};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -64,7 +64,7 @@ impl OriginalReadTransport {
     /// One already-opened document, for the application's own page-range read.
     fn one_document(
         spelling: String,
-        document: Arc<PdfText>,
+        document: Arc<Document>,
         policy: Policy,
         max_bytes: usize,
     ) -> Self {
@@ -317,7 +317,7 @@ impl ToolRound {
         }
     }
 
-    /// Read one page range of an approved document on the application's own behalf.
+    /// Read one unit range of an approved document on the application's own behalf.
     ///
     /// The same broker, audit and policy path the byte reader uses, with the page vocabulary on the
     /// other side: a document read by the application is not a privileged operation that skips the
@@ -327,14 +327,14 @@ impl ToolRound {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::model) fn read_document_range(
         &self,
-        document: &Arc<PdfText>,
+        document: &Arc<Document>,
         spelling: &str,
         first: u32,
         last: u32,
         max_bytes: usize,
         connection: Option<&str>,
         control: &StreamControl,
-    ) -> Result<super::document::PageRead, DocumentRangeError> {
+    ) -> Result<super::document::UnitRead, DocumentRangeError> {
         let mut request = ToolCallRequest::new(
             format!(
                 "analysis-document-{}-{}",
@@ -343,7 +343,7 @@ impl ToolRound {
             ),
             SERVER,
             super::document::TOOL,
-            json!({"path": spelling, "first_page": first, "last_page": last}),
+            json!({"path": spelling, "first_unit": first, "last_unit": last}),
         );
         request.danger = Some(Danger::ReadOnly);
         request.trust = ToolTrust::Allow;
@@ -365,7 +365,7 @@ impl ToolRound {
             || self.admit(control),
         ) {
             ToolOutcome::Ran { result, .. } => {
-                super::document::PageRead::from_json(&result).map_err(DocumentRangeError::Message)
+                super::document::UnitRead::from_json(&result).map_err(DocumentRangeError::Message)
             }
             ToolOutcome::Denied { denial, .. } => Err(DocumentRangeError::Message(denial.message)),
             ToolOutcome::NeedsApproval { question, .. } => {
@@ -413,7 +413,7 @@ mod tests {
         let offered: Vec<&str> = round.tools.iter().map(|tool| tool.tool.as_str()).collect();
         assert_eq!(
             offered,
-            vec!["read_selected_text", "read_document_pages"],
+            vec!["read_selected_text", "read_document_units"],
             "one reader per vocabulary"
         );
         // The byte reader names only the text file; the page reader names only the PDF.
@@ -429,7 +429,7 @@ mod tests {
                 "read_selected_text" => {
                     assert_eq!(paths, vec![text.to_string_lossy()], "{}", tool.tool);
                 }
-                "read_document_pages" => {
+                "read_document_units" => {
                     assert_eq!(paths, vec![pdf.to_string_lossy()], "{}", tool.tool);
                 }
                 other => panic!("unexpected tool {other}"),
@@ -440,19 +440,19 @@ mod tests {
             .transport
             .call(
                 SERVER,
-                "read_document_pages",
-                &json!({"path": pdf.to_string_lossy(), "first_page": 1}),
+                "read_document_units",
+                &json!({"path": pdf.to_string_lossy(), "first_unit": 1}),
             )
             .expect("the selected document reads");
-        assert_eq!(result["pages_total"], 2);
-        assert_eq!(result["pages"][0]["page"], 1);
+        assert_eq!(result["units_total"], 2);
+        assert_eq!(result["units"][0]["unit"], 1);
         assert!(
-            result["pages"][0]["text"]
+            result["units"][0]["text"]
                 .as_str()
                 .unwrap()
                 .contains("page one text"),
             "{}",
-            result["pages"][0]["text"]
+            result["units"][0]["text"]
         );
         // A PDF named through the byte reader is refused, not decoded.
         assert!(
@@ -478,7 +478,7 @@ mod tests {
         let targets = vec![Arc::new(TextTarget::capture(&pdf, &policy, 0).unwrap())];
         let round = round_with(&policy, targets);
         let offered: Vec<&str> = round.tools.iter().map(|tool| tool.tool.as_str()).collect();
-        assert_eq!(offered, vec!["read_document_pages"]);
+        assert_eq!(offered, vec!["read_document_units"]);
     }
 
     /// A round built the way the worker builds one, for the tests that assert what is offered.

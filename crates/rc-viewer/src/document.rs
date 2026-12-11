@@ -62,12 +62,12 @@ impl DocumentFormat {
         }
     }
 
-    /// The file-name suffix that names this format to an extraction program.
+    /// The file-name suffix that names this format.
     ///
-    /// Only the application's own working copy is named this way, and the format is the one this
-    /// crate detected — never the suffix on the owner's selected file, which a mislabelled document
-    /// could otherwise use to choose its own parser.
-    pub(crate) fn suffix(self) -> &'static str {
+    /// This is the format *this crate detected*, never the suffix on the owner's selected file: a
+    /// mislabelled document must not be able to choose its own parser. It is also the tag a caller
+    /// puts in a model-facing result, so a reader is told which format a range came from.
+    pub fn suffix(self) -> &'static str {
         match self {
             DocumentFormat::Pdf => "pdf",
             DocumentFormat::Docx => "docx",
@@ -91,6 +91,22 @@ pub enum LocationUnit {
     SheetRange,
     /// One slide of a presentation.
     Slide,
+}
+
+impl DocumentFormat {
+    /// The format a suffix names, for reading one of this crate's own results back.
+    pub fn from_suffix(suffix: &str) -> Option<Self> {
+        match suffix.to_ascii_lowercase().as_str() {
+            "pdf" => Some(DocumentFormat::Pdf),
+            "docx" => Some(DocumentFormat::Docx),
+            "odt" => Some(DocumentFormat::Odt),
+            "xlsx" => Some(DocumentFormat::Xlsx),
+            "ods" => Some(DocumentFormat::Ods),
+            "pptx" => Some(DocumentFormat::Pptx),
+            "odp" => Some(DocumentFormat::Odp),
+            _ => None,
+        }
+    }
 }
 
 impl LocationUnit {
@@ -170,6 +186,26 @@ impl LogicalLocation {
     ///
     /// Stable across runs and independent of any rendered text, which is what a source-versioned
     /// finding needs: the same page of the same revision always produces the same id.
+    /// The document's own name for this place, when it has one.
+    ///
+    /// A section carries the heading it was found under and a sheet range carries its cell range; a
+    /// page and a slide are positions and have no name of their own — for those this returns `None`,
+    /// and a caller presents the position instead of inventing a name.
+    pub fn name(&self) -> Option<String> {
+        match self {
+            LogicalLocation::Section { heading, .. } => heading
+                .as_deref()
+                .filter(|heading| !heading.trim().is_empty())
+                .map(str::to_string),
+            LogicalLocation::SheetRange { .. } => Some(self.id()),
+            LogicalLocation::Page { .. } | LogicalLocation::Slide { .. } => None,
+        }
+    }
+
+    /// The stable identifier of this place, used when a finding cites it.
+    ///
+    /// It is derived from the location itself and never from the owner's path, so the same page of
+    /// the same revision always produces the same id.
     pub fn id(&self) -> String {
         match self {
             LogicalLocation::Page { number, .. } => format!("page-{number}"),
@@ -322,6 +358,98 @@ impl Source {
             snapshot: taken.snapshot,
             stamp: taken.stamp,
         })
+    }
+}
+
+/// One open document, whichever format it is.
+///
+/// The application reads documents through this type and not through a format's own reader, so a
+/// surface that offers "read the next section" does not have to know whether it is holding a PDF or
+/// a word-processing file. What the two readers share is the contract this module defines — identity,
+/// revision, coverage, locations and refusals — and what this enum adds is the one question the
+/// caller must ask of a document rather than of a reader: which unit is it divided into.
+///
+/// A format this build cannot read is not opened at all: [`Self::open`] refuses it with the missing
+/// component's own name, so a Word file on a machine that cannot read Word files is told what is
+/// missing instead of being offered a hexdump.
+#[derive(Debug)]
+pub enum Document {
+    /// A PDF, read page by page through Poppler.
+    Pdf(crate::PdfText),
+    /// A `.docx`, read section by section from its own XML.
+    Docx(crate::DocxText),
+}
+
+impl Document {
+    /// Open one local document of a known format.
+    pub fn open(
+        path: &Path,
+        format: DocumentFormat,
+        cancel: &AtomicBool,
+    ) -> Result<Self, DocumentError> {
+        match format {
+            DocumentFormat::Pdf => crate::PdfText::open(path, cancel).map(Self::Pdf),
+            DocumentFormat::Docx => crate::DocxText::open(path, cancel).map(Self::Docx),
+            // Recognised as a document, but nothing in this build reads its structure yet. Said as
+            // a gap in the installation the owner can act on, rather than as a failure of the file.
+            DocumentFormat::Odt
+            | DocumentFormat::Xlsx
+            | DocumentFormat::Ods
+            | DocumentFormat::Pptx
+            | DocumentFormat::Odp => Err(DocumentError::MissingTool {
+                component: crate::Component::OfficeExtractor,
+            }),
+        }
+    }
+
+    /// True when this build can read this format at all.
+    pub fn readable(format: DocumentFormat) -> bool {
+        matches!(format, DocumentFormat::Pdf | DocumentFormat::Docx)
+    }
+
+    /// The document this describes, with its revision.
+    pub fn source(&self) -> &Source {
+        match self {
+            Self::Pdf(document) => document.source(),
+            Self::Docx(document) => document.source(),
+        }
+    }
+
+    /// What this document is divided into.
+    pub fn unit(&self) -> LocationUnit {
+        match self {
+            Self::Pdf(_) => LocationUnit::Page,
+            Self::Docx(_) => LocationUnit::Section,
+        }
+    }
+
+    /// How many units the document declares.
+    pub fn units(&self) -> u32 {
+        match self {
+            Self::Pdf(document) => document.pages(),
+            Self::Docx(document) => document.sections(),
+        }
+    }
+
+    /// Read one unit (1-based).
+    pub fn unit_at(&self, number: u32, cancel: &AtomicBool) -> Result<Block, DocumentError> {
+        match self {
+            Self::Pdf(document) => document.page(number, cancel),
+            Self::Docx(document) => document.section(number, cancel),
+        }
+    }
+
+    /// Read a contiguous unit range and describe what was covered.
+    pub fn extract(
+        &self,
+        first: u32,
+        last: u32,
+        cancel: &AtomicBool,
+    ) -> Result<Extraction, DocumentError> {
+        match self {
+            Self::Pdf(document) => document.extract(first, last, cancel),
+            Self::Docx(document) => document.extract(first, last, cancel),
+        }
     }
 }
 

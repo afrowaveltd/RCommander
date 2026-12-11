@@ -2,7 +2,9 @@
 name = "rc-viewer"
 version.workspace = true
 edition.workspace = true
-rust-version = "1.88"
+# `zip` 9.8.2 declares 1.89, so reading a Word or OpenDocument container sets
+# this crate's measured minimum. See Docs/toolchain-msrv.md.
+rust-version = "1.89"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -23,3 +25,9 @@ image = { version = "0.25", default-features = false, features = [
 thiserror = "2"
 
 tempfile = "3"
+
+# Word and OpenDocument containers: a ZIP of XML members, read without any
+# external program. Both were already in the workspace lock (through
+# `rc-archive` and the application crate).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+quick-xml = { version = "0.41", default-features = false }

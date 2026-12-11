@@ -1361,6 +1361,7 @@ authors = ["RCommander contributors"]
 "ai.chat.source_pages_hint" = "الصفحات التي لها تقرير مؤكد، محسوبة من المستند نفسه. تُعد الصفحة مغطاة عندما يُقبل طلب يحملها مع تقرير."
 "ai.chat.source_sections" = "{covered} من {total} أقسام"
 "ai.chat.source_sections_hint" = "الأقسام التي لديها تقرير مثبّت، محسوبة من المستند نفسه. يُحتسب القسم مغطّى عندما يُقبل الطلب الذي حمله مع تقرير."
+"ai.chat.source_unit_unknown_hint" = "لا تزال وحدة هذا المستند غير معروفة: هذا الإصدار لا يستطيع قراءة صيغته، لذلك لم يُقس شيء بعد."
 "ai.chat.analysis_coverage_sections" = "تمت مراجعة {processed} من {total} قسمًا"
 "workspace.read_complete_sections" = "تغطية المصدر مكتملة. تمت مراجعة كل الأقسام ({total})."
 "workspace.read_percent_sections" = "قراءة المستند — اكتمل {percent}% (‏{processed} من {total} قسمًا)."

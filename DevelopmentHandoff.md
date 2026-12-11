@@ -1,3 +1,32 @@
+## 2026-12-11 — STAB.4 a Word document is analysed in its own sections
+
+Continued the Office plan with its second half. A selected `.docx` is now read
+natively — no external program, no page it does not have — and analysed in the
+sections its headings open. `rc_viewer::DocxText` reads `word/document.xml`
+from the private working copy the PDF reader also uses, so its revision is the
+digest of the bytes it parsed; `rc_viewer::Document` is the one door the
+application opens documents through and it reports each document's unit.
+
+The model-facing tool changed with the unit: `read_document_pages` became
+`read_document_units`, with `first_unit`/`last_unit`, a `unit` and `format` in
+every result and a `name` carrying a section's heading. Its fingerprint moved,
+so a stored approval of the old schema does not authorise the new one.
+[Implementation status](ImplementationStatus.md#2026-12-11--stab4-a-word-document-is-analysed-in-its-own-sections-partial)
+
+`rc-viewer` gained `zip` and `quick-xml` (both already in the lock), so its
+declared minimum rose to **1.89**; [toolchain-msrv.md](Docs/toolchain-msrv.md)
+records the measurement and why a separate crate was not preferred.
+
+Local gates at this revision: workspace tests 3,533 passed with 21 opt-in
+ignores, all-targets 3,510, formatting and strict Clippy clean, release build
+and the Windows GNU cross-check both exit 0.
+
+Next, in the order the design note gives: the XLSX extractor with the
+`SheetRanges` unit, then PPTX with `Slides`, then ODF, each through the same
+`Source::pin` and `Document` door. After that the remaining STAB.4 items —
+page/section-aware workspace persistence, OCR, native Windows PDF acceptance —
+and then STAB.5's registered tools and STAB.6 attribution.
+
 ## 2026-12-11 — STAB.4 the schedule counts the document's own unit
 
 Continued the plan from the handoff below. The progressive document schedule

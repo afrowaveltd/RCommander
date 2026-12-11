@@ -56,6 +56,9 @@ egui_kittest = { version = "0.37", features = ["eframe", "wgpu"] }
 # fails the suite instead of panicking in front of the user.
 read-fonts = "0.41"
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+# Builds a synthetic Word document for the document-reading tests, so no binary
+# fixture is committed.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # Metadata read by `cargo apk`, see android/README.md.
 [package.metadata.android]

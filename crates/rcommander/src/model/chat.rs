@@ -971,11 +971,14 @@ pub struct ChatAnalysisSource {
     pub name: String,
     pub path: std::path::PathBuf,
     pub encoding: Option<String>,
-    /// What [`Self::covered`] and [`Self::total`] are counted in.
-    pub unit: rc_runtime::analysis_sources::SourceUnit,
-    /// Covered units: bytes of a text file, pages of a document.
+    /// What [`Self::covered`] and [`Self::total`] are counted in, when it is known.
+    ///
+    /// `None` for a document this build cannot read: its coverage is not measured in anything, and
+    /// the row states the source's own condition instead of a noun nobody chose.
+    pub unit: Option<rc_runtime::analysis_sources::SourceUnit>,
+    /// Covered units: bytes of a text file, pages or sections of a document.
     pub covered: u64,
-    /// Total units, or zero while a document's page count is still unknown.
+    /// Total units, or zero while a document's own count is still unknown.
     pub total: u64,
     pub state: rc_runtime::analysis_sources::SourceState,
 }
@@ -1045,7 +1048,7 @@ pub(crate) struct SynthesisLimit {
 pub(crate) enum RangeCoverage {
     Bytes(AnalysisCheckpoint),
     Document {
-        checkpoint: rc_runtime::document_analysis::UnitCheckpoint,
+        checkpoint: Option<rc_runtime::document_analysis::UnitCheckpoint>,
         revision: Option<std::sync::Arc<str>>,
         first: u32,
         last: u32,
@@ -2004,6 +2007,7 @@ impl Model {
             .as_ref()
             .and_then(|progress| progress.workspace.as_ref())
             .map(|workspace| &workspace.directory);
+        let progress = self.chat_session.progressive.as_ref();
         self.chat_session
             .sources
             .sources()
@@ -2021,7 +2025,18 @@ impl Model {
                     Some(self.chat_session.original_encoding.clone())
                         .filter(|label| !label.is_empty())
                 }),
-                unit: source.unit(),
+                // The reader that is reading it knows the unit; the set knows the counts. A
+                // document nobody has opened has no unit — not a guessed one — and the row states
+                // the source's own condition instead.
+                unit: match progress.and_then(|progress| {
+                    progress
+                        .sources
+                        .iter()
+                        .find(|entry| entry.id == source.id())
+                }) {
+                    Some(entry) => entry.unit(),
+                    None => Some(source.unit()),
+                },
                 covered: source.covered_units(),
                 total: source.total_units(),
                 state: source.state(),
@@ -2190,13 +2205,13 @@ impl Model {
             // The set is measured in one unit only when every source shares one. A set of two text
             // files is bytes; a set of one document is pages; a set that mixes them has no single
             // honest unit and is counted in sources.
-            let shared = progress.sources.first().map(|source| source.unit());
+            let shared = progress.sources.first().and_then(|source| source.unit());
             match shared {
                 Some(shared)
                     if progress
                         .sources
                         .iter()
-                        .all(|source| source.unit() == shared) =>
+                        .all(|source| source.unit() == Some(shared)) =>
                 {
                     match shared {
                         rc_runtime::analysis_sources::SourceUnit::Bytes => AnalysisUnit::Bytes,
@@ -2206,6 +2221,8 @@ impl Model {
                         }
                     }
                 }
+                // A document nobody has opened yet has no measured unit, so the set's progress is
+                // counted in sources rather than in a noun this application would have guessed.
                 _ => AnalysisUnit::Sources,
             }
         };
@@ -4542,11 +4559,14 @@ impl Model {
                     // borrow checker's business, not a second fact about the range.
                     let range_label = match &coverage {
                         RangeCoverage::Document {
-                            checkpoint,
+                            checkpoint: Some(checkpoint),
                             first,
                             last,
                             ..
                         } => Some(self.range_unit_label(checkpoint.unit(), *first, *last)),
+                        RangeCoverage::Document {
+                            checkpoint: None, ..
+                        } => None,
                         RangeCoverage::Bytes(_) => None,
                     };
                     if let Some(progress) = &mut self.chat_session.progressive {
@@ -4580,7 +4600,7 @@ impl Model {
                                     .record_checkpoint(source, checkpoint);
                             }
                             RangeCoverage::Document {
-                                checkpoint,
+                                checkpoint: Some(checkpoint),
                                 last,
                                 total,
                                 ..
@@ -4592,6 +4612,10 @@ impl Model {
                                     total,
                                 );
                             }
+                            // A document with no schedule has no progress to record.
+                            RangeCoverage::Document {
+                                checkpoint: None, ..
+                            } => {}
                         }
                         progress.preferred_output_tokens = Some(output_tokens);
                         progress.cursor = source_index % source_count.max(1);

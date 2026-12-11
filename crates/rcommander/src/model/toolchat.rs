@@ -25,6 +25,8 @@ mod document;
 /// Identify a document through its pinned, policy-checked source.
 pub(crate) use document::captured_document_format;
 
+#[cfg(test)]
+pub(crate) use document::synthetic_docx_sections;
 /// The synthetic multi-page document the tests analyse, built by the reader's own test fixture.
 #[cfg(test)]
 pub(crate) use document::synthetic_pdf_pages;

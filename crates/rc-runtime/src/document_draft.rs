@@ -34,8 +34,12 @@ pub struct DraftSource {
     pub path: String,
     /// The reports committed for this source, in reading order.
     pub reports: Vec<String>,
-    /// What [`Self::unit`] says this source's coverage is counted in.
-    pub unit: SourceUnit,
+    /// What this source's coverage is counted in, when the reader knows.
+    ///
+    /// A document this build cannot read has no unit: its coverage is not measured in anything, and a
+    /// provenance line that printed a noun for it would be describing a measurement that never
+    /// happened.
+    pub unit: Option<SourceUnit>,
     /// Covered units of [`Self::unit`]: bytes of a text file, pages of a document.
     pub covered: u64,
     /// Total units of [`Self::unit`], as the source itself declares them.
@@ -183,18 +187,27 @@ pub fn synthesis_request(
     let mut included_reports = false;
     for source in &draft.sources {
         let (excerpt, is_shortened) = source.excerpt();
+        // A source with no unit was never read: it has no coverage to state, and saying "0 of 0"
+        // about it would describe a measurement that never happened.
+        let coverage = match source.unit {
+            Some(unit) => format!(
+                "Coverage: {} of {} {} read ({}).",
+                source.covered,
+                source.total,
+                unit.original(),
+                if source.complete() {
+                    "complete"
+                } else {
+                    "partial"
+                }
+            ),
+            None => "Coverage: not read (unavailable).".to_string(),
+        };
         let block = format!(
-            "Source {}: {}\nCoverage: {} of {} {} read ({}).\nReports:\n{}",
+            "Source {}: {}\n{}\nReports:\n{}",
             source.index,
             source.name,
-            source.covered,
-            source.total,
-            source.unit.original(),
-            if source.complete() {
-                "complete"
-            } else {
-                "partial"
-            },
+            coverage,
             if excerpt.is_empty() {
                 "(no report was produced for this source)"
             } else {
@@ -271,19 +284,23 @@ pub fn provenance(draft: &DocumentDraft) -> String {
             .as_deref()
             .filter(|encoding| !encoding.is_empty())
             .map_or_else(String::new, |encoding| format!(", {encoding}"));
-        text.push_str(&format!(
-            "- **{}** — {} of {} {} analysed{} ({})\n",
-            source.name,
-            source.covered,
-            source.total,
-            source.unit.noun(),
-            encoding,
-            if source.complete() {
-                "complete"
-            } else {
-                "partial"
-            }
-        ));
+        let analysed = match source.unit {
+            Some(unit) => format!(
+                "{} of {} {} analysed{} ({})",
+                source.covered,
+                source.total,
+                unit.noun(),
+                encoding,
+                if source.complete() {
+                    "complete"
+                } else {
+                    "partial"
+                }
+            ),
+            // Nothing was measured in anything, so nothing is claimed about how much was read.
+            None => "not read (unavailable)".to_string(),
+        };
+        text.push_str(&format!("- **{}** — {analysed}\n", source.name));
     }
     // A report that carries no text is the same as no report: the source contributed
     // nothing, whatever shape the pipeline recorded it in.
@@ -340,7 +357,7 @@ mod tests {
             name: name.to_string(),
             path: format!("/synthetic/{name}"),
             reports: vec![report.to_string()],
-            unit: SourceUnit::Bytes,
+            unit: Some(SourceUnit::Bytes),
             covered,
             total,
             encoding: Some("utf-8".into()),
@@ -417,7 +434,7 @@ mod tests {
             name: "report.pdf".into(),
             path: "/synthetic/report.pdf".into(),
             reports: vec!["PAGE FINDING".into()],
-            unit: SourceUnit::Pages,
+            unit: Some(SourceUnit::Pages),
             covered: 3,
             total: 12,
             encoding: None,

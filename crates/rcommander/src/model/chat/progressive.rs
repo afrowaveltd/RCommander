@@ -25,7 +25,7 @@ use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
 };
 use rc_runtime::workspace_synthesis::SynthesisRequestBudget;
-use rc_viewer::PdfText;
+use rc_viewer::Document;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -65,11 +65,16 @@ pub(super) struct DocumentSource {
     /// `None` until the worker opens it: opening runs the extractor and hashes the file, which must
     /// not happen on the thread drawing the window.
     pub total: Option<u32>,
-    pub checkpoint: UnitCheckpoint,
+    /// The schedule for this document, which exists only once the document has been opened.
+    ///
+    /// The unit belongs to the document — pages of a PDF, sections of a Word file — so a schedule
+    /// cannot be built before the document says which unit it is divided into. A source this build
+    /// cannot read never gets one, and no surface has to invent a unit for it.
+    pub checkpoint: Option<UnitCheckpoint>,
     /// The digest of the document's source, retained when the worker handle closes.
     revision: Option<Arc<str>>,
     /// The opened document, shared by every clone of this session so one turn opens it once.
-    pub document: Option<Arc<PdfText>>,
+    pub document: Option<Arc<Document>>,
     /// Set when the document cannot be read at all. The reason is a key in the viewer's own
     /// vocabulary: a missing extractor is a gap in the installation and an encrypted file is not.
     pub unreadable: Option<Unreadable>,
@@ -93,10 +98,18 @@ pub(super) const WORKSPACE_DOCUMENT: Unreadable = Unreadable {
 };
 
 impl SourceReader {
-    fn unit(&self) -> SourceUnit {
+    /// What this source's progress is counted in, when it is known.
+    ///
+    /// A text source is bytes from the moment it is captured. A document's unit belongs to the
+    /// document, and is only known once it has been opened — so a document this build cannot read
+    /// has no unit at all, and no surface has to invent one for it.
+    fn unit(&self) -> Option<SourceUnit> {
         match self {
-            SourceReader::Bytes(_) => SourceUnit::Bytes,
-            SourceReader::Document(_) => SourceUnit::Pages,
+            SourceReader::Bytes(_) => Some(SourceUnit::Bytes),
+            SourceReader::Document(document) => document
+                .checkpoint
+                .as_ref()
+                .map(|checkpoint| checkpoint.unit()),
         }
     }
 }
@@ -160,13 +173,19 @@ impl ProgressiveSource {
             SourceReader::Document(pages) => match pages.total {
                 // Not opened yet is exactly "there is reading to do".
                 None => pages.unreadable.is_none(),
-                Some(total) => self.reads == 0 || !pages.checkpoint.complete(total),
+                Some(total) => {
+                    self.reads == 0
+                        || !pages
+                            .checkpoint
+                            .as_ref()
+                            .is_some_and(|checkpoint| checkpoint.complete(total))
+                }
             },
         }
     }
 
     /// What this source's progress is counted in.
-    pub(super) fn unit(&self) -> SourceUnit {
+    pub(super) fn unit(&self) -> Option<SourceUnit> {
         self.reader.unit()
     }
 
@@ -176,7 +195,12 @@ impl ProgressiveSource {
             SourceReader::Bytes(checkpoint) => {
                 checkpoint.next_offset().min(self.target.total_bytes())
             }
-            SourceReader::Document(pages) => u64::from(pages.checkpoint.covered_units()),
+            SourceReader::Document(pages) => u64::from(
+                pages
+                    .checkpoint
+                    .as_ref()
+                    .map_or(0, |checkpoint| checkpoint.covered_units()),
+            ),
         }
     }
 
@@ -242,9 +266,12 @@ impl ProgressiveSource {
                     total,
                 },
                 SourceReader::Document(source),
-            ) => source
-                .checkpoint
-                .accept(range, pages, *total, report, budget),
+            ) => match source.checkpoint.as_mut() {
+                Some(checkpoint) => checkpoint.accept(range, pages, *total, report, budget),
+                // Nothing commits to a document that has no schedule: there is no coverage to
+                // advance, and pretending otherwise would report a progress that does not exist.
+                None => Err(AnalysisError::InvalidRange),
+            },
             _ => Err(AnalysisError::InvalidRange),
         }
     }
@@ -265,10 +292,10 @@ impl ProgressiveSource {
                     total: *total,
                 }
             }
-            // A byte commit cannot describe a page source. Reporting an empty page checkpoint is
-            // the only answer that claims nothing.
+            // A byte commit cannot describe a document source. Reporting no checkpoint is the only
+            // answer that claims nothing.
             (SourceReader::Document(_), _) => RangeCoverage::Document {
-                checkpoint: UnitCheckpoint::new(SourceUnit::Pages),
+                checkpoint: None,
                 revision: None,
                 first: 1,
                 last: 0,
@@ -329,7 +356,9 @@ impl ProgressiveSource {
         match &mut self.reader {
             SourceReader::Bytes(checkpoint) => checkpoint.invalidate(),
             SourceReader::Document(pages) => {
-                pages.checkpoint.restart();
+                if let Some(checkpoint) = &mut pages.checkpoint {
+                    checkpoint.restart();
+                }
                 pages.revision = None;
                 pages.document = None;
                 pages.total = None;
@@ -377,7 +406,7 @@ fn reader_for(
     }
     Ok(SourceReader::Document(Box::new(DocumentSource {
         total: None,
-        checkpoint: UnitCheckpoint::new(SourceUnit::Pages),
+        checkpoint: None,
         revision: None,
         document: None,
         unreadable: None,
@@ -926,19 +955,54 @@ impl ProgressivePass {
             // The extractor has its own deadline; this flag makes an already-cancelled turn read
             // nothing at all rather than start an extraction it will discard.
             let cancel = AtomicBool::new(control.is_cancelled());
-            match PdfText::open(source.target.path(), &cancel) {
+            let Some(format) = captured_document_format(&source.target, &round.policy, now)
+                .map_err(RoundError::Message)?
+            else {
+                // The file stopped being a container between being frozen and being opened.
+                source.invalidate(emit);
+                continue;
+            };
+            match Document::open(source.target.path(), format, &cancel) {
                 Ok(document) => {
-                    let total = document.pages();
+                    let total = document.units();
+                    // The unit is the document's own, decided when it is opened: a Word file is read
+                    // in sections because the document says so, not because a caller assumed pages.
+                    let unit = match document.unit() {
+                        rc_viewer::LocationUnit::Page => SourceUnit::Pages,
+                        rc_viewer::LocationUnit::Section => SourceUnit::Sections,
+                        // Slide and sheet-range schedules are not written yet. A document that
+                        // arrived in one of those units is refused with the gap it is, rather than
+                        // read under a noun that is not its own.
+                        rc_viewer::LocationUnit::Slide | rc_viewer::LocationUnit::SheetRange => {
+                            source.report_unreadable(
+                                unreadable_of(&rc_viewer::DocumentError::MissingTool {
+                                    component: rc_viewer::Component::OfficeExtractor,
+                                }),
+                                emit,
+                            );
+                            continue;
+                        }
+                    };
                     let revision = document.source().revision.as_str();
-                    // A continuation keeps its page checkpoint but opens a fresh worker handle.
-                    // An unchanged page count can still describe a different revision.
+                    // A continuation keeps its checkpoint but opens a fresh worker handle. An
+                    // unchanged unit count can still describe a different revision, and a document
+                    // whose unit changed is not the document that was being read.
+                    let resumed = pages
+                        .checkpoint
+                        .as_ref()
+                        .is_some_and(|checkpoint| checkpoint.unit() == unit);
                     if pages.revision.as_deref().is_some_and(|old| old != revision)
                         || pages.total.is_some_and(|old| old != total)
+                        || (pages.checkpoint.is_some() && !resumed)
                     {
                         source.invalidate(emit);
                     } else {
                         pages.total = Some(total);
                         pages.revision = Some(Arc::from(revision));
+                        pages.checkpoint = Some(match pages.checkpoint.take() {
+                            Some(checkpoint) => checkpoint,
+                            None => UnitCheckpoint::new(unit),
+                        });
                         pages.document = Some(Arc::new(document));
                     }
                 }
@@ -1073,11 +1137,16 @@ impl ProgressivePass {
                 })
             }
             SourceReader::Document(pages) => {
-                let (Some(document), Some(total)) = (pages.document.clone(), pages.total) else {
-                    // Not opened, or opened and refused: either way there is nothing to read.
+                let (Some(document), Some(total), Some(checkpoint)) = (
+                    pages.document.clone(),
+                    pages.total,
+                    pages.checkpoint.as_ref(),
+                ) else {
+                    // Not opened, opened and refused, or never readable: either way there is
+                    // nothing to read.
                     return Err(AttemptRefusal::SourceStopped);
                 };
-                let input = match pages.checkpoint.prepare(
+                let input = match checkpoint.prepare(
                     prompt_ref,
                     instructions,
                     &objective,
@@ -1105,10 +1174,10 @@ impl ProgressivePass {
                 if first > total {
                     return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
                 }
-                // One page of slack over the room: a page that does not fit is still returned, so
+                // One unit of slack over the room: a unit that does not fit is still returned, so
                 // the refusal that names its size comes from the schedule and not from the reader.
-                // A page larger than the slack itself is refused by the reader, which names the
-                // page and the bound.
+                // A unit larger than the slack itself is refused by the reader, which names the unit
+                // and the bound.
                 let max_bytes = input.available_for_units().saturating_add(PAGE_SLACK_BYTES);
                 if target
                     .validate(&round.policy, chrono::Utc::now().timestamp())
@@ -1140,18 +1209,23 @@ impl ProgressivePass {
                         return Err(AttemptRefusal::SourceStopped);
                     }
                 };
-                if read.pages.is_empty() {
+                if read.units.is_empty() {
                     return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
                 }
                 let room = input.available_for_units();
                 let mut chosen = Vec::new();
                 let mut used = 0usize;
-                for page in read.pages {
-                    if !chosen.is_empty() && used + page.bytes() > room {
+                for unit in read.units {
+                    if !chosen.is_empty() && used + unit.bytes() > room {
                         break;
                     }
-                    used += page.bytes();
-                    chosen.push(UnitText::new(page.number, page.text));
+                    used += unit.bytes();
+                    // A section carries the heading it was found under, so the request labels it the
+                    // way the owner's document does; a page has only its number.
+                    chosen.push(match unit.name {
+                        Some(name) => UnitText::named(unit.number, name, unit.text),
+                        None => UnitText::new(unit.number, unit.text),
+                    });
                 }
                 let request = match input.with_units(&chosen) {
                     Ok(request) => request,

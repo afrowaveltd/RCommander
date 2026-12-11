@@ -13,6 +13,72 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 a Word document is analysed in its own sections (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the unit slice below. A selected `.docx` is now read natively and
+analysed in sections: no external program is involved, the pages it does not
+have are never mentioned, and the request a model reads is labelled with the
+headings the document itself carries.
+
+The reader is `rc_viewer::DocxText`. It takes the same private working copy the
+PDF reader takes (`Source::pin`), so its revision is the digest of the bytes it
+parsed, and then reads `word/document.xml` from the ZIP container in one pass,
+bounded three times: the container by the existing 256 MiB limit, the member by
+a declared-size check before any inflation plus a 64 MiB read bound, and each
+section's text by the same 1 MiB a page may not exceed. A DTD is refused rather
+than expanded, only predefined XML entities are decoded, and a heading with no
+text under it is a covered, empty section. `rc_viewer::Document` is the one door
+the application opens documents through: it reports which unit a document has,
+so the schedule, the model-facing tool and the owner's panel all take the unit
+from the document instead of assuming pages.
+
+The model-facing tool changed with it. It was `read_document_pages`, and its
+whole contract was page-shaped — arguments `first_page`/`last_page`, results
+`pages_total` and one `page` per entry, and a description telling the model to
+cite page numbers. A Word document read through it would have been described in
+a unit it does not have. It is now `read_document_units` with
+`first_unit`/`last_unit`, a `unit` field naming page or section, a `format`
+field, and `name` per unit carrying the section heading. The tool's fingerprint
+moved with the schema, so a stored approval of the old definition does not
+authorise the new one.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 177 passed, 0 failed, 0 ignored (8 new Word-document tests), plus 5 doctests |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib` | 946 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 15 passed, 0 failed, 0 ignored, including the end-to-end Word analysis |
+| `cargo test --locked --workspace` | 3,533 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,510 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+`rc-viewer` gained `zip` 9.8.2 and `quick-xml` 0.41.0 — both already in the
+lock — and its declared minimum moved from 1.88 to **1.89**, the `zip`
+requirement. [toolchain-msrv.md](Docs/toolchain-msrv.md) records the measurement
+and the reason.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1, synthetic Word documents built by
+the tests themselves through the ZIP writer (headings, tables, escapes, a
+document-type declaration, a compression-ratio bomb, an oversized section,
+cancellation, and a replacement after opening). No real Word document, no
+LibreOffice-produced file and no live provider was involved. The Windows GNU
+cross-check compiles the reader; nothing ran on Windows.
+
+**Remaining acceptance.** Tracked changes, footnotes, comments, embedded
+objects, numbered lists and hyperlinks are not extracted, and a real document
+containing them is unverified. `.xlsx`, `.pptx`, `.odt`, `.ods` and `.odp` are
+still recognised and refused with the office-extractor gap, and the `Slides` and
+`SheetRanges` units do not exist yet — deliberately, so the vocabulary never
+holds a unit nothing can emit. The document viewer's text mode remains PDF-only
+(`PdfText`), and the workspace still refuses document copies. STAB.4 stays
+partial.
+
+---
+
 ## 2026-12-11 — STAB.4 the schedule counts the document's own unit (partial)
 
 Implemented and verified locally on `development/saturday-workspace-followup`

@@ -38,6 +38,7 @@
 
 mod classify;
 mod document;
+mod docx;
 mod encoding;
 mod hex;
 mod img;
@@ -63,7 +64,8 @@ pub use text::{TextDocument, load_text, load_text_window};
 pub use pdf::{PdfError, PdfPage, render_pdf_page};
 
 pub use document::{
-    Block, CapabilityGap, Component, Content, Coverage, DocumentError, DocumentFormat, Extraction,
-    LocationUnit, LogicalLocation, Source, Unsupported,
+    Block, CapabilityGap, Component, Content, Coverage, Document, DocumentError, DocumentFormat,
+    Extraction, LocationUnit, LogicalLocation, Source, Unsupported,
 };
+pub use docx::{DocxText, MAX_PART_BYTES, MAX_SECTION_TEXT_BYTES};
 pub use pdf_text::{MAX_DOCUMENT_BYTES, MAX_PAGE_TEXT_BYTES, PdfText};
