@@ -34,11 +34,14 @@ and the Windows test build passing; its Windows authentication guard job was
 still running when a new dispatch superseded it (7 of 13 steps had passed,
 including the Windows guarded-original-range tests). That cancellation was
 deliberate: the replacement run re-tests the same Windows steps on a revision
-that contains the same code. A run on `1c93523` was superseded in turn by a run
-on the final code revision `01a8c2f`, queued at 20:33 UTC and in progress at
-handoff — read its result first. Everything after `01a8c2f` is documentation.
+that contains the same code. A run on `1c93523` was superseded in turn by the run on the final code revision
+`01a8c2f`, which **passed everything**: Linux workspace, Windows authentication
+guard (all 13 steps, including the Windows guarded-original-range and PDF-tool
+tests) and the Windows test build, with the optional live SFTP and UI-snapshot
+jobs skipped by design. It ran 20:24–20:58 UTC. Everything after `01a8c2f` is
+documentation only.
 [Superseded run on 663bc55](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739) ·
-[Run on the final code revision](https://github.com/afrowaveltd/RCommander/actions/runs/48868474693)
+[Green run on the final code revision](https://github.com/afrowaveltd/RCommander/actions/runs/48868474693)
 
 **Concurrent work on `main`.** `main` moved by one planning-only commit during
 this session (`4329586`, "Plan multimodal media capabilities, durable jobs and
