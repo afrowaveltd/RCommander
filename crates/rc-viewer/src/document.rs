@@ -61,6 +61,23 @@ impl DocumentFormat {
             DocumentFormat::Odp => "viewer.format.odp",
         }
     }
+
+    /// The file-name suffix that names this format to an extraction program.
+    ///
+    /// Only the application's own working copy is named this way, and the format is the one this
+    /// crate detected — never the suffix on the owner's selected file, which a mislabelled document
+    /// could otherwise use to choose its own parser.
+    pub(crate) fn suffix(self) -> &'static str {
+        match self {
+            DocumentFormat::Pdf => "pdf",
+            DocumentFormat::Docx => "docx",
+            DocumentFormat::Odt => "odt",
+            DocumentFormat::Xlsx => "xlsx",
+            DocumentFormat::Ods => "ods",
+            DocumentFormat::Pptx => "pptx",
+            DocumentFormat::Odp => "odp",
+        }
+    }
 }
 
 /// The unit a document is divided into, which decides how a location is shown.
@@ -198,17 +215,41 @@ pub struct Source {
     pub revision: String,
 }
 
-impl Source {
-    /// Take the identity and revision of one local document.
+/// A document whose exact bytes are pinned for an extractor to read.
+///
+/// Two facts that must not be separated: the identity and revision of a document, and the private
+/// copy whose bytes that revision names. [`Source::read`] alone describes a path, and a path can be
+/// replaced between being hashed and being read — including by a replacement that restores the
+/// original length and modification time, and by a transient one that is swapped back before
+/// anything looks again. An extractor given the path therefore reads *some* document and reports it
+/// under a revision taken from *another*. This type is what makes the report true: the extractor
+/// reads [`Self::snapshot`], and [`Self::source`] hashes exactly that copy.
+pub(crate) struct Pinned {
+    /// The document's identity, with the digest of the copy.
+    pub(crate) source: Source,
+    /// The private copy the extractor reads.
+    pub(crate) snapshot: crate::snapshot::Snapshot,
+    /// The selected document's identity before the copy was made.
     ///
-    /// The digest is a streaming bounded read, so a large document is hashed without being loaded
-    /// and a cancellation stops it. `max_bytes` bounds what may be read at all.
-    pub fn read(
+    /// A reader compares this before serving anything, so a document that was replaced while or
+    /// after it was copied is reported instead of being served from a superseded copy.
+    pub(crate) stamp: Stamp,
+}
+
+impl Source {
+    /// Validate one selected path without reading it.
+    ///
+    /// This is the cheap half of [`Self::read`] and [`Self::pin`]: a caller that has something
+    /// expensive to do next — resolving an optional program, making a working copy — can refuse an
+    /// unavailable or oversized document first.
+    pub(crate) fn check(path: &Path, max_bytes: u64) -> Result<(), DocumentError> {
+        Self::checked_path(path, max_bytes).map(|_| ())
+    }
+
+    fn checked_path(
         path: &Path,
-        format: DocumentFormat,
         max_bytes: u64,
-        cancel: &AtomicBool,
-    ) -> Result<Self, DocumentError> {
+    ) -> Result<(PathBuf, std::fs::Metadata), DocumentError> {
         let path = path.canonicalize().map_err(|_| DocumentError::Input)?;
         let meta = path.metadata().map_err(|_| DocumentError::Input)?;
         if !meta.is_file() {
@@ -217,6 +258,24 @@ impl Source {
         if meta.len() > max_bytes {
             return Err(DocumentError::TooLarge);
         }
+        Ok((path, meta))
+    }
+
+    /// Take the identity and revision of one local document.
+    ///
+    /// The digest is a streaming bounded read, so a large document is hashed without being loaded
+    /// and a cancellation stops it. `max_bytes` bounds what may be read at all.
+    ///
+    /// This describes a file; it does not tie a later read to those bytes. A caller that hands the
+    /// path to another program must use [`Self::pin`] instead, or the extraction may describe a
+    /// document the revision does not name.
+    pub fn read(
+        path: &Path,
+        format: DocumentFormat,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> Result<Self, DocumentError> {
+        let (path, meta) = Self::checked_path(path, max_bytes)?;
         // The digest streams the file once in bounded chunks, so a large document is never loaded
         // to name it, and the work is bounded by `max_bytes`. The caller's flag is checked before
         // and after: a cancellation that arrives during the digest costs the remainder of one
@@ -237,6 +296,31 @@ impl Source {
             bytes: meta.len(),
             format,
             revision: format!("sha256:{revision}"),
+        })
+    }
+
+    /// Pin one local document: its identity, plus a private copy the extractor reads.
+    ///
+    /// The revision in the returned [`Source`] is the digest of the copy, which is why it can be
+    /// stated as a fact about the bytes an extraction produced. See [`crate::snapshot`] for what
+    /// that costs and what it refuses.
+    pub(crate) fn pin(
+        path: &Path,
+        format: DocumentFormat,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> Result<Pinned, DocumentError> {
+        let (path, _meta) = Self::checked_path(path, max_bytes)?;
+        let taken = crate::snapshot::Snapshot::take(&path, format.suffix(), max_bytes, cancel)?;
+        Ok(Pinned {
+            source: Self {
+                path,
+                bytes: taken.bytes,
+                format,
+                revision: format!("sha256:{}", taken.digest),
+            },
+            snapshot: taken.snapshot,
+            stamp: taken.stamp,
         })
     }
 }
@@ -368,6 +452,12 @@ pub enum DocumentError {
     Cancelled,
     /// The document changed while it was being read.
     Changed,
+    /// A private working copy of the document could not be made.
+    ///
+    /// This is the application's own environment failing — temporary storage unavailable, full or
+    /// unwritable — and not a property of the document, which is why it is a different failure from
+    /// [`Self::Input`]: the remedy is free space, not another file.
+    WorkingCopy,
 }
 
 impl DocumentError {
@@ -382,6 +472,7 @@ impl DocumentError {
             DocumentError::Timeout => "viewer.document.timeout",
             DocumentError::Cancelled => "viewer.document.cancelled",
             DocumentError::Changed => "viewer.document.changed",
+            DocumentError::WorkingCopy => "viewer.document.working_copy",
         }
     }
 }
@@ -573,6 +664,7 @@ mod tests {
             DocumentError::Timeout,
             DocumentError::Cancelled,
             DocumentError::Changed,
+            DocumentError::WorkingCopy,
         ];
         let error_keys: std::collections::BTreeSet<_> =
             errors.iter().map(|error| error.key()).collect();
@@ -755,6 +847,7 @@ mod tests {
             DocumentError::Cancelled,
             DocumentError::Timeout,
             DocumentError::Input,
+            DocumentError::WorkingCopy,
         ] {
             assert!(
                 CapabilityGap::of(&error).is_none(),

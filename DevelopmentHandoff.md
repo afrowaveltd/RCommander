@@ -1,3 +1,33 @@
+## 2026-12-11 — STAB.4 the extraction reads the revision it reports
+
+The GitHub branch `development/saturday-workspace-followup` was clean and
+synchronized at `2e03a68` when this slice began; `663bc55` was its
+implementation checkpoint. The previous handoff asked for a test of a
+temporary replacement around Poppler's read before claiming extracted bytes
+are tied to the revision. The test is now there, and it failed first: a
+replacement of exactly the same length, given the original modification
+time, was read by the extractor and returned under the original revision.
+
+Extraction therefore reads an application-owned copy of the document.
+`rc_viewer::snapshot` copies the selected bytes into a private temporary
+directory, hashes the copy, and hands that path to `pdfinfo` and
+`pdftotext`; `Source::pin` carries the identity, the copy and the selected
+file's identity before the copy. The page tool, the direct viewer and the
+progressive worker all read through the same `PdfText`, so all three now
+have the property that the text they receive belongs to the revision they
+report. The status entry records the evidence, the cost (one bounded copy
+per open document, one extra read at open) and what was not verified.
+[Implementation status](ImplementationStatus.md#2026-12-11--stab4-extraction-reads-the-revision-it-reports-partial)
+
+The trace the previous handoff asked for also covered the *Create document*
+workflow, and it found a second gap that this slice did not close: composition
+revalidated evidence only for a workspace copy. That is recorded and fixed in
+the next entry.
+
+Next: the remaining STAB.4 checks — workspace page-aware persistence, the
+native Windows PDF acceptance and the Office/OpenDocument extractors — then
+the remaining STAB.5 registered tools and STAB.6 attribution.
+
 ## 2026-12-11 — Shift handoff to DeepSeek
 
 The implementation checkpoint is `663bc55904cbcfaf9755b000b5667d9850d4c7f6`

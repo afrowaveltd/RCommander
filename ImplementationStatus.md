@@ -13,6 +13,71 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 extraction reads the revision it reports (partial)
+
+Implemented and verified locally at the revision after `663bc55` on
+`development/saturday-workspace-followup`. A page of a PDF now comes from
+the bytes that the source's own revision names, not from whatever the
+selected path holds at the moment the extractor opens it.
+
+The entry points that read pages — the model-facing page tool, the direct
+viewer and the progressive analysis — already re-checked the pinned original's digest
+after an extraction. That check can only compare what is on disk *after*
+the read: a replacement restored before the check, and any replacement
+that preserves length and modification time, passed it. The deterministic
+form of that gap is the test that now pins the property: two documents of
+exactly the same length, the replacement given the original's modification
+time, and the extractor returning the substitute's text under the original's
+revision. At `663bc55` it returned "OMEGA content" for a document whose
+revision named "ALPHA content".
+
+The fix is that the application takes its own copy of the selected bytes
+first and gives the extractor that copy. `rc_viewer::snapshot` reads the
+document once into a private, application-owned temporary directory, hashes
+*the copy*, and hands the copy's path to `pdfinfo` and `pdftotext`. The
+revision in `Source` is therefore the digest of the exact file the
+extractor read, by construction. `Source::pin` returns the identity, the
+copy and the selected file's identity before the copy; the extractor's
+existing metadata stamp still reports a document that changed under a run,
+and a change *during* the copy is reported as `DocumentError::Changed`
+rather than explained away by a digest of a mixture.
+
+Costs, stated rather than hidden. One private copy of the document exists
+for as long as the handle that reads it is open, bounded by the existing
+256 MiB document limit and removed with the handle. Opening reads the
+document once to copy and once to hash. Optional programs are resolved
+before any copy, so a machine without Poppler says so without copying a
+document first. A copy that cannot be written — temporary storage
+unavailable or full — reports `viewer.document.working_copy` in English,
+Czech and Arabic rather than blaming the document.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 169 passed, 0 failed, 0 ignored, plus 5 doctests; before the fix the new test failed with `"OMEGA content"` |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 65 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib model::chat` | 223 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed across the three binaries |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked -p rc-viewer --all-targets -- -D warnings` | exit 0 |
+| `cargo clippy --locked -p rcommander --lib -- -D warnings` | exit 0 |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and real Poppler 25.03.0,
+with synthetic PDFs written by the test fixture. No model, provider or
+owner document was involved in this slice. The workspace-wide gates for
+this revision are recorded in the handoff entry for it.
+
+**Remaining acceptance.** The page tool, the direct viewer and the
+progressive worker all read through this one `PdfText`, so they now share
+the property; none of them was separately exercised on a real owner PDF or
+a live provider. Native Windows PDF extraction is still unverified — the
+copy is portable and the same path-based extractor is used, but nothing
+ran there. Office and OpenDocument extractors do not exist yet; when they
+do, `Source::pin` is the intended way for them to read a document. A full
+or unwritable temporary store was not simulated at the operating-system
+level: the mapping is exercised directly, not through a real full disk.
+
+---
+
 ## 2026-12-11 — STAB.4 checks PDF revisions before page dispatch and chat synthesis (partial)
 
 Implemented and verified locally at `663bc55` on

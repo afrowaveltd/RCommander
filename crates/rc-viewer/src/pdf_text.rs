@@ -11,6 +11,11 @@
 //! caller asks for one page at a time, and a page that was already read is never re-parsed by
 //! accident because the caller holds the extraction.
 //!
+//! The programs read an application-owned copy of the document rather than the selected path, so the
+//! text a caller receives belongs to the revision its [`Source`] reports even if the selected file is
+//! replaced, or replaced and restored, while a page is being read. [`crate::snapshot`] owns that copy
+//! and states what it costs.
+//!
 //! Two facts this module refuses to blur. A page that produced no text keeps its location and is
 //! reported as [`Content::NoText`], and a document where *no* page produced text is reported as
 //! [`Unsupported::OcrRequired`] — a scan is not an empty document. And an encrypted document is
@@ -49,6 +54,9 @@ pub struct PdfText {
     source: Source,
     pages: u32,
     stamp: Stamp,
+    /// The private copy the extractor reads, so the pages belong to the revision [`Self::source`]
+    /// names even if the selected path is replaced while they are being read.
+    snapshot: crate::snapshot::Snapshot,
 }
 
 impl PdfText {
@@ -58,22 +66,28 @@ impl PdfText {
     /// other; a machine that has neither is told once, by name, rather than failing later with a
     /// page-shaped symptom. Encryption is reported as encryption: it is the one condition where
     /// nothing at all was read, and it needs different advice from a malformed file.
+    ///
+    /// The programs read an application-owned copy of the document, not the selected path: a path
+    /// can be replaced between being hashed and being read, and an extraction that follows the path
+    /// describes whatever is there now under the revision of what was there before. See
+    /// [`crate::snapshot`]. The optional programs are resolved first, so a machine that cannot read
+    /// PDFs at all does not copy a document before saying so.
     pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Self, DocumentError> {
-        let source = Source::read(path, DocumentFormat::Pdf, MAX_DOCUMENT_BYTES, cancel)?;
-        let extractor = program("pdftotext").ok_or(DocumentError::MissingTool {
+        Source::check(path, MAX_DOCUMENT_BYTES)?;
+        program("pdftotext").ok_or(DocumentError::MissingTool {
             component: crate::Component::Poppler,
         })?;
-        let _ = extractor;
-        let stamp = Stamp::of(&source.path)?;
-        let info = info_text(&source.path, cancel)?;
+        let pinned = Source::pin(path, DocumentFormat::Pdf, MAX_DOCUMENT_BYTES, cancel)?;
+        let info = info_text(pinned.snapshot.path(), cancel)?;
         if encrypted(&info) {
             return Err(DocumentError::Encrypted);
         }
         let pages = parse_pages(&info).ok_or(DocumentError::Malformed)?;
         Ok(Self {
-            source,
+            source: pinned.source,
             pages,
-            stamp,
+            stamp: pinned.stamp,
+            snapshot: pinned.snapshot,
         })
     }
 
@@ -98,7 +112,7 @@ impl PdfText {
         let extractor = program("pdftotext").ok_or(DocumentError::MissingTool {
             component: crate::Component::Poppler,
         })?;
-        let dir = tempfile::tempdir().map_err(|_| DocumentError::Input)?;
+        let dir = tempfile::tempdir().map_err(|_| DocumentError::WorkingCopy)?;
         let out = dir.path().join("page.txt");
         run(
             Command::new(extractor)
@@ -108,7 +122,9 @@ impl PdfText {
                 .arg(number.to_string())
                 .arg("-l")
                 .arg(number.to_string())
-                .arg(&self.source.path)
+                // The private copy, never the selected path: this is what ties the page text to the
+                // revision this document reports.
+                .arg(self.snapshot.path())
                 .arg(&out)
                 .stdout(Stdio::null()),
             Instant::now() + STEP_DEADLINE,
@@ -121,9 +137,9 @@ impl PdfText {
         }
         let bytes = std::fs::read(&out).map_err(|_| DocumentError::Malformed)?;
         if !self.stamp.unchanged(&self.source.path) {
-            // The page that was read may describe content that is no longer there. Reporting the
-            // change is the only honest outcome: the alternative is attributing old text to a new
-            // revision.
+            // The document the owner selected is no longer the one that was opened. The pages that
+            // were just read do belong to the reported revision, so this is not a misattribution —
+            // but serving a superseded revision silently would be.
             return Err(DocumentError::Changed);
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -498,6 +514,60 @@ mod tests {
         assert_eq!(
             pdf.page(1, &cancel).expect_err("the revision changed"),
             DocumentError::Changed
+        );
+    }
+
+    /// The bytes the extractor reads are the bytes the reported revision names.
+    ///
+    /// A replacement that keeps the original length and modification time is invisible to the
+    /// metadata stamp, and the transient form of it — a different document swapped in while Poppler
+    /// reads, with the original restored before anything looks again — is invisible to a later
+    /// digest as well. The only thing that ties the extracted page text to the revision the source
+    /// reports is the extractor reading the application's own copy of the bytes it hashed.
+    #[test]
+    fn the_extraction_reads_the_bytes_the_revision_names() {
+        if poppler().is_none() {
+            return;
+        }
+        let cancel = AtomicBool::new(false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pinned.pdf");
+        let first = synthetic_pdf(Some("ALPHA content"), 2);
+        let second = synthetic_pdf(Some("OMEGA content"), 2);
+        assert_eq!(
+            first.len(),
+            second.len(),
+            "the two revisions must be the same length: the point is that metadata cannot tell them apart"
+        );
+        std::fs::write(&path, &first).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let pdf = PdfText::open(&path, &cancel).unwrap();
+        let revision = pdf.source().revision.clone();
+
+        // A different document of exactly the same length replaces the selected one, and the
+        // original modification time is put back. What the stamp and a later digest can see is
+        // deliberately nothing.
+        std::fs::write(&path, &second).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("the substitute is the selected file")
+            .set_modified(modified)
+            .expect("the original modification time is restored");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), first.len() as u64);
+
+        let page = pdf
+            .page(1, &cancel)
+            .expect("the pinned revision still reads");
+        assert!(
+            page.text.contains("ALPHA content"),
+            "the extractor must read the bytes the revision names, but it read {:?}",
+            page.text
+        );
+        assert_eq!(
+            pdf.source().revision,
+            revision,
+            "the revision names the bytes that were read, not whatever is on the path now"
         );
     }
 

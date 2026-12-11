@@ -2358,6 +2358,7 @@ authors = ["RCommander contributors"]
 "viewer.document.timeout" = "Reading this document took too long and was stopped."
 "viewer.document.cancelled" = "Reading this document was cancelled."
 "viewer.document.changed" = "This document changed while it was being read."
+"viewer.document.working_copy" = "A private working copy of this document could not be made. Check that temporary storage is available and has free space."
 
 # Capability gaps in the document path. A gap names what is absent and how to obtain it, because
 # "reading this document is unavailable" is a dead end while naming the package is actionable.

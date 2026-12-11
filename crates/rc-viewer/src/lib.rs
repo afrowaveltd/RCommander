@@ -46,6 +46,7 @@ mod media;
 mod options;
 mod pdf;
 mod pdf_text;
+mod snapshot;
 mod text;
 
 pub use classify::{ContentKind, FileFormat, detect, probe};
