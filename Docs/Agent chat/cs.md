@@ -145,8 +145,8 @@ Chcete-li jej zpracovat místně, odešlete ho s prázdným zaškrtávacím pol�
 Pokud si nejste jisti citlivostí údajů, zvolte **Ne**.
 
 Při analýze originálu poskytovatel obdrží úryvky souborů a poznatky potřebné
-k pokračování stejné analýzy. Malý pracovní prostor lze odeslat v jednom
-požadavku. U většího pracovního prostoru pokrývá jeden souhlas postupné dávky
+k pokračování stejné analýzy. Malý pracovní prostor s textovými soubory lze
+odeslat v jednom požadavku. U většího pracovního prostoru pokrývá jeden souhlas postupné dávky
 potvrzené otázky včetně poznatků, které využijí další dávky. Potvrzení
 zobrazuje soubory, poskytovatele, časový limit a maximální počet požadavků.
 Změny souborů, otázky nebo cíle vyžadují nové potvrzení. Po vypršení
@@ -154,11 +154,15 @@ souhlasu nebo novém spuštění RCommander se před dalším odesláním zeptá
 znovu. Volba **Zastavit** ukončí aktuální požadavek. Volba **Odebrat
 oprávnění ke vzdálené analýze** ukončí platnost souhlasu pro další požadavky.
 
+Analýza pracovního prostoru přeskakuje rozpoznané kopie dokumentů, například
+PDF, a uvede je v chatu. Vybrané textové kopie lze dál analyzovat. Chcete-li
+číst PDF po stránkách, vyberte originál v panelu a zvolte **Analyzovat agentem**.
+
 Velké pracovní prostory lze analyzovat ověřeným místním modelem nebo u
 potvrzeného vzdáleného poskytovatele. RCommander čte pracovní kopie po
 úsecích odpovídajících kapacitě modelu. V Linuxu
 a Windows postupuje automaticky a ukazuje počet potvrzených, právě
-zpracovávaných a zbývajících bajtů. Volba **Pozastavit** po dokončení uloží
+zpracovávaných a nepotvrzených bajtů. Volba **Pozastavit** po dokončení uloží
 právě zpracovávaný úsek a počká před zahájením dalšího. Volba **Zastavit**
 zruší aktuální požadavek a zachová poslední potvrzený úsek. Volbou
 **Pokračovat v analýze** navážete po pozastavení, zastavení nebo přerušení

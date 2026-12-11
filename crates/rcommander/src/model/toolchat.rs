@@ -22,8 +22,8 @@
 
 mod document;
 
-/// What a path's own bytes are, for callers that must choose a reader before opening.
-pub(crate) use document::document_format;
+/// Identify a document through its pinned, policy-checked source.
+pub(crate) use document::captured_document_format;
 
 /// The synthetic multi-page document the tests analyse, built by the reader's own test fixture.
 #[cfg(test)]

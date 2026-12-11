@@ -304,6 +304,22 @@ impl TextTarget {
         self.validate_path()
     }
 
+    /// Read up to eight signature bytes from the authorized, pinned file.
+    pub fn read_header(&self, policy: &Policy, now: i64) -> Result<([u8; 8], usize), String> {
+        self.validate(policy, now)?;
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        let mut header = [0; 8];
+        let len = self.total_bytes().min(header.len() as u64) as usize;
+        file.seek(SeekFrom::Start(0))
+            .and_then(|_| file.read_exact(&mut header[..len]))
+            .map_err(|error| error.to_string())?;
+        self.validate_path()?;
+        Ok((header, len))
+    }
+
     pub fn read(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
         self.read_range(policy, now, 0, MAX_TEXT_BYTES)
     }

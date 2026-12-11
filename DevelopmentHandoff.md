@@ -1,3 +1,39 @@
+## 2026-12-11 — STAB.4 workspace document refusal
+
+The work began at `2f54bd0` on the synchronized GitHub branch
+`development/saturday-workspace-followup`. Workspace chat now routes
+recognized document copies to the existing unsupported-source event,
+including copies that fit in a bounded prompt. The source probe uses
+the authorized file handle, and normal text copies retain their analysis,
+pause, and continuation behavior. The journal retains the manifest and
+records only confirmed text ranges. Workspace progress reflects those
+byte totals. Recovery refuses older byte
+findings or pending byte ranges for a recognized document. The
+[status entry](ImplementationStatus.md#2026-12-11--stab4-workspace-analysis-reports-documents-it-cannot-read-partial)
+contains the red and green evidence.
+
+The pinned header reader and document classifier feed the bounded and
+progressive workspace flows. The source event and recovery guard carry
+the outcome to the chat and journal. The chat tests cover the local,
+loopback and recovery paths, and chat help and locale packs describe the
+refusal. [Pinned reader](crates/rc-core/src/original_text.rs) ·
+[Workspace preparation](crates/rcommander/src/model/chat/workspace.rs) ·
+[Checkpoint recovery](crates/rcommander/src/model/chat/workspace_checkpoint.rs) ·
+[Chat tests](crates/rcommander/src/model/chat/tests)
+
+All local gates passed, including 3,509 workspace tests and 3,486
+all-targets tests. The previous hosted Linux job exposed an undeclared PDF
+test prerequisite. The quality job now installs Poppler and records its
+version. Check hosted results for the new revision once the earlier
+Windows jobs finish. The branch's workflow cancels an active run if
+another dispatch starts. [Previous hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071)
+
+Next, reproduce a metadata-preserving PDF rewrite during the original
+analysis pass and around synthesis. Use local fixtures and the existing
+checkpoint and extractor contracts to verify which requests can carry
+affected evidence. Page-aware workspace persistence and additional
+document extractors are pending.
+
 ## 2026-12-11 — STAB.4 changed PDF revisions
 
 The GitHub branch `development/saturday-workspace-followup` was clean and

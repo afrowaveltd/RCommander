@@ -1,7 +1,7 @@
 //! Prepare the active workspace's copies for a bounded prompt or progressive analysis.
 
 use super::{Model, ProgressiveSession};
-use crate::model::toolchat::ToolRound;
+use crate::model::toolchat::{ToolRound, captured_document_format};
 use rc_core::original_text::{MAX_TEXT_BYTES, TextTarget};
 use rc_core::policy::{Decision, DenialReason, Grant, Operation, Policy, Request};
 use rc_core::workspace::Workspace;
@@ -108,7 +108,9 @@ impl Model {
             self.chat_session.next_seq,
             None,
             Some(workspace.clone()),
-        ));
+            &round.policy,
+            now,
+        )?);
         Ok(WorkspaceRead {
             round: Some(round),
             sources: Some(sources),
@@ -246,7 +248,10 @@ impl Model {
         let mut remaining = MAX_TEXT_BYTES;
         for file in &workspace.files {
             let target = TextTarget::capture(&file.copy, &policy, now)?;
-            if target.total_bytes() > remaining as u64 || remaining < 4 {
+            if target.total_bytes() > remaining as u64
+                || remaining < 4
+                || captured_document_format(&target, &policy, now)?.is_some()
+            {
                 return Err(WorkspacePromptError::NeedsRanges);
             }
             let read = target.read_range(&policy, now, 0, remaining)?;

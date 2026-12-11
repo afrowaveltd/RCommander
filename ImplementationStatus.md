@@ -13,6 +13,68 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 workspace analysis reports documents it cannot read (partial)
+
+Starting from `2f54bd0` on `development/saturday-workspace-followup`,
+both workspace read paths classify document copies through the authorized,
+pinned file handle. A recognized container moves a bounded prompt into the
+existing range worker. That worker records the document as unsupported,
+names the copy and gives the user the original-file analysis action.
+Other text copies can still finish, including after a pause.
+
+The byte journal keeps the complete manifest and credits only committed
+text ranges. Workspace progress uses those byte totals for mixed
+selections. A checkpoint that previously saved a byte finding or a
+pending byte range for a recognized document cannot resume that evidence.
+The historical journal stays available for inspection in its existing format.
+
+The regressions on `2f54bd0` sent a small PDF to the local recorder
+and to a reviewed loopback provider. A large PDF stayed marked Pending
+while its text neighbor received coverage. The updated tests cover a
+PDF with a text extension, a mixed workspace that pauses and continues,
+remote approval with no pre-approval requests and no PDF payload after
+approval, and refusal to resume an older byte finding for a PDF.
+The mixed-workspace progress assertion also reproduced the original
+source-count value being used as bytes before the progress fix.
+
+Verification uses Linux x86_64, Rust/Cargo 1.97.1, isolated temporary
+profiles, synthetic documents, a recording backend and a loopback
+provider. The workspace refusal tests use no document extractor.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib original_text` | 14 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib model::chat` | 219 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 65 passed, 0 failed, 0 ignored with Poppler 25.03.0 |
+| `cargo test --locked --workspace` | 3,509 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,486 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+| `cargo +1.88.0 check --locked --offline -p rc-core --target-dir "$target_dir"` | exit 0 with a fresh temporary target directory |
+
+The workspace ignores cover opt-in live providers and engines, loopback
+SFTP, GitHub research and UI snapshots. No separate reviewer ran this slice.
+
+On `2f54bd0`, the hosted Linux job failed in `model::toolchat` because
+its runner lacked Poppler. The two failures were
+`an_unopenable_document_reports_its_reason` and
+`a_selected_pdf_is_offered_as_pages_and_never_as_bytes`. The Linux quality
+job now installs Ubuntu's `poppler-utils` and logs the `pdfinfo` and
+`pdftotext` versions before testing. The workflow parsed locally and its
+dependency step passed `bash -n`. Hosted verification for this slice is
+pending. [Previous Linux job](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071/job/150222271020) ·
+[Ubuntu package](https://packages.ubuntu.com/noble/amd64/poppler-utils).
+
+**Remaining acceptance.** Workspace document copies still need page-aware
+persistence before they can be analyzed directly. The original PDF path
+still needs verification for metadata-preserving rewrites during an
+open pass and around synthesis. Native Windows extraction, OCR, document
+packaging and live provider acceptance remain open.
+
+---
+
 ## 2026-12-11 — STAB.4 invalidates analysis when a selected PDF changes (partial)
 
 On `development/saturday-workspace-followup` from `6808e47`, a PDF

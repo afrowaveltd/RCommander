@@ -58,7 +58,19 @@ pub(crate) fn document_format(path: &Path) -> Option<DocumentFormat> {
         let mut file = std::fs::File::open(path).ok()?;
         file.read(&mut head).ok()?
     };
-    let head = &head[..read];
+    document_format_from_header(path, &head[..read])
+}
+
+pub(crate) fn captured_document_format(
+    target: &rc_core::original_text::TextTarget,
+    policy: &rc_core::policy::Policy,
+    now: i64,
+) -> Result<Option<DocumentFormat>, String> {
+    let (header, len) = target.read_header(policy, now)?;
+    Ok(document_format_from_header(target.path(), &header[..len]))
+}
+
+fn document_format_from_header(path: &Path, head: &[u8]) -> Option<DocumentFormat> {
     if head.starts_with(b"%PDF-") {
         return Some(DocumentFormat::Pdf);
     }

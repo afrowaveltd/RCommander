@@ -1154,15 +1154,11 @@ pub(crate) enum ChatEvent {
         name: String,
         error: AnalysisError,
     },
-    /// A selected document cannot be read at all: the extractor is missing from this computer, the
-    /// file is encrypted, or it is damaged. The reason is the viewer's own vocabulary rather than a
-    /// second one, so the sentence the owner reads is the one the preview would show.
+    /// A selected document cannot contribute to this analysis. The rest can still be read.
     AnalysisSourceUnreadable {
         source: rc_runtime::analysis_sources::SourceId,
         name: String,
-        key: &'static str,
-        component: Option<&'static str>,
-        obtain: Option<&'static str>,
+        reason: progressive::Unreadable,
     },
     AnalysisError(AnalysisError),
     /// The checkpoint's content fingerprint was checked against the file.
@@ -2142,9 +2138,8 @@ impl Model {
     /// source when everything is done, so a single-source conversation reads exactly as
     /// it did before. Per-source numbers come from [`Self::chat_analysis_sources`].
     ///
-    /// A set of text files is measured in bytes and a set of documents in pages. A mixed set is
-    /// measured in sources, because there is no honest single number for "three of five pages and
-    /// forty of sixty kilobytes".
+    /// Workspace analysis reports journal bytes. Original analysis reports bytes, pages, or the
+    /// number of sources if the selection mixes text files and documents.
     pub fn chat_original_progress(&self) -> Option<AnalysisProgress<'_>> {
         let progress = self.chat_session.progressive.as_ref()?;
         let pending = progress
@@ -2158,6 +2153,15 @@ impl Model {
                     .find(|source| !source.completed)
                     .or_else(|| progress.sources.first())
             })?;
+        if progress.workspace.is_some() {
+            let coverage = self.chat_session.sources.coverage();
+            return Some(AnalysisProgress {
+                path: pending.path.as_path(),
+                processed: coverage.covered_bytes,
+                total: coverage.total_bytes,
+                unit: AnalysisUnit::Bytes,
+            });
+        }
         let unit = {
             // The set is measured in one unit only when every source shares one. A set of two text
             // files is bytes; a set of one document is pages; a set that mixes them has no single
@@ -2333,7 +2337,7 @@ impl Model {
                 && progressive.as_ref().is_some_and(|pass| {
                     pass.sources
                         .iter()
-                        .filter(|source| source.failed.is_none())
+                        .filter(|source| source.failed.is_none() && !source.is_unreadable())
                         .map(|source| source.id)
                         .ne(self.chat_session.sources.active_ids())
                 }))
@@ -2525,13 +2529,22 @@ impl Model {
             // The pinned handles were opened by the explicit action that approved these
             // sources; freeze them for this turn so a later selection change cannot
             // rebind it.
-            let pass = ProgressiveSession::new(
+            let pass = match ProgressiveSession::new(
                 self.chat_session.sources.snapshot(),
                 input.clone(),
                 self.chat_session.next_seq,
                 remote.clone(),
                 None,
-            );
+                &self.policy,
+                now,
+            ) {
+                Ok(pass) => pass,
+                Err(reason) => {
+                    let message = self.tf("ai.chat.source_refused", &[("reason", &reason)]);
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            };
             let handles = pass
                 .sources
                 .iter()
@@ -4794,9 +4807,7 @@ impl Model {
                 Ok(ChatEvent::AnalysisSourceUnreadable {
                     source,
                     name,
-                    key,
-                    component,
-                    obtain,
+                    reason,
                 }) => {
                     // A document this build cannot read is a different fact from a file that
                     // changed: the reason is the viewer's own, so a missing extractor says what to
@@ -4805,24 +4816,22 @@ impl Model {
                         && let Some(entry) =
                             progress.sources.iter_mut().find(|entry| entry.id == source)
                     {
-                        entry.completed = false;
-                        entry.clear_reader();
-                        entry.findings.clear();
+                        entry.mark_unreadable(reason);
                     }
                     self.chat_session.sources.mark_unavailable(
                         source,
                         rc_runtime::analysis_sources::SourceProblem::Unsupported,
                     );
-                    let reason = match component {
+                    let reason = match reason.component {
                         Some(component) => {
                             let sentence =
                                 self.tf("viewer.gap.message", &[("component", &self.t(component))]);
-                            match obtain {
+                            match reason.obtain {
                                 Some(obtain) => format!("{sentence} {}", self.t(obtain)),
                                 None => sentence,
                             }
                         }
-                        None => self.t(key),
+                        None => self.t(reason.key),
                     };
                     let note = self.tf(
                         "workspace.read_source_failed",

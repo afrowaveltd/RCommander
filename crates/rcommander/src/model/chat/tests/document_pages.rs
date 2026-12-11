@@ -44,6 +44,151 @@ fn long_report(heading: &str) -> Vec<u8> {
     crate::model::toolchat::synthetic_pdf_pages(&borrowed)
 }
 
+#[test]
+fn a_small_workspace_pdf_reports_why_it_cannot_be_read_without_using_inference() {
+    let (mut model, calls, dir) = page_model();
+    let pdf = report();
+    assert!(pdf.len() < rc_core::original_text::MAX_TEXT_BYTES);
+    // The signature must win over the extension even in the bounded prompt.
+    std::fs::write(dir.path().join("report.txt"), &pdf).unwrap();
+    mark(&mut model, dir.path(), "report.txt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "the PDF reached inference"
+    );
+    assert!(model.chat().lines.iter().any(|line| {
+        line.text.contains("report.txt") && line.text.contains("Select the original in the panel")
+    }));
+    let sources = model.chat_analysis_sources();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Unsupported)
+    );
+    assert_eq!(sources[0].covered, 0);
+    assert!(!model.chat_can_continue_analysis());
+}
+
+#[test]
+fn a_large_workspace_pdf_is_reported_and_only_the_text_copy_gets_coverage() {
+    let (mut model, calls, dir) = page_model();
+    let pdf = long_report("PDF CONTENT MUST STAY LOCAL");
+    assert!(pdf.len() > rc_core::original_text::MAX_TEXT_BYTES);
+    let notes = "Text from the workspace notes.\n".repeat(900);
+    std::fs::write(dir.path().join("a-report.pdf"), &pdf).unwrap();
+    std::fs::write(dir.path().join("b-notes.txt"), &notes).unwrap();
+    mark(&mut model, dir.path(), "a-report.pdf");
+    model.left.selection.toggle("b-notes.txt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    if model.workspace_recovery_supported() {
+        model.chat_pause_workspace();
+        settle(&mut model);
+        let covered = model.chat_analysis_coverage().unwrap().covered_bytes;
+        assert!((1..notes.len() as u64).contains(&covered));
+        assert!(model.chat_can_continue_analysis());
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    }
+    settle(&mut model);
+
+    let requests = calls.lock().unwrap();
+    assert!(
+        requests.len() > 1,
+        "the notes should need more than one range"
+    );
+    assert!(requests.iter().all(|request| {
+        request.contains("Text from the workspace notes.")
+            && !request.contains("%PDF-")
+            && !request.contains("PDF CONTENT MUST STAY LOCAL")
+    }));
+    drop(requests);
+    let sources = model.chat_analysis_sources();
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Unsupported)
+    );
+    assert_eq!(sources[0].covered, 0);
+    assert_eq!(sources[1].state, SourceState::Complete);
+    assert_eq!(sources[1].covered, notes.len() as u64);
+    assert_eq!(
+        model.chat_analysis_coverage().unwrap().covered_bytes,
+        notes.len() as u64
+    );
+    let (_, processed, total, unit) = progress_of(&model).unwrap();
+    assert_eq!(unit, AnalysisUnit::Bytes, "workspace progress labels bytes");
+    assert_eq!(processed, notes.len() as u64);
+    assert_eq!(total, (notes.len() + pdf.len()) as u64);
+    assert!(!model.chat_can_continue_analysis());
+    assert_eq!(
+        model
+            .chat()
+            .lines
+            .iter()
+            .filter(|line| {
+                line.text.contains("a-report.pdf")
+                    && line.text.contains("Select the original in the panel")
+            })
+            .count(),
+        1
+    );
+    if model.workspace_recovery_supported() {
+        let records = model.workspace_recoveries().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].error, None);
+        assert_eq!(records[0].confirmed, notes.len() as u64);
+        assert_eq!(records[0].total, (notes.len() + pdf.len()) as u64);
+        assert_ne!(records[0].state_key, "workspace.checkpoint.complete");
+    }
+}
+
+#[test]
+fn workspace_pdf_findings_from_an_older_byte_journal_cannot_be_resumed() {
+    let (mut model, _, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let pdf = report();
+    std::fs::write(dir.path().join("report.pdf"), &pdf).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    let id = model.workspace_recoveries().unwrap().pop().unwrap().id;
+    drop(model);
+
+    // A previous byte reader could have recorded the entire ASCII PDF as one finding.
+    let path = dir
+        .path()
+        .join("workspace-analysis")
+        .join(format!("{id}.json"));
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["sources"][0]["findings"] = serde_json::json!([{
+        "start": 0, "end": pdf.len(), "text": "OBSOLETE BYTE REPORT", "model": "fixture"
+    }]);
+    let old_record = serde_json::to_vec(&record).unwrap();
+    std::fs::write(&path, &old_record).unwrap();
+
+    let (mut reopened, calls, _profile) = page_model();
+    reopened.config_dir_override = Some(dir.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    assert_eq!(reopened.workspace_recoveries().unwrap()[0].error, None);
+    let outcome = reopened.recover_workspace_analysis(&id, false);
+    assert!(matches!(outcome, CommandOutcome::Failed(ref reason)
+        if reason.contains("report.pdf") && reason.contains("Select the original in the panel")));
+    assert!(!reopened.has_workspace());
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), old_record);
+}
+
 /// A model that answers every range request and records exactly what it was sent.
 fn page_model() -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
     let (mut model, calls, dir) = routed_model_with(true, 400_000, Some(8_192), Some(512));

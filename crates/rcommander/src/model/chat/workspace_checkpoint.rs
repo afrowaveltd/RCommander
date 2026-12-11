@@ -1091,16 +1091,39 @@ impl Model {
             self.chat_session.next_seq,
             None,
             Some(workspace.clone()),
-        );
+            &policy,
+            now,
+        )?;
         progress.edits = record.edits;
         progress.pin.clone_from(&record.local_binding);
         progress.local_only = record.remote.is_none();
         if progress.sources.len() != record.sources.len() {
             return Err("The saved source set does not match the workspace.".into());
         }
-        for (source, saved) in progress.sources.iter_mut().zip(&mut record.sources) {
+        let pending_source = record.pending.as_ref().map(|range| range.source);
+        for (index, (source, saved)) in progress
+            .sources
+            .iter_mut()
+            .zip(&mut record.sources)
+            .enumerate()
+        {
             if source.name != saved.relative {
                 return Err("The saved source order does not match the workspace.".into());
+            }
+            if !restart
+                && source.byte_checkpoint().is_none()
+                && (!saved.findings.is_empty() || pending_source == Some(index))
+            {
+                return Err(self.tf(
+                    "workspace.read_source_failed",
+                    &[
+                        ("name", &source.name),
+                        (
+                            "reason",
+                            &self.t(super::progressive::WORKSPACE_DOCUMENT.key),
+                        ),
+                    ],
+                ));
             }
             let confirmed = if restart { 0 } else { saved.confirmed() };
             let (digest, prefix) = source

@@ -149,8 +149,8 @@ and send again to process it locally. Decline if you are unsure whether the
 material is sensitive.
 
 For original analysis, the provider receives file excerpts and the findings
-needed to continue the same analysis. A small workspace can be sent in one
-request. For a larger workspace, one approval covers successive batches of
+needed to continue the same analysis. A small text workspace can be sent in
+one request. For a larger workspace, one approval covers successive batches of
 the reviewed question, including findings needed by later batches. The
 confirmation shows the files, provider, time limit and maximum number of
 requests. Changes to the files, question or destination require a fresh
@@ -158,11 +158,16 @@ review. Resuming after the approval expires or after reopening RCommander
 also asks again before sending more. **Stop** cancels the running request.
 **Revoke remote analysis access** ends approval for further requests.
 
+Workspace analysis skips recognized document copies such as PDFs and names
+them in the chat. The selected text copies can still be analyzed. To read a
+PDF by page, select the original in the file panel and choose **Analyze
+with agent**.
+
 Large workspaces can be analyzed with a verified local model or a reviewed
 remote provider. RCommander reads the working copies in ranges sized for
 that model. On Linux and
 Windows it advances automatically and shows confirmed bytes, the range in
-progress and the bytes still waiting. **Pause** saves the active range when
+progress and the bytes that remain unconfirmed. **Pause** saves the active range when
 it finishes and pauses before starting another. **Stop** cancels the active
 request and keeps the last confirmed range. Use **Continue analysis** to
 resume after a pause, stop or provider interruption. If a copy changes,

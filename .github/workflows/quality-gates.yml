@@ -43,10 +43,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Install native build dependencies
+      - name: Install native build and PDF test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libudev-dev
+          sudo apt-get install -y pkg-config libssl-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libudev-dev poppler-utils
+          pdfinfo -v
+          pdftotext -v
       - name: Test the authentication guard
         run: cargo test --locked -p rc-core auth_guard
       - name: Test the model and tool contracts

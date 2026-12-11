@@ -13,7 +13,7 @@ mod synthesis;
 use super::generation::AnalysisContextDiagnostics;
 use super::{ChatEvent, RangeCommit, RangeCoverage};
 use crate::model::toolchat::{
-    DocumentRangeError, RoundError, RoundReply, ToolRound, run_tool_loop,
+    DocumentRangeError, RoundError, RoundReply, ToolRound, captured_document_format, run_tool_loop,
 };
 use rc_core::generation::WorkingContextSource;
 use rc_core::original_text::{TextRead, TextTarget};
@@ -77,7 +77,7 @@ pub(super) struct PageSource {
 
 /// Why a document cannot take part in this analysis, in the words a surface localizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Unreadable {
+pub(crate) struct Unreadable {
     /// What happened, e.g. `viewer.document.encrypted`.
     pub key: &'static str,
     /// The missing component, when something is missing from the installation.
@@ -85,6 +85,12 @@ pub(super) struct Unreadable {
     /// How to obtain it, when there is something to obtain.
     pub obtain: Option<&'static str>,
 }
+
+pub(super) const WORKSPACE_DOCUMENT: Unreadable = Unreadable {
+    key: "workspace.read_document_pending",
+    component: None,
+    obtain: None,
+};
 
 impl SourceReader {
     fn unit(&self) -> SourceUnit {
@@ -256,11 +262,29 @@ impl ProgressiveSource {
     }
 
     /// True when this source is a document that cannot be read at all.
-    fn is_unreadable(&self) -> bool {
+    pub(super) fn is_unreadable(&self) -> bool {
         match &self.reader {
             SourceReader::Pages(pages) => pages.unreadable.is_some(),
             SourceReader::Bytes(_) => false,
         }
+    }
+
+    pub(super) fn mark_unreadable(&mut self, reason: Unreadable) {
+        self.clear_reader();
+        if let SourceReader::Pages(pages) = &mut self.reader {
+            pages.unreadable = Some(reason);
+        }
+        self.findings.clear();
+        self.completed = false;
+    }
+
+    fn report_unreadable(&mut self, reason: Unreadable, emit: &mut dyn FnMut(ChatEvent)) {
+        self.mark_unreadable(reason);
+        emit(ChatEvent::AnalysisSourceUnreadable {
+            source: self.id,
+            name: self.name.clone(),
+            reason,
+        });
     }
 
     /// The byte checkpoint, when this source is read as text.
@@ -326,25 +350,22 @@ impl ProgressiveSource {
 /// The reader a selected path gets: page ranges for a document, byte ranges for text.
 ///
 /// The decision is made from the file's own bytes rather than its name, and it is made once, when the
-/// turn is frozen, so no later request can change how a source is read. A container inside a
-/// workspace is refused rather than read as bytes: the workspace journal records byte coverage, and
-/// storing page numbers in it would make a resumed analysis claim a coverage it never had.
-fn reader_for(path: &std::path::Path, workspace: bool) -> SourceReader {
-    if crate::model::toolchat::document_format(path).is_none() {
-        return SourceReader::Bytes(AnalysisCheckpoint::default());
+/// turn is frozen, so no later request can change how a source is read.
+fn reader_for(
+    target: &TextTarget,
+    policy: &rc_core::policy::Policy,
+    now: i64,
+) -> Result<SourceReader, String> {
+    if captured_document_format(target, policy, now)?.is_none() {
+        return Ok(SourceReader::Bytes(AnalysisCheckpoint::default()));
     }
-    let unreadable = workspace.then_some(Unreadable {
-        key: "workspace.read_document_pending",
-        component: None,
-        obtain: None,
-    });
-    SourceReader::Pages(Box::new(PageSource {
+    Ok(SourceReader::Pages(Box::new(PageSource {
         total: None,
         checkpoint: PageCheckpoint::new(),
         revision: None,
         document: None,
-        unreadable,
-    }))
+        unreadable: None,
+    })))
 }
 
 #[derive(Clone)]
@@ -386,35 +407,39 @@ impl ProgressiveSession {
         response_id: u64,
         remote: Option<Arc<super::remote::RemoteRun>>,
         workspace: Option<rc_core::workspace::Workspace>,
-    ) -> Self {
+        policy: &rc_core::policy::Policy,
+        now: i64,
+    ) -> Result<Self, String> {
         let count = snapshot.len();
         let sources = snapshot
             .sources()
             .iter()
-            .map(|frozen| ProgressiveSource {
-                id: frozen.id,
-                index: frozen.index,
-                count,
-                name: workspace
-                    .as_ref()
-                    .and_then(|workspace| frozen.path.strip_prefix(&workspace.directory).ok())
-                    .map_or_else(
-                        || frozen.name.clone(),
-                        // The manifest names copies with `/` on every platform, so the session does
-                        // too: a Windows path rendered with `\` would not match the manifest and
-                        // the owner would read `project\a.txt` where the workspace is `a.txt`.
-                        portable_relative,
-                    ),
-                path: frozen.path.clone(),
-                target: frozen.handle.clone(),
-                reader: reader_for(&frozen.path, workspace.is_some()),
-                failed: None,
-                completed: false,
-                reads: 0,
-                findings: Vec::new(),
+            .map(|frozen| {
+                Ok(ProgressiveSource {
+                    id: frozen.id,
+                    index: frozen.index,
+                    count,
+                    name: workspace
+                        .as_ref()
+                        .and_then(|workspace| frozen.path.strip_prefix(&workspace.directory).ok())
+                        .map_or_else(
+                            || frozen.name.clone(),
+                            // The manifest names copies with `/` on every platform, so the session does
+                            // too: a Windows path rendered with `\` would not match the manifest and
+                            // the owner would read `project\a.txt` where the workspace is `a.txt`.
+                            portable_relative,
+                        ),
+                    path: frozen.path.clone(),
+                    target: frozen.handle.clone(),
+                    reader: reader_for(&frozen.handle, policy, now)?,
+                    failed: None,
+                    completed: false,
+                    reads: 0,
+                    findings: Vec::new(),
+                })
             })
-            .collect();
-        Self {
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
             pin: None,
             local_only: false,
             remote,
@@ -430,7 +455,7 @@ impl ProgressiveSession {
             synthesis_floor: None,
             synthesis_partial: None,
             resume_fingerprints: None,
-        }
+        })
     }
 
     /// True while any selected source still has ordinary reading to do.
@@ -868,6 +893,12 @@ impl ProgressivePass {
             if source.failed.is_some() || pages.document.is_some() || pages.unreadable.is_some() {
                 continue;
             }
+            if self.session.workspace.is_some() {
+                // The workspace journal can only confirm byte ranges. Leave this source in
+                // the manifest, but settle it without running an extractor or sending a range.
+                source.report_unreadable(WORKSPACE_DOCUMENT, emit);
+                continue;
+            }
             // The same policy revalidation a byte read goes through before it is allowed to look at
             // the file: a source the owner removed or a policy that changed since approval must not
             // be read because it was approved a minute ago.
@@ -899,22 +930,7 @@ impl ProgressivePass {
                     }
                 }
                 Err(rc_viewer::DocumentError::Changed) => source.invalidate(emit),
-                Err(error) => {
-                    let unreadable = unreadable_of(&error);
-                    pages.checkpoint.restart();
-                    pages.revision = None;
-                    pages.total = None;
-                    pages.unreadable = Some(unreadable);
-                    source.findings.clear();
-                    source.completed = false;
-                    emit(ChatEvent::AnalysisSourceUnreadable {
-                        source: source.id,
-                        name: source.name.clone(),
-                        key: unreadable.key,
-                        component: unreadable.component,
-                        obtain: unreadable.obtain,
-                    });
-                }
+                Err(error) => source.report_unreadable(unreadable_of(&error), emit),
             }
         }
         Ok(())

@@ -16,6 +16,54 @@ fn select_project(model: &mut Model, root: &std::path::Path) -> String {
 }
 
 #[test]
+fn a_reviewed_small_workspace_sends_text_and_never_its_pdf_container() {
+    if !super::super::workspace_checkpoint::supported() {
+        return;
+    }
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, root) = reviewed_model(&wire);
+    model.settings.agent.model = "tiny:cloud".into();
+    let pdf = crate::model::toolchat::synthetic_pdf_pages(&["DOCUMENT-ONLY LINE"]);
+    assert!(pdf.len() < rc_core::original_text::MAX_TEXT_BYTES);
+    std::fs::write(root.path().join("report.pdf"), pdf).unwrap();
+    marked_panel(
+        &mut model,
+        root.path(),
+        &[("notes.txt", "APPROVED TEXT COPY")],
+    );
+    model.left.selection.toggle("report.pdf");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = QUESTION.into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    assert!(model.chat_remote_review().is_some());
+    assert_eq!(wire.count(), 0);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let requests = wire.bodies();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|request| {
+        request.contains("APPROVED TEXT COPY")
+            && !request.contains("%PDF-")
+            && !request.contains("DOCUMENT-ONLY LINE")
+    }));
+    let sources = model.chat_analysis_sources();
+    assert_eq!(sources.len(), 2);
+    let document = sources
+        .iter()
+        .find(|source| source.name == "report.pdf")
+        .unwrap();
+    assert_eq!(
+        document.state,
+        rc_runtime::analysis_sources::SourceState::Unavailable(
+            rc_runtime::analysis_sources::SourceProblem::Unsupported
+        )
+    );
+    assert_eq!(document.covered, 0);
+}
+
+#[test]
 fn a_single_workspace_disclosure_reaches_the_tail_without_sharing_chat_history() {
     for routed in [false, true] {
         let expected_model = if routed { "tiny:1b" } else { "tiny:cloud" };
