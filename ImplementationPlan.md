@@ -347,6 +347,100 @@ Document syntax and examples in the existing command-line help in EN/CS
 (and locale coverage including AR); no documentation of unsupported commands
 as working. Agent fallback must not be required for deterministic recovery.
 
+**POL.0c.1 — Help, interactive parameter completion and modular setup Guide
+(owner direction, 2026-12-11).** Extend POL.0c and the existing Phase 6 Help,
+RCommander Guides catalogue/SDK (beginner-first onboarding), UX.2, Phase
+39.6 first-run AI setup, TR.3 Craft acquisition and the existing settings,
+connection, workflow and credential services. Do not build a parallel guide
+engine, settings writer or agent runtime. Distinguish real setup guides from
+isolated practice lessons: practice cannot acquire real-world side effects.
+
+- `rc: help` is the always-available localized command index with search,
+  categories, descriptions, examples, current availability and links to the
+  actual settings or relevant guide. `rc: help <object>` narrows the help.
+  `rc:` alone opens the top-level command chooser/help. A recognized
+  command prefix missing an object, verb, value or required argument opens
+  the next applicable choice, input form or guided step, rather than a
+  generic "parameter required" failure. For example `rc: theme` shows
+  available themes and relevant operations, `rc: language` shows languages,
+  `rc: proxy` offers proxy options, and `rc: guide` shows the guide catalogue.
+  Completion is contextual, deterministic and keyboard accessible; preserve
+  already-entered valid arguments. Invalid explicit values get precise
+  validation and appropriate choices, not guessed actions or AI fallback.
+  An ambiguous alias prompts for disambiguation. Missing input never grants
+  consent or executes an irreversible default. Complete valid commands still
+  execute directly under the same authorization as GUI actions. Support
+  localized aliases (including help/guide/basic/topic names) and built-in
+  recovery English forms regardless of active locale; no model required.
+- `rc: guide basic` launches a short optional first-run-style setup, also
+  available on demand after installation. `rc: guide` opens categories,
+  search, current setup status and chapter selection; `rc: guide ftp`,
+  `rc: guide ollama` and other registered topics open only that chapter.
+  Offer the same guides from the GUI, with direct chapter links from help
+  and settings. The user can skip any optional step, go back, cancel, resume
+  from verified progress or revisit a completed chapter. No mandatory full
+  walkthrough, model, account or network. A guide may use an available
+  agent for explanation or authorized assistance, never require one for
+  basic setup. On exit preserve working settings and previous panel context.
+- Basic focuses on language, theme, layout/level, common file operations,
+  useful defaults and optional assistant setup. Independent chapters cover
+  FTP/SFTP/SSH, proxy, providers (including Ollama and other supported local
+  engines), local model sizing/download/readiness tests, plugins/tools,
+  resource settings, browser integration, Craft applications and their MCP
+  gateway, quick access and scheduled workflows as actual services become
+  available. Discover current configuration and prerequisites first; show
+  already-working capabilities and offer test/reconfigure instead of forcing
+  reinstall. Offer supported official installation/acquisition for missing
+  components with clear size, compatibility, licensing, resource, cost and
+  privacy implications, explicit consent and a decline path. Never claim
+  support merely from a catalogue entry. Add chapters incrementally with
+  their verified capabilities; unavailable topics report what is missing.
+- Browser connection is an optional separate chapter. Discover supported
+  browser/profile integration through documented mechanisms; offer user-selected
+  browser, profile, site/account and explicit scope, including supported
+  session/cookie-based authentication where permitted. Prefer normal
+  user-mediated authentication or scoped browser session handles, not raw
+  cookie extraction or copying a browser's entire profile. Session cookies
+  and tokens are credentials: never bulk import, decrypt or bypass browser/OS
+  protections, expose plaintext to models, log/export them, or send them to
+  another origin. Respect provider terms and enterprise controls. Use the
+  existing credential custodian and Phase 30 separation between isolated
+  practice/test and explicitly approved live sessions. Show scope, actual
+  availability, expiry/revocation and disconnect controls. No browser data
+  access on discovery or on a declined offer. If a browser does not support
+  safe authorized integration, explain the limitation and offer ordinary
+  sign-in rather than inventing an adapter.
+- Craft chapter uses verified TR.3 discovery to list installed/available
+  applications and their actual MCP capabilities, offer connection/test or
+  reviewed installation for missing apps, and link to their own guides.
+  No blanket permission to all Craft tools, private email or documents;
+  installation, connection, data access, egress and execution remain
+  separate effects under the common broker.
+- Keep topic descriptors, localized aliases, prerequisites, typed choices,
+  step IDs, supported effects, verification and navigation targets in the
+  existing declarative Guide/command catalogue. Plugin authors may supply
+  validated inert setup chapters alongside practice modules. No unrestricted
+  scripts, secret readers or new grants from guide content. Use a staged
+  proposed configuration, validate/test where applicable, show exact
+  changes and obtain required approval before committing. Save progress
+  without secrets; preserve completed verified steps, report failures and
+  offer repair/retry or safe rollback rather than repeat uncertain effects.
+  Existing explicit settings remain until the user chooses to change them.
+
+**Acceptance:** offline `rc:`, `rc: help`, `rc: help proxy`, `rc: guide`,
+`rc: guide basic`, `rc: guide ftp`, `rc: guide ollama`, `rc: theme` and
+`rc: language` open the correct chooser/chapter or honest unavailable
+state, without model or plugin startup merely for discovery. Test mixed
+case/localized aliases, missing and invalid parameters, backward/skip/cancel/
+resume, configured and missing providers, denied installs, failed verification,
+existing-profile preservation, scope revocation, secret redaction, malicious
+guide resources and no network/credential side effects on discovery/decline.
+Use synthetic browser/session and Craft fixtures before separate native live
+acceptance; do not claim real browser or Craft compatibility from mocks.
+Implement help/parameter-choice/basic shell early with POL.0c; add individual
+setup chapters with their existing underlying services, not as blockers to
+STAB or the entire Ribbon.
+
 **POL.0d — GUI/command line/agent parity, including configuration.**
 For every implemented user-facing operation, aim for a discoverable structured
 operation with typed arguments, results, side effects, scope, availability,

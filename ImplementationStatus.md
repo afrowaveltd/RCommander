@@ -13,6 +13,18 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — POL.0c.1 interactive rc help and setup Guide (planned)
+
+Owner clarified that incomplete recognized rc: commands open relevant choices,
+not a generic missing-parameter error. POL.0c.1 specifies offline help,
+modular optional basic and topic-specific setup guides, existing Guide SDK
+reuse, authorized local AI/Craft/browser setup, credential protection and
+verified resumable progress. Early help/basic shell with POL.0c; individual
+chapters follow verified services. No implementation or live integration
+claimed; documentation only.
+
+---
+
 ## 2026-12-11 — POL.0 adaptive UI and localized application commands (planned)
 
 Owner-approved early foundation in ImplementationPlan POL.0a–d: one existing
