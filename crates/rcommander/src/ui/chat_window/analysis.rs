@@ -106,6 +106,7 @@ pub(super) fn controls(
             AnalysisUnit::Pages => "ai.chat.analysis_coverage_pages",
             AnalysisUnit::Sections => "ai.chat.analysis_coverage_sections",
             AnalysisUnit::SheetRanges => "ai.chat.analysis_coverage_sheet_ranges",
+            AnalysisUnit::Slides => "ai.chat.analysis_coverage_slides",
             AnalysisUnit::Sources => "ai.chat.analysis_sources_coverage",
         };
         model.tf(
@@ -126,6 +127,7 @@ pub(super) fn controls(
                 AnalysisUnit::Pages => "workspace.read_complete_pages",
                 AnalysisUnit::Sections => "workspace.read_complete_sections",
                 AnalysisUnit::SheetRanges => "workspace.read_complete_sheet_ranges",
+                AnalysisUnit::Slides => "workspace.read_complete_slides",
                 _ => "workspace.read_complete",
             };
             model.tf(key, &[("total", &total.to_string())])
@@ -136,6 +138,7 @@ pub(super) fn controls(
                 AnalysisUnit::Pages => "workspace.read_percent_pages",
                 AnalysisUnit::Sections => "workspace.read_percent_sections",
                 AnalysisUnit::SheetRanges => "workspace.read_percent_sheet_ranges",
+                AnalysisUnit::Slides => "workspace.read_percent_slides",
                 AnalysisUnit::Sources => "workspace.read_percent_sources",
             };
             model.tf(
@@ -329,6 +332,7 @@ pub(super) fn details(
                     (false, AnalysisUnit::Pages) => "workspace.read_progress_pages",
                     (false, AnalysisUnit::Sections) => "workspace.read_progress_sections",
                     (false, AnalysisUnit::SheetRanges) => "workspace.read_progress_sheet_ranges",
+                    (false, AnalysisUnit::Slides) => "workspace.read_progress_slides",
                     (false, AnalysisUnit::Sources) => "workspace.read_progress_sources",
                     (false, AnalysisUnit::Bytes) => "workspace.read_progress",
                 };
@@ -586,6 +590,9 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
                 Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges) => {
                     "ai.chat.source_sheet_ranges_hint"
                 }
+                Some(rc_runtime::analysis_sources::SourceUnit::Slides) => {
+                    "ai.chat.source_slides_hint"
+                }
                 Some(rc_runtime::analysis_sources::SourceUnit::Bytes) => {
                     "ai.chat.source_bytes_hint"
                 }
@@ -693,6 +700,9 @@ fn source_progress(model: &Model, source: &ChatAnalysisSource) -> String {
         }
         Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges) => {
             model.tf("ai.chat.source_sheet_ranges", &counts)
+        }
+        Some(rc_runtime::analysis_sources::SourceUnit::Slides) => {
+            model.tf("ai.chat.source_slides", &counts)
         }
         Some(rc_runtime::analysis_sources::SourceUnit::Bytes) => {
             model.tf("ai.chat.source_bytes", &counts)

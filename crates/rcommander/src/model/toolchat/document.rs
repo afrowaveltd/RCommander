@@ -633,6 +633,12 @@ pub(crate) fn synthetic_xlsx_sheets(sheets: &[(&str, &str)]) -> Vec<u8> {
     tests::synthetic_xlsx_sheets(sheets)
 }
 
+/// A presentation whose slides carry a title and a body, for the analysis tests.
+#[cfg(test)]
+pub(crate) fn synthetic_pptx_slides(slides: &[(Option<&str>, &str)]) -> Vec<u8> {
+    tests::synthetic_pptx_slides(slides)
+}
+
 /// The spreadsheet's own name for a column number, for the workbook fixture.
 #[cfg(test)]
 pub(crate) fn synthetic_column_letters(mut column: u32) -> String {
@@ -770,6 +776,82 @@ mod tests {
             members.push((
                 format!("xl/worksheets/sheet{}.xml", index + 1),
                 format!("<worksheet><sheetData>{data}</sheetData></worksheet>"),
+            ));
+        }
+        let borrowed: Vec<(&str, &str)> = members
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_str()))
+            .collect();
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut out);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, body) in borrowed {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(body.as_bytes()).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        out.into_inner()
+    }
+
+    /// A synthetic presentation: one slide per `(title, body)` pair, listed by the presentation part
+    /// in that order while the members are named in reverse — so a reader that sorted by file name
+    /// would report the slides backwards.
+    pub(crate) fn synthetic_pptx_slides(slides: &[(Option<&str>, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let listed: String = slides
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                format!(
+                    "<p:sldId id=\"{}\" r:id=\"rId{}\"/>",
+                    256 + index,
+                    index + 1
+                )
+            })
+            .collect();
+        let rels: String = slides
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                let member = slides.len() - index;
+                format!(
+                    "<Relationship Id=\"rId{}\" Target=\"slides/slide{member}.xml\"/>",
+                    index + 1
+                )
+            })
+            .collect();
+        let mut members: Vec<(String, String)> = vec![
+            ("[Content_Types].xml".into(), "<Types/>".into()),
+            (
+                "ppt/presentation.xml".into(),
+                format!("<p:presentation><p:sldIdLst>{listed}</p:sldIdLst></p:presentation>"),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels".into(),
+                format!("<Relationships>{rels}</Relationships>"),
+            ),
+        ];
+        for (index, (title, body)) in slides.iter().enumerate() {
+            let member = slides.len() - index;
+            let mut shapes = String::new();
+            if let Some(title) = title {
+                shapes.push_str(&format!(
+                    "<p:sp><p:nvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr>\
+                     <p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp>"
+                ));
+            }
+            for line in body.lines().filter(|line| !line.is_empty()) {
+                shapes.push_str(&format!(
+                    "<p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody>\
+                     <a:p><a:r><a:t>{line}</a:t></a:r></a:p></p:txBody></p:sp>"
+                ));
+            }
+            members.push((
+                format!("ppt/slides/slide{member}.xml"),
+                format!("<p:sld>{shapes}</p:sld>"),
             ));
         }
         let borrowed: Vec<(&str, &str)> = members
@@ -1233,9 +1315,12 @@ mod tests {
         // A workbook this build does read, damaged: the damage is the document's problem.
         let damaged_workbook = dir.path().join("figures.xlsx");
         std::fs::write(&damaged_workbook, b"PK\x03\x04 zipped").unwrap();
-        // A format this build recognises but does not read yet.
-        let slides = dir.path().join("slides.pptx");
-        std::fs::write(&slides, b"PK\x03\x04 zipped").unwrap();
+        // A presentation this build does read, damaged: the damage is the document's problem.
+        let damaged_deck = dir.path().join("deck.pptx");
+        std::fs::write(&damaged_deck, b"PK\x03\x04 zipped").unwrap();
+        // The one family this build recognises but does not read yet.
+        let odt = dir.path().join("notes.odt");
+        std::fs::write(&odt, b"PK\x03\x04 zipped").unwrap();
         let targets = vec![
             (broken.to_string_lossy().into_owned(), broken.clone()),
             (
@@ -1246,7 +1331,11 @@ mod tests {
                 damaged_workbook.to_string_lossy().into_owned(),
                 damaged_workbook.clone(),
             ),
-            (slides.to_string_lossy().into_owned(), slides.clone()),
+            (
+                damaged_deck.to_string_lossy().into_owned(),
+                damaged_deck.clone(),
+            ),
+            (odt.to_string_lossy().into_owned(), odt.clone()),
         ];
         let documents = ApprovedDocuments::classify(&targets);
         assert!(!documents.is_empty());
@@ -1258,7 +1347,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            5
         );
         let broken_error = documents
             .call(TOOL, &json!({"path": broken.to_string_lossy()}))
@@ -1285,10 +1374,17 @@ mod tests {
             workbook_error.contains("viewer.document.malformed"),
             "{workbook_error}"
         );
-        let slides_error = documents
-            .call(TOOL, &json!({"path": slides.to_string_lossy()}))
+        let deck_error = documents
+            .call(TOOL, &json!({"path": damaged_deck.to_string_lossy()}))
+            .expect_err("a damaged presentation cannot be read");
+        assert!(
+            deck_error.contains("viewer.document.malformed"),
+            "{deck_error}"
+        );
+        let odt_error = documents
+            .call(TOOL, &json!({"path": odt.to_string_lossy()}))
             .expect_err("a format this build does not read cannot be read");
-        assert!(slides_error.contains("viewer.gap.office"), "{slides_error}");
+        assert!(odt_error.contains("viewer.gap.office"), "{odt_error}");
     }
 
     /// A Word document with no text is empty, not a scan: the reader never asks for OCR.

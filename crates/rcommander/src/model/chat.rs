@@ -1065,6 +1065,8 @@ pub enum AnalysisUnit {
     Sections,
     /// Ranges of rows of one sheet of a workbook.
     SheetRanges,
+    /// One slide of a presentation.
+    Slides,
     /// Several kinds of source in one set: the counts are sources, not units.
     Sources,
 }
@@ -2073,6 +2075,7 @@ impl Model {
                 "workspace.read_range_sheet_range",
                 "workspace.read_range_sheet_ranges",
             ),
+            SourceUnit::Slides => ("workspace.read_range_slide", "workspace.read_range_slides"),
             // A byte range has its own sentence, and a document range is never counted in bytes.
             SourceUnit::Bytes => ("workspace.read_range_page", "workspace.read_range_pages"),
         };
@@ -2228,6 +2231,7 @@ impl Model {
                         rc_runtime::analysis_sources::SourceUnit::SheetRanges => {
                             AnalysisUnit::SheetRanges
                         }
+                        rc_runtime::analysis_sources::SourceUnit::Slides => AnalysisUnit::Slides,
                     }
                 }
                 // A document nobody has opened yet has no measured unit, so the set's progress is
@@ -4783,6 +4787,7 @@ impl Model {
                             AnalysisUnit::Pages => "workspace.synthesis.partial_pages",
                             AnalysisUnit::Sections => "workspace.synthesis.partial_sections",
                             AnalysisUnit::SheetRanges => "workspace.synthesis.partial_sheet_ranges",
+                            AnalysisUnit::Slides => "workspace.synthesis.partial_slides",
                             AnalysisUnit::Sources => "workspace.synthesis.partial_sources",
                             AnalysisUnit::Bytes => "workspace.synthesis.partial",
                         };

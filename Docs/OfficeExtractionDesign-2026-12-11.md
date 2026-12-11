@@ -1,10 +1,10 @@
 # Office and OpenDocument extraction — design for STAB.4's next slices
 
-Status: **design, mostly implemented.** Slice t1 (the unit schedule), t2 (Word
-processing) and t3 (workbooks) are implemented and verified; the presentation and
-OpenDocument extractors, and the `Slides` unit, are not written. Their status
-entries record the evidence. Everything below about the unimplemented slices is
-still design.
+Status: **design, mostly implemented.** Slices t1 (the unit schedule), t2 (Word
+processing), t3 (workbooks) and t4 (presentations) are implemented and verified;
+the OpenDocument extractor (ODT/ODS/ODP) is not written, and neither is OCR.
+Their status entries record the evidence. Everything below about the
+unimplemented slices is still design.
 
 Written 2026-12-11 on `development/saturday-workspace-followup` after the
 PDF extraction slice `e8d9ebd`. It records what was investigated, the
@@ -18,7 +18,7 @@ the next session starts from evidence rather than from a guess.
 | PDF text with page anchors and coverage | verified for real Poppler on Linux, synthetic documents |
 | Source-versioned ranges (a change invalidates) | verified at extraction, request and composition boundaries |
 | Encrypted / scanned / unsupported / failed extraction | distinct states, verified |
-| **Extend to DOCX/XLSX/PPTX/ODF via the existing document contract** | **DOCX and XLSX done**; PPTX and ODF are recognised and refused |
+| **Extend to DOCX/XLSX/PPTX/ODF via the existing document contract** | **DOCX, XLSX and PPTX done**; ODF is recognised and refused |
 | Tables where reliably available | not available (follows the Office work) |
 | Optional OCR for scanned pages | not started |
 | Windows PDF acceptance | unverified; needs a Windows machine |
@@ -110,14 +110,16 @@ with no text layer is a *malformed or empty* document, not a scan), and
 `DocumentError` vocabulary shared with the PDF path.
 
 The extractor slices below are **not implemented**, except t2
-(`rc_viewer::DocxText`) and t3 (`rc_viewer::XlsxText`), which are done end to
-end.
+(`rc_viewer::DocxText`), t3 (`rc_viewer::XlsxText`) and t4
+(`rc_viewer::PptxText`), which are done end to end. t5 (ODT/ODS/ODP) remains
+design: its parts are `content.xml` in the same three units, and it is the one
+family this build still refuses with the office-extractor gap.
 
 | Slice | Format | Unit | Where the text is | Notes |
 | --- | --- | --- | --- | --- |
 | t2 | DOCX | section (heading-delimited) | `word/document.xml`: `<w:p>` with `<w:r>/<w:t>`, heading style in `<w:pPr><w:pStyle w:val="Heading1">`, tables as `<w:tbl>/<w:tr>/<w:tc>` | **implemented**: `rc_viewer::DocxText`; paragraph and table text is reliable, "section" is this build's own division by heading, and track-changes, footnotes, comments and hyperlinks are not extracted |
 | t3 | XLSX | sheet range | `xl/workbook.xml` (sheet names and order), `xl/sharedStrings.xml`, `xl/worksheets/sheetN.xml` (`<c>`/`<v>`/`<is>`) | **implemented**: `rc_viewer::XlsxText`, one unit per block of rows of one sheet named `Sheet2!A1:F200`; cached values only, gaps keep their columns, hidden sheets included and named |
-| t4 | PPTX | slide | `ppt/slides/slideN.xml`: `<a:t>` runs, in slide order from `ppt/_rels/presentation.xml.rels` | Slide order is in the relationships file, not in the file names |
+| t4 | PPTX | slide | `ppt/slides/slideN.xml`: `<a:t>` runs, in slide order from `ppt/presentation.xml` and its relationships | **implemented**: `rc_viewer::PptxText`; the presentation's order is followed rather than the member names, a slide's title is its first paragraph, and notes, charts and embedded objects are not extracted |
 | t5 | ODT/ODS/ODP | section / sheet range / slide | `content.xml`: `<text:h>`, `<text:p>`, `<table:table>`, `<draw:page>` | Same units as the OOXML family; ODF keeps text and tables in one member |
 
 ## Bounds and refusals the extractors must keep

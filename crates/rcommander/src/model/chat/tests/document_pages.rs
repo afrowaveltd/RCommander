@@ -948,3 +948,69 @@ fn a_selected_workbook_is_read_in_sheet_ranges() {
         "the range must be named in sheet ranges: {transcript}"
     );
 }
+
+/// A presentation is analysed in slides — the unit its own format has — and in its own order.
+///
+/// A slide deck has no page and no section: it has slides, presented in an order the presentation
+/// part declares. That order is what the schedule follows and what a finding is attributed to.
+#[test]
+fn a_selected_presentation_is_read_in_slides() {
+    let slides: &[(Option<&str>, &str)] = &[
+        (
+            Some("Introduction"),
+            "The quarterly figures in this deck are preliminary.",
+        ),
+        (Some("Findings"), "Revenue grew.\nCosts fell."),
+    ];
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("deck.pptx"),
+        crate::model::toolchat::synthetic_pptx_slides(slides),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "deck.pptx");
+    analyse(&mut model, "Summarize the deck");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    let all = requests.join("\n");
+    assert!(all.contains("Document slides: 2"), "{all}");
+    assert!(all.contains("--- slide 1 ---"), "{all}");
+    assert!(
+        all.contains("The quarterly figures in this deck are preliminary."),
+        "the first slide is the first presented, not the last member: {all}"
+    );
+    assert!(all.contains("Cite slide numbers"), "{all}");
+    assert!(
+        !all.contains("page"),
+        "a presentation has no pages to cite: {all}"
+    );
+    assert!(!all.contains("ppt/slides"), "{all}");
+
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::Slides);
+    assert_eq!((progress.1, progress.2), (2, 2));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Slides)
+    );
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Slides)
+    );
+
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("slide"),
+        "the range must be named in slides: {transcript}"
+    );
+}

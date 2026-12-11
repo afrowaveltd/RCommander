@@ -31,6 +31,8 @@ pub(crate) use document::synthetic_docx_sections;
 #[cfg(test)]
 pub(crate) use document::synthetic_pdf_pages;
 #[cfg(test)]
+pub(crate) use document::synthetic_pptx_slides;
+#[cfg(test)]
 pub(crate) use document::synthetic_xlsx_sheets;
 mod original;
 pub(super) use original::DocumentRangeError;

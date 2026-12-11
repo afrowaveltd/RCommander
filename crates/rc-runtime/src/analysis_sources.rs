@@ -45,6 +45,8 @@ pub enum SourceUnit {
     Sections,
     /// A rectangle of rows of one sheet of a workbook (XLSX, ODS).
     SheetRanges,
+    /// One slide of a presentation (PPTX, ODP).
+    Slides,
 }
 
 impl SourceUnit {
@@ -55,6 +57,7 @@ impl SourceUnit {
             SourceUnit::Pages => "pages",
             SourceUnit::Sections => "sections",
             SourceUnit::SheetRanges => "sheet ranges",
+            SourceUnit::Slides => "slides",
         }
     }
 
@@ -65,6 +68,7 @@ impl SourceUnit {
             SourceUnit::Pages => "page",
             SourceUnit::Sections => "section",
             SourceUnit::SheetRanges => "sheet range",
+            SourceUnit::Slides => "slide",
         }
     }
 
@@ -75,6 +79,7 @@ impl SourceUnit {
             SourceUnit::Pages => "Page",
             SourceUnit::Sections => "Section",
             SourceUnit::SheetRanges => "Sheet range",
+            SourceUnit::Slides => "Slide",
         }
     }
 
@@ -85,6 +90,7 @@ impl SourceUnit {
             SourceUnit::Pages => "Pages",
             SourceUnit::Sections => "Sections",
             SourceUnit::SheetRanges => "Sheet ranges",
+            SourceUnit::Slides => "Slides",
         }
     }
 
@@ -95,6 +101,7 @@ impl SourceUnit {
             SourceUnit::Pages => "pages",
             SourceUnit::Sections => "sections",
             SourceUnit::SheetRanges => "sheet ranges",
+            SourceUnit::Slides => "slides",
         }
     }
 
@@ -109,6 +116,7 @@ impl SourceUnit {
             SourceUnit::Pages => "(no text layer on this page)",
             SourceUnit::Sections => "(no text in this section)",
             SourceUnit::SheetRanges => "(no text in this sheet range)",
+            SourceUnit::Slides => "(no text on this slide)",
         }
     }
 }

@@ -13,6 +13,57 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 a presentation is analysed slide by slide (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the workbook slice below. A selected `.pptx` is now read natively and
+analysed in slides, in the order the presentation presents them.
+
+The reader is `rc_viewer::PptxText`. It reads the presentation part and the
+relationships that name each slide member, so the order is the presentation's
+rather than the file names' (`slide2.xml` may be the fifth slide), then each
+slide's shapes in order, with every paragraph as a line and the title
+placeholder's text as the slide's name. The container is bounded as the other
+readers are — the copy, each member before and during inflation, each slide's
+text and 64 MiB of presentation text overall — and no DTD is expanded. A slide
+with no text is a real slide: covered, and said to carry no text.
+
+Two units were added where they were needed and not before.
+`SourceUnit::Slides` and `AnalysisUnit::Slides` joined the vocabulary with their
+nouns and their own empty-unit sentence ("no text on this slide"), and the
+progress, provenance and transcript sentences for slides exist in English, Czech
+and Arabic. `rc_viewer::Document` gained the presentation arm, and
+`LocationUnit::Slide` now maps to the slide schedule instead of being refused as
+an unwritten unit.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 188 passed, 0 failed, 0 ignored (4 new presentation tests), plus 5 doctests |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib` | 948 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 17 passed, 0 failed, 0 ignored, including the end-to-end presentation analysis |
+| `cargo test --locked --workspace` | 3,547 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,524 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and synthetic presentations built
+by the tests through the ZIP writer, with the slide members deliberately named in
+reverse so a reader that sorted by name would fail the order assertion. No real
+presentation, no PowerPoint or LibreOffice output and no live provider was
+involved.
+
+**Remaining acceptance.** Speaker notes, charts, SmartArt, embedded objects,
+tables' numeric series and animation text are not extracted, and a real deck is
+unverified. The OpenDocument family (`.odt`, `.ods`, `.odp`) is the one family
+this build still recognises and refuses with the office-extractor gap; OCR, the
+document viewer's text mode and workspace documents remain open. STAB.4 stays
+partial.
+
+---
+
 ## 2026-12-11 — STAB.4 a workbook is analysed in its own sheet ranges (partial)
 
 Implemented and verified locally on `development/saturday-workspace-followup`

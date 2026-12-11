@@ -47,6 +47,7 @@ mod media;
 mod options;
 mod pdf;
 mod pdf_text;
+mod pptx;
 mod snapshot;
 mod text;
 mod xlsx;
@@ -70,4 +71,5 @@ pub use document::{
 };
 pub use docx::{DocxText, MAX_PART_BYTES, MAX_SECTION_TEXT_BYTES};
 pub use pdf_text::{MAX_DOCUMENT_BYTES, MAX_PAGE_TEXT_BYTES, PdfText};
+pub use pptx::PptxText;
 pub use xlsx::XlsxText;

@@ -388,6 +388,8 @@ pub enum Document {
     Docx(crate::DocxText),
     /// A `.xlsx`, read as the ranges of rows each sheet holds.
     Xlsx(crate::XlsxText),
+    /// A `.pptx`, read slide by slide.
+    Pptx(crate::PptxText),
 }
 
 impl Document {
@@ -401,14 +403,14 @@ impl Document {
             DocumentFormat::Pdf => crate::PdfText::open(path, cancel).map(Self::Pdf),
             DocumentFormat::Docx => crate::DocxText::open(path, cancel).map(Self::Docx),
             DocumentFormat::Xlsx => crate::XlsxText::open(path, cancel).map(Self::Xlsx),
+            DocumentFormat::Pptx => crate::PptxText::open(path, cancel).map(Self::Pptx),
             // Recognised as a document, but nothing in this build reads its structure yet. Said as
             // a gap in the installation the owner can act on, rather than as a failure of the file.
-            DocumentFormat::Odt
-            | DocumentFormat::Ods
-            | DocumentFormat::Pptx
-            | DocumentFormat::Odp => Err(DocumentError::MissingTool {
-                component: crate::Component::OfficeExtractor,
-            }),
+            DocumentFormat::Odt | DocumentFormat::Ods | DocumentFormat::Odp => {
+                Err(DocumentError::MissingTool {
+                    component: crate::Component::OfficeExtractor,
+                })
+            }
         }
     }
 
@@ -416,7 +418,10 @@ impl Document {
     pub fn readable(format: DocumentFormat) -> bool {
         matches!(
             format,
-            DocumentFormat::Pdf | DocumentFormat::Docx | DocumentFormat::Xlsx
+            DocumentFormat::Pdf
+                | DocumentFormat::Docx
+                | DocumentFormat::Xlsx
+                | DocumentFormat::Pptx
         )
     }
 
@@ -426,6 +431,7 @@ impl Document {
             Self::Pdf(document) => document.source(),
             Self::Docx(document) => document.source(),
             Self::Xlsx(document) => document.source(),
+            Self::Pptx(document) => document.source(),
         }
     }
 
@@ -435,6 +441,7 @@ impl Document {
             Self::Pdf(_) => LocationUnit::Page,
             Self::Docx(_) => LocationUnit::Section,
             Self::Xlsx(_) => LocationUnit::SheetRange,
+            Self::Pptx(_) => LocationUnit::Slide,
         }
     }
 
@@ -444,6 +451,7 @@ impl Document {
             Self::Pdf(document) => document.pages(),
             Self::Docx(document) => document.sections(),
             Self::Xlsx(document) => document.units(),
+            Self::Pptx(document) => document.slides(),
         }
     }
 
@@ -453,6 +461,7 @@ impl Document {
             Self::Pdf(document) => document.page(number, cancel),
             Self::Docx(document) => document.section(number, cancel),
             Self::Xlsx(document) => document.unit(number, cancel),
+            Self::Pptx(document) => document.slide(number, cancel),
         }
     }
 
@@ -467,6 +476,7 @@ impl Document {
             Self::Pdf(document) => document.extract(first, last, cancel),
             Self::Docx(document) => document.extract(first, last, cancel),
             Self::Xlsx(document) => document.extract(first, last, cancel),
+            Self::Pptx(document) => document.extract(first, last, cancel),
         }
     }
 }

@@ -1,3 +1,22 @@
+## 2026-12-11 — STAB.4 a presentation is analysed slide by slide
+
+Slice t4 of the Office plan. A selected `.pptx` is now read natively and
+analysed in slides, in the presentation's own order — the members are listed by
+the presentation part and resolved through its relationships, so `slide2.xml`
+may well be the fifth slide. `rc_viewer::PptxText` reads each slide's shapes
+with every paragraph as a line, and `SourceUnit::Slides` joined the schedule with
+its nouns and its own sentence for a slide with no text, in all three languages.
+[Implementation status](ImplementationStatus.md#2026-12-11--stab4-a-presentation-is-analysed-slide-by-slide-partial)
+
+Local gates at this revision: workspace tests 3,547 passed with 21 opt-in
+ignores, all-targets 3,524, formatting and strict Clippy clean, release build and
+the Windows GNU cross-check both exit 0.
+
+Next: t5 — the OpenDocument family, which is the last format family this build
+still refuses. Then the remaining STAB.4 items (workspace page/section
+persistence, OCR, native Windows PDF acceptance), and then STAB.5's registered
+tools and STAB.6 attribution.
+
 ## 2026-12-11 — STAB.4 a workbook is analysed in its own sheet ranges
 
 Slice t3 of the Office plan. A selected `.xlsx` is now read natively and analysed
