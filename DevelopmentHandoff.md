@@ -1,3 +1,32 @@
+## 2026-12-11 — STAB.4 original PDF checks before inference
+
+The GitHub branch `development/saturday-workspace-followup` was clean and
+synchronized at `4484dde` when this slice began. Real Poppler and a
+recording backend reproduced a metadata-preserving rewrite reaching a
+range request, and a metadata-valid replacement reusing stale findings
+in a chat summary. Both now invalidate the PDF and its active findings
+before the affected request. The worker reuses the guarded SHA-256 reader
+at range and synthesis boundaries. The chat tests also prove the mixed
+selection can keep its independent text evidence. [Implementation status](ImplementationStatus.md#2026-12-11--stab4-checks-pdf-revisions-before-page-dispatch-and-chat-synthesis-partial)
+
+The range worker and chat synthesizer share the revision check. The
+chat model clears partial synthesis when source evidence is invalidated,
+and English and Czech chat help describe the check. [Range worker](crates/rcommander/src/model/chat/progressive.rs) ·
+[Chat synthesis](crates/rcommander/src/model/chat/progressive/synthesis.rs) ·
+[PDF regressions](crates/rcommander/src/model/chat/tests/document_pages.rs)
+
+All local gates passed, including 3,510 workspace tests and 3,487
+all-targets tests. The release build and the Windows GNU cross-check
+also passed. Hosted verification is pending while the previous Windows
+job runs. [Prior hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071)
+
+Next, review whether the existing page tool and **Create document**
+workflow can reuse the same proof at their normal entry points.
+Establish a test for a temporary replacement around Poppler's read
+before claiming the extracted bytes are tied to the exact original
+revision throughout extraction. Workspace page persistence, native
+Windows PDF extraction, OCR and additional formats are pending.
+
 ## 2026-12-11 — STAB.4 workspace document refusal
 
 The work began at `2f54bd0` on the synchronized GitHub branch

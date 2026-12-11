@@ -4771,6 +4771,7 @@ impl Model {
                         && let Some(entry) =
                             progress.sources.iter_mut().find(|entry| entry.id == source)
                     {
+                        progress.synthesis_partial = None;
                         entry.failed = Some(error);
                         entry.completed = false;
                         entry.clear_reader();

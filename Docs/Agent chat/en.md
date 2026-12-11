@@ -115,8 +115,9 @@ select it and send a new question. Continuation lasts for the current chat
 session. The original stays read-only.
 
 For a selected PDF, RCommander uses Poppler to extract text and reports
-coverage in pages. If the PDF changes between ranges or before you continue,
-its saved page coverage and findings are dropped from the active analysis.
+coverage in pages. It checks the PDF's contents against the recorded revision
+before sending page text or using its findings in a chat summary. A detected
+change drops its saved page coverage and findings from the active analysis.
 Other selected sources can finish. Select the revised PDF and start a new
 analysis to include it.
 

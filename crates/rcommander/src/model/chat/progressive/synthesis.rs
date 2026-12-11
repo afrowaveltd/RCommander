@@ -114,11 +114,11 @@ impl ProgressivePass {
                     "Synthesis was cancelled.",
                 )));
             }
-            // Recheck identity and access between stages. The surrounding
-            // fingerprint checks also cover rewrites that metadata can miss.
+            // A previous stage can have been in flight while a PDF was rewritten.
+            // Check the revision again before passing any evidence to the next stage.
             let now = chrono::Utc::now().timestamp();
             if let Some(source) = self.session.sources.iter_mut().find(|source| {
-                !source.findings.is_empty() && source.target.validate(&round.policy, now).is_err()
+                !source.findings.is_empty() && !source.still_current(&round.policy, now)
             }) {
                 source.invalidate(emit);
                 return Err(SynthesisFailure::other(LlmError::new(

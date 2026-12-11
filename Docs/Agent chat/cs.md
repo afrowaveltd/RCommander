@@ -112,10 +112,11 @@ analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
 je dostupné v aktuálním chatu. Originál se pouze čte.
 
 Z vybraného PDF RCommander získává text pomocí Poppleru a uvádí pokrytí
-ve stránkách. Pokud se PDF mezi rozsahy nebo před pokračováním změní,
-uložené pokrytí a zjištění z něj se z probíhající analýzy vyřadí.
-Analýza ostatních vybraných zdrojů může pokračovat. Chcete-li zahrnout
-novou verzi PDF, vyberte ji a spusťte novou analýzu.
+ve stránkách. Před odesláním textu stránek nebo použitím jejich zjištění
+ve shrnutí chatu porovnává obsah PDF se zaznamenanou verzí. Zjištěná změna
+vyřadí uložené pokrytí a zjištění z probíhající analýzy. Analýza ostatních
+vybraných zdrojů může pokračovat. Chcete-li zahrnout novou verzi PDF, vyberte
+ji a spusťte novou analýzu.
 
 Dokud zbývá nepřečtený obsah, volba **Shrnout dosud přečtené** sloučí
 potvrzená zjištění a označí odpověď ověřeným rozsahem. Po částečné

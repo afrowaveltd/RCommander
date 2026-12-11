@@ -13,6 +13,59 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 checks PDF revisions before page dispatch and chat synthesis (partial)
+
+Starting from `4484dde` on `development/saturday-workspace-followup`,
+progressive original-file analysis compares the pinned PDF's SHA-256
+digest with the revision in its page checkpoint. The check runs after
+page extraction and before sending the range, before accepting the
+provider's report, and around chat synthesis. Each later synthesis
+stage checks the evidence again. A mismatch uses the existing changed
+source event to clear the affected coverage and findings. An old partial
+summary is discarded when a source invalidates its evidence.
+
+The test-first run on `4484dde` recorded two failures with real Poppler.
+The model saw a page range from a PDF rewritten to the same size and
+modification time between requests. A separate test re-pinned a changed
+PDF to keep the metadata guard valid and observed one additional
+synthesis request from old findings. Both regressions now assert that
+the provider receives zero affected requests. The mixed-source test
+also checks that the independent text source completes.
+
+The existing guarded checksum reader streams the file in 64 KiB chunks
+per check. Checks run per scheduled range or synthesis boundary, with
+I/O proportional to the PDF's size. No performance measurement on the
+reference notebook was taken. The previous extractor's source-size
+limit still applies.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1, Poppler 25.03.0,
+synthetic PDFs and a recording inference backend.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 9 passed, 0 failed, 0 ignored. The initial red run had 7 passes and 2 targeted failures. |
+| `cargo test --locked --workspace` | 3,510 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,487 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+The workspace ignores cover opt-in live providers and engines, loopback
+SFTP, GitHub research and UI snapshots. No separate reviewer ran this slice.
+Hosted verification is pending. The prior quality run still had an active
+Windows job at this checkpoint, and a new dispatch on the branch would
+cancel it. [Prior run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071).
+
+**Remaining acceptance.** These are content checks at request boundaries.
+Transient rewrites that restore the exact original bytes before a check
+need separate verification. The page tool, direct viewer and **Create
+document** export workflow have their own reading or composition entry
+points. Their revision controls, native Windows PDF acceptance, and
+live-provider acceptance remain pending.
+
+---
+
 ## 2026-12-11 — STAB.4 workspace analysis reports documents it cannot read (partial)
 
 Starting from `2f54bd0` on `development/saturday-workspace-followup`,

@@ -44,6 +44,23 @@ fn long_report(heading: &str) -> Vec<u8> {
     crate::model::toolchat::synthetic_pdf_pages(&borrowed)
 }
 
+fn rewrite_preserving_size_and_mtime(path: &std::path::Path, replacement: Vec<u8>) {
+    let before = std::fs::metadata(path).unwrap();
+    assert_eq!(before.len(), replacement.len() as u64);
+    std::fs::write(path, replacement).unwrap();
+    let modified = before.modified().unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+        modified
+    );
+}
+
 #[test]
 fn a_small_workspace_pdf_reports_why_it_cannot_be_read_without_using_inference() {
     let (mut model, calls, dir) = page_model();
@@ -413,7 +430,7 @@ fn a_pdf_changed_between_ranges_is_dropped_while_other_sources_finish() {
         assert!(requests[1].contains("Independent notes."));
     }
     assert!(model.chat_analysis_sources()[0].covered > 0);
-    std::fs::write(&pdf, long_report("REVISED REPORT")).unwrap();
+    rewrite_preserving_size_and_mtime(&pdf, long_report("MODIFIED REPORT"));
     release.send(()).unwrap();
     settle(&mut model);
 
@@ -429,8 +446,58 @@ fn a_pdf_changed_between_ranges_is_dropped_while_other_sources_finish() {
     assert_eq!(progress.sources[1].findings.len(), 1);
     assert!(
         calls.lock().unwrap()[2..].iter().all(|request| {
-            !request.contains("--- page ") && !request.contains("REVISED REPORT")
-        })
+            !request.contains("--- page ") && !request.contains("MODIFIED REPORT")
+        }),
+        "the provider must receive no PDF range after the rewrite"
+    );
+}
+
+#[test]
+fn pdf_synthesis_refuses_a_rewrite_with_a_metadata_valid_handle() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    let pdf = dir.path().join("long.pdf");
+    std::fs::write(&pdf, long_report("ORIGINAL REPORT")).unwrap();
+    mark(&mut model, dir.path(), "long.pdf");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(model.chat_can_summarize_analysis());
+    let sent = calls.lock().unwrap().len();
+    assert!(sent > 0);
+
+    rewrite_preserving_size_and_mtime(&pdf, long_report("MODIFIED REPORT"));
+    // On Unix the pinned handle normally catches ctime changes first. Re-pin
+    // just the fixture handle to exercise the content comparison independently.
+    let target = rc_core::original_text::TextTarget::capture(
+        &pdf,
+        &model.policy,
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap();
+    model.chat_session.progressive.as_mut().unwrap().sources[0].target = Arc::new(target);
+    assert_eq!(model.chat_summarize_analysis(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        sent,
+        "stale findings reached synthesis"
+    );
+    let sources = model.chat_analysis_sources();
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Changed)
+    );
+    assert_eq!(sources[0].covered, 0);
+    assert!(
+        model.chat_session.progressive.as_ref().unwrap().sources[0]
+            .findings
+            .is_empty()
     );
 }
 

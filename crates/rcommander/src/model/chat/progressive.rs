@@ -192,6 +192,22 @@ impl ProgressiveSource {
         }
     }
 
+    /// Revalidate the guarded source against the evidence this pass can use.
+    fn still_current(&self, policy: &rc_core::policy::Policy, now: i64) -> bool {
+        match &self.reader {
+            SourceReader::Bytes(_) => self.target.validate(policy, now).is_ok(),
+            SourceReader::Pages(pages) => pages
+                .revision
+                .as_deref()
+                .and_then(|revision| revision.strip_prefix("sha256:"))
+                .is_some_and(|expected| {
+                    self.target
+                        .checkpoint_identity(policy, now, 0)
+                        .is_ok_and(|(digest, _)| digest == expected)
+                }),
+        }
+    }
+
     fn invalidate(&mut self, emit: &mut dyn FnMut(ChatEvent)) {
         self.clear_reader();
         self.findings.clear();
@@ -712,10 +728,7 @@ impl ProgressivePass {
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
                 let source = &mut self.session.sources[position];
-                let validate = |target: &TextTarget| {
-                    target.validate(&round.policy, chrono::Utc::now().timestamp())
-                };
-                if validate(&source.target).is_err() {
+                if !source.still_current(&round.policy, chrono::Utc::now().timestamp()) {
                     source.invalidate(emit);
                     if let Some(run) = &reviewed {
                         run.access.revoke();
@@ -1097,7 +1110,14 @@ impl ProgressivePass {
                 // A page larger than the slack itself is refused by the reader, which names the
                 // page and the bound.
                 let max_bytes = input.available_for_pages().saturating_add(PAGE_SLACK_BYTES);
-                let read = match round.read_document_range(
+                if target
+                    .validate(&round.policy, chrono::Utc::now().timestamp())
+                    .is_err()
+                {
+                    source.invalidate(emit);
+                    return Err(AttemptRefusal::SourceStopped);
+                }
+                let read = round.read_document_range(
                     &document,
                     &target.path().to_string_lossy(),
                     first,
@@ -1105,14 +1125,19 @@ impl ProgressivePass {
                     max_bytes,
                     self.connection.as_deref(),
                     control,
-                ) {
-                    Ok(read) => read,
-                    Err(DocumentRangeError::Changed) => {
+                );
+                // Poppler reads through the original path. Compare the pinned file's digest
+                // after the extraction and before any of the extracted text can reach inference.
+                let current = !matches!(read, Err(DocumentRangeError::Changed))
+                    && source.still_current(&round.policy, chrono::Utc::now().timestamp());
+                let read = match read {
+                    Ok(read) if current => read,
+                    Err(DocumentRangeError::Message(message)) if current => {
+                        return Err(AttemptRefusal::Message(message));
+                    }
+                    _ => {
                         source.invalidate(emit);
                         return Err(AttemptRefusal::SourceStopped);
-                    }
-                    Err(DocumentRangeError::Message(message)) => {
-                        return Err(AttemptRefusal::Message(message));
                     }
                 };
                 if read.pages.is_empty() {
@@ -1158,10 +1183,8 @@ impl ProgressivePass {
     /// was actually compared: a very large prefix is checked by window, and claiming otherwise
     /// would be false.
     ///
-    /// A document is verified by its own reader: every page read checks the extraction's stamp, so a
-    /// change between two page ranges is reported by the page that would have described it. What is
-    /// checked here is the part the extractor cannot see — that the policy still allows this file and
-    /// that it is still the file the owner approved.
+    /// A page checkpoint uses the full digest of its PDF, since metadata can survive a rewrite
+    /// and a page number cannot establish the identity of the source.
     fn verify_checkpoints(
         &mut self,
         round: &ToolRound,
@@ -1176,15 +1199,11 @@ impl ProgressivePass {
                 SourceReader::Pages(_) => None,
             };
             let Some(checkpoint) = checkpoint else {
-                if source.failed.is_none() && source.reads > 0 {
+                if source.failed.is_none() && !source.findings.is_empty() {
                     round
                         .admit(control)
                         .map_err(|denial| RoundError::Message(denial.message))?;
-                    if source
-                        .target
-                        .validate(&round.policy, chrono::Utc::now().timestamp())
-                        .is_err()
-                    {
+                    if !source.still_current(&round.policy, chrono::Utc::now().timestamp()) {
                         source.invalidate(emit);
                     }
                 }
@@ -1388,7 +1407,20 @@ where
             if pass.operation == AnalysisOperation::Synthesise {
                 return pass.synthesise(round, &instructions, control, emit, &mut call_once);
             }
-            let reading = pass.run(round, &instructions, control, emit, &mut call_once)?;
+            let mut evidence_changed = false;
+            let reading = pass.run(
+                round,
+                &instructions,
+                control,
+                &mut |event| {
+                    evidence_changed |= matches!(event, ChatEvent::AnalysisSourceFailed { .. });
+                    emit(event);
+                },
+                &mut call_once,
+            )?;
+            if evidence_changed {
+                pass.session.synthesis_partial = None;
+            }
             if !control.is_cancelled() && synthesis::needs_synthesis(&pass.session) {
                 return pass.synthesise(round, &instructions, control, emit, &mut call_once);
             }
