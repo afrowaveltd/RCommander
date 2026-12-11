@@ -20,7 +20,7 @@ use rc_core::original_text::{TextRead, TextTarget};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
 use rc_runtime::analysis_sources::{SourceId, SourceSnapshot, SourceUnit};
-use rc_runtime::document_analysis::{PageCheckpoint, PageText};
+use rc_runtime::document_analysis::{UnitCheckpoint, UnitText};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
 };
@@ -47,26 +47,26 @@ fn portable_relative(path: &std::path::Path) -> String {
 /// How one source is read, and everything that source's own progress depends on.
 ///
 /// The two variants are two vocabularies, not two engines: a text file is read in bounded byte
-/// ranges and a paginated document in page ranges, and each keeps the checkpoint of the schedule it
-/// belongs to. Keeping them in one enum is what stops a PDF from being offered to the byte reader,
+/// ranges and a document in ranges of its own units — pages of a PDF, sections of a word-processing
+/// file — and each keeps the checkpoint of the schedule it belongs to. Keeping them in one enum is what stops a PDF from being offered to the byte reader,
 /// which would decode its container and invite the model to reason about object syntax instead of
 /// the document.
 #[derive(Clone)]
 pub(super) enum SourceReader {
     Bytes(AnalysisCheckpoint),
-    Pages(Box<PageSource>),
+    Document(Box<DocumentSource>),
 }
 
-/// A document being read page by page.
+/// A document being read in the units its own format declares.
 #[derive(Clone)]
-pub(super) struct PageSource {
-    /// Pages the document declares, once it has been opened.
+pub(super) struct DocumentSource {
+    /// Units the document declares, once it has been opened.
     ///
     /// `None` until the worker opens it: opening runs the extractor and hashes the file, which must
     /// not happen on the thread drawing the window.
     pub total: Option<u32>,
-    pub checkpoint: PageCheckpoint,
-    /// The digest of the pages' source, retained when the worker handle closes.
+    pub checkpoint: UnitCheckpoint,
+    /// The digest of the document's source, retained when the worker handle closes.
     revision: Option<Arc<str>>,
     /// The opened document, shared by every clone of this session so one turn opens it once.
     pub document: Option<Arc<PdfText>>,
@@ -96,7 +96,7 @@ impl SourceReader {
     fn unit(&self) -> SourceUnit {
         match self {
             SourceReader::Bytes(_) => SourceUnit::Bytes,
-            SourceReader::Pages(_) => SourceUnit::Pages,
+            SourceReader::Document(_) => SourceUnit::Pages,
         }
     }
 }
@@ -157,7 +157,7 @@ impl ProgressiveSource {
             SourceReader::Bytes(checkpoint) => {
                 self.reads == 0 || checkpoint.next_offset() < self.target.total_bytes()
             }
-            SourceReader::Pages(pages) => match pages.total {
+            SourceReader::Document(pages) => match pages.total {
                 // Not opened yet is exactly "there is reading to do".
                 None => pages.unreadable.is_none(),
                 Some(total) => self.reads == 0 || !pages.checkpoint.complete(total),
@@ -176,7 +176,7 @@ impl ProgressiveSource {
             SourceReader::Bytes(checkpoint) => {
                 checkpoint.next_offset().min(self.target.total_bytes())
             }
-            SourceReader::Pages(pages) => u64::from(pages.checkpoint.covered_pages()),
+            SourceReader::Document(pages) => u64::from(pages.checkpoint.covered_units()),
         }
     }
 
@@ -188,7 +188,7 @@ impl ProgressiveSource {
     pub(super) fn total_units(&self) -> u64 {
         match &self.reader {
             SourceReader::Bytes(_) => self.target.total_bytes(),
-            SourceReader::Pages(pages) => u64::from(pages.total.unwrap_or(0)),
+            SourceReader::Document(pages) => u64::from(pages.total.unwrap_or(0)),
         }
     }
 
@@ -196,7 +196,7 @@ impl ProgressiveSource {
     pub(super) fn still_current(&self, policy: &rc_core::policy::Policy, now: i64) -> bool {
         match &self.reader {
             SourceReader::Bytes(_) => self.target.validate(policy, now).is_ok(),
-            SourceReader::Pages(pages) => pages
+            SourceReader::Document(pages) => pages
                 .revision
                 .as_deref()
                 .and_then(|revision| revision.strip_prefix("sha256:"))
@@ -241,7 +241,7 @@ impl ProgressiveSource {
                     range,
                     total,
                 },
-                SourceReader::Pages(source),
+                SourceReader::Document(source),
             ) => source
                 .checkpoint
                 .accept(range, pages, *total, report, budget),
@@ -256,19 +256,19 @@ impl ProgressiveSource {
     fn coverage(&self, commit: &AttemptCommit) -> RangeCoverage {
         match (&self.reader, commit) {
             (SourceReader::Bytes(checkpoint), _) => RangeCoverage::Bytes(checkpoint.clone()),
-            (SourceReader::Pages(source), AttemptCommit::Pages { range, total, .. }) => {
-                RangeCoverage::Pages {
+            (SourceReader::Document(source), AttemptCommit::Pages { range, total, .. }) => {
+                RangeCoverage::Document {
                     checkpoint: source.checkpoint.clone(),
                     revision: source.revision.clone(),
-                    first: range.first_page,
-                    last: range.last_page,
+                    first: range.first_unit,
+                    last: range.last_unit,
                     total: *total,
                 }
             }
             // A byte commit cannot describe a page source. Reporting an empty page checkpoint is
             // the only answer that claims nothing.
-            (SourceReader::Pages(_), _) => RangeCoverage::Pages {
-                checkpoint: PageCheckpoint::new(),
+            (SourceReader::Document(_), _) => RangeCoverage::Document {
+                checkpoint: UnitCheckpoint::new(SourceUnit::Pages),
                 revision: None,
                 first: 1,
                 last: 0,
@@ -280,14 +280,14 @@ impl ProgressiveSource {
     /// True when this source is a document that cannot be read at all.
     pub(super) fn is_unreadable(&self) -> bool {
         match &self.reader {
-            SourceReader::Pages(pages) => pages.unreadable.is_some(),
+            SourceReader::Document(pages) => pages.unreadable.is_some(),
             SourceReader::Bytes(_) => false,
         }
     }
 
     pub(super) fn mark_unreadable(&mut self, reason: Unreadable) {
         self.clear_reader();
-        if let SourceReader::Pages(pages) = &mut self.reader {
+        if let SourceReader::Document(pages) = &mut self.reader {
             pages.unreadable = Some(reason);
         }
         self.findings.clear();
@@ -307,7 +307,7 @@ impl ProgressiveSource {
     pub(super) fn byte_checkpoint(&self) -> Option<&AnalysisCheckpoint> {
         match &self.reader {
             SourceReader::Bytes(checkpoint) => Some(checkpoint),
-            SourceReader::Pages(_) => None,
+            SourceReader::Document(_) => None,
         }
     }
 
@@ -328,7 +328,7 @@ impl ProgressiveSource {
     pub(super) fn clear_reader(&mut self) {
         match &mut self.reader {
             SourceReader::Bytes(checkpoint) => checkpoint.invalidate(),
-            SourceReader::Pages(pages) => {
+            SourceReader::Document(pages) => {
                 pages.checkpoint.restart();
                 pages.revision = None;
                 pages.document = None;
@@ -344,13 +344,13 @@ impl ProgressiveSource {
                 *current = checkpoint;
             }
             (
-                RangeCoverage::Pages {
+                RangeCoverage::Document {
                     checkpoint,
                     revision,
                     total,
                     ..
                 },
-                SourceReader::Pages(pages),
+                SourceReader::Document(pages),
             ) => {
                 pages.checkpoint = checkpoint;
                 pages.revision = revision;
@@ -363,7 +363,7 @@ impl ProgressiveSource {
     }
 }
 
-/// The reader a selected path gets: page ranges for a document, byte ranges for text.
+/// The reader a selected path gets: its own units for a document, byte ranges for text.
 ///
 /// The decision is made from the file's own bytes rather than its name, and it is made once, when the
 /// turn is frozen, so no later request can change how a source is read.
@@ -375,9 +375,9 @@ fn reader_for(
     if captured_document_format(target, policy, now)?.is_none() {
         return Ok(SourceReader::Bytes(AnalysisCheckpoint::default()));
     }
-    Ok(SourceReader::Pages(Box::new(PageSource {
+    Ok(SourceReader::Document(Box::new(DocumentSource {
         total: None,
-        checkpoint: PageCheckpoint::new(),
+        checkpoint: UnitCheckpoint::new(SourceUnit::Pages),
         revision: None,
         document: None,
         unreadable: None,
@@ -900,7 +900,7 @@ impl ProgressivePass {
         emit: &mut dyn FnMut(ChatEvent),
     ) -> Result<(), RoundError> {
         for source in &mut self.session.sources {
-            let SourceReader::Pages(pages) = &mut source.reader else {
+            let SourceReader::Document(pages) = &mut source.reader else {
                 continue;
             };
             if source.failed.is_some() || pages.document.is_some() || pages.unreadable.is_some() {
@@ -1072,7 +1072,7 @@ impl ProgressivePass {
                     },
                 })
             }
-            SourceReader::Pages(pages) => {
+            SourceReader::Document(pages) => {
                 let (Some(document), Some(total)) = (pages.document.clone(), pages.total) else {
                     // Not opened, or opened and refused: either way there is nothing to read.
                     return Err(AttemptRefusal::SourceStopped);
@@ -1101,7 +1101,7 @@ impl ProgressivePass {
                         return Err(AttemptRefusal::RetryBelow(smaller));
                     }
                 };
-                let first = input.first_page();
+                let first = input.first_unit();
                 if first > total {
                     return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
                 }
@@ -1109,7 +1109,7 @@ impl ProgressivePass {
                 // the refusal that names its size comes from the schedule and not from the reader.
                 // A page larger than the slack itself is refused by the reader, which names the
                 // page and the bound.
-                let max_bytes = input.available_for_pages().saturating_add(PAGE_SLACK_BYTES);
+                let max_bytes = input.available_for_units().saturating_add(PAGE_SLACK_BYTES);
                 if target
                     .validate(&round.policy, chrono::Utc::now().timestamp())
                     .is_err()
@@ -1143,7 +1143,7 @@ impl ProgressivePass {
                 if read.pages.is_empty() {
                     return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
                 }
-                let room = input.available_for_pages();
+                let room = input.available_for_units();
                 let mut chosen = Vec::new();
                 let mut used = 0usize;
                 for page in read.pages {
@@ -1151,9 +1151,9 @@ impl ProgressivePass {
                         break;
                     }
                     used += page.bytes();
-                    chosen.push(PageText::new(page.number, page.text));
+                    chosen.push(UnitText::new(page.number, page.text));
                 }
-                let request = match input.with_pages(&chosen) {
+                let request = match input.with_units(&chosen) {
                     Ok(request) => request,
                     Err((error, refusal)) => {
                         emit(ChatEvent::AnalysisRangeRefused(refusal));
@@ -1196,7 +1196,7 @@ impl ProgressivePass {
             let expected = resume_fingerprints.as_ref().map(|digests| &digests[index]);
             let checkpoint = match &source.reader {
                 SourceReader::Bytes(checkpoint) => Some(checkpoint),
-                SourceReader::Pages(_) => None,
+                SourceReader::Document(_) => None,
             };
             let Some(checkpoint) = checkpoint else {
                 if source.failed.is_none() && !source.findings.is_empty() {
@@ -1298,8 +1298,8 @@ enum AttemptCommit {
         total: u64,
     },
     Pages {
-        pages: Vec<PageText>,
-        range: rc_runtime::document_analysis::PageRange,
+        pages: Vec<UnitText>,
+        range: rc_runtime::document_analysis::UnitRange,
         total: u32,
     },
 }
@@ -1316,8 +1316,8 @@ impl AttemptCommit {
                 end: range.next_offset,
             },
             AttemptCommit::Pages { range, .. } => rc_runtime::workspace_synthesis::RangeSpan {
-                start: u64::from(range.first_page.saturating_sub(1)),
-                end: u64::from(range.last_page),
+                start: u64::from(range.first_unit.saturating_sub(1)),
+                end: u64::from(range.last_unit),
             },
         }
     }

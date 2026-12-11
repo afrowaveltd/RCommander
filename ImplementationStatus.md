@@ -13,6 +13,68 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 the schedule counts the document's own unit (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the two verification slices above. The progressive document schedule is
+no longer page-shaped: it takes the unit the document is divided into, and every
+sentence it builds — the reading instructions, the section labels, the coverage
+lines, the "last unit" note and the missing-text note — reads that unit. A Word
+document is scheduled and worded in sections; nothing in this build produces one
+yet, which is what the next slice adds.
+
+This is the first half of the Office/OpenDocument plan
+([design note](Docs/OfficeExtractionDesign-2026-12-11.md)), and it is first
+because the alternative was worse: an extractor that produced sections while the
+engine called them pages would tell the owner "3 of 12 pages" about a file with
+no pages. The unit already existed in the contract — `LogicalLocation::{Page,
+Section, SheetRange, Slide}` — but the analysis engine had the word baked into
+its type names, its prompts and its progress.
+
+`rc_runtime::document_analysis` now schedules `UnitText`/`UnitRange`/
+`UnitCheckpoint`/`UnitInput`/`UnitRequest` around a `SourceUnit`, with
+`UnitText::named` carrying the document's own name for a place (a section
+heading, a cell range) beside its position. `SourceUnit` gained `Sections` with
+its singular, plural and sentence-initial nouns; `AnalysisSource` stores the
+unit with its coverage instead of assuming pages, and `SetCoverage` reports the
+shared document unit or `None` for a mixed set. The application's `AnalysisUnit`
+gained `Sections`, and the transcript names a committed range in its document's
+unit.
+
+Pages had to stay byte-identical, and they are: the ten existing page-schedule
+tests and the application's page analysis tests pass unchanged, including every
+assertion on the exact page sentences ("Document pages: 12", "pages 1–3",
+"This is the last page of the document", "(no text layer on this page)").
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib document_analysis` | 12 passed, 0 failed, 0 ignored (10 pre-existing page tests unchanged, 2 new section tests) |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib model::chat` | 224 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 14 passed, 0 failed, 0 ignored |
+| `cargo test --locked --workspace` | 3,524 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,501 passed, 0 failed, 21 ignored (second run; see below) |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+The first all-targets run failed once in
+`model::sessions::tests::lockout_refuses_interactive_and_headless_connection_before_worker_starts`
+with `Attempt::begin` returning `Busy`, a different subsystem (the account lock
+guard, `rc-core::auth_guard`). It passes in isolation and on a full re-run, and
+nothing in this slice touches it; it is recorded as an observed intermittent
+failure, not as a pass.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and synthetic fixtures. No
+extractor, model or provider is involved: this slice is the engine's vocabulary.
+
+**Remaining acceptance.** The section schedule is exercised only by direct
+runtime tests; the application still produces page schedules, because the only
+document reader is the PDF one. The Office extractors, the `Slides` and
+`SheetRanges` units, OCR, workspace page/section persistence and native Windows
+PDF acceptance remain open, so STAB.4 stays partial.
+
+---
+
 ## 2026-12-11 — STAB.4 Create document revalidates its evidence (partial)
 
 Implemented and verified locally on `development/saturday-workspace-followup`

@@ -104,6 +104,7 @@ pub(super) fn controls(
         let key = match measured.unit {
             AnalysisUnit::Bytes => "ai.chat.analysis_coverage",
             AnalysisUnit::Pages => "ai.chat.analysis_coverage_pages",
+            AnalysisUnit::Sections => "ai.chat.analysis_coverage_sections",
             AnalysisUnit::Sources => "ai.chat.analysis_sources_coverage",
         };
         model.tf(
@@ -122,6 +123,7 @@ pub(super) fn controls(
         (true, _) => {
             let key = match measured.unit {
                 AnalysisUnit::Pages => "workspace.read_complete_pages",
+                AnalysisUnit::Sections => "workspace.read_complete_sections",
                 _ => "workspace.read_complete",
             };
             model.tf(key, &[("total", &total.to_string())])
@@ -130,6 +132,7 @@ pub(super) fn controls(
             let key = match measured.unit {
                 AnalysisUnit::Bytes => "workspace.read_percent",
                 AnalysisUnit::Pages => "workspace.read_percent_pages",
+                AnalysisUnit::Sections => "workspace.read_percent_sections",
                 AnalysisUnit::Sources => "workspace.read_percent_sources",
             };
             model.tf(
@@ -321,6 +324,7 @@ pub(super) fn details(
                     (true, AnalysisUnit::Pages) => "workspace.read_complete_pages",
                     (true, _) => "workspace.read_complete",
                     (false, AnalysisUnit::Pages) => "workspace.read_progress_pages",
+                    (false, AnalysisUnit::Sections) => "workspace.read_progress_sections",
                     (false, AnalysisUnit::Sources) => "workspace.read_progress_sources",
                     (false, AnalysisUnit::Bytes) => "workspace.read_progress",
                 };
@@ -570,6 +574,9 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
             }
             let hint = match source.unit {
                 rc_runtime::analysis_sources::SourceUnit::Pages => "ai.chat.source_pages_hint",
+                rc_runtime::analysis_sources::SourceUnit::Sections => {
+                    "ai.chat.source_sections_hint"
+                }
                 rc_runtime::analysis_sources::SourceUnit::Bytes => "ai.chat.source_bytes_hint",
             };
             ui.add(egui::Label::new(RichText::new(source_progress(model, source)).small()).wrap())
@@ -664,6 +671,12 @@ fn source_progress(model: &Model, source: &ChatAnalysisSource) -> String {
         rc_runtime::analysis_sources::SourceUnit::Pages if source.total == 0 => String::new(),
         rc_runtime::analysis_sources::SourceUnit::Pages => {
             model.tf("ai.chat.source_pages", &counts)
+        }
+        // The same rule as pages: a document's section count is unknown until it has been opened,
+        // so the row says nothing rather than inventing a total.
+        rc_runtime::analysis_sources::SourceUnit::Sections if source.total == 0 => String::new(),
+        rc_runtime::analysis_sources::SourceUnit::Sections => {
+            model.tf("ai.chat.source_sections", &counts)
         }
         rc_runtime::analysis_sources::SourceUnit::Bytes => {
             model.tf("ai.chat.source_bytes", &counts)

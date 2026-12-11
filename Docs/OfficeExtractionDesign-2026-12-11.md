@@ -1,6 +1,10 @@
 # Office and OpenDocument extraction — design for STAB.4's next slices
 
-Status: **design only. Nothing in this note is implemented or verified.**
+Status: **design, partly implemented.** Slice t1 (the unit schedule) is
+implemented and verified; t2–t5 (the extractors) are not written. The status
+entry for t1 records its evidence. Everything below about the extractors is
+still design.
+
 Written 2026-12-11 on `development/saturday-workspace-followup` after the
 PDF extraction slice `e8d9ebd`. It records what was investigated, the
 decision the investigation supports, and how the work should be sliced, so
@@ -85,6 +89,16 @@ So the first slice is not an extractor. It is:
 That slice is verifiable without any extractor, which is exactly why it is
 first: it can be finished and tested on its own.
 
+**Implemented** (see the status entry `STAB.4 the schedule counts the
+document's own unit`): `UnitText`/`UnitRange`/`UnitCheckpoint`/`UnitInput`/
+`UnitRequest` around `SourceUnit`, `SourceUnit::Sections` with its nouns, the
+per-source unit stored with its coverage, the set-level shared unit, the
+application's `AnalysisUnit::Sections` and a unit-aware committed-range label.
+Done for sections only; `Slides` and `SheetRanges` arrive with the extractors
+that produce them, so the vocabulary never holds a unit nothing can emit. The
+page schedule's output is byte-identical to before (its ten tests and the
+application's page tests pass unchanged).
+
 ## Then the extractors, one format family per slice
 
 Each slice reads the document through `Source::pin` — the private working copy
@@ -93,6 +107,8 @@ revision names the bytes it read. Each returns `Extraction` with `Coverage`
 counted in its own unit, `Unsupported::OcrRequired` never claimed (a container
 with no text layer is a *malformed or empty* document, not a scan), and
 `DocumentError` vocabulary shared with the PDF path.
+
+The slices below are all **not implemented**.
 
 | Slice | Format | Unit | Where the text is | Notes |
 | --- | --- | --- | --- | --- |

@@ -297,8 +297,13 @@ fn a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes() {
     assert_eq!(progress.1, 3, "every page has a committed report");
     let coverage = model.chat_analysis_coverage().unwrap();
     assert!(coverage.complete);
-    assert_eq!(coverage.total_pages, 3);
-    assert_eq!(coverage.covered_pages, 3);
+    assert_eq!(coverage.total_units, 3);
+    assert_eq!(coverage.covered_units, 3);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages),
+        "a PDF is counted in pages, and the set says so"
+    );
     // The source list in the panel shows the same progress, in the same unit.
     let listed = model.chat_analysis_sources();
     assert_eq!(
@@ -702,6 +707,27 @@ fn creating_a_document_refuses_a_text_source_that_changed_after_its_analysis() {
         calls.lock().unwrap().len(),
         analysed,
         "a refused composition must not reach the provider"
+    );
+}
+
+/// A range is named in the unit of the document it came from.
+///
+/// The sentence a finding is attributed with is the one the owner can find the place by: a PDF says
+/// pages, a word-processing document says sections, and neither borrows the other's noun. The unit
+/// travels with the checkpoint, so this is decided by the document and not by the surface.
+#[test]
+fn a_range_is_named_in_its_own_documents_unit() {
+    use rc_runtime::analysis_sources::SourceUnit;
+    let (model, _calls, _dir) = page_model();
+    assert_eq!(model.range_unit_label(SourceUnit::Pages, 3, 5), "pages 3–5");
+    assert_eq!(model.range_unit_label(SourceUnit::Pages, 7, 7), "page 7");
+    assert_eq!(
+        model.range_unit_label(SourceUnit::Sections, 2, 4),
+        "sections 2–4"
+    );
+    assert_eq!(
+        model.range_unit_label(SourceUnit::Sections, 1, 1),
+        "section 1"
     );
 }
 

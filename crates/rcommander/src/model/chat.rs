@@ -1044,8 +1044,8 @@ pub(crate) struct SynthesisLimit {
 #[derive(Clone, Debug)]
 pub(crate) enum RangeCoverage {
     Bytes(AnalysisCheckpoint),
-    Pages {
-        checkpoint: rc_runtime::document_analysis::PageCheckpoint,
+    Document {
+        checkpoint: rc_runtime::document_analysis::UnitCheckpoint,
         revision: Option<std::sync::Arc<str>>,
         first: u32,
         last: u32,
@@ -1058,6 +1058,8 @@ pub(crate) enum RangeCoverage {
 pub enum AnalysisUnit {
     Bytes,
     Pages,
+    /// Heading-delimited sections of a word-processing document.
+    Sections,
     /// Several kinds of source in one set: the counts are sources, not units.
     Sources,
 }
@@ -2033,12 +2035,34 @@ impl Model {
     /// A single page is "page 7"; a range is "pages 7–9". The word is repeated rather than abbreviated
     /// so a translated line reads as a phrase in every language, and the numbers are the document's
     /// own page numbers rather than offsets into its container.
-    pub(crate) fn range_pages_label(&self, first: u32, last: u32) -> String {
+    /// The committed range named in the document's own unit.
+    ///
+    /// A page range is never named in bytes, and a section range is never named in pages: the noun a
+    /// finding is attributed with is the one the owner can find the place by.
+    pub(crate) fn range_unit_label(
+        &self,
+        unit: rc_runtime::analysis_sources::SourceUnit,
+        first: u32,
+        last: u32,
+    ) -> String {
+        use rc_runtime::analysis_sources::SourceUnit;
+        let (one, many) = match unit {
+            SourceUnit::Pages => ("workspace.read_range_page", "workspace.read_range_pages"),
+            SourceUnit::Sections => (
+                "workspace.read_range_section",
+                "workspace.read_range_sections",
+            ),
+            // A byte range has its own sentence, and a document range is never counted in bytes.
+            SourceUnit::Bytes => ("workspace.read_range_page", "workspace.read_range_pages"),
+        };
         if first == last {
-            self.tf("workspace.read_range_page", &[("page", &first.to_string())])
+            self.tf(
+                one,
+                &[("page", &first.to_string()), ("number", &first.to_string())],
+            )
         } else {
             self.tf(
-                "workspace.read_range_pages",
+                many,
                 &[("start", &first.to_string()), ("end", &last.to_string())],
             )
         }
@@ -2177,6 +2201,9 @@ impl Model {
                     match shared {
                         rc_runtime::analysis_sources::SourceUnit::Bytes => AnalysisUnit::Bytes,
                         rc_runtime::analysis_sources::SourceUnit::Pages => AnalysisUnit::Pages,
+                        rc_runtime::analysis_sources::SourceUnit::Sections => {
+                            AnalysisUnit::Sections
+                        }
                     }
                 }
                 _ => AnalysisUnit::Sources,
@@ -4513,10 +4540,13 @@ impl Model {
                     // Built before the session is borrowed: the label is a translated sentence, and
                     // translating it through `self` while the session is borrowed mutably is the
                     // borrow checker's business, not a second fact about the range.
-                    let pages_label = match &coverage {
-                        RangeCoverage::Pages { first, last, .. } => {
-                            Some(self.range_pages_label(*first, *last))
-                        }
+                    let range_label = match &coverage {
+                        RangeCoverage::Document {
+                            checkpoint,
+                            first,
+                            last,
+                            ..
+                        } => Some(self.range_unit_label(checkpoint.unit(), *first, *last)),
                         RangeCoverage::Bytes(_) => None,
                     };
                     if let Some(progress) = &mut self.chat_session.progressive {
@@ -4539,7 +4569,7 @@ impl Model {
                             // The finding and its span arrive as one record, so the session's
                             // evidence cannot drift from the bytes it describes.
                             entry.findings.push(finding.clone());
-                            range_line = pages_label.clone().unwrap_or_default();
+                            range_line = range_label.clone().unwrap_or_default();
                         }
                         // The conversation's set keeps its own view, so the panel's
                         // per-source progress is the pipeline's real coverage.
@@ -4549,8 +4579,18 @@ impl Model {
                                     .sources
                                     .record_checkpoint(source, checkpoint);
                             }
-                            RangeCoverage::Pages { last, total, .. } => {
-                                self.chat_session.sources.record_pages(source, last, total);
+                            RangeCoverage::Document {
+                                checkpoint,
+                                last,
+                                total,
+                                ..
+                            } => {
+                                self.chat_session.sources.record_document_progress(
+                                    source,
+                                    checkpoint.unit(),
+                                    last,
+                                    total,
+                                );
                             }
                         }
                         progress.preferred_output_tokens = Some(output_tokens);
@@ -4708,6 +4748,7 @@ impl Model {
                     let text = if partial && let Some(measured) = self.chat_original_progress() {
                         let key = match measured.unit {
                             AnalysisUnit::Pages => "workspace.synthesis.partial_pages",
+                            AnalysisUnit::Sections => "workspace.synthesis.partial_sections",
                             AnalysisUnit::Sources => "workspace.synthesis.partial_sources",
                             AnalysisUnit::Bytes => "workspace.synthesis.partial",
                         };

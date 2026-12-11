@@ -1,3 +1,30 @@
+## 2026-12-11 — STAB.4 the schedule counts the document's own unit
+
+Continued the plan from the handoff below. The progressive document schedule
+now takes the unit the document is divided into, and every sentence it builds —
+reading instructions, section labels, coverage lines, the last-unit note, the
+missing-text note — is generated from that unit. A word-processing document is
+scheduled and worded in sections; nothing produces one yet, which is the next
+slice. Pages are byte-identical: their ten schedule tests and the application's
+page-analysis tests pass unchanged.
+
+This was the first half of the Office/OpenDocument plan in
+[Docs/OfficeExtractionDesign-2026-12-11.md](Docs/OfficeExtractionDesign-2026-12-11.md),
+and deliberately the first half: an extractor that emitted sections while the
+engine called them pages would report "3 of 12 pages" about a file that has no
+pages. [Implementation status](ImplementationStatus.md#2026-12-11--stab4-the-schedule-counts-the-documents-own-unit-partial)
+
+Local gates: workspace tests 3,524 passed with 21 opt-in ignores, all-targets
+3,501, formatting and strict Clippy clean. One run of the all-targets suite hit
+`model::sessions::tests::lockout_refuses_interactive_and_headless_connection_before_worker_starts`
+failing with `Busy` from `rc_core::auth_guard` — a different subsystem, which
+passes in isolation and on re-run. It is recorded as an intermittent failure
+rather than dismissed, and worth a look by whoever owns the account lock guard.
+
+Next: slice t2 of the design note — the DOCX extractor through `Source::pin`,
+which is what finally produces a section-shaped document end to end, and then
+XLSX/PPTX and ODF with their own units.
+
 ## 2026-12-11 — Shift handoff after two STAB.4 verification slices
 
 The branch `development/saturday-workspace-followup` is clean and synchronized
