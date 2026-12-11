@@ -12,7 +12,9 @@ mod synthesis;
 
 use super::generation::AnalysisContextDiagnostics;
 use super::{ChatEvent, RangeCommit, RangeCoverage};
-use crate::model::toolchat::{RoundError, RoundReply, ToolRound, run_tool_loop};
+use crate::model::toolchat::{
+    DocumentRangeError, RoundError, RoundReply, ToolRound, run_tool_loop,
+};
 use rc_core::generation::WorkingContextSource;
 use rc_core::original_text::{TextRead, TextTarget};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
@@ -64,6 +66,8 @@ pub(super) struct PageSource {
     /// not happen on the thread drawing the window.
     pub total: Option<u32>,
     pub checkpoint: PageCheckpoint,
+    /// The digest of the pages' source, retained when the worker handle closes.
+    revision: Option<Arc<str>>,
     /// The opened document, shared by every clone of this session so one turn opens it once.
     pub document: Option<Arc<PdfText>>,
     /// Set when the document cannot be read at all. The reason is a key in the viewer's own
@@ -183,16 +187,7 @@ impl ProgressiveSource {
     }
 
     fn invalidate(&mut self, emit: &mut dyn FnMut(ChatEvent)) {
-        match &mut self.reader {
-            SourceReader::Bytes(checkpoint) => checkpoint.invalidate(),
-            SourceReader::Pages(pages) => {
-                pages.checkpoint.restart();
-                // A document that changed under the run has different pages, so the opened
-                // extraction is discarded rather than reused with an old page count.
-                pages.document = None;
-                pages.total = None;
-            }
-        }
+        self.clear_reader();
         self.findings.clear();
         self.completed = false;
         self.failed = Some(AnalysisError::SourceChanged);
@@ -242,6 +237,7 @@ impl ProgressiveSource {
             (SourceReader::Pages(source), AttemptCommit::Pages { range, total, .. }) => {
                 RangeCoverage::Pages {
                     checkpoint: source.checkpoint.clone(),
+                    revision: source.revision.clone(),
                     first: range.first_page,
                     last: range.last_page,
                     total: *total,
@@ -251,6 +247,7 @@ impl ProgressiveSource {
             // the only answer that claims nothing.
             (SourceReader::Pages(_), _) => RangeCoverage::Pages {
                 checkpoint: PageCheckpoint::new(),
+                revision: None,
                 first: 1,
                 last: 0,
                 total: 0,
@@ -293,6 +290,7 @@ impl ProgressiveSource {
             SourceReader::Bytes(checkpoint) => checkpoint.invalidate(),
             SourceReader::Pages(pages) => {
                 pages.checkpoint.restart();
+                pages.revision = None;
                 pages.document = None;
                 pages.total = None;
             }
@@ -307,11 +305,15 @@ impl ProgressiveSource {
             }
             (
                 RangeCoverage::Pages {
-                    checkpoint, total, ..
+                    checkpoint,
+                    revision,
+                    total,
+                    ..
                 },
                 SourceReader::Pages(pages),
             ) => {
                 pages.checkpoint = checkpoint;
+                pages.revision = revision;
                 pages.total = Some(total);
             }
             // A worker and a session that disagree about the reader is a defect, not a state to
@@ -339,6 +341,7 @@ fn reader_for(path: &std::path::Path, workspace: bool) -> SourceReader {
     SourceReader::Pages(Box::new(PageSource {
         total: None,
         checkpoint: PageCheckpoint::new(),
+        revision: None,
         document: None,
         unreadable,
     }))
@@ -858,37 +861,19 @@ impl ProgressivePass {
         control: &StreamControl,
         emit: &mut dyn FnMut(ChatEvent),
     ) -> Result<(), RoundError> {
-        for position in 0..self.session.sources.len() {
-            // A document is opened when this pass has no extraction for it: the first pass, and
-            // every later dispatch, because the opened handle is the worker's and does not survive
-            // the turn. Reopening is also the page-count check: a document that changed under a
-            // continuation has a different page count, and its page checkpoint describes pages that
-            // are no longer there.
-            let opening = {
-                let source = &self.session.sources[position];
-                match &source.reader {
-                    SourceReader::Pages(pages)
-                        if pages.document.is_none() && pages.unreadable.is_none() =>
-                    {
-                        Some((
-                            source.id,
-                            source.name.clone(),
-                            source.target.clone(),
-                            pages.total,
-                        ))
-                    }
-                    _ => None,
-                }
-            };
-            let Some((id, name, target, previous_total)) = opening else {
+        for source in &mut self.session.sources {
+            let SourceReader::Pages(pages) = &mut source.reader else {
                 continue;
             };
+            if source.failed.is_some() || pages.document.is_some() || pages.unreadable.is_some() {
+                continue;
+            }
             // The same policy revalidation a byte read goes through before it is allowed to look at
             // the file: a source the owner removed or a policy that changed since approval must not
             // be read because it was approved a minute ago.
             let now = chrono::Utc::now().timestamp();
-            if target.validate(&round.policy, now).is_err() {
-                self.session.sources[position].invalidate(emit);
+            if source.target.validate(&round.policy, now).is_err() {
+                source.invalidate(emit);
                 continue;
             }
             round
@@ -897,35 +882,39 @@ impl ProgressivePass {
             // The extractor has its own deadline; this flag makes an already-cancelled turn read
             // nothing at all rather than start an extraction it will discard.
             let cancel = AtomicBool::new(control.is_cancelled());
-            let mut changed = false;
-            match PdfText::open(target.path(), &cancel) {
+            match PdfText::open(source.target.path(), &cancel) {
                 Ok(document) => {
                     let total = document.pages();
-                    changed = previous_total.is_some_and(|previous| previous != total);
-                    if let SourceReader::Pages(pages) = &mut self.session.sources[position].reader {
+                    let revision = document.source().revision.as_str();
+                    // A continuation keeps its page checkpoint but opens a fresh worker handle.
+                    // An unchanged page count can still describe a different revision.
+                    if pages.revision.as_deref().is_some_and(|old| old != revision)
+                        || pages.total.is_some_and(|old| old != total)
+                    {
+                        source.invalidate(emit);
+                    } else {
                         pages.total = Some(total);
+                        pages.revision = Some(Arc::from(revision));
                         pages.document = Some(Arc::new(document));
                     }
                 }
+                Err(rc_viewer::DocumentError::Changed) => source.invalidate(emit),
                 Err(error) => {
                     let unreadable = unreadable_of(&error);
-                    if let SourceReader::Pages(pages) = &mut self.session.sources[position].reader {
-                        pages.unreadable = Some(unreadable);
-                    }
+                    pages.checkpoint.restart();
+                    pages.revision = None;
+                    pages.total = None;
+                    pages.unreadable = Some(unreadable);
+                    source.findings.clear();
+                    source.completed = false;
                     emit(ChatEvent::AnalysisSourceUnreadable {
-                        source: id,
-                        name,
+                        source: source.id,
+                        name: source.name.clone(),
                         key: unreadable.key,
                         component: unreadable.component,
                         obtain: unreadable.obtain,
                     });
                 }
-            }
-            if changed {
-                // The page count moved, so the checkpoint covers pages of a document that no longer
-                // exists. Discarding it is the same decision a byte reader makes when the bytes it
-                // covered are not the bytes in the file any more.
-                self.session.sources[position].invalidate(emit);
             }
         }
         Ok(())
@@ -1102,7 +1091,13 @@ impl ProgressivePass {
                     control,
                 ) {
                     Ok(read) => read,
-                    Err(error) => return Err(AttemptRefusal::Message(error)),
+                    Err(DocumentRangeError::Changed) => {
+                        source.invalidate(emit);
+                        return Err(AttemptRefusal::SourceStopped);
+                    }
+                    Err(DocumentRangeError::Message(message)) => {
+                        return Err(AttemptRefusal::Message(message));
+                    }
                 };
                 if read.pages.is_empty() {
                     return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));

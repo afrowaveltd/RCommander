@@ -8,13 +8,18 @@ use rc_core::original_text::{MAX_ANALYSIS_RANGE_BYTES, MAX_TEXT_BYTES, TextRead,
 use rc_core::policy::Policy;
 use rc_llm::StreamControl;
 use rc_runtime::{ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
-use rc_viewer::PdfText;
+use rc_viewer::{DocumentError, PdfText};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 pub(super) const SERVER: &str = rc_runtime::native::BUILTIN_SERVER;
 pub(super) const TOOL: &str = "read_selected_text";
+
+pub(in crate::model) enum DocumentRangeError {
+    Changed,
+    Message(String),
+}
 
 struct OriginalReadTransport {
     /// The approved set, by the path spelling the model was given. A path that is not
@@ -329,7 +334,7 @@ impl ToolRound {
         max_bytes: usize,
         connection: Option<&str>,
         control: &StreamControl,
-    ) -> Result<super::document::PageRead, String> {
+    ) -> Result<super::document::PageRead, DocumentRangeError> {
         let mut request = ToolCallRequest::new(
             format!(
                 "analysis-document-{}-{}",
@@ -359,10 +364,21 @@ impl ToolRound {
             || chrono::Utc::now().timestamp(),
             || self.admit(control),
         ) {
-            ToolOutcome::Ran { result, .. } => super::document::PageRead::from_json(&result),
-            ToolOutcome::Denied { denial, .. } => Err(denial.message),
-            ToolOutcome::NeedsApproval { question, .. } => Err(question),
-            ToolOutcome::Failed { error, .. } => Err(error),
+            ToolOutcome::Ran { result, .. } => {
+                super::document::PageRead::from_json(&result).map_err(DocumentRangeError::Message)
+            }
+            ToolOutcome::Denied { denial, .. } => Err(DocumentRangeError::Message(denial.message)),
+            ToolOutcome::NeedsApproval { question, .. } => {
+                Err(DocumentRangeError::Message(question))
+            }
+            // Only the local page reader can produce this failure. Recover its change error
+            // from the canonical description at the broker's string-error boundary.
+            ToolOutcome::Failed { error, .. }
+                if error == super::document::describe(&DocumentError::Changed) =>
+            {
+                Err(DocumentRangeError::Changed)
+            }
+            ToolOutcome::Failed { error, .. } => Err(DocumentRangeError::Message(error)),
         }
     }
 }

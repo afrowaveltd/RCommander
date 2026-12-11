@@ -29,6 +29,7 @@ pub(crate) use document::document_format;
 #[cfg(test)]
 pub(crate) use document::synthetic_pdf_pages;
 mod original;
+pub(super) use original::DocumentRangeError;
 
 use super::Model;
 use super::chat::ChatEvent;

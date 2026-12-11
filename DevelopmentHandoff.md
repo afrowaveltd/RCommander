@@ -1,3 +1,38 @@
+## 2026-12-11 — STAB.4 changed PDF revisions
+
+The GitHub branch `development/saturday-workspace-followup` was clean and
+synchronized at `6808e47` when this continuation began. It carried the
+progressive PDF reader and the POL.0 documentation through PR #83. No
+open PR overlapped this work. The slice uses the existing broker,
+extractor and source failure event. The app drops active coverage and
+findings when a PDF changes, and compares the SHA-256 revision on
+Continue. The change is documented in the English and Czech chat help
+and reported in English, Czech and Arabic. The regression and gate
+evidence is in [ImplementationStatus.md](ImplementationStatus.md).
+
+The existing workspace checkpoint recovery test also hit its documented
+lock failure in both initial workspace runs. The checkpoint store now
+releases its OS lock explicitly on drop. A Linux regression verifies
+exclusive ownership and immediate release with a duplicate descriptor
+still open.
+
+Linux workspace and all-targets suites passed with 3,505 and 3,482 tests
+respectively, with 21 opt-in ignores in each. Formatting, strict Clippy,
+the release build and the Windows GNU cross-check passed. Hosted
+verification and native Windows PDF acceptance have separate gates.
+
+Next, reproduce the missing workspace PDF refusal through **Process with
+agent** for both a small and a large PDF. The bounded workspace prompt
+attempts a text read before classifying the copy. The progressive reader
+records `workspace.read_document_pending` but skips the source before
+emitting `AnalysisSourceUnreadable`. Verify the reason reaches the user,
+container bytes stay out of provider requests and the journal only
+credits ranges actually read. Include a mixed PDF and text selection.
+Page-aware workspace persistence remains a separate change.
+Check the metadata-preserving rewrite boundary before claiming full
+source-versioned PDF synthesis. Office extraction, STAB.5 research and
+STAB.6 attribution remain in the roadmap.
+
 ## 2026-12-10 — STAB.4 the page schedule reaches the analysis the owner runs
 
 On `development/saturday-workspace-followup` from `35e2b8a`, a PDF selected for *Analyze with AI* is

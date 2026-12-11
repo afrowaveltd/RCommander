@@ -186,7 +186,7 @@ struct Store {
     name: String,
     // OS locks are released on process exit, including a crash. Keep a stable
     // lock entry while publishing or discarding a checkpoint.
-    _lock: File,
+    lock: File,
 }
 
 impl Store {
@@ -216,7 +216,7 @@ impl Store {
         Ok(Self {
             directory,
             name: format!("{id}.json"),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -247,6 +247,29 @@ impl Store {
         }
         Ok(())
     }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // A child process can briefly inherit the handle before exec. Release
+        // the lock at the end of the store's lifetime even if a duplicate is open.
+        let _ = self.lock.unlock();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn checkpoint_lock_is_released_when_the_store_drops_with_a_duplicate_handle() {
+    let profile = tempfile::tempdir().unwrap();
+    let id = "workspace";
+    let store = Store::open(profile.path(), id).unwrap();
+    // A concurrent fork can retain this open file description until exec.
+    let inherited = store.lock.try_clone().unwrap();
+    assert!(Store::open(profile.path(), id).is_err());
+    drop(store);
+    let reopened = Store::open(profile.path(), id);
+    drop(inherited);
+    assert!(reopened.is_ok(), "dropping the store must release the lock");
 }
 
 fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {

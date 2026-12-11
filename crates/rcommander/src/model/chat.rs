@@ -1046,6 +1046,7 @@ pub(crate) enum RangeCoverage {
     Bytes(AnalysisCheckpoint),
     Pages {
         checkpoint: rc_runtime::document_analysis::PageCheckpoint,
+        revision: Option<std::sync::Arc<str>>,
         first: u32,
         last: u32,
         total: u32,

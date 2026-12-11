@@ -111,8 +111,14 @@ nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
 analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
 je dostupné v aktuálním chatu. Originál se pouze čte.
 
+Z vybraného PDF RCommander získává text pomocí Poppleru a uvádí pokrytí
+ve stránkách. Pokud se PDF mezi rozsahy nebo před pokračováním změní,
+uložené pokrytí a zjištění z něj se z probíhající analýzy vyřadí.
+Analýza ostatních vybraných zdrojů může pokračovat. Chcete-li zahrnout
+novou verzi PDF, vyberte ji a spusťte novou analýzu.
+
 Dokud zbývá nepřečtený obsah, volba **Shrnout dosud přečtené** sloučí
-potvrzená zjištění a označí odpověď ověřeným rozsahem v bajtech. Po částečné
+potvrzená zjištění a označí odpověď ověřeným rozsahem. Po částečné
 odpovědi lze pokračovat ve čtení. Dřívější odpověď zůstane v chatu se svým
 původním rozsahem. Volba **Ukončit analýzu** zastaví další čtení a slučování
 zjištění pro danou otázku a zachová dostupné výsledky.
@@ -129,7 +135,7 @@ zdroj a odešlete další otázku, chat zobrazí přesné cesty pro volby **Při
 a **Nahradit**. Volba platí pro zobrazené cesty i tehdy, když mezitím přejdete
 jinam. Volba **Ponechat stávající** si posouzený výběr zapamatuje. Odebraný
 zdroj se už nepoužije v dalších požadavcích ani při tvorbě dokumentu. V
-analýze ostatních zdrojů můžete pokračovat od potvrzené pozice v bajtech.
+analýze ostatních zdrojů můžete pokračovat od potvrzené pozice.
 
 Volbou **Odeslat** spustíte analýzu vybraných souborů na tomto zařízení.
 Chcete-li použít zapamatovaný vzdálený model, před odesláním zaškrtněte

@@ -16,6 +16,7 @@
 use super::*;
 use crate::model::chat::AnalysisUnit;
 use crate::model::{CommandOutcome, Panel, Side};
+use rc_runtime::analysis_sources::{SourceProblem, SourceState};
 
 /// Poppler is an optional program; a machine without it cannot read a PDF at all, and that is a
 /// different fact from this test failing.
@@ -33,6 +34,14 @@ fn report() -> Vec<u8> {
         "PAGE TWO: the audit opinion is unqualified.",
         "PAGE THREE: the appendix lists every adjustment.",
     ])
+}
+
+fn long_report(heading: &str) -> Vec<u8> {
+    let pages: Vec<String> = (1..=20)
+        .map(|number| format!("{heading} {number}: {}", "detail ".repeat(450)))
+        .collect();
+    let borrowed: Vec<&str> = pages.iter().map(String::as_str).collect();
+    crate::model::toolchat::synthetic_pdf_pages(&borrowed)
 }
 
 /// A model that answers every range request and records exactly what it was sent.
@@ -165,16 +174,8 @@ fn a_long_document_is_read_across_several_requests_without_repeating_a_page() {
     // reopen the document for, and the case where a page could be read twice if the checkpoint and
     // the extraction drifted apart.
     let page_count = 20u32;
-    let pages: Vec<String> = (1..=page_count)
-        .map(|number| format!("PAGE {number}: {}", "detail ".repeat(450)))
-        .collect();
-    let borrowed: Vec<&str> = pages.iter().map(String::as_str).collect();
     let (mut model, calls, dir) = page_model();
-    std::fs::write(
-        dir.path().join("long.pdf"),
-        crate::model::toolchat::synthetic_pdf_pages(&borrowed),
-    )
-    .unwrap();
+    std::fs::write(dir.path().join("long.pdf"), long_report("PAGE")).unwrap();
     mark(&mut model, dir.path(), "long.pdf");
     assert_eq!(model.analyze_original(), CommandOutcome::Ok);
     model.chat().input = "Summarize the report".into();
@@ -229,6 +230,111 @@ fn a_long_document_is_read_across_several_requests_without_repeating_a_page() {
     assert_eq!(
         (progress.1, progress.2),
         (u64::from(page_count), u64::from(page_count))
+    );
+}
+
+#[test]
+fn a_pdf_changed_between_ranges_is_dropped_while_other_sources_finish() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    let (entered, pending) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "A finding about this range.".into(),
+        calls: calls.clone(),
+        second_call: Some((entered, Mutex::new(resume))),
+    }));
+    let pdf = dir.path().join("a-report.pdf");
+    std::fs::write(&pdf, long_report("ORIGINAL REPORT")).unwrap();
+    std::fs::write(dir.path().join("b-notes.txt"), "Independent notes.").unwrap();
+    mark(&mut model, dir.path(), "a-report.pdf");
+    model.left.selection.toggle("b-notes.txt");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize both sources".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+
+    // Rewrite the PDF once its first range has been accepted, while inference for
+    // the other source holds the worker between PDF reads.
+    pending
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the other source was dispatched");
+    model.poll_chat();
+    {
+        let requests = calls.lock().unwrap();
+        assert!(requests[0].contains("ORIGINAL REPORT"));
+        assert!(requests[1].contains("Independent notes."));
+    }
+    assert!(model.chat_analysis_sources()[0].covered > 0);
+    std::fs::write(&pdf, long_report("REVISED REPORT")).unwrap();
+    release.send(()).unwrap();
+    settle(&mut model);
+
+    let sources = model.chat_analysis_sources();
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Changed)
+    );
+    assert_eq!(sources[0].covered, 0);
+    assert_eq!(sources[1].state, SourceState::Complete);
+    let progress = model.chat_session.progressive.as_ref().unwrap();
+    assert!(progress.sources[0].findings.is_empty());
+    assert_eq!(progress.sources[1].findings.len(), 1);
+    assert!(
+        calls.lock().unwrap()[2..].iter().all(|request| {
+            !request.contains("--- page ") && !request.contains("REVISED REPORT")
+        })
+    );
+}
+
+#[test]
+fn a_pdf_continuation_checks_the_revision_even_when_its_page_count_matches() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    let pdf = dir.path().join("long.pdf");
+    let before = long_report("ORIGINAL REPORT");
+    let after = long_report("MODIFIED REPORT");
+    assert_eq!(before.len(), after.len());
+    std::fs::write(&pdf, before).unwrap();
+    mark(&mut model, dir.path(), "long.pdf");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(model.chat_can_continue_analysis());
+    let sent = calls.lock().unwrap().len();
+    assert!(sent > 0);
+    assert!(model.chat_analysis_sources()[0].covered > 0);
+
+    std::fs::write(&pdf, after).unwrap();
+    // Supply a metadata-valid handle to exercise the content check on Unix as
+    // well, where the normal handle already detects the file's changed ctime.
+    let target = rc_core::original_text::TextTarget::capture(
+        &pdf,
+        &model.policy,
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap();
+    model.chat_session.progressive.as_mut().unwrap().sources[0].target = Arc::new(target);
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(calls.lock().unwrap().len(), sent);
+    assert!(!model.chat_can_continue_analysis());
+    assert!(model.chat_analysis_coverage().is_none());
+    assert!(model.chat_session.progressive.is_none());
+    let reason = model.t("workspace.read_changed");
+    assert!(
+        model
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains(&reason))
     );
 }
 

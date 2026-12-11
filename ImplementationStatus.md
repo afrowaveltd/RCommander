@@ -13,6 +13,77 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 invalidates analysis when a selected PDF changes (partial)
+
+On `development/saturday-workspace-followup` from `6808e47`, a PDF
+change reported by the extractor now reaches the progressive worker as
+`AnalysisError::SourceChanged`. The worker and window drop the source's
+active coverage and findings. The source list marks it as changed and any
+other selected sources can finish. Earlier transcript entries remain
+available for inspection.
+
+The page checkpoint travels with the extractor's SHA-256 revision.
+**Continue analysis** compares the reopened PDF's revision before sending
+another range, even if its page count is unchanged. The existing page
+extractor, tool broker and source-invalidation event handle the work.
+The changed-source message applies to both pages and text in the English,
+Czech and Arabic packs. The English and Czech chat help explain how to
+start an analysis of the revised PDF.
+
+Both application regressions failed on the baseline. A PDF rewritten while
+another source was in flight stayed in `Reading`. A same-size,
+same-page-count replacement passed the metadata-valid fixture's guard and
+triggered eight additional inference requests. The first regression checks
+that the PDF's active coverage and findings are cleared while the other
+source completes. The second keeps the metadata guard valid with a fresh
+fixture handle to exercise the content comparison on Linux and checks
+that Continue sends zero additional requests.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1, Poppler 25.03.0 and
+isolated temporary profiles. The PDFs are synthetic and inference is
+recorded locally.
+
+The first workspace and all-targets runs each stopped with 3,242 passes,
+one failure and 19 ignores. The existing
+`workspace_checkpoint_detects_changed_unread_bytes_before_resuming`
+test hit the lock contention previously recorded under UX.3d. A separate
+Linux regression reproduced a lock surviving the store's destruction
+while a duplicate descriptor remained open. The checkpoint store now
+explicitly unlocks when its last owner drops. The regression also verifies
+that a second store cannot acquire the lock while the first one owns it.
+Rust 1.97.1 provides `File::unlock` and uses `flock` on Linux.
+[Rust file lock documentation](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock),
+[Linux flock manual](https://man7.org/linux/man-pages/man2/flock.2.html).
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat` | 215 passed, 0 failed, 1 ignored local Ollama test. Includes all five PDF tests and the lock regression. |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 65 passed, 0 failed, 0 ignored before the lock fix |
+| `cargo test --locked -p rc-viewer` | 167 passed, 0 failed, 0 ignored before the lock fix |
+| `cargo test --locked --workspace` | 3,505 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,482 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Both workspace commands include the original recovery regression that
+failed in the initial runs. The 21 ignores cover opt-in live providers,
+local engines, loopback SFTP, GitHub research and UI snapshots. No
+separate reviewer ran this slice.
+
+**Remaining acceptance.** Within an open extraction, Poppler's wrapper
+still checks the file's metadata stamp. A metadata-preserving rewrite
+within a pass or before synthesis needs separate verification. Native
+Windows PDF extraction, OCR, document packaging, and live owner or remote
+inference acceptance remain pending. The workspace journal still measures
+bytes. The progressive workspace reader has a PDF refusal key, but the
+worker skips sources classified as unreadable before opening. The bounded
+workspace prompt also calls the text reader before checking the source
+format. Both paths need end-to-end tests for the document refusal.
+
+---
+
 ## 2026-12-11 — Courteous and evidence-based agent feedback (planned)
 
 Owner-approved addition to the Common Conduct Charter (proposed version 2),

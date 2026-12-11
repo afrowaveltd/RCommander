@@ -611,7 +611,7 @@ pub enum AnalysisError {
     InvalidRange,
     InvalidReport,
     InvalidEditReport(crate::workspace_edits::EditReportError),
-    /// The file no longer holds the bytes the checkpoint covered.
+    /// The source revision no longer matches the coverage in the checkpoint.
     SourceChanged,
 }
 

@@ -510,7 +510,7 @@ fn page_argument(value: Option<&Value>, default: u32) -> Result<u32, String> {
 }
 
 /// A refusal the model can act on: what would have to change, not only that something failed.
-fn describe(error: &DocumentError) -> String {
+pub(super) fn describe(error: &DocumentError) -> String {
     match rc_viewer::CapabilityGap::of(error) {
         Some(gap) => format!(
             "This document cannot be read: the optional component {} is not installed, so reading \

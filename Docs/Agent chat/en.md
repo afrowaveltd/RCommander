@@ -114,8 +114,14 @@ deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
 session. The original stays read-only.
 
+For a selected PDF, RCommander uses Poppler to extract text and reports
+coverage in pages. If the PDF changes between ranges or before you continue,
+its saved page coverage and findings are dropped from the active analysis.
+Other selected sources can finish. Select the revised PDF and start a new
+analysis to include it.
+
 While unread content remains, **Summarize what has been read** combines the
-confirmed findings and labels the answer with its verified byte coverage.
+confirmed findings and labels the answer with its verified coverage.
 You can continue reading after a partial answer. The transcript keeps the
 earlier answer with its original coverage. **End analysis** stops further
 reading and synthesis for that question and retains the available findings.
@@ -133,7 +139,7 @@ and send another question, the chat shows the exact paths for **Add** or
 while the question is open. **Keep existing** remembers the reviewed
 selection. Removing a source from Analysis details removes it from future
 requests and document composition. You can still continue the other sources
-from their confirmed byte positions.
+from their confirmed positions.
 
 Choose **Send** to analyze the selected files on this device. To use the
 remembered remote model, check **Use a remote model** before sending. The
