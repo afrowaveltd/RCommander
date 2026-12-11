@@ -13,6 +13,20 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — Courteous and evidence-based agent feedback (planned)
+
+Owner-approved addition to the Common Conduct Charter (proposed version 2),
+Collective Collaboration Principles and repository AGENTS.md: courteous
+requests, concise thanks, specific deserved praise, constructive criticism
+and recognition of corrections or genuine blockers. No automatic flattery,
+forced agreement or replacement of independent verification. Reuse the
+existing role-scoped Prompt Stack; behavioral qualification includes dissent,
+incorrect proposals and blocked tasks. Repository working instructions are
+updated now; application prompt composition and real-model qualification
+remain pending. Documentation only; no runtime tests or behavior claimed.
+
+---
+
 ## 2026-12-11 — POL.0c.1 interactive rc help and setup Guide (planned)
 
 Owner clarified that incomplete recognized rc: commands open relevant choices,
