@@ -30,6 +30,8 @@ pub(crate) use document::synthetic_docx_sections;
 /// The synthetic multi-page document the tests analyse, built by the reader's own test fixture.
 #[cfg(test)]
 pub(crate) use document::synthetic_pdf_pages;
+#[cfg(test)]
+pub(crate) use document::synthetic_xlsx_sheets;
 mod original;
 pub(super) use original::DocumentRangeError;
 

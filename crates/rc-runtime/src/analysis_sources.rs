@@ -43,6 +43,8 @@ pub enum SourceUnit {
     Pages,
     /// Heading-delimited sections of a word-processing document (DOCX, ODT).
     Sections,
+    /// A rectangle of rows of one sheet of a workbook (XLSX, ODS).
+    SheetRanges,
 }
 
 impl SourceUnit {
@@ -52,6 +54,7 @@ impl SourceUnit {
             SourceUnit::Bytes => "bytes",
             SourceUnit::Pages => "pages",
             SourceUnit::Sections => "sections",
+            SourceUnit::SheetRanges => "sheet ranges",
         }
     }
 
@@ -61,6 +64,17 @@ impl SourceUnit {
             SourceUnit::Bytes => "byte",
             SourceUnit::Pages => "page",
             SourceUnit::Sections => "section",
+            SourceUnit::SheetRanges => "sheet range",
+        }
+    }
+
+    /// The singular noun as the first word of a sentence ("Page boundaries are real").
+    pub fn one_at_start_of_sentence(self) -> &'static str {
+        match self {
+            SourceUnit::Bytes => "Byte",
+            SourceUnit::Pages => "Page",
+            SourceUnit::Sections => "Section",
+            SourceUnit::SheetRanges => "Sheet range",
         }
     }
 
@@ -70,6 +84,7 @@ impl SourceUnit {
             SourceUnit::Bytes => "Bytes",
             SourceUnit::Pages => "Pages",
             SourceUnit::Sections => "Sections",
+            SourceUnit::SheetRanges => "Sheet ranges",
         }
     }
 
@@ -79,6 +94,21 @@ impl SourceUnit {
             SourceUnit::Bytes => "original bytes",
             SourceUnit::Pages => "pages",
             SourceUnit::Sections => "sections",
+            SourceUnit::SheetRanges => "sheet ranges",
+        }
+    }
+
+    /// How an empty unit of this kind is said in words.
+    ///
+    /// The note matters more than it looks: an empty label is what a model fills in with an
+    /// assumption, and "this page has no text layer" is a different fact from "this section is
+    /// empty" — only one of them is about a scan.
+    pub fn textless_note(self) -> &'static str {
+        match self {
+            SourceUnit::Bytes => "(no text in this byte range)",
+            SourceUnit::Pages => "(no text layer on this page)",
+            SourceUnit::Sections => "(no text in this section)",
+            SourceUnit::SheetRanges => "(no text in this sheet range)",
         }
     }
 }

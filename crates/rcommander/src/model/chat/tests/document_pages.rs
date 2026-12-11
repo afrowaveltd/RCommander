@@ -877,3 +877,74 @@ fn a_selected_word_document_is_read_in_sections() {
         "no page may be named for a document that has none: {transcript}"
     );
 }
+
+/// A workbook is analysed in sheet ranges — the unit its own format has — and never in pages.
+///
+/// A spreadsheet has no page and no section: where a value lives is a sheet and a rectangle of
+/// cells. That is what the schedule counts, what the owner's progress shows and what a finding is
+/// attributed to; the values keep their columns so a row still lines up with its header.
+#[test]
+fn a_selected_workbook_is_read_in_sheet_ranges() {
+    let sheets = [
+        ("Regions", "Region\tTotal\nNorth\t1200\nSouth\t950"),
+        ("Notes", "The figures are provisional."),
+    ];
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("figures.xlsx"),
+        crate::model::toolchat::synthetic_xlsx_sheets(&sheets),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "figures.xlsx");
+    analyse(&mut model, "Summarize the workbook");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    let all = requests.join("\n");
+    // The request is labelled the way a spreadsheet is: sheet ranges, named the way the sheet names
+    // them, with the columns still aligned.
+    assert!(all.contains("Document sheet ranges: 2"), "{all}");
+    assert!(
+        all.contains("--- sheet range 1: Regions!A1:B3 ---"),
+        "{all}"
+    );
+    assert!(all.contains("North\t1200"), "columns stay aligned: {all}");
+    assert!(all.contains("Cite sheet range numbers"), "{all}");
+    assert!(
+        !all.contains("page"),
+        "a workbook has no pages to cite: {all}"
+    );
+    // The container is never handed over.
+    assert!(!all.contains("xl/worksheets"), "{all}");
+    assert!(!all.contains("<row"), "{all}");
+
+    // The owner's progress is counted in sheet ranges.
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::SheetRanges);
+    assert_eq!((progress.1, progress.2), (2, 2));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges),
+        "the set reports the unit its workbook is counted in"
+    );
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges)
+    );
+
+    // And the transcript attributes the finding to a range of this workbook.
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("sheet range"),
+        "the range must be named in sheet ranges: {transcript}"
+    );
+}

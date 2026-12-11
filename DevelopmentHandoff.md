@@ -1,3 +1,22 @@
+## 2026-12-11 — STAB.4 a workbook is analysed in its own sheet ranges
+
+Slice t3 of the Office plan. A selected `.xlsx` is now read natively and analysed
+in sheet ranges — a rectangle of rows of one sheet, named the way a spreadsheet
+names it — with the values' columns preserved so a row still lines up with its
+header. `rc_viewer::XlsxText` reads the workbook part, its relationships, the
+shared-string table and every worksheet through the same private working copy and
+the same bounds as the Word reader; `SourceUnit::SheetRanges` joined the schedule
+with its own nouns and its own sentence for an empty unit, in all three languages.
+[Implementation status](ImplementationStatus.md#2026-12-11--stab4-a-workbook-is-analysed-in-its-own-sheet-ranges-partial)
+
+Local gates at this revision: workspace tests 3,542 passed with 21 opt-in
+ignores, all-targets 3,519, formatting and strict Clippy clean, release build and
+the Windows GNU cross-check both exit 0.
+
+Next: t4 (PPTX, which needs the `Slides` unit) and t5 (ODT/ODS/ODP), then the
+remaining STAB.4 items — workspace page/section persistence, OCR, native Windows
+PDF acceptance — and then STAB.5's registered tools and STAB.6 attribution.
+
 ## 2026-12-11 — Shift handoff: three STAB.4 slices, hosted gates green
 
 The branch `development/saturday-workspace-followup` is clean and synchronized

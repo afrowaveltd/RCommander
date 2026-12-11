@@ -49,6 +49,7 @@ mod pdf;
 mod pdf_text;
 mod snapshot;
 mod text;
+mod xlsx;
 
 pub use classify::{ContentKind, FileFormat, detect, probe};
 pub use encoding::decode_text;
@@ -65,7 +66,8 @@ pub use pdf::{PdfError, PdfPage, render_pdf_page};
 
 pub use document::{
     Block, CapabilityGap, Component, Content, Coverage, Document, DocumentError, DocumentFormat,
-    Extraction, LocationUnit, LogicalLocation, Source, Unsupported,
+    Extraction, LocationUnit, LogicalLocation, MAX_UNIT_TEXT_BYTES, Source, Unsupported,
 };
 pub use docx::{DocxText, MAX_PART_BYTES, MAX_SECTION_TEXT_BYTES};
 pub use pdf_text::{MAX_DOCUMENT_BYTES, MAX_PAGE_TEXT_BYTES, PdfText};
+pub use xlsx::XlsxText;

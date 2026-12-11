@@ -38,10 +38,10 @@ pub const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bytes one section's text may occupy.
 ///
-/// The same bound the PDF reader applies to a page, and for the same reason: a section above it is
-/// refused rather than truncated, because half a section presented as a section is a report about
-/// text nobody read whole.
-pub const MAX_SECTION_TEXT_BYTES: usize = 1024 * 1024;
+/// This is [`crate::MAX_UNIT_TEXT_BYTES`], the bound every format applies to one unit. A section
+/// above it is refused rather than truncated, because half a section presented as a section is a
+/// report about text nobody read whole.
+pub const MAX_SECTION_TEXT_BYTES: usize = crate::MAX_UNIT_TEXT_BYTES;
 
 /// The member that carries the body text of a word-processing document.
 const MAIN_PART: &str = "word/document.xml";

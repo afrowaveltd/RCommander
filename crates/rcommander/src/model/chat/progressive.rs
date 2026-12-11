@@ -970,10 +970,11 @@ impl ProgressivePass {
                     let unit = match document.unit() {
                         rc_viewer::LocationUnit::Page => SourceUnit::Pages,
                         rc_viewer::LocationUnit::Section => SourceUnit::Sections,
-                        // Slide and sheet-range schedules are not written yet. A document that
-                        // arrived in one of those units is refused with the gap it is, rather than
-                        // read under a noun that is not its own.
-                        rc_viewer::LocationUnit::Slide | rc_viewer::LocationUnit::SheetRange => {
+                        rc_viewer::LocationUnit::SheetRange => SourceUnit::SheetRanges,
+                        // A slide schedule is not written yet. A document that arrived in that unit
+                        // is refused with the gap it is, rather than read under a noun that is not
+                        // its own.
+                        rc_viewer::LocationUnit::Slide => {
                             source.report_unreadable(
                                 unreadable_of(&rc_viewer::DocumentError::MissingTool {
                                     component: rc_viewer::Component::OfficeExtractor,

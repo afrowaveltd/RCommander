@@ -13,6 +13,66 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — STAB.4 a workbook is analysed in its own sheet ranges (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the Word slice below. A selected `.xlsx` is now read natively and
+analysed in sheet ranges: the unit is a rectangle of rows of one sheet, named
+the way a spreadsheet names it (`Regions!A1:B3`), and nothing in the request or
+the owner's view speaks of pages a workbook does not have.
+
+The reader is `rc_viewer::XlsxText`. It takes the same private working copy as
+the other readers, so its revision is the digest of the bytes it parsed, and
+reads the workbook part, the relationships that name each worksheet member, the
+shared-string table and every worksheet in workbook order — bounded at the
+container, at each member's declared size before inflation, at
+[`crate::MAX_UNIT_TEXT_BYTES`] per unit and at 64 MiB of workbook text overall. A
+sheet taller than one unit becomes contiguous units rather than a truncated one,
+and a value's column position is preserved: a gap in the row is an empty field,
+so a row still lines up with the header above it.
+
+What is stated rather than implied: a cell's value is read exactly as stored (a
+boolean as its `0`/`1`, a date as its serial number, a formula as the value the
+file cached) and nothing is computed; hidden sheets are read and named, because
+hiding a sheet is a way of not looking at it rather than of removing it from the
+document; a workbook with no values is one empty range, not a file with nothing
+to analyse.
+
+`SourceUnit::SheetRanges` joined the schedule's vocabulary with its own nouns and
+its own sentence for an empty unit — "no text in this sheet range" — and the
+progress, provenance and transcript sentences for it exist in English, Czech and
+Arabic. `rc_viewer::Document` gained the workbook arm, so the application opens
+`.xlsx` through the same door as `.pdf` and `.docx`.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 184 passed, 0 failed, 0 ignored (7 new workbook tests), plus 5 doctests |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib` | 947 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 16 passed, 0 failed, 0 ignored, including the end-to-end workbook analysis |
+| `cargo test --locked --workspace` | 3,542 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,519 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and synthetic workbooks built by
+the tests through the ZIP writer: shared strings, inline strings, a gap column, a
+sheet taller than one unit, an empty workbook, a damaged container, a
+compression-ratio bomb, cancellation and a replacement after opening. No real
+workbook, no formula engine and no live provider was involved.
+
+**Remaining acceptance.** Formulas are not evaluated and a workbook saved
+without cached values reads as empty cells; dates are serial numbers, not dates;
+merged cells, styles, pivot tables and chart data are not extracted; a real
+Excel- or LibreOffice-produced workbook is unverified. `.pptx` and the
+OpenDocument formats are still refused with the office-extractor gap, the
+`Slides` unit does not exist yet, and the document viewer's text mode remains
+PDF-only. STAB.4 stays partial.
+
+---
+
 ## 2026-12-11 — STAB.4 a Word document is analysed in its own sections (partial)
 
 Implemented and verified locally on `development/saturday-workspace-followup`

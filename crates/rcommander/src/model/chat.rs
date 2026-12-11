@@ -1063,6 +1063,8 @@ pub enum AnalysisUnit {
     Pages,
     /// Heading-delimited sections of a word-processing document.
     Sections,
+    /// Ranges of rows of one sheet of a workbook.
+    SheetRanges,
     /// Several kinds of source in one set: the counts are sources, not units.
     Sources,
 }
@@ -2067,6 +2069,10 @@ impl Model {
                 "workspace.read_range_section",
                 "workspace.read_range_sections",
             ),
+            SourceUnit::SheetRanges => (
+                "workspace.read_range_sheet_range",
+                "workspace.read_range_sheet_ranges",
+            ),
             // A byte range has its own sentence, and a document range is never counted in bytes.
             SourceUnit::Bytes => ("workspace.read_range_page", "workspace.read_range_pages"),
         };
@@ -2218,6 +2224,9 @@ impl Model {
                         rc_runtime::analysis_sources::SourceUnit::Pages => AnalysisUnit::Pages,
                         rc_runtime::analysis_sources::SourceUnit::Sections => {
                             AnalysisUnit::Sections
+                        }
+                        rc_runtime::analysis_sources::SourceUnit::SheetRanges => {
+                            AnalysisUnit::SheetRanges
                         }
                     }
                 }
@@ -4773,6 +4782,7 @@ impl Model {
                         let key = match measured.unit {
                             AnalysisUnit::Pages => "workspace.synthesis.partial_pages",
                             AnalysisUnit::Sections => "workspace.synthesis.partial_sections",
+                            AnalysisUnit::SheetRanges => "workspace.synthesis.partial_sheet_ranges",
                             AnalysisUnit::Sources => "workspace.synthesis.partial_sources",
                             AnalysisUnit::Bytes => "workspace.synthesis.partial",
                         };

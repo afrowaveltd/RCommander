@@ -361,6 +361,14 @@ impl Source {
     }
 }
 
+/// Largest text one unit of any format may occupy.
+///
+/// A page, a section, a slide or a sheet range is the smallest piece a schedule offers, so a unit
+/// whose text does not fit is refused rather than truncated: half a unit presented as a unit is a
+/// report about text nobody read whole. The PDF reader's `MAX_PAGE_TEXT_BYTES` and the Word reader's
+/// `MAX_SECTION_TEXT_BYTES` are this same number under their own names.
+pub const MAX_UNIT_TEXT_BYTES: usize = 1024 * 1024;
+
 /// One open document, whichever format it is.
 ///
 /// The application reads documents through this type and not through a format's own reader, so a
@@ -378,6 +386,8 @@ pub enum Document {
     Pdf(crate::PdfText),
     /// A `.docx`, read section by section from its own XML.
     Docx(crate::DocxText),
+    /// A `.xlsx`, read as the ranges of rows each sheet holds.
+    Xlsx(crate::XlsxText),
 }
 
 impl Document {
@@ -390,10 +400,10 @@ impl Document {
         match format {
             DocumentFormat::Pdf => crate::PdfText::open(path, cancel).map(Self::Pdf),
             DocumentFormat::Docx => crate::DocxText::open(path, cancel).map(Self::Docx),
+            DocumentFormat::Xlsx => crate::XlsxText::open(path, cancel).map(Self::Xlsx),
             // Recognised as a document, but nothing in this build reads its structure yet. Said as
             // a gap in the installation the owner can act on, rather than as a failure of the file.
             DocumentFormat::Odt
-            | DocumentFormat::Xlsx
             | DocumentFormat::Ods
             | DocumentFormat::Pptx
             | DocumentFormat::Odp => Err(DocumentError::MissingTool {
@@ -404,7 +414,10 @@ impl Document {
 
     /// True when this build can read this format at all.
     pub fn readable(format: DocumentFormat) -> bool {
-        matches!(format, DocumentFormat::Pdf | DocumentFormat::Docx)
+        matches!(
+            format,
+            DocumentFormat::Pdf | DocumentFormat::Docx | DocumentFormat::Xlsx
+        )
     }
 
     /// The document this describes, with its revision.
@@ -412,6 +425,7 @@ impl Document {
         match self {
             Self::Pdf(document) => document.source(),
             Self::Docx(document) => document.source(),
+            Self::Xlsx(document) => document.source(),
         }
     }
 
@@ -420,6 +434,7 @@ impl Document {
         match self {
             Self::Pdf(_) => LocationUnit::Page,
             Self::Docx(_) => LocationUnit::Section,
+            Self::Xlsx(_) => LocationUnit::SheetRange,
         }
     }
 
@@ -428,6 +443,7 @@ impl Document {
         match self {
             Self::Pdf(document) => document.pages(),
             Self::Docx(document) => document.sections(),
+            Self::Xlsx(document) => document.units(),
         }
     }
 
@@ -436,6 +452,7 @@ impl Document {
         match self {
             Self::Pdf(document) => document.page(number, cancel),
             Self::Docx(document) => document.section(number, cancel),
+            Self::Xlsx(document) => document.unit(number, cancel),
         }
     }
 
@@ -449,6 +466,7 @@ impl Document {
         match self {
             Self::Pdf(document) => document.extract(first, last, cancel),
             Self::Docx(document) => document.extract(first, last, cancel),
+            Self::Xlsx(document) => document.extract(first, last, cancel),
         }
     }
 }

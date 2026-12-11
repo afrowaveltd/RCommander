@@ -199,7 +199,7 @@ impl ApprovedDocuments {
         let mut nouns: Vec<&'static str> = Vec::new();
         for approved in self.open.values() {
             let noun = match approved.document.unit() {
-                rc_viewer::LocationUnit::Page => "units",
+                rc_viewer::LocationUnit::Page => "pages",
                 rc_viewer::LocationUnit::Section => "sections",
                 rc_viewer::LocationUnit::Slide => "slides",
                 rc_viewer::LocationUnit::SheetRange => "sheet ranges",
@@ -627,6 +627,24 @@ pub(crate) fn synthetic_docx_sections(sections: &[(&str, &str)]) -> Vec<u8> {
     tests::synthetic_docx_sections(sections)
 }
 
+/// A workbook whose sheets carry rows of tab-separated values, for the analysis tests.
+#[cfg(test)]
+pub(crate) fn synthetic_xlsx_sheets(sheets: &[(&str, &str)]) -> Vec<u8> {
+    tests::synthetic_xlsx_sheets(sheets)
+}
+
+/// The spreadsheet's own name for a column number, for the workbook fixture.
+#[cfg(test)]
+pub(crate) fn synthetic_column_letters(mut column: u32) -> String {
+    let mut letters = Vec::new();
+    while column > 0 {
+        letters.push(b'A' + ((column - 1) % 26) as u8);
+        column = (column - 1) / 26;
+    }
+    letters.reverse();
+    String::from_utf8(letters).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,6 +698,92 @@ mod tests {
             ] {
                 writer.start_file(name, options).unwrap();
                 writer.write_all(content.as_bytes()).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        out.into_inner()
+    }
+
+    /// A synthetic workbook: one sheet per `(name, rows)` pair, where each row is a line of
+    /// tab-separated values. Values are written as inline strings, which is what a workbook saved
+    /// without a shared-string table looks like.
+    pub(crate) fn synthetic_xlsx_sheets(sheets: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let listed: String = sheets
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| {
+                format!(
+                    "<sheet name=\"{name}\" sheetId=\"{}\" r:id=\"rId{}\"/>",
+                    index + 1,
+                    index + 1
+                )
+            })
+            .collect();
+        let rels: String = sheets
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                format!(
+                    "<Relationship Id=\"rId{}\" Target=\"worksheets/sheet{}.xml\"/>",
+                    index + 1,
+                    index + 1
+                )
+            })
+            .collect();
+        let mut members: Vec<(String, String)> = vec![
+            ("[Content_Types].xml".into(), "<Types/>".into()),
+            (
+                "xl/workbook.xml".into(),
+                format!(
+                    "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
+                     <sheets>{listed}</sheets></workbook>"
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels".into(),
+                format!("<Relationships>{rels}</Relationships>"),
+            ),
+        ];
+        for (index, (_, rows)) in sheets.iter().enumerate() {
+            let mut data = String::new();
+            for (row_index, line) in rows.lines().filter(|line| !line.is_empty()).enumerate() {
+                let number = row_index + 1;
+                let mut row = format!("<row r=\"{number}\">");
+                for (column, value) in line.split('\t').enumerate() {
+                    if value.is_empty() {
+                        continue;
+                    }
+                    let letters = super::synthetic_column_letters(column as u32 + 1);
+                    // A number stays a number; anything else is an inline string.
+                    if value.parse::<f64>().is_ok() {
+                        row.push_str(&format!("<c r=\"{letters}{number}\"><v>{value}</v></c>"));
+                    } else {
+                        row.push_str(&format!(
+                            "<c r=\"{letters}{number}\" t=\"inlineStr\"><is><t>{value}</t></is></c>"
+                        ));
+                    }
+                }
+                row.push_str("</row>");
+                data.push_str(&row);
+            }
+            members.push((
+                format!("xl/worksheets/sheet{}.xml", index + 1),
+                format!("<worksheet><sheetData>{data}</sheetData></worksheet>"),
+            ));
+        }
+        let borrowed: Vec<(&str, &str)> = members
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_str()))
+            .collect();
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut out);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, body) in borrowed {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(body.as_bytes()).unwrap();
             }
             writer.finish().unwrap();
         }
@@ -1126,16 +1230,23 @@ mod tests {
             writer.finish().unwrap();
         }
         std::fs::write(&damaged_word, zip.into_inner()).unwrap();
+        // A workbook this build does read, damaged: the damage is the document's problem.
+        let damaged_workbook = dir.path().join("figures.xlsx");
+        std::fs::write(&damaged_workbook, b"PK\x03\x04 zipped").unwrap();
         // A format this build recognises but does not read yet.
-        let workbook = dir.path().join("figures.xlsx");
-        std::fs::write(&workbook, b"PK\x03\x04 zipped").unwrap();
+        let slides = dir.path().join("slides.pptx");
+        std::fs::write(&slides, b"PK\x03\x04 zipped").unwrap();
         let targets = vec![
             (broken.to_string_lossy().into_owned(), broken.clone()),
             (
                 damaged_word.to_string_lossy().into_owned(),
                 damaged_word.clone(),
             ),
-            (workbook.to_string_lossy().into_owned(), workbook.clone()),
+            (
+                damaged_workbook.to_string_lossy().into_owned(),
+                damaged_workbook.clone(),
+            ),
+            (slides.to_string_lossy().into_owned(), slides.clone()),
         ];
         let documents = ApprovedDocuments::classify(&targets);
         assert!(!documents.is_empty());
@@ -1147,7 +1258,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            4
         );
         let broken_error = documents
             .call(TOOL, &json!({"path": broken.to_string_lossy()}))
@@ -1168,12 +1279,16 @@ mod tests {
             "a Word document must not be reported as a missing PDF reader: {word_error}"
         );
         let workbook_error = documents
-            .call(TOOL, &json!({"path": workbook.to_string_lossy()}))
-            .expect_err("a format this build does not read cannot be read");
+            .call(TOOL, &json!({"path": damaged_workbook.to_string_lossy()}))
+            .expect_err("a damaged workbook cannot be read");
         assert!(
-            workbook_error.contains("viewer.gap.office"),
+            workbook_error.contains("viewer.document.malformed"),
             "{workbook_error}"
         );
+        let slides_error = documents
+            .call(TOOL, &json!({"path": slides.to_string_lossy()}))
+            .expect_err("a format this build does not read cannot be read");
+        assert!(slides_error.contains("viewer.gap.office"), "{slides_error}");
     }
 
     /// A Word document with no text is empty, not a scan: the reader never asks for OCR.
