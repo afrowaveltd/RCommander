@@ -15,8 +15,9 @@ cargo test --workspace
 
 ## 2026-12-11 — STAB.4 checks PDF revisions before page dispatch and chat synthesis (partial)
 
-Starting from `4484dde` on `development/saturday-workspace-followup`,
-progressive original-file analysis compares the pinned PDF's SHA-256
+Implemented and verified locally at `663bc55` on
+`development/saturday-workspace-followup`, starting from `4484dde`.
+Progressive original-file analysis compares the pinned PDF's SHA-256
 digest with the revision in its page checkpoint. The check runs after
 page extraction and before sending the range, before accepting the
 provider's report, and around chat synthesis. Each later synthesis
@@ -53,9 +54,18 @@ synthetic PDFs and a recording inference backend.
 
 The workspace ignores cover opt-in live providers and engines, loopback
 SFTP, GitHub research and UI snapshots. No separate reviewer ran this slice.
-Hosted verification is pending. The prior quality run still had an active
-Windows job at this checkpoint, and a new dispatch on the branch would
-cancel it. [Prior run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071).
+
+**Hosted CI at shift handoff, 2026-12-11.** Quality gates started at
+19:50 UTC on the exact implementation revision
+`663bc55904cbcfaf9755b000b5667d9850d4c7f6`. The run was in progress
+at handoff. The dispatch used the standard gates with the optional
+live SFTP and UI snapshot jobs disabled. This run includes the Poppler
+dependency fix from `4484dde`. [Current run](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739).
+
+The previous run on `2f54bd0` completed with both Windows jobs passing
+and Linux failing because the runner lacked Poppler. Those Windows
+results apply to that revision. Native Windows PDF extraction remains
+unverified. [Prior run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071).
 
 **Remaining acceptance.** These are content checks at request boundaries.
 Transient rewrites that restore the exact original bytes before a check
@@ -116,15 +126,15 @@ its runner lacked Poppler. The two failures were
 `a_selected_pdf_is_offered_as_pages_and_never_as_bytes`. The Linux quality
 job now installs Ubuntu's `poppler-utils` and logs the `pdfinfo` and
 `pdftotext` versions before testing. The workflow parsed locally and its
-dependency step passed `bash -n`. Hosted verification for this slice is
-pending. [Previous Linux job](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071/job/150222271020) ·
+dependency step passed `bash -n`. The fix is included in the current
+hosted run at `663bc55`. [Previous Linux job](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071/job/150222271020) ·
 [Ubuntu package](https://packages.ubuntu.com/noble/amd64/poppler-utils).
 
 **Remaining acceptance.** Workspace document copies still need page-aware
-persistence before they can be analyzed directly. The original PDF path
-still needs verification for metadata-preserving rewrites during an
-open pass and around synthesis. Native Windows extraction, OCR, document
-packaging and live provider acceptance remain open.
+persistence before they can be analyzed directly. The `663bc55` entry
+above records persistent rewrites at range and chat synthesis boundaries.
+Transient rewrites, native Windows extraction, OCR, document packaging
+and live-provider acceptance remain open.
 
 ---
 
@@ -187,15 +197,10 @@ failed in the initial runs. The 21 ignores cover opt-in live providers,
 local engines, loopback SFTP, GitHub research and UI snapshots. No
 separate reviewer ran this slice.
 
-**Remaining acceptance.** Within an open extraction, Poppler's wrapper
-still checks the file's metadata stamp. A metadata-preserving rewrite
-within a pass or before synthesis needs separate verification. Native
-Windows PDF extraction, OCR, document packaging, and live owner or remote
-inference acceptance remain pending. The workspace journal still measures
-bytes. The progressive workspace reader has a PDF refusal key, but the
-worker skips sources classified as unreadable before opening. The bounded
-workspace prompt also calls the text reader before checking the source
-format. Both paths need end-to-end tests for the document refusal.
+**Follow-up evidence.** `4484dde` addresses the workspace document refusal
+in both read paths. `663bc55` adds content verification at progressive
+range and chat synthesis boundaries. The entries above identify the
+remaining Windows, document extraction and persistence checks.
 
 ---
 

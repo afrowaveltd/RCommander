@@ -1,3 +1,33 @@
+## 2026-12-11 — Shift handoff to DeepSeek
+
+The implementation checkpoint is `663bc55904cbcfaf9755b000b5667d9850d4c7f6`
+on `development/saturday-workspace-followup`. GitHub contains all three
+completed slices. `2f54bd0` adds changed-PDF invalidation and repairs
+checkpoint lock release. `4484dde` adds workspace document refusal,
+accurate byte coverage, and the Linux PDF test dependency. `663bc55`
+adds PDF revision checks at original-analysis inference boundaries.
+The branch tip after this entry is a documentation handoff.
+[GitHub implementation checkpoint](https://github.com/afrowaveltd/RCommander/commit/663bc55904cbcfaf9755b000b5667d9850d4c7f6)
+
+The local gates at `663bc55` passed. Workspace tests passed 3,510 and
+all-targets passed 3,487, with 21 opt-in ignores in each suite. Formatting,
+strict Clippy, release build and the Windows GNU cross-check passed.
+Quality gates started at 19:50 UTC on `663bc55` and were still in
+progress at handoff. The prior run on `2f54bd0` finished with both
+Windows jobs passing and Linux failing for missing Poppler. The active
+run includes the Linux test dependency fix. Start by reading the
+result for the exact implementation revision.
+[Active quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739) ·
+[Prior quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071)
+
+The next STAB.4 work is to test transient PDF replacements around Poppler
+and to trace revision validation through the page tool, direct viewer
+and **Create document** workflow. Page-aware workspace persistence,
+native Windows PDF extraction, OCR, additional formats and live-provider
+acceptance are pending. The status entry distinguishes the request-boundary
+protection already verified from these remaining checks.
+[Implementation status](ImplementationStatus.md#2026-12-11--stab4-checks-pdf-revisions-before-page-dispatch-and-chat-synthesis-partial)
+
 ## 2026-12-11 — STAB.4 original PDF checks before inference
 
 The GitHub branch `development/saturday-workspace-followup` was clean and
@@ -17,8 +47,8 @@ and English and Czech chat help describe the check. [Range worker](crates/rcomma
 
 All local gates passed, including 3,510 workspace tests and 3,487
 all-targets tests. The release build and the Windows GNU cross-check
-also passed. Hosted verification is pending while the previous Windows
-job runs. [Prior hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071)
+also passed. The shift handoff above records the hosted run for this
+revision. [Hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739)
 
 Next, review whether the existing page tool and **Create document**
 workflow can reuse the same proof at their normal entry points.
@@ -53,15 +83,12 @@ refusal. [Pinned reader](crates/rc-core/src/original_text.rs) ·
 All local gates passed, including 3,509 workspace tests and 3,486
 all-targets tests. The previous hosted Linux job exposed an undeclared PDF
 test prerequisite. The quality job now installs Poppler and records its
-version. Check hosted results for the new revision once the earlier
-Windows jobs finish. The branch's workflow cancels an active run if
-another dispatch starts. [Previous hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071)
+version. The shift handoff above records the active run containing this
+fix. [Previous hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071)
 
-Next, reproduce a metadata-preserving PDF rewrite during the original
-analysis pass and around synthesis. Use local fixtures and the existing
-checkpoint and extractor contracts to verify which requests can carry
-affected evidence. Page-aware workspace persistence and additional
-document extractors are pending.
+`663bc55` followed this checkpoint with tests for metadata-preserving
+PDF rewrites and revision checks in the original range and chat
+synthesis paths. The shift handoff lists the remaining entry points.
 
 ## 2026-12-11 — STAB.4 changed PDF revisions
 
@@ -86,17 +113,11 @@ respectively, with 21 opt-in ignores in each. Formatting, strict Clippy,
 the release build and the Windows GNU cross-check passed. Hosted
 verification and native Windows PDF acceptance have separate gates.
 
-Next, reproduce the missing workspace PDF refusal through **Process with
-agent** for both a small and a large PDF. The bounded workspace prompt
-attempts a text read before classifying the copy. The progressive reader
-records `workspace.read_document_pending` but skips the source before
-emitting `AnalysisSourceUnreadable`. Verify the reason reaches the user,
-container bytes stay out of provider requests and the journal only
-credits ranges actually read. Include a mixed PDF and text selection.
-Page-aware workspace persistence remains a separate change.
-Check the metadata-preserving rewrite boundary before claiming full
-source-versioned PDF synthesis. Office extraction, STAB.5 research and
-STAB.6 attribution remain in the roadmap.
+`4484dde` followed this checkpoint with workspace PDF refusal in
+the bounded and progressive paths. Its tests cover small and large
+PDFs, mixed selections, provider requests and byte journal coverage.
+`663bc55` added revision checks at the original-analysis request
+boundaries. The shift handoff lists the remaining STAB.4 checks.
 
 ## 2026-12-10 — STAB.4 the page schedule reaches the analysis the owner runs
 
