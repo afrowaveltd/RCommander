@@ -1,0 +1,145 @@
+# Office and OpenDocument extraction — design for STAB.4's next slices
+
+Status: **design only. Nothing in this note is implemented or verified.**
+Written 2026-12-11 on `development/saturday-workspace-followup` after the
+PDF extraction slice `e8d9ebd`. It records what was investigated, the
+decision the investigation supports, and how the work should be sliced, so
+the next session starts from evidence rather than from a guess.
+
+## Where STAB.4 stands
+
+| Requirement (ImplementationPlan.md, STAB.4) | State 2026-12-11 |
+| --- | --- |
+| PDF text with page anchors and coverage | verified for real Poppler on Linux, synthetic documents |
+| Source-versioned ranges (a change invalidates) | verified at extraction, request and composition boundaries |
+| Encrypted / scanned / unsupported / failed extraction | distinct states, verified |
+| **Extend to DOCX/XLSX/PPTX/ODF via the existing document contract** | **not started: the formats are recognised and refused** |
+| Tables where reliably available | not available (follows the Office work) |
+| Optional OCR for scanned pages | not started |
+| Windows PDF acceptance | unverified; needs a Windows machine |
+
+`document_format_from_header` in `crates/rcommander/src/model/toolchat/document.rs`
+already classifies a ZIP container by extension into `DocumentFormat::{Docx,
+Xlsx, Pptx, Odt, Ods, Odp}`. Every one of them currently reports the
+`Component::OfficeExtractor` gap (`viewer.gap.office`) — a gap in *this
+build*, not in the owner's installation. The document contract they would
+produce (`Source`, `Block`, `LogicalLocation`, `Coverage`, `Unsupported`)
+already exists and is format-independent.
+
+## What was checked, and where the facts come from
+
+* `zip` **9.8.2** is already in `Cargo.lock` (through `rc-archive`). Its
+  manifest declares `rust-version = "1.89"`, read from the extracted crate at
+  `~/.cargo/registry/src/*/zip-9.8.2/Cargo.toml` on 2026-12-11.
+* `quick-xml` **0.41.0** is already a pinned dependency of the application
+  crate (`quick-xml = "=0.41.0"`, `default-features = false`) and is in the
+  lock. Its manifest declares `rust-version = "1.79"`.
+* `rc-viewer` declares `rust-version = "1.88"`; the application crate inherits
+  the workspace minimum of 1.95. See [toolchain-msrv.md](toolchain-msrv.md)
+  for how those values were measured and why a crate states its own.
+* Poppler is the only external reader in use. Office and OpenDocument
+  containers are ZIP archives of XML, so no external program is required, and
+  no GPL tool has to be shipped or linked.
+
+## The decision this supports
+
+**Read OOXML and ODF natively, through the existing document contract, from
+inside `rc-viewer`.** That keeps one extraction shared by the preview, the
+model-facing page tool and the progressive analysis, which is the property
+STAB.4 exists to preserve. The alternatives were considered and rejected:
+
+| Option | Why not |
+| --- | --- |
+| An external extractor program (LibreOffice, `pandoc`) | Not installed by default on either target platform; a new optional dependency for a format a ZIP reader can serve; headless conversion is slow and writes temporary files of its own. |
+| Implement in the application crate (`rcommander`) | `quick-xml` and a ZIP reader are already available there, but it would put a document reader in the GUI crate: no TUI, CLI or agent path could reuse it, against the headless-first rule. |
+| A hand-written ZIP reader over `flate2` | Reinvention of a solved problem (AGENTS.md §2), for no gain over the maintained crate already in the lock. |
+| A separate `rc-office` crate | Viable, and the reason to prefer it would be keeping `rc-viewer` at 1.88. It splits the document contract's extractors across two crates for one MSRV step, so it is the fallback rather than the default. |
+
+Consequence: `rc-viewer` gains `zip = { version = "9", default-features =
+false, features = ["deflate-flate2"] }` and `quick-xml`, and its declared
+minimum rises from 1.88 to **1.89** (the `zip` requirement). That is a
+manifest correction of the kind
+[toolchain-msrv.md](toolchain-msrv.md) already documents, and it should be
+made in the same slice as the dependency with the measured value, not before.
+
+## The units question must be settled first
+
+`rc_runtime::analysis_sources::SourceUnit` has exactly two variants: `Bytes`
+and `Pages`. Its `noun()` feeds the owner-visible sentences ("3 of 12 pages
+read"). A Word document read by heading-delimited *sections*, a workbook by
+*sheet ranges* and a presentation by *slides* cannot be reported in pages
+without printing a sentence about the wrong thing — the same class of
+dishonesty that made `DraftSource` carry a unit at all.
+
+So the first slice is not an extractor. It is:
+
+> **STAB.4-t1 — the analysis schedule and the provenance sentence accept the
+> document's own unit.** Add the units the contract already models
+> (`LogicalLocation::{Section, SheetRange, Slide}` already exist and already
+> own localisation keys), thread them through `AnalysisCheckpoint`/`PageCheckpoint`
+> (today page-specific), the budget's `available_for_pages()`, the progress
+> views and the two generated sentences. Done when a synthetic document of
+> each unit reports its own noun end to end, and a page analysis still says
+> pages.
+
+That slice is verifiable without any extractor, which is exactly why it is
+first: it can be finished and tested on its own.
+
+## Then the extractors, one format family per slice
+
+Each slice reads the document through `Source::pin` — the private working copy
+introduced in `e8d9ebd` — so an extractor inherits the revision guarantee: the
+revision names the bytes it read. Each returns `Extraction` with `Coverage`
+counted in its own unit, `Unsupported::OcrRequired` never claimed (a container
+with no text layer is a *malformed or empty* document, not a scan), and
+`DocumentError` vocabulary shared with the PDF path.
+
+| Slice | Format | Unit | Where the text is | Notes |
+| --- | --- | --- | --- | --- |
+| t2 | DOCX | section (heading-delimited) | `word/document.xml`: `<w:p>` with `<w:r>/<w:t>`, heading style in `<w:pPr><w:pStyle w:val="Heading1">`, tables as `<w:tbl>/<w:tr>/<w:tc>` | Paragraph and table text is reliable; "section" is this build's own division by heading, and must be described as such |
+| t3 | XLSX | sheet range | `xl/workbook.xml` (sheet names and order), `xl/sharedStrings.xml`, `xl/worksheets/sheetN.xml` (`<c>`/`<v>`/`<is>`) | Cell values and shared strings are reliable; formulas are not evaluated and must be shown as their cached value or as absent |
+| t4 | PPTX | slide | `ppt/slides/slideN.xml`: `<a:t>` runs, in slide order from `ppt/_rels/presentation.xml.rels` | Slide order is in the relationships file, not in the file names |
+| t5 | ODT/ODS/ODP | section / sheet range / slide | `content.xml`: `<text:h>`, `<text:p>`, `<table:table>`, `<draw:page>` | Same units as the OOXML family; ODF keeps text and tables in one member |
+
+## Bounds and refusals the extractors must keep
+
+* Container size: the existing `MAX_DOCUMENT_BYTES` (256 MiB) bound on the copy.
+* One unit's text: the existing `MAX_PAGE_TEXT_BYTES` (1 MiB) per section,
+  slide or sheet range, refused rather than truncated.
+* A ZIP member the extractor reads is itself bounded, and the declared
+  uncompressed size is checked before any inflation — a member that claims to
+  expand past the bound is refused, not inflated.
+* Total inflated bytes across one open document are bounded, so a
+  compression-ratio bomb cannot be paid for by memory.
+* XML: no DTD or external entity is resolved; a document whose member starts
+  with a `<!DOCTYPE` is refused as malformed rather than parsed. Element
+  nesting depth and the number of parsed nodes are bounded.
+* Encrypted OOXML is an OLE2 compound file (`D0 CF 11 E0 A1 B1 1A E1`), not a
+  ZIP: it is recognised and reported as `DocumentError::Encrypted`, not as a
+  corrupt archive.
+* A ZIP that is not the format its extension claims (no `word/document.xml`,
+  no `xl/workbook.xml`) is `Malformed`, naming the missing member in the
+  diagnostic rather than in the user-facing sentence.
+* Cancellation is checked between members and between units; the deadline
+  discipline is the one the PDF path already uses.
+
+## Test strategy
+
+Fixtures are written by the tests themselves — a small ZIP writer produces a
+`[Content_Types].xml` and the one member each format needs — so a reader can
+see exactly what is being parsed, and no binary fixture is committed. Real
+owner documents, LibreOffice-produced files and files with tracked changes,
+footnotes, comments or embedded objects are **unverified** by such tests and
+must be listed as unverified until someone reads one. The three-pack locale
+copy needs one new sentence per unit and per refusal.
+
+## What this note does not decide
+
+* Whether OCR is added at all, and through which engine (owner decision; the
+  plan keeps it optional).
+* Whether a *table* inside a PDF is ever extracted (it is not reliable without
+  layout analysis, and the plan says "where reliably available" — for PDF the
+  honest answer today is "not").
+* Whether a workspace copy of an Office document may be analysed: the
+  workspace journal still counts bytes, so it refuses documents of any format
+  for the same reason.
