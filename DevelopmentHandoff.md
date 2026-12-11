@@ -32,10 +32,18 @@ not read a link error as a regression.
 with the Linux workspace job **passing** — the Poppler dependency fix worked —
 and the Windows test build passing; its Windows authentication guard job was
 still running when a new dispatch superseded it (7 of 13 steps had passed,
-including the Windows guarded-original-range tests). The new run on `1c93523`
-was dispatched at 20:18 UTC and was in progress at handoff; read its result
-first. [Superseded run](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739) ·
-[Run for this revision](https://github.com/afrowaveltd/RCommander/actions/runs/48867314492)
+including the Windows guarded-original-range tests). That cancellation was
+deliberate: the replacement run re-tests the same Windows steps on a revision
+that contains the same code. A run on `1c93523` was superseded in turn by a run
+on the final code revision `01a8c2f`, queued at 20:33 UTC and in progress at
+handoff — read its result first. Everything after `01a8c2f` is documentation.
+[Superseded run on 663bc55](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739) ·
+[Run on the final code revision](https://github.com/afrowaveltd/RCommander/actions/runs/48868474693)
+
+**Concurrent work on `main`.** `main` moved by one planning-only commit during
+this session (`4329586`, "Plan multimodal media capabilities, durable jobs and
+dubbing", `ImplementationPlan.md` only). This branch does not touch that file,
+so nothing needs reconciling; the merge to `main` stays the owner's decision.
 
 **What is honestly not verified.** The transient-replacement property is proved
 against a deterministic substitute of the same length and modification time,
