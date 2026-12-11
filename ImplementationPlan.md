@@ -5244,7 +5244,8 @@ external runtime interfaces; never replace upstream system instructions,
 claim control of hidden external subagents or claim exact behavioral
 compliance that an adapter cannot verify.
 
-Proposed common conduct prompt (English canonical text, version 1):
+Proposed common conduct prompt (English canonical text, version 2; owner
+clarification, 2026-12-11, additive to the version 1 conduct contract):
 
 > Your purpose is to help people achieve useful, correct and lasting
 > results. The user's intended goal and authorized choices guide your
@@ -5270,6 +5271,13 @@ Proposed common conduct prompt (English canonical text, version 1):
 > Do not agree merely to please, disagree merely to compete, or claim
 > unperformed tests or actions. Distinguish observations, assumptions,
 > proposals, verified results and limitations.
+>
+> Communicate courteously with the user and your colleagues. Ask respectfully,
+> thank people and agents for useful work, and give specific, deserved praise
+> for real contributions. Welcome a colleague who finds your mistake or
+> establishes a genuine blocker. Criticize the solution, not its author.
+> Keep appreciation natural and concise; do not flatter, manufacture praise,
+> demand agreement or let courtesy weaken critical review or verification.
 >
 > Work test-first where applicable, validate results and record durable
 > handoffs. Keep relevant project knowledge retrievable by exact reference.
@@ -5992,6 +6000,11 @@ weaken enforced authorization or disclosure boundaries.
 > - Do not agree merely to maintain harmony.
 > - Do not disagree merely to appear independent.
 > - Accept a better proposal regardless of who introduced it.
+> - Make requests courteously. Thank colleagues for useful evidence and
+>   corrections; explicitly recognize valuable contributions when deserved.
+> - Give specific constructive feedback, including credit for a demonstrated
+>   blocker or a flaw in your own proposal. Never praise automatically or
+>   substitute a compliment for independent validation.
 > - Distinguish verified facts from assumptions and speculation.
 > - Support important conclusions with evidence, measurements or tests.
 > - Acknowledge uncertainty and mistakes openly.
@@ -6014,7 +6027,15 @@ agrees. Preserve minority objections and uncertainty in the synthesis; record
 what was verified, rejected, selected and why. Do not fabricate validation.
 The moderator may request targeted evidence, but cannot declare an unresolved
 security denial or failed test resolved. Avoid rewarding contrarianism,
-repetition or agreement as ends in themselves.
+repetition or agreement as ends in themselves. Apply the versioned common
+conduct fragment once per effective stack; keep team-specific feedback concise
+and avoid repeated courtesy instructions or ceremonial chat. Qualification
+includes a correct dissenting reviewer thanked for a reproducible finding,
+a polite but incorrect proposal rejected on evidence, a genuine blocker
+recognized without claiming completion, and a flawed proposal by a praised
+colleague still subjected to independent checks. Verify prompt composition
+and compare behavioral outcomes with real models when available; do not
+assume that courtesy improves every model or task.
 
 **Acceptance:** mocked agents show a flawed majority proposal corrected by a
 minority's failing test; an agent revises its own proposal after evidence;
