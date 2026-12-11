@@ -1,3 +1,57 @@
+## 2026-12-11 — Shift handoff after two STAB.4 verification slices
+
+The branch `development/saturday-workspace-followup` is clean and synchronized
+with GitHub at `1c93523`. Three commits were added in this session:
+`e8d9ebd` makes the PDF extraction read the revision it reports,
+`2853efc` revalidates the evidence behind a new document, and `1c93523` is
+the design note for the Office and OpenDocument slices. Each implementation
+commit carries its own status entry and evidence.
+[GitHub checkpoint](https://github.com/afrowaveltd/RCommander/commit/1c93523)
+
+**What changed, in one line each.** Extraction now reads an application-owned
+copy of the document it hashed, so page text cannot describe a revision the
+extractor did not read. Composing a document now compares every source's
+recorded evidence with its source and refuses a changed one by name.
+[Extraction status](ImplementationStatus.md#2026-12-11--stab4-extraction-reads-the-revision-it-reports-partial) ·
+[Composition status](ImplementationStatus.md#2026-12-11--stab4-create-document-revalidates-its-evidence-partial)
+
+**Local gates at `1c93523`.** Workspace tests passed 3,520 with 21 opt-in
+ignores; all-targets passed 3,497 with 21 ignores. Formatting, strict Clippy,
+the release build and the Windows GNU cross-check all exited 0. Both test
+suites were green *after* a `cargo clean -p rcommander`: an earlier gate run
+was killed mid-build (by me, to stop a mixed-tree run), which left a partially
+written rlib and made every rcommander test binary fail to link with
+`rust-lld: error: undefined hidden symbol`. That was local artifact damage,
+not a source defect — the hosted Linux job had already run the workspace suite
+successfully on `663bc55` — and it is recorded here so the next session does
+not read a link error as a regression.
+
+**Hosted CI.** The run on `663bc55` (started by the previous session) finished
+with the Linux workspace job **passing** — the Poppler dependency fix worked —
+and the Windows test build passing; its Windows authentication guard job was
+still running when a new dispatch superseded it (7 of 13 steps had passed,
+including the Windows guarded-original-range tests). The new run on `1c93523`
+was dispatched at 20:18 UTC and was in progress at handoff; read its result
+first. [Superseded run](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739) ·
+[Run for this revision](https://github.com/afrowaveltd/RCommander/actions/runs/48867314492)
+
+**What is honestly not verified.** The transient-replacement property is proved
+against a deterministic substitute of the same length and modification time,
+not against a second process racing the extractor — the copy makes the race
+irrelevant rather than winning it. No live provider, no owner PDF and no
+native Windows run were involved in either slice. Workspace copies of a
+document, OCR, the Office and OpenDocument families and the Windows PDF path
+remain open, and STAB.4 stays *partial*.
+
+**Next, in the documented order.** The Office/OpenDocument work is planned in
+[Docs/OfficeExtractionDesign-2026-12-11.md](Docs/OfficeExtractionDesign-2026-12-11.md):
+the first slice there (STAB.4-t1) is deliberately *not* an extractor but the
+unit reaching the analysis schedule and the provenance sentence, because a
+Word document reported in "pages" would be the same dishonesty the unit field
+was added to prevent. Page-aware workspace persistence is the other
+independent STAB.4 slice; native Windows PDF acceptance needs a Windows
+machine; STAB.5's remaining registered tools and STAB.6 attribution follow.
+
 ## 2026-12-11 — STAB.4 Create document revalidates its evidence
 
 The trace the previous handoff asked for reached the *Create document*
