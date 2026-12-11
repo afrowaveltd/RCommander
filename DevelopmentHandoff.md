@@ -17,6 +17,12 @@ still refuses. Then the remaining STAB.4 items (workspace page/section
 persistence, OCR, native Windows PDF acceptance), and then STAB.5's registered
 tools and STAB.6 attribution.
 
+One shared limitation is worth handing over explicitly: the three OOXML readers
+match the element names their producing applications write (`w:p`, `p:sp`,
+`r:id`), not local names, so a file that binds the same namespaces to different
+prefixes would not be read. It is recorded in the design note with the red-first
+way to fix it.
+
 ## 2026-12-11 — STAB.4 a workbook is analysed in its own sheet ranges
 
 Slice t3 of the Office plan. A selected `.xlsx` is now read natively and analysed

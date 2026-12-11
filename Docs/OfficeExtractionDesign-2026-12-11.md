@@ -154,6 +154,22 @@ footnotes, comments or embedded objects are **unverified** by such tests and
 must be listed as unverified until someone reads one. The three-pack locale
 copy needs one new sentence per unit and per refusal.
 
+## A shared fragility the three readers have
+
+The Word, workbook and presentation readers match the element names the producing
+applications write — `w:p` and `w:pStyle`, `row` and `c`, `p:sp` and `a:p`, and
+`r:id` for the relationship attributes. That is what Word, Excel and PowerPoint
+actually emit, and every test fixture uses it. It is *not* the same thing as
+matching by local name, so a file that binds the same namespaces to different
+prefixes would not be read.
+
+That is a real, stated limitation rather than a hidden one: fixing it means
+comparing local names instead of prefixed ones in all three parsers, and the
+current fixtures cannot prove the fix (they all use the canonical prefixes).
+Whoever takes it should add a fixture with an unusual prefix first, watch it
+fail, and then change the readers — the same red-first discipline the rest of
+STAB.4 has used.
+
 ## What this note does not decide
 
 * Whether OCR is added at all, and through which engine (owner decision; the
