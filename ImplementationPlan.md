@@ -224,6 +224,174 @@ cancellation, hostile paths, existing output and real printed/scanned
 recovery separately, Windows and Linux; disclose limits and missing evidence.
 Never treat a generated PDF alone as proof that the paper copy is recoverable.
 
+### POL — Agent workspace UI/UX polish (owner direction, 2026-12-10)
+
+**Planned, additive Stage K / Phase 14.8–14.9 follow-up.** The owner wants
+the same level of visual care and responsive interaction observed while
+using Hermes Agent on RCommander: compact activity, animated transitions,
+scrollable live code changes, background-process status and completion
+popups. This is a reference for observable usability, not a request to
+copy its branding, assets, source or undocumented implementation. Keep
+RCommander's identity, two-pane file-manager workflow and offline operation.
+No new model/provider/runtime is required for visual polish. Do not
+interrupt STAB or expand its current acceptance gates; begin each
+independent POL slice after its underlying behaviour is stable, and do
+not displace the current stabilization queue. Reconcile delivered work
+against UX.3a–c, Phase 14, Phase 17.0, compact chat, 25, 32, 42, 43.9,
+44.4 and 44.5 before coding. These IDs remain authoritative owners.
+POL is a coherent presentation/interaction quality pass, not another
+session store, event bus, renderer, job manager, permissions mechanism
+or theme engine.
+
+#### POL.1 — A cohesive visual language and component inventory
+
+Audit the actual GUI at normal and small sizes before making changes.
+Make a reusable visual vocabulary over the existing egui theme and
+component code: semantic surfaces, elevation/borders, selected/hover/focus/
+disabled states, typography hierarchy, spacing scale, sensible corner
+radii, icons, status labels and action placement. Use it consistently
+across the agent workspace, tool panels, dialogs, file-manager chrome,
+preview, editor and settings. Preserve density and fast keyboard use;
+offer comfortable and compact spacing if useful, not a forced redesign.
+Design a distinct optional contemporary dark theme with harmonious
+blue/violet accents inspired by the observed visual atmosphere, plus
+coherent light and high-contrast variants using Phase 14's existing
+data-driven themes and SELF.2 font roles. Existing classic themes and
+explicit font/size overrides remain usable; no hardcoded palette outside
+the shared semantic theme. Do not copy logos, proprietary fonts or
+assets. Review licenses and credit integrated third-party tools under
+STAB.6. A theme preview must be reversible and offline.
+
+#### POL.2 — A readable, live agent activity timeline
+
+Build on the existing transcript, structured tool events and session
+history. Clearly distinguish user messages, agent answers, optional
+provider-exposed reasoning summaries (never invent private reasoning),
+tool operations, approval requests, edits, test results and process events.
+Compact one-line activity by default: meaningful verb and target, state,
+elapsed time when measured, and optional result count/size with honest
+units. Expand in place to inspect sanitized arguments, output, evidence,
+errors and actual timing; collapse again without losing content. Group
+related calls/retries without hiding failures or required approvals.
+Keep technical detail optionally visible, preserve the complete visible
+answer and exact copy, and allow search/jump to relevant events. Show
+running/waiting/queued/completed/failed/cancelled/blocked distinctly;
+do not infer a process or test succeeded from a tool invocation alone.
+Stable event identity, ordered delivery, streaming and restoration of
+durable records must not create duplicates or new inference calls.
+The timeline is a projection of actual events, not a second log.
+
+#### POL.3 — Inline, scrollable source changes and code blocks
+
+Reuse Phase 17.0 Markdown/highlighting and the existing reviewed diff
+representation. Show an inline compact card for actual file changes with
+file identity, language where known, verified additions/deletions and
+state (proposed, applied to working copy, approved/promoted, rejected,
+failed or reverted as applicable). Expand/collapse, inspect old/new
+lines and hunks, line numbers and syntax highlighting; independent bounded
+vertical/horizontal scrolling for long code or diffs, optional visual
+wrap, exact copy and authorized open in F3/F4 where relevant. Keep the
+surrounding conversation readable. Never render a suggestion as an
+applied change or treat a collapsed card as approval. A live diff must
+retain its revision and remain distinguishable from later edits; do
+not reload files without appropriate existing permissions. Bound and
+virtualize expensive displays; label truncation and allow authorized
+inspection of the original evidence. No second patch or apply engine.
+
+#### POL.4 — Responsive motion and intentional scrolling
+
+Use restrained, short, non-blocking transitions where they communicate
+state: expand/collapse, entering/leaving activity, progress updates,
+notification arrival/dismissal, focus and selected surfaces. Coalesce
+stream updates, maintain stable row identity, anchor scroll position
+when new events arrive, and follow the newest output only when the user
+is at the bottom or explicitly requests it. Provide a jump-to-latest
+control with unread activity indication; let users read older output
+without being pulled away. Local code/diff scrolling must not fight the
+parent transcript or swallow ordinary keyboard navigation. Resize,
+streaming, detached windows, DPI and RTL must preserve readable layout
+and visible input/footer/Stop. A reduced-motion/off option removes
+nonessential transitions immediately; respect platform preference
+where exposed. No continuous decorative repaint when idle, no animation
+that delays control or conceals an error, no extra GPU requirement,
+and no hard dependency on web/electron or a new rendering backend.
+
+#### POL.5 — Background jobs, queued instructions and live process cards
+
+Project existing runtime/ledger/queue state into a compact, expandable
+area near the composer: active background work, elapsed time and
+bounded output, pending work, and actual terminal outcomes. Distinguish
+a user's queued follow-up from an internal tool/process event waiting
+for delivery, from scheduled work, and from a running request.
+Do not infer that a queued entry is a user instruction just because
+it appears near the composer. If the existing runtime supports
+enqueue/reorder/cancel of a user follow-up, make those actions explicit
+and show their actual effects; otherwise record the missing functional
+capability in its owning phase, not a decorative or fake control.
+Expose appropriate existing Stop/cancel and open-details actions;
+never grant arbitrary kill authority. Preserve the draft, current
+stream, consent and job identity when switching panels, sessions
+or native windows. Reuse 25/32/44 for durable recovery; no extra worker,
+duplicate dispatch, automatic execution or authorization from UI state.
+
+#### POL.6 — Completion popups and quiet notification history
+
+Add small in-app, nonmodal notifications for meaningful runtime events
+such as a completed test run, failed check, finished build, blocked
+operation or completed analysis. Display what happened, measured elapsed
+time where available and a direct action to inspect the authoritative
+result. Classify success/failure/partial/unknown from the actual
+structured outcome (including process exit and test evidence as
+appropriate; a successful grep/pipeline or test invocation alone is
+not proof that all tests passed). Group bursts and deduplicate by
+event identity, support dismiss and notification preferences, and
+keep a reviewable activity/history entry after the popup disappears.
+Do not steal focus, cover critical controls or dismiss a decision
+requiring human consent. Avoid confidential data in summaries and
+do not reveal private text on a lock screen. In-app notifications
+are distinct from optional native OS notifications under 44.4;
+reuse the existing ledger and notification delivery owners, preserve
+offline behaviour, and do not require a daemon. Errors remain visible
+in the relevant task even if notifications are disabled.
+
+#### POL.7 — Accessibility, performance and real visual acceptance
+
+Treat legibility and responsiveness as requirements, not decoration.
+Keyboard-first focus order, visible focus, meaningful labels, no
+colour-only status, readable contrast (including existing high-contrast
+themes), font scaling, reduced motion, narrow and wide layouts,
+localization EN/CS/AR with RTL and text shaping, mixed-script filenames,
+and accessible expand/collapse and notifications. Use the existing
+rendering/session architecture and cache parsed content and stable
+geometry; bound transcript/code/output caches and coalesce updates.
+Profile idle repaint/CPU, long transcript scrolling, streaming,
+large diffs and rapid tool-event bursts on modest CPU-only hardware
+as well as the developer machine. Record baseline and measured
+after results (hardware, platform, revision, scenario, latency,
+memory, repaint); agree regression budgets from evidence before
+claiming improvement. Prefer a simple lower-cost fallback over
+required animation, GPU, extra RAM or network. Never make AI or
+a modern visual theme a prerequisite for ordinary file management.
+
+**DoD and delivery:** capture representative before/after screenshots
+and short recordings of actual motion, scroll anchoring, live diff,
+job completion and error states (sanitized, no private prompts or paths);
+headless geometry/state tests first, then real interactive Linux and
+Windows acceptance at representative DPI, window sizes and themes.
+Test streaming and completed replies, long code and diffs, exact copy,
+nested scrolling, interrupted work, successful/failed/cancelled tests,
+queue event distinctions, notification deduplication, resize/reattach,
+permissions/approval non-regression, ordinary file navigation/F3/F4,
+locale packs and legacy theme/config upgrades. Include a small owner
+review of visual quality; a green headless suite is not proof of good
+GUI feel. Update help, status and handoff for each verified coherent
+slice and commit/push according to AGENTS.md. Do not mark POL complete
+from screenshots or a mock alone. Later TUI (44.5) should reuse the
+same semantic activity, diff, job and notification states with
+terminal-appropriate styling, keyboard and reduced-motion behaviour;
+no forced GUI parity or duplicate runtime, and no diversion from a
+stable GUI to build TUI early.
+
 ### CP — Community plugin security and pre-installation inspection (owner direction, 2026-12-09)
 
 **An architectural acceptance requirement for the community plugin ecosystem, added
