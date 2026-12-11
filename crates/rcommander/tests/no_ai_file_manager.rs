@@ -171,6 +171,14 @@ fn a_copy_through_the_review_writes_the_file_and_leaves_the_source() {
     );
 }
 
+/// An existing destination is never replaced without the owner choosing that.
+///
+/// The choice belongs to the transfer review (F5) that opens before the operation starts; an
+/// operation started with the dialog's default `overwrite` mode must stop rather than replace the
+/// file, and must say why. This test pins the outcome — the destination is untouched and the
+/// collision is surfaced — not the schedule by which the background worker reports it. It used to
+/// poll the worker once and read "the handle is already gone" as a silent overwrite, which made it
+/// fail on a fast or loaded machine while the copy path was unchanged.
 #[test]
 fn a_collision_is_a_question_not_a_silent_overwrite() {
     let (_left, right, mut model) = two_panes();
@@ -185,20 +193,38 @@ fn a_collision_is_a_question_not_a_silent_overwrite() {
     };
     model.dialogs.pop();
     model.start_transfer(&state);
+    // Let the operation settle. Polling once raced the worker thread: when the copy had already
+    // finished by that single poll, the handle was gone and the assertion below read an empty
+    // transfer list as a silent overwrite. What this test is about is the *outcome*, so it waits for
+    // the outcome instead of betting on the schedule — and the two assertions after it are the ones
+    // that matter.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while model.poll_transfers() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     model.poll_transfers();
-    // The operation stops at a question rather than replacing the file.
-    assert!(
-        !model.transfers.is_empty()
-            || model
-                .dialogs
-                .iter()
-                .any(|dialog| matches!(dialog, rcommander::model::Dialog::Overwrite(_))),
-        "an existing destination must be asked about, not overwritten"
-    );
+    // The destination is untouched: nothing was written over it.
     assert_eq!(
         std::fs::read_to_string(right.path().join("alpha.txt")).unwrap(),
         "different contents",
-        "nothing was written before the question was answered"
+        "nothing may be written over an existing destination without an answer"
+    );
+    // And the collision is surfaced rather than swallowed: either a question is open for the owner,
+    // or the operation reported why it stopped — never a silent success.
+    let asked = model
+        .dialogs
+        .iter()
+        .any(|dialog| matches!(dialog, rcommander::model::Dialog::Overwrite(_)));
+    let reported = model
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.contains("destination exists") || error.contains("alpha.txt"));
+    assert!(
+        asked || reported,
+        "an existing destination must be asked about or reported, not overwritten silently: \
+         dialogs={:?} last_error={:?}",
+        model.dialogs.len(),
+        model.last_error
     );
 }
 

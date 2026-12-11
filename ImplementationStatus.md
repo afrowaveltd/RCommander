@@ -13,6 +13,49 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — a racy copy-collision test made deterministic
+
+The hosted Linux job failed on `506689d` in
+`no_ai_file_manager::a_collision_is_a_question_not_a_silent_overwrite`. The
+failure is in the ordinary file manager's copy path, which nothing in this
+session touched; the local suite passed at the same revision, and the isolated
+test passed fifteen consecutive runs, so it was a race rather than a regression.
+
+The race is visible in the test itself. It started a background copy, polled the
+worker **once**, and read an empty transfer list as "the copy silently
+overwrote the file". A copy onto an existing destination with the dialog's
+default `overwrite` mode fails with `destination exists`, so whether the failure
+had landed by that single poll decided the result: a loaded machine had not yet
+reported it, a fast one had. That is not a property worth testing — the property
+is the outcome.
+
+The test now waits for the operation to settle (bounded at 20 s), then asserts
+the two facts that matter: the destination still holds its original contents, and
+the collision was surfaced rather than swallowed — either an overwrite question is
+open for the owner or the operation reported why it stopped. Nothing was weakened:
+the "no silent overwrite" assertion is the same one, and it is now joined by an
+assertion that the collision is reported at all.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --test no_ai_file_manager` | 9 passed, 0 failed, 0 ignored |
+| `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | exit 0 |
+
+**Two findings recorded rather than fixed**, because both are decisions for the
+owner and neither is STAB.4:
+
+* `model::Dialog::Overwrite` has no producer. The variant, its title key and its
+  renderer exist, and nothing ever raises it, so `ask_overwrite` cannot mean "ask
+  per file" today. In this build the *question* is the transfer review itself
+  (F5), which chooses `overwrite` before the operation starts.
+* The two copy entry points disagree about `ask_overwrite`: `run_transfer`
+  (synchronous, used by the dialog and tests) maps it to `OverwriteMode::Skip`,
+  while `start_transfer` (the background path) ignores it and uses the dialog's
+  `overwrite` mode directly. The same dialog state therefore behaves differently
+  depending on which path runs it.
+
+---
+
 ## 2026-12-11 — STAB.4 a presentation is analysed slide by slide (partial)
 
 Implemented and verified locally on `development/saturday-workspace-followup`

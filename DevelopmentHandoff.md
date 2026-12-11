@@ -1,3 +1,19 @@
+## 2026-12-11 — a racy copy-collision test, and two findings it exposed
+
+The hosted Linux job on `506689d` failed in the plain file manager's collision
+test, which nothing in this session touched. It is a race in the test: it polled
+the background copy once and read an empty transfer list as a silent overwrite.
+It now waits for the operation to settle and asserts the outcome instead — the
+destination untouched and the collision surfaced. Nothing was weakened.
+[Implementation status](ImplementationStatus.md#2026-12-11--a-racy-copy-collision-test-made-deterministic)
+
+Two findings that belong to the owner, recorded rather than changed:
+`model::Dialog::Overwrite` has **no producer anywhere in the application**, so
+`ask_overwrite` cannot mean "ask per file" today; and the two copy entry points
+disagree — `run_transfer` maps `ask_overwrite` to `OverwriteMode::Skip` while the
+background `start_transfer` ignores it. Both are in the file manager, not in
+STAB.4, and both are decisions rather than obvious repairs.
+
 ## 2026-12-11 — STAB.4 a presentation is analysed slide by slide
 
 Slice t4 of the Office plan. A selected `.pptx` is now read natively and
