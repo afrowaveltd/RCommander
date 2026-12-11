@@ -243,6 +243,158 @@ POL is a coherent presentation/interaction quality pass, not another
 session store, event bus, renderer, job manager, permissions mechanism
 or theme engine.
 
+#### POL.0 — Shared presentation and command contract (owner direction, 2026-12-11)
+
+**Early cross-cutting foundation, not a late cosmetic rewrite.** The owner
+explicitly wants command metadata in place before adding many more menu/toolbar
+entries and before the full Ribbon is implemented. Start with the next
+dependency-ready small headless contract/inventory slice, alongside STAB without
+displacing its blocking fixes. The presentational contract is an early
+prerequisite for new UI-facing command additions; retrofit the existing inventory
+incrementally and preserve established working paths. Full Ribbon rendering and
+broad agent configuration coverage follow as independently verified vertical
+slices. Keep Phase 42.1/42.8, TR.1/TR.3, Phase 14.8–14.9, Phase 3 and SELF.1 as
+the existing owners. This is the explicitly approved early exception to the
+general POL sequencing above; no other stabilization gate is relaxed.
+
+**POL.0a — One command inventory, additive metadata and lossless Full mode.**
+Inspect the actual `rc-core::command` catalogue (commands.tsv currently carries
+name, numeric ID and section), `Model::execute` in `model/commands.rs`,
+`model/actions.rs`, `model/surfaces.rs`, keymap and the real Phase 42.1
+`command_inventory` test. The legacy catalogue includes known identifiers that
+are not necessarily implemented; do not expose an unimplemented action just
+because it has an ID. Extend these owners with a typed presentation descriptor
+or a single keyed projection over them, not another dispatcher. Preserve legacy
+IDs, aliases, shortcuts, context, availability and existing action effects.
+
+For each new UI-facing action declare its stable command ID, localized label,
+description and icon (where applicable), logical menu/tab/group and ordering,
+minimum presentation mode, compact/one-row placement and full/expanded placement,
+context predicate, and any primary/split-button relationship. The exact Rust
+representation and file format follow the existing owners; these are semantic
+fields, not a new independent registry. Plugin manifests may contribute the
+same metadata as inert validated records. Do not initialize a plugin merely to
+show its icon, metadata or help.
+
+**Mandatory compatibility rule, owner clarification:** missing presentation
+metadata, especially a missing minimum-mode parameter, means **Full**, never
+hidden, removed or disabled. Existing offered actions keep their existing
+locations in Classic Full; Ribbon Full must make every existing offered action
+reachable (including overflow/expanded menus), subject only to its existing
+context and availability. Unknown or invalid new metadata must not silently
+remove a working legacy action: report the issue and retain the Full fallback
+where safe. Simple and Advanced inclusion is explicit opt-in via metadata.
+Treat mode as a cumulative minimum (Simple -> all three, Advanced -> Advanced
+and Full, Full or unspecified -> Full only). Do not require a big-bang migration
+or guess the level of unclassified actions. An omitted compact-placement field
+does not remove an action from the full menu. Preserve existing context menus,
+keybindings, pinned actions and direct command access independently of level.
+Do not turn unsupported legacy IDs into offered features. New actions should
+have explicit reviewed metadata, with a test for coverage of newly introduced
+actions; existing omissions are valid during migration.
+
+**POL.0b — Independent style and level; local escape hatches.**
+Support Classic and Ribbon as interchangeable presentations of the same
+registered actions; Simple, Advanced and Full are independent of style and
+independent of security permissions, agent autonomy and conversational skill
+level. Simple prioritizes everyday public user-facing functions, defaults and
+wizards; Advanced exposes more configuration; Full exposes the complete
+implemented user-facing command surface. Provide an immediately discoverable
+global level selector in the top bar and Settings. In each relevant menu/group
+in Simple offer "Show advanced options" and "Show all options"; in Advanced
+offer "Show all options". The local expansion is scoped to that menu/group,
+reversible and does not change the global mode. Use overflow rather than
+dropping commands on narrow windows. Preserve pinned quick-access actions in
+any level; support compact/one-row and expanded Ribbon, logical groups,
+split buttons, contextual tabs, collapse and keyboard access. Context tabs
+must reflect real selection/capabilities and not imply permission. Keep the
+two-pane and function-key workflow. Persist explicit user preferences and
+layout per style/level where appropriate; switching must not restart jobs,
+change permissions, alter settings or lose work. Preserve the existing
+appearance on upgrade; until migration is verified use Classic Full for
+legacy profiles without an explicit level. A new-profile default is a later
+owner-reviewed UX choice, not a migration side effect.
+
+**POL.0c — Localized deterministic application command line.**
+Extend the existing bottom command line and registry, preserving legacy cm_ IDs,
+cd and existing explicit OS command behaviour. Reserve case-insensitive
+`rc:` for application commands, grammar `rc: <object> <verb-or-value> [args]`.
+Match complete typed commands first without AI or network. Canonical IDs,
+stable English forms, language codes, localized object/verb/value aliases,
+help and completion come from the existing locale resources, loaded across
+installed languages independently of the current UI language; include built-in
+recovery forms so a broken/incorrect locale cannot lock the user out.
+Use Unicode case folding/normalization on command words and enumerated aliases
+only, with explicit accentless aliases where unambiguous. Preserve original
+case, Unicode, spaces and quoted paths/text in payloads. Validate collisions,
+missing/invalid parameters and permissions deterministically. Ambiguous or
+recognized-invalid commands show choices/help and never trigger speculative
+execution. An unmatched natural-language request may go to an available agent
+under existing routing/egress/approval policy, otherwise give useful local help.
+Never pass rc: contents to the OS shell. Do not send secrets or raw sensitive
+parameters in prompts/history/diagnostics; use secure fields and references.
+Plugin commands extend the same namespace with validated collision handling;
+catalogue lookup/help must not start a plugin.
+
+First offline acceptance: `rc: language czech`, `RC: LANGUAGE CS`,
+`rc: language česky`, `rc: jazyk česky` and `rc: JAZYK ČEŠTINA` select the
+same installed Czech locale even when Arabic is active; `rc: theme light`
+and its Czech equivalent select the same existing light theme. Add typed
+mode/layout, language/theme list/help, settings navigation, proxy status/test
+and resource status/cleanup as underlying services allow. Use consistent
+status/list/help/settings/test/on/off semantics only where supported.
+Document syntax and examples in the existing command-line help in EN/CS
+(and locale coverage including AR); no documentation of unsupported commands
+as working. Agent fallback must not be required for deterministic recovery.
+
+**POL.0d — GUI/command line/agent parity, including configuration.**
+For every implemented user-facing operation, aim for a discoverable structured
+operation with typed arguments, results, side effects, scope, availability,
+localized semantic description and UI navigation target. Use the same
+service/validation/authorization in GUI, rc: and MCP/agent broker. Agents must
+be able to explain where a setting lives, reveal/open it or apply a user-approved
+change; neither GUI visibility nor Full mode confers authority. Reuse TR.1
+compact discovery, TR.3 Craft gateway, typed settings, existing credential
+custodian, connections, quick-access and workflow/scheduler owners. No arbitrary
+configuration file writes, general shell fallback or plaintext secret getter.
+Support safe rollback where possible, and manual inspection/edit/removal of
+agent-created settings without AI. Track implemented versus agent-accessible
+coverage, with explicit reasons for gaps or human-only approval/input; target
+complete functional parity without bypassing any human-only gate. Do not claim
+parity with an external Craft application until its actual supported tools have
+been verified.
+
+First integrated scenario: with a selected email in MailCraft, an authorized
+assistant reads the relevant message through the shared MCP gateway, treats
+email contents as untrusted data, proposes a saved SFTP connection from the
+details and asks the user before effects. Validate target and server identity
+via the existing trust flow; broker credentials without exposing secrets to the
+model where supported; test, save and offer a named quick-access shortcut.
+Only after verified success offer to open, process, or schedule a bounded
+recurring check; recurring effects need the existing distinct approval.
+A second scenario guides a user to FTP settings or changes app language
+without a model. MailCraft signature and GridCraft macro diagnostics are
+future capability-discovery examples, not claims of currently exposed APIs.
+
+**DoD and order:** (1) baseline existing offered actions in the Phase 42.1
+inventory; add descriptor and compatibility tests before new renderers,
+including absent/invalid metadata -> Full and exact preservation of old
+Classic Full reachability; prove Simple/Advanced inclusion is additive and
+not a permission boundary; (2) implement an incremental Classic level and
+local-expansion slice plus global toggle with existing settings migration;
+(3) build offline rc: grammar and locale tests against same services;
+(4) implement a small Ribbon slice with compact/full/overflow and context
+group tests; extend gradually with configuration parity and verified
+plugins. Independent ready substeps may run in parallel. Each new user-facing
+action added after the metadata contract lands carries presentation metadata,
+localized discoverability and command/agent mapping or a documented gap.
+Test complete Full inventory reachability in both styles, narrow/RTL/keyboard
+layouts, old configurations, no model/plugin startup during discovery,
+mixed-case/mixed-language commands, alias conflicts, payload preservation,
+invalid parameter and no-shell fallback, policy denials, settings rollback and
+non-interruption of active work. Verify native Linux and Windows UI separately.
+Do not mark this planned contract as delivered from documentation alone.
+
 #### POL.1 — A cohesive visual language and component inventory
 
 Audit the actual GUI at normal and small sizes before making changes.
