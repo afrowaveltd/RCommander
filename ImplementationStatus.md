@@ -13,6 +13,19 @@ cargo test --workspace
 
 ---
 
+## 2026-12-11 — POL.0 adaptive UI and localized application commands (planned)
+
+Owner-approved early foundation in ImplementationPlan POL.0a–d: one existing
+command inventory with presentation metadata, Classic/Ribbon independent of
+Simple/Advanced/Full, scoped menu expansion, localized deterministic rc:
+commands and structured GUI/agent configuration parity. Legacy actions with
+missing mode metadata remain visible in Full; Simple and Advanced inclusion
+is explicit. The metadata contract is an early independent slice alongside
+STAB, not a reason to interrupt active stabilization. No implementation,
+runtime verification, or new completed step is claimed by this documentation.
+
+---
+
 ## 2026-12-10 — STAB.4 a selected PDF is analysed by page (partial)
 
 Starting from `35e2b8a` on `development/saturday-workspace-followup`, the page schedule added in the
