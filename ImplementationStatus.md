@@ -50,6 +50,14 @@ refusing to write a file back faithfully is not the same as refusing to read it.
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
 | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+| `cargo test --locked --workspace --all-targets` | 3,598 passed, 0 failed, 21 ignored |
+
+Hosted verification passed on the final tip `04ef4dc`:
+[run 48981360967](https://github.com/afrowaveltd/RCommander/actions/runs/48981360967) —
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded, with the optional live-SFTP and UI-snapshot jobs skipped by design.
+An earlier dispatch on `f32312d` failed in the Linux job on the unrelated
+search-cancellation test described below and was superseded.
 
 The tests were written before the module and failed against it in three
 defects worth naming: a relative path was resolved against the process

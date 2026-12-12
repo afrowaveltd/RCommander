@@ -56,10 +56,16 @@ named root and its read/create/write operations with execution separate, and
 the acceptance run the exit gate describes. Until those exist, TR.2 is a
 tested contract, not a working developer tool.
 
-Local gates at this revision: workspace 3,621 passed, all-targets equivalent
-counts unchanged elsewhere, 21 opt-in ignores, formatting and strict Clippy
-clean, release build and Windows GNU cross-check exit 0. Hosted gates were
-dispatched on `f32312d`.
+Local gates at this revision: workspace 3,621 passed, all-targets 3,598
+passed, 21 opt-in ignores, formatting and strict Clippy clean, release build
+and Windows GNU cross-check exit 0.
+
+Hosted verification passed on `04ef4dc`,
+[run 48981360967](https://github.com/afrowaveltd/RCommander/actions/runs/48981360967):
+Linux workspace, the Windows authentication guard and the Windows test build
+all succeeded, optional jobs skipped by design. The first dispatch on
+`f32312d` failed in the Linux job on the unrelated search test fixed in
+`04ef4dc` and was superseded, not counted.
 
 ## 2026-12-12 — TR.1: a model can find a tool without carrying every schema
 
