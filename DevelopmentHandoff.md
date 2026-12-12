@@ -41,7 +41,14 @@ The Windows execution path is unverified.
 
 Local gates: workspace 3,643 passed, all-targets 3,620 passed, 21 opt-in
 ignores, formatting and strict Clippy clean, release build and Windows GNU
-cross-check exit 0. Hosted gates dispatched on the tip.
+cross-check exit 0.
+
+Hosted verification passed on `c3c0001`,
+[run 49013407791](https://github.com/afrowaveltd/RCommander/actions/runs/49013407791):
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded, with the optional jobs skipped by design. The Windows build compiling
+and testing the new `std::process` code is the closest thing to a Windows
+execution check that exists; running a command there is still unverified.
 
 **Next.** TR.2 is now complete against its own exit gate except for real-project
 and Windows acceptance. TR.3 (capability acquisition and Craft) is the next

@@ -49,6 +49,11 @@ command line so the question and the audit name what would run.
 | `cargo build --locked --workspace --release` | exit 0 |
 | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
 
+Hosted verification passed on `c3c0001`:
+[run 49013407791](https://github.com/afrowaveltd/RCommander/actions/runs/49013407791) —
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded; the optional live-SFTP and UI-snapshot jobs were skipped by design.
+
 **A hang this slice fixed in its own code.** The first implementation read each
 pipe once and stopped at the cap, which left a program that prints more than the
 cap blocked on a full pipe and waiting for a deadline it did not cause — the
