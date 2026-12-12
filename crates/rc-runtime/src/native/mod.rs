@@ -16,8 +16,10 @@
 //! A native tool declares its own typed schema and description, and the registry is the only
 //! place that decides what a model is offered.
 
+mod discovery;
 mod system_info;
 
+pub use discovery::{DESCRIBE_TOOL, DescribeCapability, SEARCH_TOOL, SearchCapabilities};
 pub use system_info::{SYSTEM_INFO_TOOL, Section, SystemInfoTool};
 
 pub use crate::broker::ToolTransport;
@@ -70,6 +72,17 @@ impl NativeTools {
     /// The registry the application ships.
     pub fn builtin() -> Self {
         NativeTools::new(builtin_tools())
+    }
+
+    /// The registry the application ships, with the catalogue it can search.
+    ///
+    /// The two discovery tools are added last, after everything they describe, so the catalogue
+    /// they search is the rest of the application's own tools.
+    pub fn with_discovery(index: Arc<rc_core::capabilities::CapabilityIndex>) -> Self {
+        let mut tools = builtin_tools();
+        tools.push(Arc::new(SearchCapabilities::new(index.clone())));
+        tools.push(Arc::new(DescribeCapability::new(index)));
+        NativeTools::new(tools)
     }
 
     /// The tool with this name, if this registry has it.

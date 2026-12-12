@@ -15,6 +15,7 @@ pub mod ai_wizard;
 pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
+pub mod capabilities;
 pub mod chat;
 pub mod chat_recovery;
 pub mod chatpane;

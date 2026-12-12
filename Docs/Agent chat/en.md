@@ -328,6 +328,17 @@ server, compares the live tool definition with the catalogue, and validates
 the arguments. Use **Discover tools** on the **MCP servers** options page to refresh
 a changed definition or a catalogue saved by an older version. See *MCP agents*.
 
+When the catalogue holds more tools than fit in the offered list, or a tool
+whose exact definition is not available here, the assistant also receives two
+small discovery tools: `find_capabilities` searches the catalogue by what a
+tool does and returns short candidates, and `describe_capability` returns one
+exact definition. Searching runs nothing, reveals no file contents and changes
+no answer; a described definition becomes callable in the next round and still
+needs the same trust and policy as any other call. A tool the owner denied is
+never offered that way, and a definition that changed since it was described is
+refused instead of substituted. An installation whose tools all fit pays nothing
+for this: the pair is only offered when something is out of reach.
+
 In routed chat, each model round has its own token reservation. The follow-up
 round includes the tool result as data and uses the updated conversation to
 estimate tokens. Tool decisions and results record the resolved model and its

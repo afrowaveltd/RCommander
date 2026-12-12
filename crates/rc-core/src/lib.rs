@@ -16,6 +16,7 @@ pub mod audit;
 pub mod auth_guard;
 pub mod backups;
 pub mod branch;
+pub mod capabilities;
 pub mod checksum;
 pub mod command;
 pub mod comment;

@@ -318,6 +318,17 @@ nastavení serveru, porovná aktuální definici nástroje s katalogem a ověř�
 argumenty. Při změně definice nebo po přechodu ze starší verze zvolte na stránce
 **MCP servery** v nastavení tlačítko **Vyhledat nástroje**. Viz *MCP agenti*.
 
+Pokud katalog obsahuje víc nástrojů, než se vejde do nabídky, nebo nástroj,
+jehož přesná definice tu není k dispozici, dostane asistent navíc dva malé
+vyhledávací nástroje: `find_capabilities` prohledá katalog podle toho, co nástroj
+dělá, a vrátí krátké kandidáty, a `describe_capability` vrátí jednu přesnou
+definici. Hledání nic nespouští, neodhaluje obsah souborů a nemění žádnou
+odpověď; popsaná definice jde zavolat v dalším kole a platí pro ni stejná
+důvěra a pravidla jako pro každé jiné volání. Nástroj, který vlastník zakázal,
+se takto nikdy nenabídne a definice, která se od popsání změnila, se odmítne
+místo aby se nahradila jinou. Instalace, kde se všechny nástroje vejdou, za to
+neplatí nic: dvojice se nabízí jen tehdy, když je něco nedostupné.
+
 Při směrování má každé kolo modelu vlastní rezervaci tokenů. Další kolo dostane
 výsledek nástroje jako data a odhad tokenů vychází z doplněného rozhovoru. Audit
 u rozhodnutí a výsledků nástrojů uvádí použitý model a připojení k poskytovateli.
