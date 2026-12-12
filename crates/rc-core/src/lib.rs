@@ -25,6 +25,7 @@ pub mod config;
 pub mod content_identity;
 pub mod context;
 pub mod desktop;
+pub mod developer;
 pub mod diff;
 pub mod discovery;
 pub mod drive;
