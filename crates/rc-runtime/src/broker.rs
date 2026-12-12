@@ -106,12 +106,8 @@ impl ToolCallRequest {
                 "Craft nested execution requires the described definition of the app tool it names; call craft_describe_tool for that app and tool first",
             );
         };
-        let (app, name) = rc_core::mcptools::craft::nested_target_from(&self.arguments)?;
-        if !nested.names(&app, &name) {
-            return Err(
-                "Craft nested execution names a different app tool than the reviewed definition",
-            );
-        }
+        // The review has to name this call's app and tool, its arguments have to be the app's own
+        // object, and no timeout may be forwarded.
         nested.app_arguments(&self.arguments)?;
         Ok(Some(nested.scope()))
     }

@@ -129,7 +129,7 @@ pub fn app_id(arguments: &Value) -> Result<String, &'static str> {
                     .bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         })
-        .ok_or("Craft tool lookup requires one app ID from craft_list_apps")
+        .ok_or("Craft tool operations require one app ID from craft_list_apps")
 }
 
 /// The tool name a lookup or nested call names.
@@ -145,7 +145,7 @@ pub fn tool_name(arguments: &Value) -> Result<String, &'static str> {
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         })
         .map(str::to_string)
-        .ok_or("Craft tool description requires an exact tool name")
+        .ok_or("Craft tool operations require an exact tool name")
 }
 
 /// The app and tool a nested call names, validated before anything is looked up.
@@ -207,13 +207,20 @@ impl NestedTarget {
 
     /// The app arguments a nested call passes, and nothing else.
     ///
-    /// Two refusals here are deliberate. A `timeoutSeconds` member is not forwarded: the gateway
+    /// The call has to name this reviewed app and tool: a definition is reviewed for one operation,
+    /// and a call that names another one is a different decision, not the same one with a typo. Two
+    /// further refusals are deliberate. A `timeoutSeconds` member is not forwarded: the gateway
     /// stops the app's server when a call reaches that deadline, which loses unsaved work in a
     /// session without a window (the upstream `craft_call_tool` description says so). Anything that
     /// is not an object cannot be validated against the reviewed schema, so it is refused rather
     /// than guessed at.
     pub fn app_arguments(&self, arguments: &Value) -> Result<Value, &'static str> {
-        let _ = self;
+        let (app, tool) = nested_target_from(arguments)?;
+        if !self.names(&app, &tool) {
+            return Err(
+                "Craft nested execution names a different app tool than the reviewed definition",
+            );
+        }
         if arguments
             .get("timeoutSeconds")
             .is_some_and(|value| !value.is_null())
@@ -344,22 +351,40 @@ mod tests {
     #[test]
     fn a_reviewed_call_passes_only_the_apps_arguments_and_never_a_timeout() {
         let review = target("recognize", json!({"type": "object"}));
+        let named = json!({"app": "PDFCraft", "tool": "recognize"});
+        assert_eq!(review.app_arguments(&named).unwrap(), json!({}));
         assert_eq!(
             review
-                .app_arguments(&json!({"app": "pdfcraft", "tool": "recognize"}))
-                .unwrap(),
-            json!({})
-        );
-        assert_eq!(
-            review
-                .app_arguments(&json!({"arguments": {"page": 1}}))
+                .app_arguments(&json!({
+                    "app": "pdfcraft",
+                    "tool": "recognize",
+                    "arguments": {"page": 1}
+                }))
                 .unwrap(),
             json!({"page": 1})
         );
-        let text = review.app_arguments(&json!({"arguments": "page 1"}));
-        assert!(text.unwrap_err().contains("object"));
-        let timeout = review.app_arguments(&json!({"arguments": {}, "timeoutSeconds": 30}));
-        assert!(timeout.unwrap_err().contains("timeout"));
+        // A call that names another app tool is a different decision, not this one.
+        let other = json!({"app": "gridcraft", "tool": "export"});
+        assert!(
+            review
+                .app_arguments(&other)
+                .unwrap_err()
+                .contains("different app tool")
+        );
+        let text = json!({"app": "pdfcraft", "tool": "recognize", "arguments": "page 1"});
+        assert!(review.app_arguments(&text).unwrap_err().contains("object"));
+        let timeout = json!({
+            "app": "pdfcraft",
+            "tool": "recognize",
+            "arguments": {},
+            "timeoutSeconds": 30
+        });
+        assert!(
+            review
+                .app_arguments(&timeout)
+                .unwrap_err()
+                .contains("timeout")
+        );
     }
 
     #[test]
