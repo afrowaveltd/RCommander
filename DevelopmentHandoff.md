@@ -1,3 +1,66 @@
+## 2026-12-12 — TR.2 begins: the developer operations, bounded and headless
+
+Continued on `development/saturday-workspace-followup` from `63a9163`, whose
+hosted gates had passed. TR.2 is the next increment in the plan's order: the
+native developer toolkit, whose exit gate is "a synthetic project located, read,
+patched, diffed and tested with unrelated files unchanged; execution as its own
+effect".
+
+**This commit is the headless half.** `rc_core::developer` provides
+`ProjectScope` (canonical roots and an identity, nothing that could authorize
+anything), `find_files`, `search_content`, `read_lines` with the whole file's
+revision, and `apply_patch` — anchored edits that must match exactly once, a
+revision the caller must name back, and a write through the existing
+`Transaction` so a verified backup exists before publication. Thirteen tests
+cover confinement (traversal, absolute paths, symlinks), bounded search and
+read, CRLF and BOM reporting, a real edit that leaves the project otherwise
+untouched, a stale revision refused without writing, missing and ambiguous
+anchors refused whole, a no-op edit, the edit ceiling, and an unsupported
+encoding left byte for byte as it was.
+
+[Evidence](ImplementationStatus.md#2026-12-12--tr2-the-developer-operations-exist-and-are-bounded-partial)
+
+**Two design decisions worth handing over.**
+
+* *Confinement and authorization are different objects.* A `ProjectScope` has no
+  operations, trust or approval field, so nobody can mistake holding a scope for
+  holding permission. Every call still goes through the policy and the broker,
+  which is also what keeps a second permission engine from growing here.
+* *Reading legacy text and writing it are not the same permission.* The reader
+  decodes cp1250 and says which encoding it found; `apply_patch` refuses
+  anything but UTF-8 (preserving a BOM) rather than risk re-encoding a file it
+  cannot round-trip. That asymmetry is deliberate and tested.
+
+**What the tests caught.** Three real defects, fixed in the implementation
+rather than the tests: a relative path resolved against the process working
+directory instead of the scope; the text gate rejecting legacy-encoded files
+the reader decodes fine; and an over-narrow encoding assertion that pinned one
+of two equally plausible detector answers.
+
+**And what the hosted run caught.** The Linux job failed on
+`tests/intelligent_search.rs::cancelling_a_search_delivers_no_further_results`
+— a race that has nothing to do with this slice. That test asserted a cancelled
+search delivers *nothing*, which is not what the application does: pressing
+Stop keeps the results already found and says why it stopped, and the unit test
+`a_cancelled_search_stops_quickly` has pinned "at most the fixture's files" all
+along. On the runner the walk finished before `cancel()` landed. The
+integration test now asserts the contract that actually exists — the walk ends,
+nothing is invented, no result arrives twice, and everything stays inside the
+searched tree — and passed twelve consecutive runs. No product behaviour was
+changed to make a test green.
+
+**Not done, and not to be implied.** No model can reach these operations yet.
+The vertical needs: a host decision that creates a scope (an owner command and
+its approval), the four native tools, the task-scoped grant that covers one
+named root and its read/create/write operations with execution separate, and
+the acceptance run the exit gate describes. Until those exist, TR.2 is a
+tested contract, not a working developer tool.
+
+Local gates at this revision: workspace 3,621 passed, all-targets equivalent
+counts unchanged elsewhere, 21 opt-in ignores, formatting and strict Clippy
+clean, release build and Windows GNU cross-check exit 0. Hosted gates were
+dispatched on `f32312d`.
+
 ## 2026-12-12 — TR.1: a model can find a tool without carrying every schema
 
 Continued the approved sequence on `development/saturday-workspace-followup`

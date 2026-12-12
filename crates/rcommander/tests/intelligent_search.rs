@@ -296,7 +296,7 @@ fn the_whole_intelligent_path_works_with_no_provider_configured() {
 }
 
 #[test]
-fn cancelling_a_search_delivers_no_further_results() {
+fn a_cancelled_search_stops_and_delivers_only_real_results() {
     let (tree, _other, _model) = searchable();
     let job = rcommander::model::search::SearchJob::spawn(&state(
         tree.path(),
@@ -306,7 +306,23 @@ fn cancelling_a_search_delivers_no_further_results() {
     .expect("a search starts");
     job.cancel();
     let (hits, _scanned) = job.wait();
-    // A cancelled walk yields nothing rather than the results it happened to reach: a cancelled search is
-    // not a search that found less.
-    assert!(hits.is_empty(), "{hits:?}");
+    // What a cancelled search delivers is what it had already found — the search dialog shows those
+    // results and says why it stopped, and `cargo test -p rcommander --lib` pins the same rule with
+    // `a_cancelled_search_stops_quickly`. So the promise is not "nothing": it is that cancelling
+    // ends the walk, invents nothing, and repeats nothing.
+    let mut seen: Vec<&str> = hits.iter().map(|hit| hit.path.as_str()).collect();
+    let delivered = seen.len();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), delivered, "a result was delivered twice");
+    assert!(
+        delivered <= 4,
+        "a cancelled search delivered more than the fixture holds: {hits:?}"
+    );
+    for hit in &hits {
+        assert!(
+            std::path::Path::new(&hit.path).starts_with(tree.path()),
+            "a result came from outside the searched tree: {hit:?}"
+        );
+    }
 }

@@ -13,6 +13,73 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.2 the developer operations exist and are bounded (partial)
+
+Continued from `63a9163` on `development/saturday-workspace-followup`.
+`rc_core::developer` now holds the operations TR.2's exit gate names, without
+yet offering them to a model. `ProjectScope` is canonical roots and an
+identity — deliberately no operations, trust or approval — so confinement and
+authorization stay in different places: every call is still decided by the
+existing policy and broker, and this module cannot become a second permission
+engine. A relative path resolves against the scope's own roots, not the
+process working directory; `..`, an absolute path elsewhere and a symbolic
+link out of the scope all fail; a tree walk follows no link and skips `.git`,
+unreadable directories and binary files rather than failing the whole answer.
+
+`find_files`, `search_content` and `read_lines` are the bounded developer
+three, with every ceiling reported (`MAX_FIND_RESULTS` 200, `MAX_SEARCH_RESULTS`
+100, `MAX_SCANNED_FILES` 5,000, 2 MiB per searched file, `MAX_READ_LINES` 400,
+64 KiB per read). `read_lines` returns the whole file's revision, which is what
+`apply_patch` requires back: an edit names the exact text it replaces, must
+match exactly once, and is refused if the file is no longer that revision. The
+write goes through the existing `Transaction`, so a verified backup exists
+before anything is published, and the revision is re-checked at the rename. A
+patch is all or nothing — an anchor that does not match leaves earlier edits
+unapplied.
+
+Reading and searching accept the legacy encodings the reader can decode (a
+Czech cp1250 file is readable text); `apply_patch` writes only UTF-8, preserving
+a BOM, and refuses anything else byte for byte. That asymmetry is deliberate:
+refusing to write a file back faithfully is not the same as refusing to read it.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core developer` | 13 passed, 0 failed |
+| `cargo test --locked --workspace` | 3,621 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+The tests were written before the module and failed against it in three
+defects worth naming: a relative path was resolved against the process
+directory instead of the scope (every read in the fixture failed), and the
+text gate rejected legacy-encoded files that the reader can decode perfectly
+well. Both were fixed in the implementation, not worked around in the tests.
+
+**A hosted-only failure this slice exposed.** The Linux job failed on
+`crates/rcommander/tests/intelligent_search.rs::cancelling_a_search_delivers_no_further_results`,
+which asserted that a cancelled search delivers *nothing*. The product does
+not promise that: `cancel_search` shows what the search had already found and
+reports why it stopped, and the unit test `a_cancelled_search_stops_quickly`
+already pins the real rule ("at most the fixture's files"). On a fast runner
+the walk finished before the cancel landed, so the test failed for a reason
+that has nothing to do with the code. The integration test now asserts the
+contract that exists — cancelling ends the walk, invents nothing, delivers no
+result twice, and stays inside the searched tree — and was run twelve times
+consecutively without a failure. The product behaviour was not changed.
+
+**What is not done.** No model can reach these operations yet. The remaining
+half of TR.2 is the vertical: a host decision that creates a scope, the four
+native tools (`find_project_files`, `search_project`, `read_project_lines`,
+`apply_project_patch`), the task-scoped grant that makes one bounded approval
+cover a named root and its read/create/write operations, execution as its own
+effect, and the acceptance the exit gate names — a synthetic project located,
+read, patched, diffed and tested with unrelated files unchanged. Nothing here
+should be described as a working developer tool until that exists.
+
+---
+
 ## 2026-12-12 — TR.1 compact capability discovery (partial)
 
 Continued from `5c9e069` on `development/saturday-workspace-followup`.
