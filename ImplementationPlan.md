@@ -6113,16 +6113,34 @@ create a second agent runtime, or require a specific provider or office suite.
 This is a future delivery branch, not an instruction to interrupt the active
 TR/STAB slice. Keep stable IDs MAIL.0–7.
 
+**Scope clarification (owner direction, 2026-12-13): MailCraft first,
+MCP-first integration.** MailCraft is the primary and sole required mail
+backend for the initial MAIL.0–7 delivery. RCommander owns the workspace,
+panels, agent interaction, typed operation mapping, policy and workflows;
+the external mail backend owns mail transport, authentication to mailbox
+services, MIME processing, synchronization and delivery. Do not implement
+native SMTP, IMAP, POP3, Exchange/EWS or a second mailbox engine as part of
+this plan. Do not introduce MailKit, a .NET helper or direct Graph mail
+access as a prerequisite or a fallback for missing MailCraft tools. Other
+MCP-capable mail clients/services may later be integrated via optional
+reviewed plugins using the same provider-neutral contract. Prefer supported
+MCP interfaces; verify any Microsoft organizational mail interface and
+consent requirements at that later decision. If MailCraft lacks a needed
+operation, report it as unavailable and consider an upstream capability
+request or a separately authorized future adapter; do not silently bypass
+its interface. This clarification takes precedence over older mail-provider
+ideas elsewhere in the plan.
+
 | ID | Deliverable | Definition of done |
 | --- | --- | --- |
-| MAIL.0 | Mail provider contract and capability survey | Inspect actual MailCraft tools and versions, license and interfaces; map a typed provider-neutral mailbox contract. Evaluate Microsoft Graph for approved work accounts and standards-based IMAP/SMTP or an optional compatible MailKit service where useful. No unverified support claims; missing capabilities explicitly unavailable, no mandatory external runtime. |
+| MAIL.0 | Mail provider contract and capability survey | Inspect actual MailCraft MCP tools and versions, license and interfaces; map a typed provider-neutral mailbox contract with MailCraft as the first and only required backend. Other MCP mail adapters are future optional work; no direct mail protocol implementation or direct Graph/MailKit dependency. No unverified support claims; missing capabilities explicitly unavailable. |
 | MAIL.1 | Accounts, folders and ordinary mail reader | Multiple explicitly connected accounts, account/folder tree, paged header list, unread/flagged state, thread navigation, search, filters, sorting, refresh and selected-message detail. Stable account-scoped opaque message IDs, provider cursors and revision/change evidence; errors never masquerade as empty mailbox. Read-only mode, disconnect and reauthentication; tests for pagination, stale IDs, folder changes, offline state and isolation. |
 | MAIL.2 | Linked panels and agent result collections | An agent can publish a structured, named filtered message collection to either panel, preserving query, source accounts, evidence, selection and refresh state. Pair it with a message reader/editor in the other panel; chat may dock, float or detach. Manual filter/search and navigation work without a model. Test rapid selection, cancellation, stale search results, focus, back/forward and restoration; no fabricated messages or implicit read-state mutation. |
 | MAIL.3 | Full correspondence actions | Compose, drafts, reply/reply-all/forward, recipient and attachment editing, folders, move/copy where supported, archive, flags/read state, junk and recoverable trash; provider-specific capabilities shown only when supported. Send remains explicit reviewed confirmation under existing destructive/publish policy, including agent-generated drafts. Verify actual recipients, body, attachments, sender account and effect receipts; no duplicate send after ambiguous failure. |
 | MAIL.4 | Agent-assisted mail triage and retrieval | Natural-language search, summaries, threads, suggested classifications and actions; preserve useful correspondence, identify obsolete ads/version notices, invoices/receipts, registrations/license notices and security alerts. Preview counts, examples, reasons and proposed destinations; allow corrections and batch review. Prefer reversible archive/trash with recovery metadata and documented provider retention. Never permanently purge as an implicit cleanup action. Test mixed-value threads, false positives, conflicting rules and user corrections. |
 | MAIL.5 | Attachments, accounting and cross-tool work | Brokered extraction/preview and explicit export of selected attachments to a scoped workspace; connect existing PDF/OCR, Office, GridCraft and report workflows. Example: the virtual accountant gathers invoices, deduplicates, extracts verified fields and source links, flags uncertainty, prepares due-date/expense tables and draft replies. No invented amounts, automatic payments, bank-detail changes or silent disclosure. Test scanned invoices, repeated attachments, conflicting amounts/currencies, malicious files and missing documents. |
 | MAIL.6 | Optional durable incoming-mail workflows | User-configured scheduled or new-message triggers (polling or provider-supported events); scope by account/folder/filter, deduplicate events, bound cost and concurrency, checkpoint results, show state and stop/revoke controls. Support notify, label, route, archive and draft suggested replies only under current authorization. Existing send confirmation remains mandatory; unattended sending is not implicitly authorized by a workflow or this plan. See Phase 32 and shared runtime; test replay, disconnect, retry, revoked grants and no duplicate external effects. |
-| MAIL.7 | Integrated desktop and organizational acceptance | Deterministic fixtures first, then opt-in real MailCraft and approved test mailbox tests per OS/provider. Verify linked panels, detached chat, multi-window synchronization, manual and agent-assisted correspondence, attachment handoff, safe cleanup, organization policy/egress and background workflow recovery. Report capability gaps and live evidence independently; never use production correspondence or credentials in CI. |
+| MAIL.7 | Integrated desktop and organizational acceptance | Deterministic fixtures first, then opt-in real MailCraft and approved test mailbox tests on each supported OS. Other provider acceptance is required only when that optional adapter is separately delivered. Verify linked panels, detached chat, multi-window synchronization, manual and agent-assisted correspondence, attachment handoff, safe cleanup, organization policy/egress and background workflow recovery. Report capability gaps and live evidence independently; never use production correspondence or credentials in CI. |
 
 #### Panel composition, multi-monitor work and ordinary mail use
 
@@ -6158,9 +6176,11 @@ capability and policy. A mail source is not a permission.
 
 #### Privacy, authorization and trustworthy automation
 
-Use provider-native authentication (e.g. OAuth delegated identity for
-Graph, approved IMAP/SMTP authentication), keychain secret references,
-existing proxy/TLS settings and per-account/tenant isolation. Do not
+Use the external mail backend's supported account setup and authentication;
+RCommander must not duplicate mailbox login or expose mailbox credentials.
+Use keychain references only for credentials legitimately needed by the
+MCP connection itself, shared proxy/TLS settings where applicable, and
+per-account/tenant isolation. Do not
 require or expose account passwords to models. Organizational policy
 may restrict providers, destinations, local caching and authorized
 operations; honor it without fallback to unapproved services. Separate
@@ -7952,9 +7972,9 @@ Use the configurable native WebView and live agent-development requirements
 in [Previewer](Docs/Previewer/en.md). Preserve browser features as user-
 selectable capabilities, not permanent restrictions; provide the same
 viewer session to the authorized panel context and MCP broker. MailCraft
-remains a separate reference provider (Phase 18); evaluate the proposed
-MailKit integration through a compatible .NET helper or service rather
-than assuming that a Rust process can directly load a .NET library.
+remains the primary separate mail reference provider (Phase 18, MAIL.0–7).
+Direct mail protocol clients and MailKit integration are outside the current
+mail workspace scope; other reviewed MCP adapters remain optional future work.
 
 
 Close the loop for Phase 16 developer workloads, Phase 21 deployments and
