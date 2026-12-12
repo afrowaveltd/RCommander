@@ -50,8 +50,15 @@ Poppler fixture.
 | `cargo test --locked --workspace --all-targets` | 3,530 passed, 0 failed, 21 ignored |
 | `cargo fmt --all --check` | exit 0 |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
 
-The release build, Windows GNU cross-check and hosted workflow are pending.
+**Hosted CI passed** on `2d5f53a2baee8a0d6c6fb34f944a076ebca79a58`.
+Linux workspace, Windows authentication guard and the Windows test build
+succeeded. The Windows chat suite included the new OpenDocument fixture and
+reported 179 passed with 1 opt-in ignore. UI snapshots and live SFTP were
+opt-in and skipped. [Hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48958618106) ·
+[Windows chat evidence](https://github.com/afrowaveltd/RCommander/actions/runs/48958618106/job/150582371056)
 
 **Real local files.** With an isolated LibreOffice 26.8.3.1 profile on Linux,
 Writer saved an ODT with a Heading 1 paragraph and a Unicode body paragraph.

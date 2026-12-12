@@ -12,8 +12,14 @@ sparse and repeated rows and cells, encryption, malformed XML, input limits
 and pinned revision. The application test checks all three formats through
 original selection and mock inference. Real Writer, Calc, Impress and
 password-protected Writer files produced locally with LibreOffice 26.8.3.1
-passed independent fixture checks through the public extraction API.
+passed direct checks through the public extraction API.
 [Commands, test counts and limitations](ImplementationStatus.md#2026-12-12--stab4-t5-opendocument-analysis-partial-stab4)
+
+The implementation commit is `2d5f53a2baee8a0d6c6fb34f944a076ebca79a58`.
+Local gates passed on Linux, including the release build and the Windows GNU
+cross-check. The [hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48958618106)
+passed on that commit. Hosted Windows exercised the OpenDocument chat fixture
+with mock inference, and produced the test build.
 
 The next implementation step is document-aware workspace journal persistence
 using the current revision and unit contracts. F3 Office text, optional OCR
