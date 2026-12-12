@@ -68,14 +68,21 @@ dispatch ran, and the changed definition did not exist yet).
 | `cargo test --locked -p rc-core --lib mcptools` | 19 passed |
 | `cargo test --locked -p rc-runtime --lib broker` | 27 passed |
 | `cargo test --locked -p rcommander --lib stdio_tests` | 14 passed |
+| `rcommander --test ui_smoke the_mcp_page` | 5 passed |
 | `cargo test --locked -p rc-i18n` | 68 + 5 + 10 passed |
 | `rcommander --test i18n_keys` | 5 passed |
-| `cargo test --locked --workspace` | 3,668 passed, 0 failed, 22 ignored |
-| `cargo test --locked --workspace --all-targets` | 3,645 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace` | 3,669 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,646 passed, 0 failed, 22 ignored |
 | `cargo fmt --all --check` and `git diff --check` | exit 0 |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
 | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets` | exit 0, cross-check only |
+
+The MCP settings page itself is exercised in-process by the egui harness: a saved
+catalogue that marked all three gateway tools read-only and allowed, on a trusted server,
+renders the dispatcher with **ask** selected, no *allow* control at all, and the Craft
+credit beside the tools. That is the same claim the previous slice checked in a desktop
+session, now computed by a test rather than a screenshot.
 
 The implementation author ran these on Linux x86-64 with Rust and Cargo 1.97.1 and an
 isolated profile. The 22 ignored entries are opt-in fixtures and the provider recovery

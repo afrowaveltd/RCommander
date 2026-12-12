@@ -4434,6 +4434,91 @@ fn the_mcp_page_lists_a_server_with_its_trust_level() {
 }
 
 #[test]
+fn the_mcp_page_offers_the_craft_dispatcher_only_as_a_question() {
+    use rc_core::mcptools::{Danger, ToolRecord, ToolTrust, TrustLevel};
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    // A catalogue written before RCommander knew these gateway operations could run code, and a
+    // profile that trusted the server: neither may turn the dispatcher into a click-away allowance.
+    let gateway = |name: &str| ToolRecord {
+        name: name.into(),
+        description: String::new(),
+        danger: Danger::ReadOnly,
+        trust: ToolTrust::Allow,
+        owner_answer: Some(ToolTrust::Allow),
+        reason: String::new(),
+        definition: None,
+        requires_review: false,
+    };
+    app.model
+        .settings
+        .agent
+        .mcp_servers
+        .push(rc_core::mcptools::ServerRecord {
+            server: "craft".into(),
+            trust: TrustLevel::Trusted,
+            tools: vec![
+                gateway("craft_find_tools"),
+                gateway("craft_describe_tool"),
+                gateway("craft_call_tool"),
+            ],
+            ..rc_core::mcptools::ServerRecord::default()
+        });
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Mcp);
+    harness.run();
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("craft_call_tool")
+            .count()
+            > 0,
+        "the dispatcher is listed, so a person can refuse it"
+    );
+    // The two lookups can still be allowed standing (they only read a catalogue); the dispatcher
+    // cannot be allowed at all, and asks.
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label_contains("mcp.trust.allow")
+            .count(),
+        2,
+        "no standing allowance is offered for the dispatcher"
+    );
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label_contains("mcp.trust.ask")
+            .count(),
+        3
+    );
+    assert!(
+        harness
+            .state()
+            .model
+            .mcp_tool_asks("craft", "craft_call_tool"),
+        "the saved allowance is shown as what is actually in force"
+    );
+    assert!(
+        !harness
+            .state()
+            .model
+            .mcp_tool_allowed("craft", "craft_call_tool")
+    );
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("mcp.craft.credit")
+            .count()
+            > 0,
+        "the gateway's author is credited beside its tools"
+    );
+}
+
+#[test]
 fn the_mcp_page_offers_discovery_before_the_first_catalogue_exists() {
     let (left, right) = fixture();
     let mut app = app(left.path(), right.path());

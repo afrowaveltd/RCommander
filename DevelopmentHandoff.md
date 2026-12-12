@@ -46,7 +46,12 @@ sandbox reason, no timeout refusal, no audit scope). The stdio fixture reproduce
 rest without a real app: its peer answers `craft_describe_tool` from a queue, so the
 model's description and the transport's re-check can disagree on one gateway.
 
-Local gates: workspace 3,668 passed, all-targets 3,645 passed, 22 opt-in ignores,
+**What a person sees in settings**, now checked by the UI harness rather than a desktop
+session: a catalogue that marked all three gateway tools read-only and allowed, on a
+trusted server, renders the dispatcher as *ask* with no *allow* control, and the Craft
+credit beside the tools.
+
+Local gates: workspace 3,669 passed, all-targets 3,646 passed, 22 opt-in ignores,
 formatting, strict Clippy, release build and the Windows GNU all-targets check clean.
 
 **Next.** TR.3's remaining acceptance: per-operation validation of a generic command tool
