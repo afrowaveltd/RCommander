@@ -24,22 +24,44 @@ while IFS= read -r line; do
             printf '%s\n' "$line" >> "$3"
             case "$line" in
                 *'"name":"craft_describe_tool"'*)
-                    # Which definition to hand out is decided from a durable counter *before* the
-                    # answer is written: the client may stop this fixture the moment it has read
-                    # the response, so an advance afterwards would be a race. The last definition
-                    # repeats once the queue is exhausted.
+                    # A definition written for this very tool wins: a dispatcher and its command
+                    # list are described in one answer, and each re-check must see its own.
+                    requested=$(printf '%s' "$line" | sed -n 's/.*"tool":"\([^"]*\)".*/\1/p')
+                    if [ -n "$requested" ] && [ -f "$7/$requested" ]; then
+                        printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":' "$id"
+                        cat "$7/$requested"
+                        printf '}]}}\n'
+                        continue
+                    fi
+                    # Otherwise which definition to hand out is decided from a durable counter
+                    # *before* the answer is written: the client may stop this fixture the moment it
+                    # has read the response, so an advance afterwards would be a race. The last
+                    # definition repeats once the queue is exhausted.
                     n=0
                     [ -f "$4.idx" ] && n=$(cat "$4.idx")
                     if [ -f "$4" ]; then
-                        line=$(sed -n "$((n + 1))p" "$4")
-                        if [ -n "$line" ]; then
-                            printf '%s' "$line" > "$5"
+                        served=$(sed -n "$((n + 1))p" "$4")
+                        if [ -n "$served" ]; then
+                            printf '%s' "$served" > "$5"
                         fi
                         printf '%s' "$((n + 1))" > "$4.idx"
                     fi
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":' "$id"
                     cat "$5"
                     printf '}]}}\n'
+                    ;;
+                *'"name":"craft_call_tool"'*)
+                    # A nested tool the test gave an answer to (an app's own command list, for
+                    # example) answers from its own file; the last `"tool"` in the line is the
+                    # nested one, because the gateway's own arguments carry it.
+                    nested=$(printf '%s' "$line" | sed -n 's/.*"tool":"\([^"]*\)".*/\1/p')
+                    if [ -n "$nested" ] && [ -f "$6/$nested" ]; then
+                        printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":' "$id"
+                        cat "$6/$nested"
+                        printf '}]}}\n'
+                    else
+                        printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
+                    fi
                     ;;
                 *)
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
@@ -96,6 +118,8 @@ impl Peer {
                 path.join("calls").to_str().unwrap().into(),
                 path.join("described").to_str().unwrap().into(),
                 path.join("described.now").to_str().unwrap().into(),
+                path.join("answers").to_str().unwrap().into(),
+                path.join("described_by_tool").to_str().unwrap().into(),
             ],
             ..Default::default()
         };
@@ -121,6 +145,8 @@ impl Peer {
         }
         std::fs::write(path.join("requests"), "").unwrap();
         std::fs::write(path.join("calls"), "").unwrap();
+        std::fs::create_dir_all(path.join("answers")).unwrap();
+        std::fs::create_dir_all(path.join("described_by_tool")).unwrap();
         peer.describe(&json!({"name": "recognize", "inputSchema": {"type": "object"}}));
         (peer, model)
     }
@@ -150,6 +176,22 @@ impl Peer {
         )
         .unwrap();
         std::fs::write(path.join("described.idx"), "0").unwrap();
+    }
+
+    /// What `craft_describe_tool` answers for this exact app tool.
+    pub(in crate::model) fn describe_tool(&self, tool: &str, definition: &Value) {
+        let escaped = serde_json::to_string(&definition.to_string()).expect("a JSON definition");
+        std::fs::write(
+            self.dir.path().join("described_by_tool").join(tool),
+            escaped,
+        )
+        .unwrap();
+    }
+
+    /// What a nested tool answers, as the escaped JSON text the peer wraps in a content block.
+    pub(in crate::model) fn answer(&self, tool: &str, value: &Value) {
+        let escaped = serde_json::to_string(&value.to_string()).expect("a JSON answer");
+        std::fs::write(self.dir.path().join("answers").join(tool), escaped).unwrap();
     }
 
     /// Every `tools/call` the peer received, in order, with the arguments it was sent.
@@ -700,9 +742,14 @@ struct ScriptedRun {
 /// the app, so the sandbox ceiling is exercised by the broker's own tests instead. Every question
 /// goes through the real dialog, so what a person would read is part of the test.
 fn run_scripted(model: &mut Model, calls: Vec<rc_llm::ToolCall>) -> ScriptedRun {
+    run_scripted_rounds(model, calls.into_iter().map(|call| vec![call]).collect())
+}
+
+/// The same, with several calls per round: a real answer may propose more than one.
+fn run_scripted_rounds(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) -> ScriptedRun {
     model.policy = rc_core::policy::Policy::for_user_profile(None);
     let round = model.tool_round();
-    let mut next = calls.into_iter();
+    let mut next = rounds.into_iter();
     let mut questions = Vec::new();
     let mut explanations = Vec::new();
     let mut events = Vec::new();
@@ -742,7 +789,7 @@ fn run_scripted(model: &mut Model, calls: Vec<rc_llm::ToolCall>) -> ScriptedRun 
                 prompt_tokens: None,
                 answer_tokens: None,
                 reasoning: None,
-                tool_calls: next.next().into_iter().collect(),
+                tool_calls: next.next().unwrap_or_default(),
             })
         },
     )
@@ -1014,5 +1061,269 @@ fn one_session_serves_an_answer_and_the_next_answer_opens_its_own() {
         2,
         "a new answer does not inherit the previous session: {:?}",
         peer.requests()
+    );
+}
+
+/// GridCraft's generic dispatcher, as the real app publishes it.
+fn dispatcher_definition() -> Value {
+    json!({
+        "name": "execute_command",
+        "description": "Run ANY GridCraft command by id with JSON params",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "command": {"type": "string"},
+                "doc": {"type": "integer", "minimum": 0},
+                "params": {"type": "object"},
+            },
+            "required": ["command"],
+        },
+    })
+}
+
+/// The app's own command listing tool.
+fn command_list_definition() -> Value {
+    json!({
+        "name": "list_commands",
+        "description": "List GridCraft commands: id, label, ribbon path, a parameter description",
+        "inputSchema": {"type": "object", "properties": {"search": {"type": "string"}}},
+    })
+}
+
+fn gridcraft_catalogue() -> Value {
+    json!([
+        {"enabled": true, "id": "cell.set", "label": "Enter text", "menu": ["Home"], "params": "{cell, input}"},
+        {"enabled": true, "id": "file.save", "label": "Save", "menu": ["File"], "params": "{path?}"},
+    ])
+}
+
+#[test]
+fn a_dispatcher_call_runs_only_a_command_the_app_lists_and_checks_it_again() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe_tool("execute_command", &dispatcher_definition());
+    peer.describe_tool("list_commands", &command_list_definition());
+    peer.answer("list_commands", &gridcraft_catalogue());
+    let run = run_scripted_rounds(
+        &mut model,
+        vec![
+            vec![
+                rc_llm::ToolCall::new(
+                    "notes__craft_describe_tool",
+                    json!({"app": "gridcraft", "tool": "execute_command"}),
+                ),
+                rc_llm::ToolCall::new(
+                    "notes__craft_describe_tool",
+                    json!({"app": "gridcraft", "tool": "list_commands"}),
+                ),
+            ],
+            vec![
+                // The app's own list, read through the same reviewed route.
+                rc_llm::ToolCall::new(
+                    "notes__craft_call_tool",
+                    json!({"app": "gridcraft", "tool": "list_commands", "arguments": {}}),
+                ),
+                // … and then a command that list publishes.
+                rc_llm::ToolCall::new(
+                    "notes__craft_call_tool",
+                    json!({
+                        "app": "gridcraft",
+                        "tool": "execute_command",
+                        "arguments": {"command": "cell.set", "params": {"cell": "B2", "input": 4}},
+                    }),
+                ),
+                // A command it does not publish.
+                rc_llm::ToolCall::new(
+                    "notes__craft_call_tool",
+                    json!({
+                        "app": "gridcraft",
+                        "tool": "execute_command",
+                        "arguments": {"command": "sheet.deleteEverything"},
+                    }),
+                ),
+            ],
+        ],
+    );
+
+    // Four questions: two descriptions, the list, and the command. The invented command never gets
+    // as far as a question or a request.
+    assert_eq!(run.questions.len(), 4, "{:?}", run.questions);
+    assert!(
+        run.questions[3].contains("cell.set"),
+        "{}",
+        run.questions[3]
+    );
+    assert!(
+        run.questions[3].contains("checked again just before the call"),
+        "{}",
+        run.questions[3]
+    );
+    assert_eq!(
+        peer.called_tools(),
+        [
+            "craft_describe_tool", // the dispatcher, for the model
+            "craft_describe_tool", // the app's command list, for the model
+            "craft_describe_tool", // the list's own definition, re-checked before its call
+            "craft_call_tool",     // … and the list itself
+            "craft_describe_tool", // the dispatcher's definition, re-checked before the command
+            "craft_call_tool",     // the list read again, on the same session, before the command
+            "craft_call_tool",     // the command
+        ],
+        "nothing else was sent"
+    );
+    let dispatched = peer
+        .calls()
+        .into_iter()
+        .filter(|(tool, arguments)| {
+            tool == "craft_call_tool" && arguments["tool"] == json!("execute_command")
+        })
+        .map(|(_, arguments)| arguments)
+        .collect::<Vec<_>>();
+    assert_eq!(dispatched.len(), 1, "{dispatched:?}");
+    assert_eq!(dispatched[0]["arguments"]["command"], json!("cell.set"));
+    let refused: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        refused
+            .iter()
+            .any(|reason| reason.contains("sheet.deleteEverything")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_command_the_app_stopped_listing_between_the_review_and_the_call_is_refused() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe_tool("execute_command", &dispatcher_definition());
+    peer.describe_tool("list_commands", &command_list_definition());
+    peer.answer("list_commands", &gridcraft_catalogue());
+    model.policy = rc_core::policy::Policy::for_user_profile(None);
+    let round = model.tool_round();
+    let mut next = vec![
+        rc_llm::ToolCall::new(
+            "notes__craft_describe_tool",
+            json!({"app": "gridcraft", "tool": "execute_command"}),
+        ),
+        rc_llm::ToolCall::new(
+            "notes__craft_describe_tool",
+            json!({"app": "gridcraft", "tool": "list_commands"}),
+        ),
+        rc_llm::ToolCall::new(
+            "notes__craft_call_tool",
+            json!({"app": "gridcraft", "tool": "list_commands", "arguments": {}}),
+        ),
+        rc_llm::ToolCall::new(
+            "notes__craft_call_tool",
+            json!({
+                "app": "gridcraft",
+                "tool": "execute_command",
+                "arguments": {"command": "cell.set"},
+            }),
+        ),
+    ]
+    .into_iter();
+    let mut asked = 0;
+    let mut events = Vec::new();
+    run_tool_loop(
+        &round,
+        &mut Vec::new(),
+        &StreamControl::default(),
+        &mut |event| match event {
+            ChatEvent::ToolQuestion {
+                question, reply, ..
+            } => {
+                asked += 1;
+                // After the owner approves the command, the app's list changes: the command it
+                // named is no longer there. The transport has to notice before dispatch.
+                if question.contains("cell.set") {
+                    peer.answer("list_commands", &json!([{"id": "file.save"}]));
+                }
+                assert!(reply.send(ApprovalDecision::Once, crate::model::policy::CONFIRM_WORD));
+            }
+            event => events.push(event),
+        },
+        |_, _| {
+            Ok(ChatReply {
+                content: String::new(),
+                model: "fixture".into(),
+                done_reason: None,
+                prompt_tokens: None,
+                answer_tokens: None,
+                reasoning: None,
+                tool_calls: next.next().into_iter().collect(),
+            })
+        },
+    )
+    .expect("the tool loop reaches its final answer");
+    model.drain_chat_audit();
+    assert_eq!(
+        asked, 4,
+        "the command was approved before its list was re-read"
+    );
+    let dispatched = peer
+        .calls()
+        .into_iter()
+        .filter(|(tool, arguments)| {
+            tool == "craft_call_tool" && arguments["tool"] == json!("execute_command")
+        })
+        .count();
+    assert_eq!(dispatched, 0, "a command that vanished never runs");
+    let refused: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        refused
+            .iter()
+            .any(|reason| reason.contains("publishes no command")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_dispatcher_named_command_that_is_not_an_identifier_never_reaches_the_gateway() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe(&dispatcher_definition());
+    let before = peer.called_tools().len();
+    let run = run_scripted(
+        &mut model,
+        vec![
+            rc_llm::ToolCall::new(
+                "notes__craft_describe_tool",
+                json!({"app": "gridcraft", "tool": "execute_command"}),
+            ),
+            rc_llm::ToolCall::new(
+                "notes__craft_call_tool",
+                json!({
+                    "app": "gridcraft",
+                    "tool": "execute_command",
+                    "arguments": {"command": "rm -rf /"},
+                }),
+            ),
+        ],
+    );
+    // Only the description reached the fixture: the command was refused before anything was named.
+    assert_eq!(peer.called_tools().len(), before + 1, "{:?}", peer.calls());
+    assert_eq!(run.questions.len(), 1);
+    let refused: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        refused.iter().any(|reason| reason.contains("commands")),
+        "{refused:?}"
     );
 }

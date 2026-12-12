@@ -13,6 +13,74 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.3 names and checks the command inside a generic dispatcher (partial)
+
+Continued from `5e08a50`. The plan asks for the nested app/tool/arguments of a gateway call to be
+validated **per operation**, and the real suite shows why: next to their typed tools, the apps
+publish a dispatcher that runs *any* command by id — PdfCraft `command_run` (id field `id`),
+WordCraft `execute`, GridCraft `execute_command`, DeckCraft `run_command` (id field `command`) and
+`batch`, plus DeckCraft `call_app` (`method`) — and each app publishes its command list under a
+different tool name (`command_list`, `list_commands`). PdfCraft alone publishes 217 tools, and the
+gateway's search returns at most 50 per query, so "approve the dispatcher" and "approve what it
+runs" were two different decisions with only the first one being asked.
+
+**What is now named and checked.**
+
+- **The shape.** `DispatchShape::detect(tool, schema)` reads the *published schema*: exactly one
+  required member that names the operation, plus an optional object of parameters, or an array of
+  such items for a batch. It also requires a dispatch word in the tool's own name, because
+  `doc_open` takes exactly one required string too — and reading a path as a command id would refuse
+  an ordinary call. The description is never read: the app's author writes it.
+- **The operations.** `NestedOperation` is one command id and its parameters. Ids are validated as
+  identifiers (a path or a free-text command is refused before anything is sent), and a batch is
+  bounded to 32 items.
+- **The app's list.** `CommandCatalogue` is parsed from what the app's own listing tool returned —
+  a bare array or one under `commands`, entries `{id, label, params (prose), enabled}` — bounded to
+  2,048 commands and 256 KiB, and fingerprinted over `id:enabled`. It is another application's data:
+  it is used only to answer "does this command exist, and can it run now?", never to authorize.
+- **The decision.** The broker names every command in the question (`It runs the command “cell.set”
+  (Enter text)`), refuses a command the app does not publish or marks unavailable **before** the
+  transport is reached, refuses a dispatcher call whose commands could not be resolved, and records
+  the ids in the audit note (`… commands [cell.set]`). A dispatcher call whose list was never read
+  still asks, and says in the question that the command could not be checked.
+- **The dispatch.** Immediately before running, the transport reads the app's command list **again
+  on the same session** and refuses with `StaleNestedDefinition` if a named command is gone or
+  disabled — the same version-bound rule the definition already follows, one level down. An
+  invented `sheet.deleteEverything` therefore never reaches the app.
+
+**Test-first evidence.** The dispatcher fixture tests failed twice against my own first draft, and
+both failures were real defects: the app's list was not bound at all (the guard tested the wrong
+condition), and the app's answer to a description was served from the wrong queue entry, so the
+transport's re-check saw the wrong tool. Both are covered now by the fixture peer's per-tool
+descriptions and per-tool answers.
+
+| Live case against the real suite | Result |
+| --- | --- |
+| GridCraft: read the app's real command list, then run `file.new` and `file.save` through `execute_command` | A real 3,978-byte `.xlsx` written into the configured output root |
+| GridCraft: a command the list does not publish (`sheet.deleteEverything`) | Refused before any request; the app never saw it |
+| PdfCraft: real text extraction through the reviewed route | 51 characters, 4 questions |
+| PdfCraft: real OCR of an image-only page, saved and read back by poppler | 29 characters, verified by a different program |
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 32 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 31 passed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 18 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 … --lib craft_live -- --ignored` | 4 passed, real gateway and real apps |
+| `cargo test --locked --workspace` | 3,686 passed, 0 failed, 26 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,663 passed, 0 failed, 26 ignored |
+| `cargo fmt --all --check`, `cargo clippy … -D warnings`, release build, Windows GNU all-targets check | exit 0 |
+
+**Honest gaps.** The catalogue gives parameter *prose* (`{cell, input}`, `{path}`), not a schema, so
+the command id and its availability are validated while the parameter object is not. A dispatcher
+call whose list this answer never read is not refused: it asks, and the question says the command is
+unchecked. The check catches an invented or renamed command and a command the app disabled; it does
+not make a malicious app's own list trustworthy, and it does not classify what an unknown command id
+does — that stays this application's estimate, which is why a dispatcher always asks and always
+implies execution. Still unverified on Windows.
+
+---
+
 ## 2026-12-12 — TR.3 live acceptance against the installed Craft suite (partial)
 
 Continued from `ad3d544`. The previous slice was verified with a shell fixture; this one runs the

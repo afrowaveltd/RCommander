@@ -689,8 +689,57 @@ fn nested_call(
     arguments: serde_json::Value,
 ) -> ToolCallRequest {
     ToolCallRequest {
-        nested,
+        nested: nested.map(rc_core::mcptools::craft::NestedCall::direct),
         ..ToolCallRequest::new("craft-call", "craft", "craft_call_tool", arguments)
+    }
+}
+
+/// One app's generic dispatcher, as the suite publishes it, with the commands a call would run.
+fn dispatcher_call(
+    operations: Option<Vec<rc_core::mcptools::craft::NestedOperation>>,
+    catalogue: Option<rc_core::mcptools::craft::CommandCatalogue>,
+    arguments: serde_json::Value,
+) -> ToolCallRequest {
+    use rc_core::mcptools::craft::{NestedCall, NestedTarget};
+    let target = NestedTarget::review(
+        "gridcraft",
+        "execute_command",
+        &serde_json::json!({
+            "name": "execute_command",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "params": {"type": "object"},
+                },
+                "required": ["command"],
+            },
+        }),
+    )
+    .expect("a dispatcher definition");
+    assert!(target.dispatch.is_some(), "the fixture is a dispatcher");
+    let call = NestedCall {
+        target,
+        operations: Vec::new(),
+        catalogue,
+    };
+    // `arguments` here are the app tool's own arguments; the wire call carries them nested.
+    let operations = match operations {
+        Some(operations) => operations,
+        None => call.resolve(&arguments).expect("resolvable arguments"),
+    };
+    ToolCallRequest {
+        nested: Some(NestedCall { operations, ..call }),
+        ..ToolCallRequest::new(
+            "craft-dispatch",
+            "craft",
+            "craft_call_tool",
+            serde_json::json!({
+                "app": "gridcraft",
+                "tool": "execute_command",
+                "arguments": arguments,
+            }),
+        )
     }
 }
 
@@ -880,4 +929,129 @@ fn nested_decisions_are_correlated_with_the_reviewed_definition() {
     assert!(events[0].note.contains(&scope), "{}", events[0].note);
     assert!(events[1].note.contains(&scope), "{}", events[1].note);
     assert!(events[0].note.contains("nested"), "{}", events[0].note);
+}
+
+#[test]
+fn a_dispatcher_call_names_the_command_it_would_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let catalogue = rc_core::mcptools::craft::CommandCatalogue::parse(
+        "list_commands",
+        &serde_json::json!([{"id": "cell.set", "label": "Enter text"}, {"id": "file.save"}]),
+    )
+    .unwrap();
+    let request = dispatcher_call(
+        None,
+        Some(catalogue),
+        serde_json::json!({"command": "cell.set", "params": {"cell": "B2", "input": 4}}),
+    );
+    let ToolOutcome::NeedsApproval { question, .. } =
+        broker.call(&permissive(), &mut log, &request, 0)
+    else {
+        panic!("a nested call asks");
+    };
+    // A person approving this has to read which command it runs, not just which tool.
+    assert!(question.contains("cell.set"), "{question}");
+    assert!(question.contains("Enter text"), "{question}");
+    assert!(
+        question.contains("checked again just before the call"),
+        "{question}"
+    );
+
+    let approved = ToolCallRequest {
+        approved_once: true,
+        ..request
+    };
+    assert!(broker.call(&permissive(), &mut log, &approved, 0).called());
+    let events = log.read();
+    let nested_note = events
+        .iter()
+        .find(|event| {
+            event.operation == "tool:craft_call_tool" && event.verdict == Verdict::Approved
+        })
+        .map(|event| event.note.clone())
+        .expect("an approved nested decision");
+    assert!(
+        nested_note.contains("commands [cell.set]"),
+        "the audit names the command: {nested_note}"
+    );
+}
+
+#[test]
+fn a_command_the_app_does_not_publish_or_marks_disabled_never_reaches_the_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let catalogue = rc_core::mcptools::craft::CommandCatalogue::parse(
+        "list_commands",
+        &serde_json::json!([
+            {"id": "cell.set", "label": "Enter text"},
+            {"id": "file.save", "label": "Save", "enabled": false},
+        ]),
+    )
+    .unwrap();
+    for (command, expected) in [
+        ("sheet.deleteEverything", "publishes no command"),
+        ("file.save", "unavailable right now"),
+    ] {
+        let request = ToolCallRequest {
+            approved_once: true,
+            ..dispatcher_call(
+                None,
+                Some(catalogue.clone()),
+                serde_json::json!({"command": command}),
+            )
+        };
+        let ToolOutcome::Denied { denial, receipt } =
+            broker.call(&permissive(), &mut log, &request, 0)
+        else {
+            panic!("{command} must be refused");
+        };
+        assert!(denial.message.contains(expected), "{}", denial.message);
+        assert!(!receipt.called);
+    }
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn a_dispatcher_call_without_a_read_command_list_asks_and_says_it_is_unchecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let request = dispatcher_call(None, None, serde_json::json!({"command": "cell.set"}));
+    let ToolOutcome::NeedsApproval { question, .. } =
+        broker.call(&permissive(), &mut log, &request, 0)
+    else {
+        panic!("an unchecked command still asks");
+    };
+    assert!(
+        question.contains("has not read the app's command list"),
+        "{question}"
+    );
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn a_dispatcher_call_that_cannot_name_its_commands_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    // The host could not resolve the arguments into operations — an id its shape cannot carry is
+    // one reason, an unreadable batch is another. Nothing runs on a guess.
+    for arguments in [
+        serde_json::json!({"command": "cell.set"}),
+        serde_json::json!({"command": "/usr/bin/rm -rf /"}),
+    ] {
+        let request = ToolCallRequest {
+            approved_once: true,
+            ..dispatcher_call(Some(Vec::new()), None, arguments)
+        };
+        let ToolOutcome::Denied { denial, .. } = broker.call(&permissive(), &mut log, &request, 0)
+        else {
+            panic!("an unresolved dispatcher call is refused");
+        };
+        assert!(denial.message.contains("commands"), "{}", denial.message);
+    }
+    assert_eq!(broker.transport().call_count(), 0);
 }

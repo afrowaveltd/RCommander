@@ -521,3 +521,87 @@ fn live_craft_refuses_calls_it_never_reviewed_and_arguments_the_app_never_sees()
     );
     eprintln!("live evidence: refusals {reasons:?}");
 }
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_checks_a_real_dispatcher_command_against_the_apps_own_list() {
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["gridcraft"]) else {
+        return;
+    };
+    let saved = live.output().join("live-workbook.xlsx");
+    let run = run_live(
+        &mut live.model,
+        vec![
+            vec![
+                describe("gridcraft", "execute_command"),
+                describe("gridcraft", "list_commands"),
+            ],
+            vec![
+                // The app's own command list, through the same reviewed route.
+                call("gridcraft", "list_commands", serde_json::json!({})),
+                // A command that list publishes: create a workbook and save it.
+                call(
+                    "gridcraft",
+                    "execute_command",
+                    serde_json::json!({"command": "file.new"}),
+                ),
+                call(
+                    "gridcraft",
+                    "execute_command",
+                    serde_json::json!({
+                        "command": "file.save",
+                        "params": {"path": saved.to_string_lossy()},
+                    }),
+                ),
+                // A command the app does not publish: refused before anything is sent.
+                call(
+                    "gridcraft",
+                    "execute_command",
+                    serde_json::json!({"command": "sheet.deleteEverything"}),
+                ),
+            ],
+        ],
+    );
+    // A description and a command each ask; the command question names the command it runs and
+    // says the app's own list is checked again before it runs.
+    let command_questions: Vec<&String> = run
+        .questions
+        .iter()
+        .filter(|question| question.contains("command"))
+        .collect();
+    assert!(
+        command_questions.iter().any(|q| q.contains("file.new")),
+        "{:?}",
+        run.questions
+    );
+    assert!(
+        command_questions
+            .iter()
+            .any(|q| q.contains("checked again just before the call")),
+        "{:?}",
+        run.questions
+    );
+    assert!(
+        saved.is_file(),
+        "the real app ran the two commands it published, and the workbook is at {}",
+        saved.display()
+    );
+    let refused = refused_reasons(&run);
+    assert!(
+        refused
+            .iter()
+            .any(|reason| reason.contains("sheet.deleteEverything")),
+        "{refused:?}"
+    );
+    eprintln!(
+        "live evidence: {} questions against the real GridCraft catalogue; workbook {} bytes",
+        run.questions.len(),
+        std::fs::metadata(&saved)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    );
+}

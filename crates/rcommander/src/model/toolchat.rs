@@ -517,15 +517,17 @@ impl ToolTransport for McpToolTransport {
         };
         if let Some(nested) = &nested {
             let app_arguments = nested
+                .target
                 .app_arguments(&request.arguments)
                 .map_err(|message| mcp_denial(DenialReason::Denied, message))?;
             validate_arguments(
-                &nested.definition,
+                &nested.target.definition,
                 &app_arguments,
                 "the reviewed Craft app tool",
             )?;
             let mut guard = lock_client(&client);
-            verify_nested(&mut guard, nested)?;
+            verify_nested(&mut guard, &nested.target)?;
+            verify_nested_commands(&mut guard, nested)?;
         }
 
         let sessions = self.sessions.clone();
@@ -533,7 +535,7 @@ impl ToolTransport for McpToolTransport {
         Ok(Box::new(move || {
             let mut guard = lock_client(&client);
             let outcome = match &nested {
-                Some(nested) => invoke_nested_tool(&mut guard, nested, &request.arguments),
+                Some(nested) => invoke_nested_tool(&mut guard, &nested.target, &request.arguments),
                 None => invoke_mcp_tool(&mut guard, request),
             };
             if outcome.is_err() {
@@ -595,6 +597,63 @@ fn verify_nested(
             DenialReason::StaleNestedDefinition,
             "the Craft app's tool definition changed; describe it again and review the new one",
         ));
+    }
+    Ok(())
+}
+
+/// Read the app's command list again on this connection, and refuse a command that vanished.
+///
+/// The dispatcher's own definition says which commands are *possible*; the catalogue says which
+/// ones exist and can run. Checking only the definition would let an app that restarted between
+/// the review and the call answer with a command list nobody read — the same stale-definition
+/// problem, one level down. A call whose command list was never read has nothing to compare, and
+/// the question already said so; it is not refused here, because the person approves the command.
+fn verify_nested_commands(
+    client: &mut rc_agent::McpClient,
+    nested: &craft::NestedCall,
+) -> Result<(), Denial> {
+    let Some(reviewed) = &nested.catalogue else {
+        return Ok(());
+    };
+    if nested.operations.is_empty() {
+        return Ok(());
+    }
+    let result = client
+        .call_tool(
+            craft::CALL_TOOL,
+            serde_json::json!({
+                "app": nested.target.app,
+                "tool": reviewed.tool,
+                "arguments": {},
+            }),
+        )
+        .map_err(|error| {
+            mcp_denial(
+                DenialReason::Unresolvable,
+                &format!("Craft command list verification failed: {error}"),
+            )
+        })?;
+    if result.is_error {
+        return Err(mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway could not read the app's command list; nothing was run",
+        ));
+    }
+    let live = serde_json::from_str::<Value>(&result.text).map_err(|_| {
+        mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway answered the command list in a form this application cannot read",
+        )
+    })?;
+    let live = craft::CommandCatalogue::parse(&reviewed.tool, &live)
+        .map_err(|message| mcp_denial(DenialReason::StaleNestedDefinition, message))?;
+    for operation in &nested.operations {
+        if let Some(miss) = live.check(operation) {
+            return Err(mcp_denial(
+                DenialReason::StaleNestedDefinition,
+                &miss.message(&live.tool),
+            ));
+        }
     }
     Ok(())
 }
@@ -958,9 +1017,14 @@ impl Model {
             Some(GatewayTool::Call) => craft::nested_target_from(&arguments)
                 .ok()
                 .map(|(app, tool)| {
-                    self.tf(
-                        "agent.tool.craft_nested",
-                        &[("target", &format!("{app}/{tool}"))],
+                    // The localized sentence frames the decision; the broker's question adds the
+                    // exact command and whether its listing was checked.
+                    format!(
+                        "{}\n{question}",
+                        self.tf(
+                            "agent.tool.craft_nested",
+                            &[("target", &format!("{app}/{tool}"))],
+                        )
                     )
                 })
                 .unwrap_or_else(|| question.clone()),
@@ -1257,7 +1321,7 @@ where
     // The app tools this answer may run through a generic gateway, each bound to the exact
     // definition that was described. Held here rather than in the model: a review authorizes one
     // answer, and nothing about it survives the request that produced it.
-    let mut nested_reviews: Vec<(String, craft::NestedTarget)> = Vec::new();
+    let mut nested_reviews: Vec<ReviewedNested> = Vec::new();
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
@@ -1466,6 +1530,9 @@ where
                     // only as exactly the definition that was described and, if it runs, only
                     // after its own per-call approval.
                     review_described(&mut nested_reviews, &called, &call.arguments, &result);
+                    // An app's own command list, when that is what it just returned, becomes what
+                    // a dispatcher call's commands are checked against.
+                    review_command_list(&mut nested_reviews, &called, &call.arguments, &result);
                 }
                 ToolOutcome::Denied { denial, .. } => {
                     let note = ToolNote::Refused {
@@ -1514,6 +1581,14 @@ where
     }
 }
 
+/// One app tool this answer reviewed, with the app's command list when this answer read one.
+#[derive(Clone)]
+struct ReviewedNested {
+    server: String,
+    target: craft::NestedTarget,
+    catalogue: Option<craft::CommandCatalogue>,
+}
+
 /// How many app tools one answer may hold a reviewed definition for.
 ///
 /// A review is small but it is another application's data, and a model that keeps describing tools
@@ -1528,7 +1603,7 @@ pub const MAX_NESTED_REVIEWS: usize = 8;
 /// the call that follows asks the owner and is checked by the broker, and the transport compares
 /// this definition with the app's live one immediately before running it.
 fn review_described(
-    reviews: &mut Vec<(String, craft::NestedTarget)>,
+    reviews: &mut Vec<ReviewedNested>,
     called: &OfferedTool,
     arguments: &Value,
     result: &Value,
@@ -1542,26 +1617,68 @@ fn review_described(
     let Ok(reviewed) = craft::NestedTarget::review(&app, &tool, result) else {
         return;
     };
-    reviews.retain(|(server, held)| !(server == &called.server && held.names(&app, &tool)));
+    // A definition reviewed again for the same app tool keeps the command list this answer read:
+    // describing it twice must not make its commands unchecked.
+    let catalogue = reviews
+        .iter()
+        .find(|held| held.server == called.server && held.target.names(&app, &tool))
+        .and_then(|held| held.catalogue.clone());
+    reviews.retain(|held| !(held.server == called.server && held.target.names(&app, &tool)));
     if reviews.len() >= MAX_NESTED_REVIEWS {
         reviews.remove(0);
     }
-    reviews.push((called.server.clone(), reviewed));
+    reviews.push(ReviewedNested {
+        server: called.server.clone(),
+        target: reviewed,
+        catalogue,
+    });
+}
+
+/// Remember the command list an app's own listing tool just returned.
+///
+/// The list is another application's data: it is parsed strictly, bounded, and used only to answer
+/// "does this command exist, and can it run now?" for a call the owner is asked about anyway. An
+/// answer that is not a command list binds nothing.
+fn review_command_list(
+    reviews: &mut [ReviewedNested],
+    called: &OfferedTool,
+    arguments: &Value,
+    result: &Value,
+) {
+    // Only a nested call can publish one, and only for the app it named.
+    if GatewayTool::from_name(&called.tool) != Some(GatewayTool::Call) {
+        return;
+    }
+    let Value::Object(wire) = arguments else {
+        return;
+    };
+    let (Some(app), Some(tool)) = (
+        wire.get("app").and_then(Value::as_str),
+        wire.get("tool").and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    let Ok(catalogue) = craft::CommandCatalogue::parse(tool, result) else {
+        return;
+    };
+    let app = app.trim().to_ascii_lowercase();
+    for held in reviews
+        .iter_mut()
+        .filter(|held| held.server == called.server && held.target.app == app)
+    {
+        held.catalogue = Some(catalogue.clone());
+    }
 }
 
 /// Forget the review for the app tool this call named, so a changed definition has to be described
 /// and approved again. When the arguments cannot be read, every review of that server goes: a
 /// refusal must never leave a definition behind that someone might approve blindly.
-fn forget_nested(
-    reviews: &mut Vec<(String, craft::NestedTarget)>,
-    called: &OfferedTool,
-    arguments: &Value,
-) {
+fn forget_nested(reviews: &mut Vec<ReviewedNested>, called: &OfferedTool, arguments: &Value) {
     match craft::nested_target_from(arguments) {
         Ok((app, tool)) => {
-            reviews.retain(|(server, held)| !(server == &called.server && held.names(&app, &tool)))
+            reviews.retain(|held| !(held.server == called.server && held.target.names(&app, &tool)))
         }
-        Err(_) => reviews.retain(|(server, _)| server != &called.server),
+        Err(_) => reviews.retain(|held| held.server != called.server),
     }
 }
 
@@ -1570,18 +1687,32 @@ fn forget_nested(
 /// `None` is not "no route needed": the broker refuses a nested call without a review, so a model
 /// that names an app tool it never described learns why instead of reaching it.
 fn reviewed_nested(
-    reviews: &[(String, craft::NestedTarget)],
+    reviews: &[ReviewedNested],
     called: &OfferedTool,
     arguments: &Value,
-) -> Option<craft::NestedTarget> {
+) -> Option<craft::NestedCall> {
     if GatewayTool::from_name(&called.tool) != Some(GatewayTool::Call) {
         return None;
     }
     let (app, tool) = craft::nested_target_from(arguments).ok()?;
-    reviews
+    let held = reviews
         .iter()
-        .find(|(server, reviewed)| server == &called.server && reviewed.names(&app, &tool))
-        .map(|(_, reviewed)| reviewed.clone())
+        .find(|held| held.server == called.server && held.target.names(&app, &tool))?;
+    // The commands are resolved here, from the app tool's own arguments, so the broker can name and
+    // check them. A shape that cannot resolve them yields no operations, and the broker refuses the
+    // call rather than running something nobody named.
+    let inner = arguments.get("arguments").cloned().unwrap_or(Value::Null);
+    let operations = held
+        .target
+        .dispatch
+        .as_ref()
+        .and_then(|shape| shape.operations(&inner).ok())
+        .unwrap_or_default();
+    Some(craft::NestedCall {
+        target: held.target.clone(),
+        operations,
+        catalogue: held.catalogue.clone(),
+    })
 }
 
 /// Offer a definition the model just asked about, if the catalogue still says the same thing.

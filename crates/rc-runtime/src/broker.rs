@@ -51,9 +51,10 @@ pub struct ToolCallRequest {
     /// The reviewed nested operation a generic gateway call may dispatch.
     ///
     /// A gateway such as the Craft one runs another application's tool by name, so its arguments
-    /// alone cannot say what will run. This carries the exact definition a person reviewed, from
-    /// the review to the dispatch; a nested call that does not name one is refused.
-    pub nested: Option<rc_core::mcptools::craft::NestedTarget>,
+    /// alone cannot say what will run. This carries the exact definition a person reviewed, the
+    /// commands this call would run, and the app's own command list when this answer read one; a
+    /// nested call that does not name a reviewed definition is refused.
+    pub nested: Option<rc_core::mcptools::craft::NestedCall>,
 }
 
 impl ToolCallRequest {
@@ -94,22 +95,33 @@ impl ToolCallRequest {
     /// may run — which its own arguments cannot express, because the gateway dispatches by name and
     /// the definition a person approved is held by this application, not by the model. `Err` means
     /// the call cannot say what it would run, so nothing may be sent.
-    pub fn gateway_scope(&self) -> Result<Option<String>, &'static str> {
+    pub fn gateway_scope(&self) -> Result<Option<String>, String> {
         let Some(tool) = GatewayTool::from_name(&self.tool) else {
             return Ok(None);
         };
         if tool != GatewayTool::Call {
-            return tool.lookup_target(&self.arguments).map(Some);
+            return tool
+                .lookup_target(&self.arguments)
+                .map(Some)
+                .map_err(str::to_string);
         }
         let Some(nested) = &self.nested else {
             return Err(
-                "Craft nested execution requires the described definition of the app tool it names; call craft_describe_tool for that app and tool first",
+                "Craft nested execution requires the described definition of the app tool it names; call craft_describe_tool for that app and tool first"
+                    .to_string(),
             );
         };
         // The review has to name this call's app and tool, its arguments have to be the app's own
         // object, and no timeout may be forwarded.
-        nested.app_arguments(&self.arguments)?;
-        Ok(Some(nested.scope()))
+        nested
+            .target
+            .app_arguments(&self.arguments)
+            .map_err(str::to_string)?;
+        // Every operation this call would run is named and checked against the app's own list
+        // before anything can be sent. An unchanged definition is not enough: a dispatcher's
+        // definition says which commands are *possible*, not which one this call runs.
+        nested.check()?;
+        Ok(Some(nested.target.scope()))
     }
 }
 
@@ -483,9 +495,9 @@ impl<T: ToolTransport> ToolBroker<T> {
             Err(message) => {
                 let denial = Denial {
                     reason: rc_core::policy::DenialReason::Denied,
-                    message: message.into(),
+                    message: message.clone(),
                 };
-                Self::record(audit, request, "tool", Verdict::Denied, message);
+                Self::record(audit, request, "tool", Verdict::Denied, &message);
                 return ToolOutcome::Denied { denial, receipt };
             }
         };
@@ -508,7 +520,11 @@ impl<T: ToolTransport> ToolBroker<T> {
             );
             if let Some(target) = &gateway_target {
                 match &request.nested {
-                    Some(nested) => question.push_str(&nested.question()),
+                    Some(nested) => {
+                        question.push_str(&nested.target.question());
+                        question.push_str(&nested.describe_operations());
+                        question.push_str(nested.validation_note());
+                    }
                     // A description is not an execution, but it is what makes one callable: say so
                     // now, so nobody approves a definition believing nothing can follow it.
                     None if GatewayTool::from_name(&request.tool)
@@ -639,7 +655,20 @@ impl<T: ToolTransport> ToolBroker<T> {
                     Some(_) => "Craft nested target",
                     None => "Craft lookup target",
                 };
-                format!("{note} ({kind} {fingerprint})")
+                let commands = request
+                    .nested
+                    .as_ref()
+                    .map(|nested| {
+                        nested
+                            .operations
+                            .iter()
+                            .map(|operation| operation.id.as_str())
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|ids| !ids.is_empty())
+                    .map(|ids| format!(" commands [{}]", ids.join(", ")))
+                    .unwrap_or_default();
+                format!("{note} ({kind} {fingerprint}){commands}")
             });
         audit.record(
             &request.origin(),

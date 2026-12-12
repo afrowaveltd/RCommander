@@ -1,3 +1,50 @@
+## 2026-12-12 — TR.3 asks about the command, not just the dispatcher
+
+Continued from `5e08a50` on `development/saturday-workspace-followup`. Every app in the suite
+publishes a dispatcher that runs *any* command by id (`command_run`, `execute`,
+`execute_command`, `run_command`, `batch`, `call_app`) and a catalogue of them under a different
+tool name per app. Approving the dispatcher and approving what it runs were two decisions, and
+only the first was being asked.
+
+**What a call now carries.** The shape is read from the published schema (`DispatchShape`) — one
+required member naming the operation plus optional parameters, or an array of them — and only on a
+tool whose own name says it dispatches, because `doc_open` has one required string too and a path
+must never be read as a command id. The commands a call would run are resolved from its arguments,
+the app's own list is parsed when this answer read one (`CommandCatalogue`, bounded and
+fingerprinted), and all three travel to the broker together (`NestedCall`).
+
+**What the owner and the app see.** The question names the command and the app's label for it, and
+says the list is checked again just before the call; a command the app does not publish or marks
+unavailable is refused before the transport; an unresolvable dispatcher call is refused rather than
+guessed at; the audit records the ids. Immediately before dispatch the transport reads the app's
+command list again on the same session and refuses a command that vanished or was disabled — the
+version-bound rule, one level down.
+
+**Test-first, honestly.** The dispatcher fixture tests failed twice against my first draft, and both
+were real: the app's list was not bound (wrong guard), and a description was answered from the wrong
+queue entry, so the re-check saw the wrong tool. The fixture peer now describes and answers per app
+tool, which is also what the real gateway does.
+
+**Live evidence.** GridCraft's real catalogue was read, `file.new` and `file.save` ran through
+`execute_command`, and the workbook (3,978 bytes) is in the configured output root; an invented
+`sheet.deleteEverything` was refused before any request. PdfCraft extraction and real OCR still pass,
+the OCR text verified by poppler rather than by the app that wrote it.
+
+**Honest gaps.** The catalogue carries parameter *prose*, not schemas, so the id and availability are
+checked and the parameters are not. A call whose list was never read still asks — and says the
+command is unchecked. The check catches invented or renamed commands against app data; it does not
+make a hostile app's list trustworthy and does not classify an unknown command's effect. Nothing ran
+on Windows.
+
+Local gates: workspace 3,686 passed, all-targets 3,663 passed, 26 opt-in ignores (four live),
+formatting, strict Clippy, release build and the Windows GNU all-targets check clean.
+
+**Next.** TR.3's remaining acceptance: a reviewed loop for the *other* failure modes the suite
+offers (an app that will not start — WordCraft without both automation roots answers "the app closed
+its MCP connection", which the user should read as a configuration problem), per-parameter checks
+where an app publishes a real schema for a command, and the missing-application offer that ends the
+increment.
+
 ## 2026-12-12 — TR.3 meets the real Craft suite, and one connection per call turns out to be fatal
 
 Continued from `ad3d544` on `development/saturday-workspace-followup`. The previous slice was
