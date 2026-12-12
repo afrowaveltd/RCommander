@@ -56,6 +56,9 @@ while IFS= read -r line; do
                     # nested one, because the gateway's own arguments carry it.
                     nested=$(printf '%s' "$line" | sed -n 's/.*"tool":"\([^"]*\)".*/\1/p')
                     if [ -n "$nested" ] && [ -f "$6/$nested" ]; then
+                        # A test can make the app go away mid-answer, which is what a crashed or
+                        # restarted application looks like from here.
+                        if [ "$(cat "$6/$nested")" = "__exit__" ]; then exit 1; fi
                         printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":' "$id"
                         cat "$6/$nested"
                         printf '}]}}\n'
@@ -186,6 +189,11 @@ impl Peer {
             escaped,
         )
         .unwrap();
+    }
+
+    /// Make the app go away when this nested tool is called.
+    pub(in crate::model) fn app_goes_away(&self, tool: &str) {
+        std::fs::write(self.dir.path().join("answers").join(tool), "__exit__").unwrap();
     }
 
     /// What a nested tool answers, as the escaped JSON text the peer wraps in a content block.
@@ -1058,8 +1066,8 @@ fn one_session_serves_an_answer_and_the_next_answer_opens_its_own() {
     );
     assert_eq!(
         initializes(&peer),
-        2,
-        "a new answer does not inherit the previous session: {:?}",
+        1,
+        "the session belongs to the working context, not to one answer: {:?}",
         peer.requests()
     );
 }
@@ -1326,4 +1334,137 @@ fn a_dispatcher_named_command_that_is_not_an_identifier_never_reaches_the_gatewa
         refused.iter().any(|reason| reason.contains("commands")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_second_message_continues_the_app_session_and_clearing_the_chat_ends_it() {
+    let (peer, mut model) = Peer::start();
+    let initializes = |peer: &Peer| {
+        peer.requests()
+            .iter()
+            .filter(|line| *line == "initialize")
+            .count()
+    };
+    run_scripted(
+        &mut model,
+        vec![rc_llm::ToolCall::new("notes__read_note", json!({"id": 1}))],
+    );
+    let first = model.mcp_sessions();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].server, "notes");
+    assert_eq!(initializes(&peer), 1);
+
+    // The next message is another answer — and must not start a new app process, or the work the
+    // first one did would be gone.
+    run_scripted(
+        &mut model,
+        vec![rc_llm::ToolCall::new("notes__read_note", json!({"id": 2}))],
+    );
+    assert_eq!(
+        initializes(&peer),
+        1,
+        "the second message reused the session: {:?}",
+        peer.requests()
+    );
+    let second = model.mcp_sessions();
+    assert!(second[0].calls > first[0].calls || second[0].last_used >= first[0].last_used);
+    // The page a person reads says the session is live.
+    let record = model.mcp_catalogue("notes").cloned().unwrap();
+    assert!(
+        model
+            .mcp_server_summary(&record)
+            .contains("mcp.session.live"),
+        "{}",
+        model.mcp_server_summary(&record)
+    );
+
+    // Clearing the conversation ends the work: the session goes and the next message starts fresh.
+    assert_eq!(model.end_mcp_sessions(None), 1);
+    assert!(model.mcp_sessions().is_empty());
+    run_scripted(
+        &mut model,
+        vec![rc_llm::ToolCall::new("notes__read_note", json!({"id": 3}))],
+    );
+    assert_eq!(
+        initializes(&peer),
+        2,
+        "a cleared conversation does not inherit the session: {:?}",
+        peer.requests()
+    );
+}
+
+#[test]
+fn a_lost_connection_is_reported_and_the_next_call_starts_a_new_session() {
+    // The gateway's four tools *and* an ordinary one, so a later message can call something.
+    let mut tools = gateway_definitions();
+    tools.push(definition());
+    let (peer, mut model) = Peer::start_with(tools);
+    peer.describe_tool(
+        "doc_open",
+        &json!({
+            "name": "doc_open",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        }),
+    );
+    peer.app_goes_away("doc_open");
+    let run = run_scripted(
+        &mut model,
+        vec![
+            rc_llm::ToolCall::new(
+                "notes__craft_describe_tool",
+                json!({"app": "pdfcraft", "tool": "doc_open"}),
+            ),
+            rc_llm::ToolCall::new(
+                "notes__craft_call_tool",
+                json!({"app": "pdfcraft", "tool": "doc_open", "arguments": {"path": "/tmp/x.pdf"}}),
+            ),
+        ],
+    );
+    // The person and the model are told what was lost, in words that say the identifiers are void.
+    let failures: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Failed { error, .. }) => Some(error.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        failures
+            .iter()
+            .any(|error| error.contains("session was lost")),
+        "{failures:?}"
+    );
+    // The dead session is gone from the working context, and its loss is recorded with what it
+    // had been doing.
+    assert!(
+        model.mcp_sessions().is_empty(),
+        "{:?}",
+        model.mcp_sessions()
+    );
+    let losses = model.mcp_session_losses();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].server, "notes");
+    // A later message opens a new session rather than reusing a connection that is gone.
+    let initializes = peer
+        .requests()
+        .iter()
+        .filter(|line| *line == "initialize")
+        .count();
+    run_scripted(
+        &mut model,
+        vec![rc_llm::ToolCall::new("notes__read_note", json!({"id": 1}))],
+    );
+    assert_eq!(
+        peer.requests()
+            .iter()
+            .filter(|line| *line == "initialize")
+            .count(),
+        initializes + 1
+    );
+    assert_eq!(model.mcp_sessions().len(), 1);
 }

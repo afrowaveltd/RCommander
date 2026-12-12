@@ -720,6 +720,12 @@ pub struct Model {
     /// Transport override for tool calls (tests); the real one multiplexes built-in tools and
     /// the MCP client.
     pub chat_tool_transport: Option<std::sync::Arc<dyn rc_runtime::ToolTransport>>,
+    /// The MCP sessions this working context keeps open.
+    ///
+    /// Held here, not in the per-answer transport: a document opened for one message has to still
+    /// be open for the next one. Cleared when the conversation is cleared, and ended explicitly
+    /// from the MCP page.
+    pub(crate) mcp_sessions: toolchat::McpSessions,
     /// Built-in tool registry override (tests); the real one reads this host.
     pub(crate) native_tools: Option<rc_runtime::native::NativeTools>,
     /// Invalidated whenever a restrictive authorization change makes a worker snapshot stale.
@@ -988,6 +994,7 @@ impl Model {
             quota_ledger_error: None,
             mcp_connector_override: None,
             chat_tool_transport: None,
+            mcp_sessions: toolchat::McpSessions::default(),
             native_tools: None,
             chat_authorization_invalidated: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),

@@ -443,6 +443,7 @@ authors = ["RCommander contributors"]
 # Agent (vestavěný asistent) ------------------------------------------------
 "mcp.trust.header" = "Důvěra pro {count} nástrojů"
 "mcp.craft.credit" = "Protokol brány Craft od ArtCraftu"
+"mcp.session.live" = "Je otevřená živá relace ({calls} volání)."
 "mcp.trust.allow" = "povolit"
 "mcp.trust.ask" = "zeptat se"
 "mcp.trust.deny" = "zakázat"

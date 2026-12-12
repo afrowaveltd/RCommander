@@ -335,10 +335,23 @@ struct McpToolTransport {
     sessions: McpSessions,
 }
 
-/// The live sessions this answer holds, one per configured server.
+/// The live sessions one working context holds, one per configured server.
+///
+/// The registry lives on the model, not on one answer: a document opened for the first message has
+/// to still be open for the next one, or the conversation cannot continue the work it started. It
+/// is ended deliberately — a cleared conversation, an explicit end, or a server that failed — and
+/// each of those is visible in the record below rather than silent.
 #[derive(Clone, Default)]
-struct McpSessions {
-    held: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, HeldSession>>>,
+pub struct McpSessions {
+    held: std::sync::Arc<std::sync::Mutex<HeldSessions>>,
+}
+
+#[derive(Default)]
+struct HeldSessions {
+    live: std::collections::BTreeMap<String, HeldSession>,
+    /// Sessions that were lost, with what was lost: another application's state is not something
+    /// this application may assume still exists.
+    losses: Vec<McpSessionLoss>,
 }
 
 #[derive(Clone)]
@@ -347,6 +360,28 @@ struct HeldSession {
     /// different peer, and reusing the old session would hide that.
     configuration: String,
     client: std::sync::Arc<std::sync::Mutex<rc_agent::McpClient>>,
+    opened_at: i64,
+    last_used: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// Calls this session has answered, so "the app is doing work" is a fact and not a guess.
+    calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// One session as a person reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpSessionState {
+    pub server: String,
+    pub opened_at: i64,
+    pub last_used: i64,
+    pub calls: u64,
+}
+
+/// A session whose connection failed, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpSessionLoss {
+    pub server: String,
+    pub at: i64,
+    /// Calls it had answered before it was lost: work the app may not have saved.
+    pub calls: u64,
 }
 
 fn lock_client(
@@ -374,33 +409,103 @@ impl McpSessions {
             .held
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(session) = held.get(server)
+        if let Some(session) = held.live.get(server)
             && session.configuration == configuration
         {
+            session.last_used.store(
+                chrono::Utc::now().timestamp(),
+                std::sync::atomic::Ordering::Release,
+            );
+            session
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             return Ok((session.client.clone(), false));
         }
         // A session for another configuration is a different peer; closing it here is what keeps
         // "the same connection" from meaning "the previous configuration's connection".
-        held.remove(server);
+        held.live.remove(server);
         let client = open()?;
         let client = std::sync::Arc::new(std::sync::Mutex::new(client));
-        held.insert(
+        held.live.insert(
             server.to_string(),
             HeldSession {
                 configuration: configuration.to_string(),
                 client: client.clone(),
+                opened_at: chrono::Utc::now().timestamp(),
+                last_used: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(
+                    chrono::Utc::now().timestamp(),
+                )),
+                calls: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             },
         );
         Ok((client, true))
     }
 
-    /// Forget a session whose call failed, so the next call starts from a known state.
+    /// Close one session, or every session, and say how many were closed.
+    fn end(&self, server: Option<&str>) -> usize {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match server {
+            Some(server) => held.live.remove(server).map(|_| 1).unwrap_or(0),
+            None => {
+                let closed = held.live.len();
+                held.live.clear();
+                held.losses.clear();
+                closed
+            }
+        }
+    }
+
+    /// Forget a session whose call failed, so the next call starts from a known state, and record
+    /// what it had been doing so the transcript can say what is no longer open.
     fn drop_session(&self, server: &str) {
         let mut held = self
             .held
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        held.remove(server);
+        if let Some(session) = held.live.remove(server) {
+            held.losses.push(McpSessionLoss {
+                server: server.to_string(),
+                at: chrono::Utc::now().timestamp(),
+                calls: session.calls.load(std::sync::atomic::Ordering::Acquire),
+            });
+        }
+    }
+
+    /// The sessions this working context holds, in server order.
+    pub fn state(&self) -> Vec<McpSessionState> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .live
+            .iter()
+            .map(|(server, session)| McpSessionState {
+                server: server.clone(),
+                opened_at: session.opened_at,
+                last_used: session.last_used.load(std::sync::atomic::Ordering::Acquire),
+                calls: session.calls.load(std::sync::atomic::Ordering::Acquire),
+            })
+            .collect()
+    }
+
+    /// The sessions that were lost, oldest first.
+    pub fn losses(&self) -> Vec<McpSessionLoss> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .losses
+            .clone()
+    }
+
+    /// Forget recorded losses once they have been reported.
+    fn clear_losses(&self) {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .losses
+            .clear();
     }
 }
 
@@ -538,12 +643,16 @@ impl ToolTransport for McpToolTransport {
                 Some(nested) => invoke_nested_tool(&mut guard, &nested.target, &request.arguments),
                 None => invoke_mcp_tool(&mut guard, request),
             };
-            if outcome.is_err() {
-                // A transport error leaves the session's own state unknown; the next call starts
-                // a new one rather than reusing a connection that may be half dead.
-                sessions.drop_session(&server);
+            match outcome {
+                Ok(value) => Ok(value),
+                Err(failure) if failure.session_lost => {
+                    // A broken connection leaves the app's own state unknown, so the session is
+                    // gone and the conversation is told: identifiers from earlier calls are void.
+                    sessions.drop_session(&server);
+                    Err(format!("{}: {}", SESSION_LOST_NOTE, failure.message))
+                }
+                Err(failure) => Err(failure.message),
             }
-            outcome
         }))
     }
 }
@@ -667,8 +776,10 @@ fn invoke_nested_tool(
     client: &mut rc_agent::McpClient,
     reviewed: &craft::NestedTarget,
     arguments: &Value,
-) -> Result<Value, String> {
-    let app_arguments = reviewed.app_arguments(arguments).map_err(str::to_string)?;
+) -> Result<Value, ToolFailure> {
+    let app_arguments = reviewed
+        .app_arguments(arguments)
+        .map_err(|message| ToolFailure::reported(message.to_string()))?;
     let label = format!("craft/{}/{}", reviewed.app, reviewed.tool);
     let result = client
         .call_tool(
@@ -679,9 +790,12 @@ fn invoke_nested_tool(
                 "arguments": app_arguments,
             }),
         )
-        .map_err(|error| format!("“{label}” failed: {error}"))?;
+        .map_err(|error| ToolFailure::lost(format!("“{label}” failed: {error}")))?;
     if result.is_error {
-        return Err(format!("“{label}” reported an error: {}", result.text));
+        return Err(ToolFailure::reported(format!(
+            "“{label}” reported an error: {}",
+            result.text
+        )));
     }
     Ok(serde_json::from_str::<Value>(&result.text).unwrap_or(Value::String(result.text)))
 }
@@ -717,16 +831,49 @@ fn validate_arguments(
     Ok(())
 }
 
+/// Why one inner call failed, and whether the session itself is gone.
+///
+/// The difference matters to a conversation: a tool that answers "no such document" leaves the app
+/// running with everything else it had open, while a broken connection takes the whole app state
+/// with it — and the next message must not assume the identifiers from the last one still mean
+/// anything.
+struct ToolFailure {
+    message: String,
+    session_lost: bool,
+}
+
+impl ToolFailure {
+    fn reported(message: String) -> Self {
+        Self {
+            message,
+            session_lost: false,
+        }
+    }
+
+    fn lost(message: String) -> Self {
+        Self {
+            message,
+            session_lost: true,
+        }
+    }
+}
+
+/// What a conversation is told when the app's session went away.
+const SESSION_LOST_NOTE: &str = "the app session was lost, so anything it had open is gone: open a document again from its path before continuing";
+
 fn invoke_mcp_tool(
     client: &mut rc_agent::McpClient,
     request: &ToolCallRequest,
-) -> Result<Value, String> {
+) -> Result<Value, ToolFailure> {
     let label = request.label();
     let result = client
         .call_tool(&request.tool, request.arguments.clone())
-        .map_err(|error| format!("“{label}” failed: {error}"))?;
+        .map_err(|error| ToolFailure::lost(format!("“{label}” failed: {error}")))?;
     if result.is_error {
-        return Err(format!("“{label}” reported an error: {}", result.text));
+        return Err(ToolFailure::reported(format!(
+            "“{label}” reported an error: {}",
+            result.text
+        )));
     }
     // A tool that answers with JSON is returned as JSON; anything else stays text, and both
     // reach the model quoted as data.
@@ -958,12 +1105,44 @@ impl Model {
         let mcp: std::sync::Arc<dyn ToolTransport> = std::sync::Arc::new(McpToolTransport {
             connector: ClientConnector::for_model(self),
             catalogue: self.settings.agent.mcp_servers.clone(),
-            sessions: McpSessions::default(),
+            // The working context's registry, so a second message reuses the app session the first
+            // one opened instead of starting a new app process with nothing open.
+            sessions: self.mcp_sessions.clone(),
         });
         std::sync::Arc::new(rc_runtime::native::Multiplexed::new(mcp).route(
             rc_runtime::native::BUILTIN_SERVER,
             std::sync::Arc::new(self.native_tool_registry()),
         ))
+    }
+
+    /// The MCP sessions this working context holds open, in server order.
+    pub fn mcp_sessions(&self) -> Vec<McpSessionState> {
+        self.mcp_sessions.state()
+    }
+
+    /// Sessions whose connection failed since they were last reported.
+    pub fn mcp_session_losses(&self) -> Vec<McpSessionLoss> {
+        self.mcp_sessions.losses()
+    }
+
+    /// Stop using the recorded losses, once they have been shown.
+    pub fn forget_mcp_session_loss(&mut self) {
+        self.mcp_sessions.clear_losses();
+    }
+
+    /// End the MCP sessions this context holds open, or the one for `server`.
+    ///
+    /// The app's own server is stopped when its last client goes away, so this is the deliberate
+    /// end of the work: anything the app has not saved is lost with it.
+    pub fn end_mcp_sessions(&mut self, server: Option<&str>) -> usize {
+        let ended = self.mcp_sessions.end(server);
+        if ended > 0 {
+            self.report(match server {
+                Some(server) => format!("Ended the live session for “{server}”."),
+                None => "Ended every live MCP session.".to_string(),
+            });
+        }
+        ended
     }
 
     /// Build the round context handed to the worker thread.

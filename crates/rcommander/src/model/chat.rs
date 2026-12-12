@@ -5455,10 +5455,15 @@ impl Model {
     }
 
     /// Clear the transcript.
+    ///
+    /// The MCP sessions go with it: they belong to the conversation's work, and keeping another
+    /// application running for a conversation nobody is looking at would be a resource nobody
+    /// asked for. The app's server is stopped when its last client goes away.
     pub fn chat_clear(&mut self) -> CommandOutcome {
         self.cancel_chat_job();
         self.chat_session.clear_conversation();
         self.exit_original_analysis();
+        self.end_mcp_sessions(None);
         CommandOutcome::Ok
     }
 

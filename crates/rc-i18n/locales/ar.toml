@@ -412,6 +412,7 @@ authors = ["RCommander contributors"]
 "ftp.remote_dir" = "المجلد البعيد"
 "mcp.trust.header" = "الثقة بهذه الأدوات وعددها {count}"
 "mcp.craft.credit" = "بروتوكول بوابة Craft من ArtCraft"
+"mcp.session.live" = "هناك جلسة حيّة مفتوحة ({calls} استدعاء حتى الآن)."
 "mcp.trust.allow" = "سماح"
 "mcp.trust.ask" = "استئذان"
 "mcp.trust.deny" = "رفض"

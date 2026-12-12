@@ -13,6 +13,61 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.3 sessions belong to the work, not to one answer (partial)
+
+Continued from `689b148`. The previous slice showed that a connection per call loses the app's
+state. This one gives the session the lifetime the work has, and the owner's own example —
+*create a table, look at it, ask for another column in the next message, then save* — runs against
+the real GridCraft.
+
+**What a session is now.** The registry moved from the per-answer transport onto the model
+(`Model::mcp_sessions`), so a second message reuses the app session the first one opened instead of
+starting a new app process with nothing open. Measured: three messages, one `initialize`, the
+workbook still open in message two, and the saved file read back by a **different program**
+(`gridcraft-cli cat`): `Item Qty Note | Pens 4 blue | Paper 7 white`.
+
+- **Identity and state.** Each live session records the server it belongs to, when it was opened,
+  when it was last used and how many calls it has answered. The MCP page's server line says a live
+  session is open, with that count, so the state is visible where the owner configures the server.
+- **Ending it.** `Model::end_mcp_sessions(server)` closes one session or all of them, and clearing
+  the conversation (`chat_clear`) ends them too: the app's server stops when its last client goes
+  away, so the work ends with the conversation instead of running for nobody.
+- **A lost connection is told apart from a tool answering "no".** An inner call that fails at the
+  transport level loses the session, records the loss with the number of calls it had answered, and
+  the conversation is told in words that make the consequence explicit: *the app session was lost,
+  so anything it had open is gone: open a document again from its path before continuing*. A tool
+  that merely reports an error leaves the session alone.
+- **A new session is opened on demand**, never resurrected: after a loss the next call starts a
+  fresh one, and the identifiers from the old one are not assumed to mean anything.
+
+| Live case against the real suite | Result |
+| --- | --- |
+| Three messages, one GridCraft session: create a workbook and a table, inspect it, add a column in the next message, save in the third | The saved `.xlsx` (4,118 bytes) read back by `gridcraft-cli cat` with all three columns |
+| Fixture: two answers reuse one session; clearing the conversation ends it and the next answer starts a new one | One `initialize` per working context, two after the clear |
+| Fixture: the app goes away mid-answer | The transcript says the session was lost, the registry drops it with its call count, and the next message opens a new one |
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 20 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 … --lib craft_live -- --ignored` | 6 passed, real gateway and real apps |
+| `cargo test --locked --workspace` | 3,688 passed, 0 failed, 28 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,665 passed, 0 failed, 28 ignored |
+| `cargo fmt --all --check`, `cargo clippy … -D warnings`, MCP page and i18n suites | exit 0 |
+
+**The cost this exposes.** Continuing work re-asks: the reviews, the per-call approvals and the app's
+command list are per answer, so the three-message workflow needed **16 approvals**. That is safe and
+honest — every message is its own decision — but it is exactly what the plan's task-scoped
+authorization is for, and it is the next step rather than something to hide.
+
+**Honest limits.** A session belongs to the application's working context, not to a durable
+workload: closing RCommander ends it, and there is no resume of another application's state after a
+restart (the app process cannot be resurrected, only reopened from a path). Ending a session while
+the app holds unsaved work discards that work; the page says a session is live, but no dialog yet
+warns before ending one. Concurrent conversations share one registry per server, because one
+application is one process. Nothing here was run on Windows.
+
+---
+
 ## 2026-12-12 — TR.3 names and checks the command inside a generic dispatcher (partial)
 
 Continued from `5e08a50`. The plan asks for the nested app/tool/arguments of a gateway call to be

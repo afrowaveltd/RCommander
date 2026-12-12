@@ -447,6 +447,7 @@ authors = ["RCommander contributors"]
 # Agent (built-in assistant) ------------------------------------------------
 "mcp.trust.header" = "Trust these {count} tool(s)"
 "mcp.craft.credit" = "Craft gateway protocol by ArtCraft"
+"mcp.session.live" = "A live session is open ({calls} calls so far)."
 "mcp.trust.allow" = "allow"
 "mcp.trust.ask" = "ask"
 "mcp.trust.deny" = "deny"

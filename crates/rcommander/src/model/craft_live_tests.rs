@@ -693,3 +693,151 @@ fn live_craft_reports_an_app_that_will_not_start_and_keeps_the_answer_going() {
         failures.join(" | ")
     );
 }
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_keeps_a_workbook_open_across_messages() {
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["gridcraft"]) else {
+        return;
+    };
+    let saved = live.output().join("session-workbook.xlsx");
+
+    // Message 1: a model asks for a table; the person then looks at what is there.
+    let first = run_live(
+        &mut live.model,
+        vec![
+            vec![
+                describe("gridcraft", "execute_command"),
+                describe("gridcraft", "write_range"),
+                describe("gridcraft", "read_range"),
+                describe("gridcraft", "inspect_workbook"),
+            ],
+            vec![
+                call(
+                    "gridcraft",
+                    "execute_command",
+                    serde_json::json!({"command": "file.new"}),
+                ),
+                call(
+                    "gridcraft",
+                    "write_range",
+                    serde_json::json!({
+                        "range": "A1:B3",
+                        "values": [["Item", "Qty"], ["Pens", 4], ["Paper", 7]],
+                    }),
+                ),
+                call(
+                    "gridcraft",
+                    "read_range",
+                    serde_json::json!({"range": "A1:B3"}),
+                ),
+            ],
+            vec![call("gridcraft", "inspect_workbook", serde_json::json!({}))],
+        ],
+    );
+    let read = ran_with(&first, "values");
+    assert_eq!(
+        read["values"],
+        // The app answers numbers as numbers; a workbook cell does not keep an integer type.
+        serde_json::json!([["Item", "Qty"], ["Pens", 4.0], ["Paper", 7.0]]),
+        "the table really is in the open workbook"
+    );
+    assert_eq!(live.model.mcp_sessions().len(), 1, "one live session");
+
+    // Message 2: the same document, without reopening it — the point of the session. Each message
+    // is still its own decision, so the tools it uses are described again; what is *not* repeated is
+    // the app starting up with an empty workbook.
+    let second = run_live(
+        &mut live.model,
+        vec![
+            vec![
+                describe("gridcraft", "write_range"),
+                describe("gridcraft", "read_range"),
+            ],
+            vec![
+                call(
+                    "gridcraft",
+                    "write_range",
+                    serde_json::json!({
+                        "range": "C1:C3",
+                        "values": [["Note"], ["blue"], ["white"]],
+                    }),
+                ),
+                call(
+                    "gridcraft",
+                    "read_range",
+                    serde_json::json!({"range": "A1:C3"}),
+                ),
+            ],
+        ],
+    );
+    let read = ran_with(&second, "values");
+    assert_eq!(
+        read["values"][0][2],
+        serde_json::json!("Note"),
+        "the added column is in the same document: {read}"
+    );
+    assert_eq!(
+        read["values"].as_array().map(Vec::len),
+        Some(3),
+        "all three rows are still there"
+    );
+
+    // Message 3: save once the work is finished — through the app's own dispatcher, whose command
+    // list has to be read again in this message because a review authorizes one answer.
+    let third = run_live(
+        &mut live.model,
+        vec![
+            vec![
+                describe("gridcraft", "execute_command"),
+                describe("gridcraft", "list_commands"),
+            ],
+            vec![
+                call("gridcraft", "list_commands", serde_json::json!({})),
+                call(
+                    "gridcraft",
+                    "execute_command",
+                    serde_json::json!({
+                        "command": "file.save",
+                        "params": {"path": saved.to_string_lossy()},
+                    }),
+                ),
+            ],
+        ],
+    );
+    assert!(
+        saved.is_file(),
+        "the save command wrote the workbook to {}",
+        saved.display()
+    );
+    // Two descriptions, the command list, and the command: each is its own decision, in this
+    // message — which is the cost the task-scoped grant in the plan is meant to remove.
+    assert_eq!(third.questions.len(), 4, "{:?}", third.questions);
+
+    // Independent of the app: GridCraft's own CLI reads the file back.
+    let readback = std::process::Command::new(app_cli("gridcraft").unwrap_or_default())
+        .arg("cat")
+        .arg(&saved)
+        .arg("--range")
+        .arg("A1:C3")
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
+        .unwrap_or_default();
+    assert!(
+        readback.contains("Pens") && readback.contains("blue"),
+        "another program finds the saved table: {readback}"
+    );
+    eprintln!(
+        "live evidence: three messages, one session, {} approvals, workbook {} bytes; read back: {}",
+        first.questions.len() + second.questions.len() + third.questions.len(),
+        std::fs::metadata(&saved)
+            .map(|meta| meta.len())
+            .unwrap_or(0),
+        readback.trim().replace('\n', " | ")
+    );
+}

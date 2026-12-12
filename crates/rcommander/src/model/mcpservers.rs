@@ -403,7 +403,7 @@ impl Model {
                 .count()
                 .to_string()
         };
-        self.tf(
+        let summary = self.tf(
             "mcp.server.summary",
             &[
                 ("read", &count(Danger::ReadOnly)),
@@ -413,7 +413,20 @@ impl Model {
                 ("resources", &record.resources.len().to_string()),
                 ("prompts", &record.prompts.len().to_string()),
             ],
-        )
+        );
+        // Whether this working context still holds the server's session is part of what the server
+        // *is* right now: another message can continue the work only while it is live.
+        match self
+            .mcp_sessions()
+            .iter()
+            .find(|session| session.server == record.server)
+        {
+            Some(session) => format!(
+                "{summary} {}",
+                self.tf("mcp.session.live", &[("calls", &session.calls.to_string())])
+            ),
+            None => summary,
+        }
     }
 
     /// The danger of a tool in the owner's language.
