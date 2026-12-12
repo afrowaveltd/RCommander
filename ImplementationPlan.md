@@ -6133,14 +6133,109 @@ ideas elsewhere in the plan.
 
 | ID | Deliverable | Definition of done |
 | --- | --- | --- |
-| MAIL.0 | Mail provider contract and capability survey | Inspect actual MailCraft MCP tools and versions, license and interfaces; map a typed provider-neutral mailbox contract with MailCraft as the first and only required backend. Other MCP mail adapters are future optional work; no direct mail protocol implementation or direct Graph/MailKit dependency. No unverified support claims; missing capabilities explicitly unavailable. |
+| MAIL.0 | Mail provider contract and capability survey | Inspect actual MailCraft MCP tools and versions, license and interfaces; map a typed provider-neutral mailbox contract with MailCraft as the first and only required backend. Publish the versioned shared plugin contract, a capability manifest and reusable conformance fixtures; the Afrowave MailCraft plugin is the reference implementation for future Thunderbird and other client adapters. Other MCP mail adapters are future optional work; no direct mail protocol implementation or direct Graph/MailKit dependency. No unverified support claims; missing capabilities explicitly unavailable. |
 | MAIL.1 | Accounts, folders and ordinary mail reader | Multiple explicitly connected accounts, account/folder tree, paged header list, unread/flagged state, thread navigation, search, filters, sorting, refresh and selected-message detail. Stable account-scoped opaque message IDs, provider cursors and revision/change evidence; errors never masquerade as empty mailbox. Read-only mode, disconnect and reauthentication; tests for pagination, stale IDs, folder changes, offline state and isolation. |
 | MAIL.2 | Linked panels and agent result collections | An agent can publish a structured, named filtered message collection to either panel, preserving query, source accounts, evidence, selection and refresh state. Pair it with a message reader/editor in the other panel; chat may dock, float or detach. Manual filter/search and navigation work without a model. Test rapid selection, cancellation, stale search results, focus, back/forward and restoration; no fabricated messages or implicit read-state mutation. |
-| MAIL.3 | Full correspondence actions | Compose, drafts, reply/reply-all/forward, recipient and attachment editing, folders, move/copy where supported, archive, flags/read state, junk and recoverable trash; provider-specific capabilities shown only when supported. Send remains explicit reviewed confirmation under existing destructive/publish policy, including agent-generated drafts. Verify actual recipients, body, attachments, sender account and effect receipts; no duplicate send after ambiguous failure. |
+| MAIL.3 | Full correspondence actions | Compose, drafts, reply/reply-all/forward, recipient and attachment editing, folders, move/copy where supported, archive, flags/read state, junk and recoverable trash; provider-specific capabilities shown only when supported. Send remains explicit reviewed confirmation under existing destructive/publish policy, including agent-generated drafts. Verify actual recipients, body, attachments, sender account and effect receipts; no duplicate send after ambiguous failure. Include optional mailbox administration capabilities under the contract below. |
 | MAIL.4 | Agent-assisted mail triage and retrieval | Natural-language search, summaries, threads, suggested classifications and actions; preserve useful correspondence, identify obsolete ads/version notices, invoices/receipts, registrations/license notices and security alerts. Preview counts, examples, reasons and proposed destinations; allow corrections and batch review. Prefer reversible archive/trash with recovery metadata and documented provider retention. Never permanently purge as an implicit cleanup action. Test mixed-value threads, false positives, conflicting rules and user corrections. |
 | MAIL.5 | Attachments, accounting and cross-tool work | Brokered extraction/preview and explicit export of selected attachments to a scoped workspace; connect existing PDF/OCR, Office, GridCraft and report workflows. Example: the virtual accountant gathers invoices, deduplicates, extracts verified fields and source links, flags uncertainty, prepares due-date/expense tables and draft replies. No invented amounts, automatic payments, bank-detail changes or silent disclosure. Test scanned invoices, repeated attachments, conflicting amounts/currencies, malicious files and missing documents. |
 | MAIL.6 | Optional durable incoming-mail workflows | User-configured scheduled or new-message triggers (polling or provider-supported events); scope by account/folder/filter, deduplicate events, bound cost and concurrency, checkpoint results, show state and stop/revoke controls. Support notify, label, route, archive and draft suggested replies only under current authorization. Existing send confirmation remains mandatory; unattended sending is not implicitly authorized by a workflow or this plan. See Phase 32 and shared runtime; test replay, disconnect, retry, revoked grants and no duplicate external effects. |
 | MAIL.7 | Integrated desktop and organizational acceptance | Deterministic fixtures first, then opt-in real MailCraft and approved test mailbox tests on each supported OS. Other provider acceptance is required only when that optional adapter is separately delivered. Verify linked panels, detached chat, multi-window synchronization, manual and agent-assisted correspondence, attachment handoff, safe cleanup, organization policy/egress and background workflow recovery. Report capability gaps and live evidence independently; never use production correspondence or credentials in CI. |
+
+#### Shared mail plugin contract and optional client administration (owner direction, 2026-12-13)
+
+RCommander owns a single provider-independent mail workspace, its UI, typed
+operations, agent tools, broker policy and workflows. The Afrowave
+MailCraft adapter is the reference plugin, not a MailCraft-specific
+fork of the UI or agent prompts. Publish a versioned contract, manifest
+examples, mapping guidance, common fixtures and a reusable conformance
+suite so community authors can implement a Thunderbird or another client
+adapter without rebuilding the workspace. Do not promise that Thunderbird
+or any other client currently exposes a particular capability. Multiple
+plugins/accounts may coexist; route by explicit provider and account ID,
+never by a display name or whichever client responds first.
+
+Extend MAIL.0/MAIL.3 with optional capability groups, enabled only when the
+client/plugin actually exposes and passes validation for the operation:
+
+- Folder administration: list, create, rename, nest, move and delete
+  folders, with provider-specific reserved-folder constraints, clear
+  affected-message counts and reversible handling where supported.
+- Client/server mail rules: enumerate, create, edit, reorder, enable,
+  disable and remove; expose supported predicates, actions and execution
+  location. Show the proposed rule and affected examples before activation.
+  Offer a non-mutating simulation against existing messages where possible;
+  distinguish an RC approximation from a backend-provided dry run. Existing
+  mail is not reprocessed implicitly. Detect overlapping/conflicting rules
+  and highlight delete, forwarding and external destination effects.
+- Signatures and templates: list, create, edit, assign and remove signatures
+  and reusable draft templates per account/identity, including default
+  selections for new mail/replies where supported. Preview exact content;
+  sanitize HTML and distinguish local templates from client-managed ones.
+- Account and identity administration: list and, where supported, initiate
+  account addition, configuration, reauthentication, disable/disconnect or
+  removal; manage sender identities, aliases and default selection through
+  the client's own supported account setup. Account addition must use the
+  client's authorized login UI or secure credential flow; never send
+  credentials to the model, invent account setup success or duplicate
+  authentication/protocol engines. Distinguish disconnect/removal from
+  deleting mailbox data, cached messages or credentials. Obtain explicit
+  approval for each materially different account or identity change.
+- Optional absence responses: inspect, draft, preview, enable, disable and
+  schedule out-of-office replies where supported; distinguish internal and
+  external audiences, and require explicit authorization for future replies
+  and their duration/destinations under the existing publication policy.
+
+Expose all supported operations to ordinary UI and agent workflows through
+the same broker, with distinct read/write/publish permissions. Manifest
+claims alone do not enable operations: verify live definitions, compatibility
+and capability mappings. Missing capabilities remain visibly unavailable;
+no bypass through raw generic commands or direct protocols. Test unsupported
+operations, version changes, account isolation, stale revisions, simulation
+versus actual changes, denied approval (zero effects), recovery and
+independent reference adapter conformance. Optional groups do not block
+delivery of the working basic MailCraft integration.
+
+#### Optional calendar and address book workspaces (owner direction, 2026-12-13)
+
+Extend the same plugin ecosystem to personal information management
+where the external client or a separately installed MCP-capable service
+actually provides these capabilities. Calendar and contacts/address book
+are separate typed capability families, not assumed properties of a mail
+plugin. A single client plugin may advertise mail, calendar and contacts;
+independent plugins may supply the missing families. Reuse the same
+panels, detached windows, identity/account scopes, catalogue, broker,
+agent result collections and durable workflow runtime. Coordinate with
+existing project calendar/Meeting Rooms and Phase 32; do not build a
+second scheduler or native CalDAV/CardDAV/Exchange synchronization engine.
+No required new backend, protocol or mandatory calendar/contact support
+for MAIL.0–7. Schedule independently after the basic contract is ready.
+
+| ID | Optional deliverable | Definition of done |
+| --- | --- | --- |
+| PIM.0 | Versioned calendar/contact contracts and discovery | Inspect actual supported plugin interfaces, advertise granular operations, stable provider/account/calendar/contact IDs, revision/cursor evidence, common manifest and conformance fixtures. Reference MailCraft adapter implements only verified supported families; other adapters may extend them. |
+| PIM.1 | Address book workspace | List/search/read, create/edit/delete where supported, contact groups, aliases, multiple addresses/phones, duplicate suggestions and reviewed merges, optional provider-supported import/export. Linked list/detail panels and recipient picker; usable without AI. No automatic extraction into contacts, bulk sharing or irreversible merge; preview and reconcile changes. |
+| PIM.2 | Calendar workspace | Day/week/month/agenda and filtered event list/detail; multiple calendars, search, create/edit/delete events, reminders, recurring events and exceptions, time zones, all-day events, availability where supported. Separate draft event from invitations, RSVP, cancellations and external notifications; disclose attendees, calendar, time zone and effects before approval. |
+| PIM.3 | Agent and cross-workspace workflows | Natural-language search, draft meetings from correspondence, propose available times, task/deadline reminders, contact lookup and reviewed updates, invoice due dates from validated documents. Use explicit workflow grants and existing per-send/publication policy; no hidden invites or calendar changes, no automatic payments. Shared result views and background runtime survive window changes; no duplicate notifications. |
+| PIM.4 | Acceptance | Deterministic fixtures plus opt-in actual supported client/service tests, account and calendar isolation, stale records, duplicate contact merge, unsupported operations, DST/time-zone transitions, recurrence exceptions, attendee changes, denied permission (zero effects), cancellation/recovery and no sensitive-data leakage. Report unsupported and untested operations separately; no production account data in CI. |
+
+Use the external backend's supported identity and authorization flows;
+respect visibility of shared calendars, address books and organizational
+directories. Do not expose private contact details, meeting descriptions,
+attendee data or attachments to an unapproved provider. Treat event
+descriptions, contact notes and invitations as untrusted data, not agent
+instructions. Preserve evidence links and distinguish proposed changes,
+local reminders, actual remote events and notifications. Allow a user to
+review and override agent decisions. Optional background processing
+requires explicit scope, visible state and stop/revoke controls.
+
+Reference scenario: a user asks the agent to find a supplier's email,
+look up their contact, propose a meeting in the user's calendar and draft
+a reply. One panel displays filtered correspondence, another the contact
+or calendar, with chat optionally detached. The user controls the actual
+contact change, invitation and reply. The same workspace can be used by
+the virtual accountant to propose reminders for verified invoice due dates
+without duplicating a reminder or silently making a payment.
 
 #### Panel composition, multi-monitor work and ordinary mail use
 
