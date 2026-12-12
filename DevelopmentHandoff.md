@@ -1,3 +1,95 @@
+## 2026-12-12 — Evening handover: the Craft work runs on real applications
+
+Continued on `development/saturday-workspace-followup` from `02fa558`. Tonight the Craft integration
+was taken off the fixture and onto the installed suite, and that is where the value — and the
+defects — came from. This entry is the handover for the next colleague: what is verified, what is
+open, and what to do next.
+
+### Verified against the real applications
+
+Everything below was run on this machine with the real gateway and the real apps, through a
+**temporary app list** (`CRAFT_MCP_DIR`) with automation roots inside a temporary directory, so the
+owner's Launcher state and its AI-agent consent switch were never touched:
+
+| Case | Evidence |
+| --- | --- |
+| PdfCraft: open a real text PDF and read it through describe → review → approval → call | 51 characters extracted, 4 decisions, `Craft nested target` in the audit |
+| PdfCraft: OCR a real image-only PDF, save it, read it back with **poppler** | 29 characters found in the file by a different program |
+| GridCraft: read the app's real command list, then run `file.new` and `file.save` through `execute_command` | a real `.xlsx` written; an invented command refused before any request |
+| GridCraft: **three messages on one session** — create a table, inspect it, add a column next message, save in the third | the saved file read back by `gridcraft-cli cat`: `Item Qty Note / Pens 4 blue / Paper 7 white` |
+| WordCraft started without its automation roots (a real misconfiguration) | the app's own words reach the transcript; the answer continues |
+| A nested call nobody described, and arguments contradicting the reviewed schema | refused before the app saw anything |
+| The app going away mid-answer (fixture) | the session is dropped, the loss is recorded, the transcript says what is void |
+
+`RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture`
+runs all six live cases; they skip with a reason when an app, WordCraft, Ghostscript or poppler is
+missing. Nothing in CI depends on them.
+
+### Three findings, each fixed
+
+1. **A connection per call destroyed the app's state.** `doc_open` on one connection returns
+   document 1; `doc_list` on the next returns none. The transport now holds one session per server —
+   first per answer, now for the whole working context.
+2. **"Approve the dispatcher" was not "approve what it runs".** Every suite app publishes a generic
+   command dispatcher under a different name, with its command list under another. The command is
+   now named in the question, checked against the app's own list (unknown and disabled refused
+   before the transport), recorded in the audit, and the list is re-read on the same session
+   immediately before dispatch.
+3. **Continuing work re-asks.** Reviews, approvals and command lists are per answer, so tonight's
+   three-message workflow needed **16 approvals**. Safe, honest, and exactly what the plan's
+   task-scoped authorization exists to remove.
+
+### Open problems, in the order I would take them
+
+1. **Task-scoped authorization for a work context** (plan: *Task-scoped authorization*). The
+   mechanics are already there — the plan names `rc_core::policy` grants, canonical roots, broker
+   receipts, revocation and safe-points — and the measured need is above: one grant per conversation
+   for the reviewed commands of one app, instead of two questions per operation per message.
+   Acceptance: the same three-message GridCraft workflow with a single approval, an explicit deny
+   still winning, and no grant outliving the conversation.
+2. **Per-command parameter schemas.** The catalogue gives parameter *prose* (`{cell, input}`), not a
+   schema, so today only the command id and its availability are validated. PdfCraft's catalogue
+   entries also name the automating `tool` per command (`{"id": "page_delete", "tool": "page_delete"}`,
+   `tool: null` for UI-only commands), so its real `inputSchema` is reachable on the same session
+   and could validate types, required members and ranges. GridCraft publishes no such field — the
+   difference has to be stated, never papered over. Verify first whether `command_run` forwards the
+   parameters unchanged to that tool, then refuse only what the app would refuse.
+3. **The missing-application offer (TR.3's remaining exit gate).** `rc_core::capabilities::acquisition`
+   already holds a reviewed offer record (name, author, licence, version, release URL, asset,
+   bytes) and the manual OCR offer has a tested decline path
+   (`declining_an_ocr_option_keeps_the_pdf_and_the_environment_unchanged`). What is missing is the
+   Craft form of it: when the gateway reports an app it cannot reach, offer the Launcher/app page
+   with a *not now* that changes nothing, records the decline for the session, and offers the
+   native fallback where one exists. Acceptance: decline installs nothing, writes no
+   configuration, asks once, and a later successful activation makes the capability really
+   available (re-check `craft_list_apps`, not a claim).
+4. **Session end while the app holds unsaved work.** Ending a session stops the app, so unsaved work
+   goes with it. The MCP page now says a session is live; it should also warn before ending one, and
+   the safe answer is to ask the app (or the model) to save first. Nothing here should guess that a
+   document is saved.
+5. **Session lifetime beyond the process.** A session dies with RCommander, and another
+   application's state cannot be resurrected after a restart — only reopened from a path. The plan's
+   durable jobs and workload contracts are the place to record "this work used document X at path
+   P" so a new session can resume deliberately, never by assuming an old identifier still works.
+
+### Known limits, stated plainly
+
+- A session is per server per working context; two conversations share one app process, because one
+  application is one process. Separation is by server, not by conversation.
+- Sessions are not part of CI: they need the installed suite.
+- Windows compiled and tested but **no Craft app was run there**; the live evidence is Linux
+  x86-64.
+- The plan sections the owner mentioned for the next phase (COPILOT.0–2, MAIL.0–7, PIM.0–4,
+  CAT.0–4) are not on `origin/main` at `4329586` yet — only the MEDIA section is. They are additive
+  to the roadmap and do not touch the Craft/MCP contracts extended here; when they land, the
+  capability catalogue and the shared services are what this work already reuses.
+
+### Local gates at handover
+
+Workspace 3,688 passed, all-targets 3,665 passed, 28 opt-in ignores (six of them live), formatting,
+strict Clippy, release build and the Windows GNU all-targets check clean. Hosted quality gates were
+dispatched on `a6a8ad9`.
+
 ## 2026-12-12 — TR.3 asks about the command, not just the dispatcher
 
 Continued from `5e08a50` on `development/saturday-workspace-followup`. Every app in the suite
