@@ -319,14 +319,89 @@ impl ToolRound {
     }
 }
 
-/// The MCP client as a tool transport: connect, call, disconnect.
+/// The MCP client as a tool transport: one session per server for one answer.
 ///
-/// Connecting per call keeps the worker stateless (no client shared between threads, no session to
-/// leak when an answer is cancelled). It costs one connection per call, which is why the chat is
-/// the only place that does it: the agent panel keeps its own long-lived clients.
+/// A connection opened per call looks stateless, and for a server that answers from nothing but
+/// its arguments it is. It is **wrong** for an application that keeps state between calls: the
+/// real Craft apps return a document id from one call and act on that document in the next, and a
+/// fresh connection is a fresh app process with no such document. Measured against PdfCraft, a
+/// document opened on one connection is gone on the next (`documents: []`), so no multi-step
+/// workflow could ever work. The session therefore lives for the length of an answer — the
+/// transport is created per answer — and is dropped, closing the app's server, when the answer
+/// ends. A changed configuration, a dead server or a failed call drops it early.
 struct McpToolTransport {
     connector: ClientConnector,
     catalogue: Vec<ServerRecord>,
+    sessions: McpSessions,
+}
+
+/// The live sessions this answer holds, one per configured server.
+#[derive(Clone, Default)]
+struct McpSessions {
+    held: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, HeldSession>>>,
+}
+
+#[derive(Clone)]
+struct HeldSession {
+    /// The configuration fingerprint the session was opened with: a changed configuration is a
+    /// different peer, and reusing the old session would hide that.
+    configuration: String,
+    client: std::sync::Arc<std::sync::Mutex<rc_agent::McpClient>>,
+}
+
+fn lock_client(
+    client: &std::sync::Mutex<rc_agent::McpClient>,
+) -> std::sync::MutexGuard<'_, rc_agent::McpClient> {
+    // A panic inside one call must not poison this answer's other calls: the client is a socket
+    // and a child process, not partial state.
+    client
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl McpSessions {
+    /// The session for `server`, opening one when there is none for this configuration.
+    ///
+    /// `fresh` says the client was just connected, so its tool list is already the live one.
+    fn get_or_open(
+        &self,
+        server: &str,
+        configuration: &str,
+        open: impl FnOnce() -> Result<rc_agent::McpClient, rc_agent::McpError>,
+    ) -> Result<(std::sync::Arc<std::sync::Mutex<rc_agent::McpClient>>, bool), rc_agent::McpError>
+    {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(session) = held.get(server)
+            && session.configuration == configuration
+        {
+            return Ok((session.client.clone(), false));
+        }
+        // A session for another configuration is a different peer; closing it here is what keeps
+        // "the same connection" from meaning "the previous configuration's connection".
+        held.remove(server);
+        let client = open()?;
+        let client = std::sync::Arc::new(std::sync::Mutex::new(client));
+        held.insert(
+            server.to_string(),
+            HeldSession {
+                configuration: configuration.to_string(),
+                client: client.clone(),
+            },
+        );
+        Ok((client, true))
+    }
+
+    /// Forget a session whose call failed, so the next call starts from a known state.
+    fn drop_session(&self, server: &str) {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.remove(server);
+    }
 }
 
 impl McpToolTransport {
@@ -336,6 +411,7 @@ impl McpToolTransport {
         McpToolTransport {
             connector: ClientConnector::from_settings(settings),
             catalogue: settings.agent.mcp_servers.clone(),
+            sessions: McpSessions::default(),
         }
     }
 }
@@ -386,28 +462,45 @@ impl ToolTransport for McpToolTransport {
         if matches.next().is_some() {
             return Err(stale("MCP tool identity is ambiguous in the catalogue"));
         }
-        let mut client = self
-            .connector
-            .open_client(&config, &request.origin(), control)
+        // The session this answer already holds for the server, or a new one. A fresh connection
+        // has just read the tool list; a reused one asks for it again, because the definition that
+        // matters is the server's current one, not the one it published when the answer began.
+        let fingerprint = config.fingerprint();
+        let (client, fresh) = self
+            .sessions
+            .get_or_open(&request.server, &fingerprint, || {
+                self.connector
+                    .open_client(&config, &request.origin(), control)
+            })
             .map_err(|error| {
                 unavailable(&format!(
                     "MCP server connection failed during tool verification: {error}"
                 ))
             })?;
-        let live = client
-            .published_tools()
-            .map_err(|_| unavailable("MCP live tool discovery failed"))?;
-        let definitions = PublishedTool::parse_list(live).map_err(stale)?;
-        let live = definitions
-            .into_iter()
-            .find(|tool| tool.name == request.tool)
-            .ok_or_else(|| stale("MCP tool is missing from live discovery"))?;
-        if &live.definition != approved {
+        let live_definition = {
+            let mut client = lock_client(&client);
+            let live = if fresh {
+                client
+                    .published_tools()
+                    .map_err(|_| unavailable("MCP live tool discovery failed"))?
+            } else {
+                client
+                    .refresh_tools()
+                    .map_err(|_| unavailable("MCP live tool discovery failed"))?
+            };
+            let definitions = PublishedTool::parse_list(live).map_err(stale)?;
+            definitions
+                .into_iter()
+                .find(|tool| tool.name == request.tool)
+                .ok_or_else(|| stale("MCP tool is missing from live discovery"))?
+                .definition
+        };
+        if &live_definition != approved {
             return Err(stale(
                 "MCP tool definition changed; rediscover and review it",
             ));
         }
-        validate_mcp_arguments(&live.definition, &request.arguments)?;
+        validate_mcp_arguments(&live_definition, &request.arguments)?;
         // A generic gateway dispatches another application's tool by name, so the definition the
         // owner reviewed is what the call is bound to. It is validated against the reviewed schema
         // here and checked against the live app on this same connection, immediately before the
@@ -431,12 +524,24 @@ impl ToolTransport for McpToolTransport {
                 &app_arguments,
                 "the reviewed Craft app tool",
             )?;
-            verify_nested(&mut client, nested)?;
+            let mut guard = lock_client(&client);
+            verify_nested(&mut guard, nested)?;
         }
 
-        Ok(Box::new(move || match &nested {
-            Some(nested) => invoke_nested_tool(&mut client, nested, &request.arguments),
-            None => invoke_mcp_tool(&mut client, request),
+        let sessions = self.sessions.clone();
+        let server = request.server.clone();
+        Ok(Box::new(move || {
+            let mut guard = lock_client(&client);
+            let outcome = match &nested {
+                Some(nested) => invoke_nested_tool(&mut guard, nested, &request.arguments),
+                None => invoke_mcp_tool(&mut guard, request),
+            };
+            if outcome.is_err() {
+                // A transport error leaves the session's own state unknown; the next call starts
+                // a new one rather than reusing a connection that may be half dead.
+                sessions.drop_session(&server);
+            }
+            outcome
         }))
     }
 }
@@ -794,6 +899,7 @@ impl Model {
         let mcp: std::sync::Arc<dyn ToolTransport> = std::sync::Arc::new(McpToolTransport {
             connector: ClientConnector::for_model(self),
             catalogue: self.settings.agent.mcp_servers.clone(),
+            sessions: McpSessions::default(),
         });
         std::sync::Arc::new(rc_runtime::native::Multiplexed::new(mcp).route(
             rc_runtime::native::BUILTIN_SERVER,
@@ -3004,6 +3110,11 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "toolchat_stdio_tests.rs"]
 pub(super) mod stdio_tests;
+
+/// The opt-in acceptance against the real Craft suite; ignored unless a human asks for it.
+#[cfg(all(test, unix))]
+#[path = "craft_live_tests.rs"]
+mod craft_live_tests;
 
 #[cfg(test)]
 #[path = "toolchat_native_tests.rs"]

@@ -13,6 +13,74 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.3 live acceptance against the installed Craft suite (partial)
+
+Continued from `ad3d544`. The previous slice was verified with a shell fixture; this one runs the
+**real** thing on this machine, and the first thing it found was a defect the fixture could not
+show.
+
+**The environment, and what was not touched.** The installed suite (gateway `craft-ai-mcp` 0.1.0;
+PdfCraft 0.23.2, WordCraft 0.21.0, GridCraft 0.20.0, DeckCraft 0.20.0, PhotoCraft 0.24.6) is
+reached through a **temporary app list**: `CRAFT_MCP_DIR` points at a directory this test writes,
+so the owner's ArtCraft Launcher state and its AI-agent switch are never modified — that switch is
+the person's consent, and it is not RCommander's to flip (the plan requires exactly that). Each app
+is given `--automation-read-root`/`--automation-write-root` inside the test's temporary directory,
+and the app's own path check was exercised: opening a path outside those roots answers
+`automation path rejected: outside the read root`.
+
+**Defect found and fixed: a connection per call destroyed the app's state.** The chat transport
+opened one MCP connection per tool call. For a server that answers from its arguments alone that is
+invisible; for these applications it is fatal, because they hand out a document id in one call and
+act on that document in the next. Measured on PdfCraft through the real gateway: `doc_open` on one
+connection returns document 1, and `doc_list` on the next connection returns `{"documents": []}`.
+No multi-step workflow — open, read, OCR, save — could ever have worked. The transport now keeps
+**one session per server for one answer** (the transport is created per answer, so the app's server
+is stopped when the answer ends), asks for the live tool list again on a reused session
+(`McpClient::refresh_tools`, so the definition check judges the server's *current* definitions
+rather than the ones it published when the answer began), drops a session whose call failed, and
+starts a new one when the configuration changed.
+
+**Real acceptance, opt-in.** `crates/rcommander/src/model/craft_live_tests.rs` drives RCommander's
+own discovery, review, approval, broker and transport against the real gateway and PdfCraft:
+
+```sh
+RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture
+```
+
+| Live case | Result |
+| --- | --- |
+| A real text PDF (made by WordCraft) opened and read through describe → review → approval → call | 51 characters extracted, 4 questions, `Craft nested target` in the audit |
+| A real image-only PDF (Ghostscript rasterised, `pdftotext` confirms no text layer) OCRed by PdfCraft, saved, then read by poppler | OCR text present in the saved file, verified by a different program (29 characters) |
+| A nested call nobody described, and a call whose arguments contradict the reviewed schema | refused before the app saw anything: `arguments do not match the MCP tool input schema` |
+
+The fixture tests stay as they were, with one adaptation: a fixture peer can now answer several
+requests with their own ids, because one session sends several. A new fixture test pins the session
+rule — two calls of one answer share one session, and a new answer opens its own.
+
+**What the real tools showed about the next step.** Every suite app publishes a *generic command
+dispatcher* beside its typed tools: `pdfcraft/command_run` (id field `id`), `wordcraft/execute`,
+`gridcraft/execute_command` and `deckcraft/run_command` (id field `command`), plus
+`deckcraft/batch` and `deckcraft/call_app` (`method`), and each app publishes a catalogue through a
+differently named tool (`command_list`, `list_commands`). PdfCraft alone publishes 217 tools; the
+gateway's search returns at most 50 per query. So the plan's "validate each nested operation" needs
+a shape-based recognizer and a reviewed command catalogue, not a per-app special case. That is the
+next slice, and the real catalogues are now in hand: `{id, label, menu, params (prose), enabled}`.
+
+**Honest limits.** A session lasts one answer, not one chat session, so a document opened in one
+message is not open in the next; the model has to open it again with its path, which the transcript
+still holds. The live tests need the installed suite, WordCraft for the text PDF, Ghostscript for
+the rasterised page and poppler for the independent check; each test skips with the reason when one
+is missing. Nothing here was run on Windows.
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 15 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 … --lib craft_live -- --ignored` | 3 passed, real gateway and real apps |
+| `cargo test --locked --workspace` | 3,670 passed, 0 failed, 25 ignored |
+| `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+---
+
 ## 2026-12-12 — TR.3 nested Craft execution, bound to a reviewed definition (partial)
 
 Continued from `39c9ebf` on `development/saturday-workspace-followup`. The gateway's

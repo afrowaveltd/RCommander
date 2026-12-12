@@ -1,3 +1,61 @@
+## 2026-12-12 — TR.3 meets the real Craft suite, and one connection per call turns out to be fatal
+
+Continued from `ad3d544` on `development/saturday-workspace-followup`. The previous slice was
+proved against a shell fixture. This one runs the installed suite on this machine, and the first
+run found a defect nothing simulated could have shown.
+
+**The defect.** The chat transport opened one MCP connection per tool call. For a server that
+answers from its arguments, that is invisible; for these applications it is fatal, because they
+return a document id from one call and act on that document in the next. Measured through the real
+gateway: `doc_open` on one connection returns document 1, and `doc_list` on the next returns
+`{"documents": []}`. Open → read → OCR → save could never have worked. The transport now keeps
+**one session per server for one answer** — created per answer, so the app's server is stopped when
+the answer ends — refreshes the live tool list on a reused session (`McpClient::refresh_tools`, so
+the definition check stays about the server's *current* definitions), drops a session whose call
+failed, and starts a new one when the configuration changed.
+
+**What the owner's machine was allowed to do, and what it was not.** The whole suite is reached
+through a temporary app list (`CRAFT_MCP_DIR`), with automation roots inside a temporary directory,
+so the Launcher's AI-agent switch and the owner's app state are untouched — that switch is the
+person's consent and not RCommander's to flip. The app's own confinement was exercised rather than
+assumed: a path outside the configured roots answers `automation path rejected: outside the read
+root`.
+
+**Real acceptance, opt-in.** `craft_live_tests.rs` drives RCommander's own discovery, review,
+approval, broker and transport against the real gateway and PdfCraft:
+
+```sh
+RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture
+```
+
+A real text PDF (made by WordCraft) is opened and read (51 characters, four questions, the audit
+carries `Craft nested target`). A real image-only PDF — rasterised with Ghostscript, with `pdftotext`
+confirming there is no text layer — is OCRed by PdfCraft, saved, and the text layer is then read out
+of the saved file **by poppler, not by the app that wrote it**. Two refusals are exercised live: a
+nested call nobody described, and arguments that contradict the reviewed schema; both stop before
+the app sees anything.
+
+**What the real tools taught the next step.** Every suite app publishes a generic command dispatcher
+beside its typed tools (`pdfcraft/command_run` with id field `id`; `wordcraft/execute`,
+`gridcraft/execute_command`, `deckcraft/run_command` with `command`; `deckcraft/batch`;
+`deckcraft/call_app` with `method`), and each publishes its catalogue under a different tool name
+(`command_list`, `list_commands`). PdfCraft alone has 217 tools, and the gateway's search returns at
+most 50 per query. So "validate each nested operation" has to be shape-based plus a reviewed
+catalogue — the catalogues are in hand as `{id, label, menu, params (prose), enabled}`.
+
+**Honest limits.** A session lasts one answer, not one chat session: a document opened in one
+message is not open in the next, and the model must open it again from the path the transcript
+still holds. The live tests need the installed suite, WordCraft for the text PDF, Ghostscript and
+poppler for the rasterise-and-verify step; each skips with its reason. Nothing ran on Windows.
+
+Local gates: workspace 3,670 passed, 0 failed, 25 ignored (the three live tests are opt-in);
+formatting and strict Clippy clean.
+
+**Next.** TR.3's per-operation validation: recognize a generic dispatcher from its published schema,
+resolve the commands a call would run, require a reviewed catalogue for the app, and refuse an
+unknown or disabled command before dispatch — then re-check that catalogue on the live session
+immediately before the call, the same version-bound rule the definition already follows.
+
 ## 2026-12-12 — TR.3 runs one Craft app tool, bound to the definition that was reviewed
 
 Continued from `39c9ebf` on `development/saturday-workspace-followup`. The gateway's

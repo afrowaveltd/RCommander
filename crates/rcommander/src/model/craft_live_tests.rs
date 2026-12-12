@@ -1,0 +1,523 @@
+//! Opt-in live acceptance against the real Craft suite (TR.3).
+//!
+//! The fixture tests in `toolchat_stdio_tests.rs` reproduce the gateway's contract with a shell
+//! peer. This module is the other half: the **real** `craft-ai-mcp` gateway, the **real**
+//! installed Craft apps, and real documents, driven through RCommander's own discovery, review,
+//! approval, broker and transport code.
+//!
+//! It is opt-in twice over, like the live GitHub test:
+//!
+//! ```sh
+//! RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib live_craft -- --ignored --nocapture
+//! ```
+//!
+//! It never touches the owner's launcher state: the gateway reads its app list from
+//! `CRAFT_MCP_DIR`, and this module writes a temporary list naming the installed CLIs with
+//! automation roots inside its own temporary directory. The app's own path checks still apply, and
+//! are exercised: a path outside those roots is expected to be refused by the app.
+//!
+//! Everything the app's tools write stays inside the temporary directory. Nothing is sent off this
+//! machine, and no model provider is contacted: the "model" is scripted here, exactly as in the
+//! fixture tests.
+
+use super::*;
+use crate::model::CommandOutcome;
+use rc_core::config::Settings;
+use rc_core::location::Location;
+use std::path::{Path, PathBuf};
+
+/// The gateway binary: `RCOMMANDER_CRAFT_GATEWAY`, or the packaged location.
+fn gateway_path() -> Option<PathBuf> {
+    let candidate = std::env::var_os("RCOMMANDER_CRAFT_GATEWAY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/craft-ai-mcp"));
+    candidate.is_file().then_some(candidate)
+}
+
+/// An installed app CLI, when present.
+fn app_cli(id: &str) -> Option<PathBuf> {
+    let candidate = PathBuf::from(format!("/usr/bin/{id}-cli"));
+    candidate.is_file().then_some(candidate)
+}
+
+fn enabled() -> bool {
+    std::env::var("RCOMMANDER_LIVE_CRAFT").as_deref() == Ok("1")
+}
+
+/// The live workspace: a temporary directory, a real gateway configuration, and a discovered
+/// catalogue. `None` when the machine cannot run it, with the reason printed.
+struct LiveCraft {
+    dir: tempfile::TempDir,
+    model: Model,
+}
+
+impl LiveCraft {
+    fn roots(&self) -> PathBuf {
+        self.dir.path().join("roots")
+    }
+
+    fn input(&self) -> PathBuf {
+        self.roots().join("in")
+    }
+
+    fn output(&self) -> PathBuf {
+        self.roots().join("out")
+    }
+
+    /// Start with a gateway offering every installed app named in `apps`.
+    fn start(apps: &[&str]) -> Option<LiveCraft> {
+        let gateway = gateway_path()?;
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let roots = dir.path().join("roots");
+        std::fs::create_dir_all(roots.join("in")).expect("input root");
+        std::fs::create_dir_all(roots.join("out")).expect("output root");
+        let mut entries = Vec::new();
+        for id in apps {
+            let Some(cli) = app_cli(id) else {
+                eprintln!("skipped: {id}-cli is not installed");
+                return None;
+            };
+            let mut args = vec!["mcp".to_string()];
+            // Only the apps that document automation roots take them; the others run headless.
+            if matches!(*id, "pdfcraft" | "wordcraft" | "deckcraft") {
+                args.push("--automation-read-root".into());
+                args.push(roots.to_string_lossy().into_owned());
+                args.push("--automation-write-root".into());
+                args.push(roots.to_string_lossy().into_owned());
+            }
+            entries.push(serde_json::json!({
+                "id": id,
+                "name": id,
+                "command": cli.to_string_lossy(),
+                "args": args,
+            }));
+        }
+        let mcp_dir = dir.path().join("mcp");
+        std::fs::create_dir_all(&mcp_dir).expect("mcp directory");
+        std::fs::write(
+            mcp_dir.join("apps.json"),
+            serde_json::json!({ "version": 1, "apps": entries }).to_string(),
+        )
+        .expect("the app list");
+
+        let mut settings = Settings::default();
+        settings
+            .agent
+            .clients
+            .push(rc_core::config::McpServerConfig {
+                name: "craft".into(),
+                transport: "stdio".into(),
+                command: gateway.to_string_lossy().into_owned(),
+                args: vec!["--stdio".into()],
+                env: std::collections::BTreeMap::from([(
+                    "CRAFT_MCP_DIR".to_string(),
+                    mcp_dir.to_string_lossy().into_owned(),
+                )]),
+                ..Default::default()
+            });
+        let mut model = Model::for_test(settings, Location::local(&roots), Location::local(&roots));
+        model.set_audit(rc_core::audit::AuditLog::new(
+            dir.path().join("audit.log"),
+            true,
+        ));
+        model.policy = rc_core::policy::Policy::for_user_profile(None);
+        match model.discover_mcp_server("craft") {
+            CommandOutcome::Ok => {}
+            other => {
+                eprintln!("skipped: the real gateway did not answer discovery: {other:?}");
+                return None;
+            }
+        }
+        Some(LiveCraft { dir, model })
+    }
+
+    /// Write a text file into the input root and return its path.
+    fn write_text(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.input().join(name);
+        std::fs::write(&path, text).expect("the test document");
+        path
+    }
+
+    /// Turn a text file into a real PDF with WordCraft when it is installed.
+    fn text_pdf(&self, text_name: &str, pdf_name: &str) -> Option<PathBuf> {
+        let wordcraft = app_cli("wordcraft")?;
+        let out = self.input().join(pdf_name);
+        let status = std::process::Command::new(wordcraft)
+            .arg("convert")
+            .arg(self.input().join(text_name))
+            .arg(&out)
+            .status()
+            .ok()?;
+        (status.success() && out.is_file()).then_some(out)
+    }
+
+    /// Rasterise a PDF into an image-only PDF with Ghostscript, so a real OCR has something to read.
+    fn image_only_pdf(&self, pdf: &Path, name: &str) -> Option<PathBuf> {
+        let out = self.input().join(name);
+        let status = std::process::Command::new("gs")
+            .args([
+                "-q",
+                "-dNOPAUSE",
+                "-dBATCH",
+                "-sDEVICE=pdfimage24",
+                "-r150",
+                "-dFirstPage=1",
+                "-dLastPage=1",
+            ])
+            .arg(format!("-sOutputFile={}", out.display()))
+            .arg(pdf)
+            .status()
+            .ok()?;
+        (status.success() && out.is_file()).then_some(out)
+    }
+}
+
+/// One scripted answer: the calls a "model" proposes and how each question is answered.
+struct Scripted {
+    questions: Vec<String>,
+    events: Vec<ChatEvent>,
+}
+
+fn run_live(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) -> Scripted {
+    let round = model.tool_round();
+    let mut next = rounds.into_iter();
+    let mut questions = Vec::new();
+    let mut events = Vec::new();
+    run_tool_loop(
+        &round,
+        &mut Vec::new(),
+        &StreamControl::default(),
+        &mut |event| match event {
+            ChatEvent::ToolQuestion {
+                offered,
+                arguments,
+                question,
+                origin,
+                reply,
+            } => {
+                questions.push(question.clone());
+                assert!(model.ask_tool_question(offered, arguments, question, origin, reply));
+                let Some(crate::model::Dialog::AgentApproval(dialog)) = model.top_dialog() else {
+                    panic!("expected the approval dialog");
+                };
+                let id = dialog.chat_tool.expect("a question the owner answers");
+                assert!(model.answer_tool_question(
+                    id,
+                    ApprovalDecision::Once,
+                    crate::model::policy::CONFIRM_WORD
+                ));
+                model.prune_tool_dialogs();
+            }
+            event => events.push(event),
+        },
+        |_, _| {
+            Ok(ChatReply {
+                content: String::new(),
+                model: "live-fixture".into(),
+                done_reason: None,
+                prompt_tokens: None,
+                answer_tokens: None,
+                reasoning: None,
+                tool_calls: next.next().unwrap_or_default(),
+            })
+        },
+    )
+    .expect("the tool loop reaches its final answer");
+    model.drain_chat_audit();
+    Scripted { questions, events }
+}
+
+fn describe(app: &str, tool: &str) -> rc_llm::ToolCall {
+    rc_llm::ToolCall::new(
+        "craft__craft_describe_tool",
+        serde_json::json!({"app": app, "tool": tool}),
+    )
+}
+
+fn call(app: &str, tool: &str, arguments: Value) -> rc_llm::ToolCall {
+    rc_llm::ToolCall::new(
+        "craft__craft_call_tool",
+        serde_json::json!({"app": app, "tool": tool, "arguments": arguments}),
+    )
+}
+
+/// The JSON one nested call returned, found by a member only that answer has.
+///
+/// The transcript labels every nested result with the gateway tool that ran it, so the app's own
+/// answer is identified by its shape instead.
+fn ran_with(run: &Scripted, member: &str) -> Value {
+    for event in run.events.iter().rev() {
+        if let ChatEvent::Tool(ToolNote::Ran { text, .. }) = event {
+            let value: Value =
+                serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()));
+            if value.get(member).is_some() {
+                return value;
+            }
+        }
+    }
+    panic!(
+        "no result with `{member}`; events: {:?}",
+        describe_events(run)
+    );
+}
+
+/// Every page's text from an extraction result.
+fn extracted_text(value: &Value) -> String {
+    value
+        .get("pages")
+        .and_then(Value::as_array)
+        .map(|pages| {
+            pages
+                .iter()
+                .map(|page| {
+                    page.get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn describe_events(run: &Scripted) -> Vec<String> {
+    run.events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(note) => Some(note.summary()),
+            ChatEvent::ToolDefinitionStale(offered) => Some(format!("stale {}", offered.label())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn refused_reasons(run: &Scripted) -> Vec<String> {
+    run.events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_opens_and_reads_a_real_pdf_through_the_reviewed_route() {
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["pdfcraft"]) else {
+        return;
+    };
+    let sentinel = "RCommander live acceptance sentence";
+    live.write_text("note.txt", &format!("{sentinel}.\nA second line.\n"));
+    let Some(pdf) = live.text_pdf("note.txt", "note.pdf") else {
+        eprintln!("skipped: WordCraft is not installed, so no text PDF could be made");
+        return;
+    };
+    let run = run_live(
+        &mut live.model,
+        vec![
+            vec![
+                describe("pdfcraft", "doc_open"),
+                describe("pdfcraft", "text_extract"),
+            ],
+            vec![
+                call(
+                    "pdfcraft",
+                    "doc_open",
+                    serde_json::json!({"path": pdf.to_string_lossy()}),
+                ),
+                call("pdfcraft", "text_extract", serde_json::json!({"doc": 1})),
+            ],
+        ],
+    );
+    // Two descriptions and, separately, two nested calls: four questions, and the two calls each
+    // say how far their answer reaches.
+    assert_eq!(run.questions.len(), 4, "{:?}", run.questions);
+    let asked_about = |needle: &str| {
+        run.questions
+            .iter()
+            .any(|question| question.contains(needle))
+    };
+    assert!(asked_about("pdfcraft/doc_open"), "{:?}", run.questions);
+    assert!(asked_about("pdfcraft/text_extract"), "{:?}", run.questions);
+    assert_eq!(
+        run.questions
+            .iter()
+            .filter(|question| question.contains("this call only"))
+            .count(),
+        2,
+        "each nested call says that its answer covers that call: {:?}",
+        run.questions
+    );
+    let page_text = extracted_text(&ran_with(&run, "pages"));
+    assert!(
+        page_text.contains(sentinel),
+        "the real app returned the document's text: {page_text:?}"
+    );
+    let audit = live.model.audit().read();
+    let nested: Vec<&str> = audit
+        .iter()
+        .filter(|event| event.operation == "tool:craft_call_tool")
+        .map(|event| event.note.as_str())
+        .collect();
+    assert!(
+        nested
+            .iter()
+            .any(|note| note.contains("Craft nested target")),
+        "each real nested decision is correlated with its reviewed definition: {nested:?}"
+    );
+    eprintln!(
+        "live evidence: {} questions, extracted {} characters from the real PdfCraft",
+        run.questions.len(),
+        page_text.len()
+    );
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_ocr_makes_a_real_image_only_pdf_searchable() {
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["pdfcraft"]) else {
+        return;
+    };
+    let sentinel = "RCommander live OCR sentence";
+    live.write_text("ocr.txt", &format!("{sentinel}.\n"));
+    let Some(pdf) = live.text_pdf("ocr.txt", "ocr.pdf") else {
+        eprintln!("skipped: WordCraft is not installed, so no text PDF could be made");
+        return;
+    };
+    let Some(scan) = live.image_only_pdf(&pdf, "scan.pdf") else {
+        eprintln!("skipped: Ghostscript could not rasterise the page");
+        return;
+    };
+    // The app's configured output root: a real write lands here, inside the temporary directory.
+    let saved = live.output().join("scan-searchable.pdf");
+    // The scan must really have no text layer, or this would prove nothing about OCR.
+    assert_eq!(
+        std::process::Command::new("pdftotext")
+            .arg(&scan)
+            .arg("-")
+            .output()
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string()),
+        Some(String::new()),
+        "the fixture PDF must be image-only before OCR"
+    );
+    let run = run_live(
+        &mut live.model,
+        vec![
+            vec![
+                describe("pdfcraft", "ocr_status"),
+                describe("pdfcraft", "doc_open"),
+                describe("pdfcraft", "ocr_recognize"),
+                describe("pdfcraft", "text_extract"),
+                describe("pdfcraft", "doc_save"),
+            ],
+            vec![
+                call("pdfcraft", "ocr_status", serde_json::json!({})),
+                call(
+                    "pdfcraft",
+                    "doc_open",
+                    serde_json::json!({"path": scan.to_string_lossy()}),
+                ),
+            ],
+            vec![
+                call(
+                    "pdfcraft",
+                    "ocr_recognize",
+                    serde_json::json!({"doc": 1, "dpi": 200}),
+                ),
+                call("pdfcraft", "text_extract", serde_json::json!({"doc": 1})),
+                // The save belongs to this answer: the next answer starts a new session, and with
+                // it a new app process in which this document is not open.
+                call(
+                    "pdfcraft",
+                    "doc_save",
+                    serde_json::json!({"doc": 1, "path": saved.to_string_lossy()}),
+                ),
+            ],
+        ],
+    );
+    let page_text = extracted_text(&ran_with(&run, "pages"));
+    assert!(
+        page_text.contains(sentinel),
+        "real OCR of an image-only page produced searchable text: {page_text:?}"
+    );
+    assert!(
+        saved.is_file(),
+        "the app wrote the searchable copy it was asked for, inside its configured output root"
+    );
+    // Independent of the app: poppler reads the text layer out of the file it wrote.
+    let independent = std::process::Command::new("pdftotext")
+        .arg(&saved)
+        .arg("-")
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
+        .unwrap_or_default();
+    assert!(
+        independent.contains(sentinel),
+        "another program finds the OCR text in the saved file: {independent:?}"
+    );
+    eprintln!(
+        "live evidence: real OCR of {} characters, verified independently in {}",
+        page_text.len(),
+        saved.display()
+    );
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_refuses_calls_it_never_reviewed_and_arguments_the_app_never_sees() {
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["pdfcraft"]) else {
+        return;
+    };
+    let path = live.write_text("doc.txt", "content\n");
+    // Nothing described: the broker refuses before the gateway is asked anything.
+    let undescribed = run_live(
+        &mut live.model,
+        vec![vec![call(
+            "pdfcraft",
+            "doc_open",
+            serde_json::json!({"path": path.to_string_lossy()}),
+        )]],
+    );
+    let reasons = refused_reasons(&undescribed);
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("craft_describe_tool")),
+        "{reasons:?}"
+    );
+    assert!(undescribed.questions.is_empty(), "nothing to approve yet");
+    // Described, approved, but the arguments do not match the reviewed schema: refused by us, so
+    // the app never has to answer for a call it never understood.
+    let wrong = run_live(
+        &mut live.model,
+        vec![
+            vec![describe("pdfcraft", "doc_open")],
+            vec![call(
+                "pdfcraft",
+                "doc_open",
+                serde_json::json!({"nonsense": path.to_string_lossy()}),
+            )],
+        ],
+    );
+    let reasons = refused_reasons(&wrong);
+    assert!(
+        reasons.iter().any(|reason| reason.contains("schema")),
+        "{reasons:?}"
+    );
+    eprintln!("live evidence: refusals {reasons:?}");
+}

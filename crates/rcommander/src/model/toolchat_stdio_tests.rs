@@ -16,7 +16,8 @@ while IFS= read -r line; do
             ;;
         *'"method":"tools/list"'*)
             printf 'tools/list\n' >> "$2"
-            cat "$1"
+            # One session answers several requests, so the reply carries the request's own id.
+            sed "s/\"id\":\"ID\"/\"id\":$id/" "$1"
             ;;
         *'"method":"tools/call"'*)
             printf 'tools/call\n' >> "$2"
@@ -172,12 +173,15 @@ impl Peer {
         self.calls().into_iter().map(|(name, _)| name).collect()
     }
 
+    /// Write the reply a `tools/list` gets, with a placeholder the peer fills with the request id.
     fn write_response(&self, response: Value) {
+        let mut response = response;
+        response["id"] = json!("ID");
         std::fs::write(self.dir.path().join("tools.json"), format!("{response}\n")).unwrap();
     }
 
     fn publish(&self, definitions: Vec<Value>) {
-        self.write_response(json!({"jsonrpc":"2.0", "id":2, "result":{"tools":definitions}}));
+        self.write_response(json!({"jsonrpc": "2.0", "result": {"tools": definitions}}));
     }
 
     pub(in crate::model) fn requests(&self) -> Vec<String> {
@@ -600,9 +604,10 @@ fn invalid_and_missing_arguments_never_reach_tools_call() {
 #[test]
 fn failed_live_discovery_never_reaches_tools_call() {
     let (peer, mut model) = Peer::start();
-    peer.write_response(
-        json!({"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"fixture-error-payload"}}),
-    );
+    peer.write_response(json!({
+        "jsonrpc": "2.0",
+        "error": {"code": -32601, "message": "fixture-error-payload"},
+    }));
     let events = run(&mut model, json!({"id": 1}));
     assert_eq!(peer.requests(), ["initialize", "tools/list"]);
     assert_denied(&events);
@@ -967,5 +972,47 @@ fn a_nested_call_for_a_tool_nobody_described_never_reaches_the_gateway() {
             .iter()
             .any(|reason| reason.contains("craft_describe_tool")),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn one_session_serves_an_answer_and_the_next_answer_opens_its_own() {
+    // Measured against the real Craft apps: a document opened on one connection is gone on the
+    // next (`documents: []`), because a new connection is a new app process. So the answer's calls
+    // share one session — and a new answer still starts from a clean one.
+    let (peer, mut model) = Peer::start();
+    run_scripted(
+        &mut model,
+        vec![
+            rc_llm::ToolCall::new("notes__read_note", json!({"id": 1})),
+            rc_llm::ToolCall::new("notes__read_note", json!({"id": 2})),
+        ],
+    );
+    let initializes = |peer: &Peer| {
+        peer.requests()
+            .iter()
+            .filter(|line| *line == "initialize")
+            .count()
+    };
+    assert_eq!(
+        initializes(&peer),
+        1,
+        "both calls of one answer used the same session: {:?}",
+        peer.requests()
+    );
+    assert_eq!(
+        peer.called_tools(),
+        ["read_note", "read_note"],
+        "both calls really ran"
+    );
+    run_scripted(
+        &mut model,
+        vec![rc_llm::ToolCall::new("notes__read_note", json!({"id": 3}))],
+    );
+    assert_eq!(
+        initializes(&peer),
+        2,
+        "a new answer does not inherit the previous session: {:?}",
+        peer.requests()
     );
 }
