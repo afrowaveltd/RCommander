@@ -13,6 +13,37 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — Windows provider recovery fixtures compile again
+
+The Windows GNU all-targets check at `7d14b6f` reproduced errors E0433 and
+E0599 in `provider_recovery.rs`. Both shell fixtures imported Unix file
+permissions in a test target shared with Windows. The source originated in
+`bb7c9399`.
+
+The test binary now serves as the fixture executable on both platforms.
+Ollama's generated `serve` command selects a single bounded child test.
+The application's supervisor owns that process. Strata's unsupported
+profile-list arguments still produce a failed planning attempt. The 13
+existing scenario assertions remain in place. Only the recovery test launches
+the helper. The harness marks it ignored during ordinary suite runs.
+The Windows authentication job now runs the integration target with native MSVC.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --test provider_recovery` | 13 passed, 1 child-only helper |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | exit 0, cross-check |
+| `cargo test --locked --workspace` | 3,647 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,624 passed, 0 failed, 22 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+These are author-run local checks on Linux x86-64 with Rust and Cargo
+1.97.1 and separate temporary profiles. The extra ignored entry is the
+child-only fixture. The native Windows run is tracked separately.
+
+---
+
 ## 2026-12-12 — TR.3 manual PDF OCR offer (partial)
 
 Continued after DeepSeek's TR.2 handoff at `8a74702` on
@@ -65,15 +96,24 @@ Local checks use Linux x86-64, Rust and Cargo 1.97.1, and isolated
 | `cargo test --locked --workspace --all-targets` | 3,624 passed, 0 failed, 21 ignored |
 | `cargo fmt --all --check` and `git diff --check` | exit 0 |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
 
 The workspace counts include 21 opt-in integration and snapshot tests
-ignored by default. Local release, Windows cross-check and hosted evidence
-are pending at the source commit.
+ignored by default. The Windows GNU all-targets check at `7d14b6f` found the
+provider recovery test build error documented above.
 
-**Open.** TR.3's nested Craft MCP operations still need a separately verified
-broker decision for each operation. Installation and document disclosure
-remain independent effects. The OCR recommendation is a manual desktop option
-based on release metadata.
+**Native Linux acceptance.** The release executable at `7d14b6f` used an
+isolated Xvfb profile and a Ghostscript-generated PDF containing one image
+and zero extractable text. F3 rendered the scan, Text showed the no-text
+message, and OCR options displayed PdfCraft with credit, its package and both
+links. Declining returned to the Text view. The input and profile settings
+compared byte for byte. The author verified the window captures.
+
+**Open.** TR.3's nested Craft MCP operations still need a verified broker
+decision for each operation. Installation and document disclosure remain
+independent effects. The recommendation is a manual desktop option based on
+release metadata. Native Windows preview of the offer and PdfCraft OCR
+execution remain unverified.
 
 ---
 

@@ -14,11 +14,24 @@ and handing it a document require separate user actions. The tests exercise
 real local Poppler and capture egui's URL requests without opening a browser.
 See the [TR.3 verification record](ImplementationStatus.md#2026-12-12--tr3-manual-pdf-ocr-offer-partial).
 
-**Next.** Verify the current Craft gateway's nested schemas and map each
-supported operation to the existing broker before offering it. Exercise
-approval and denial against the same approved gateway and check its actual
-side effects. The audited dependency and SFTP interaction work in STAB.2
-remain open separately.
+The release build also exercised F3 with a single image-only PDF in a
+temporary Xvfb session. The Windows GNU all-targets gate caught the
+`provider_recovery` fixture's Unix-only permissions import. That fixture now
+uses the native test executable as its child, and the hosted Windows gate
+includes the 13 recovery scenarios.
+
+**Next in TR.3.** At upstream revision `145a4f1c9c6b`, a nested tool lookup can
+start an app server. Searching without an app can start multiple servers.
+Treat discovery as its actual effect when mapping it to the broker.
+The gateway accepts a nested app, tool, arguments and timeout. If the app
+restarts between lookup and dispatch, the gateway checks tool presence by name
+and may see a changed definition. The per-operation route needs a way to
+bind the verified nested definition through dispatch. Exercise both stale
+definition refusal and separate approval and denial in the same gateway.
+[Gateway implementation](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/mod.rs)
+[Gateway tool definitions](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/tools.rs)
+
+The SFTP interaction work in STAB.2 remains open separately.
 
 ## 2026-12-12 — execution, so a task can actually test what it changed
 

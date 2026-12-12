@@ -237,27 +237,17 @@ impl ProbeFactory for ScriptedProbes {
 // The fixture application.
 // ---------------------------------------------------------------------------------------------
 
-/// A running engine: an executable that stays alive, and a probe that reports it ready once it is.
-fn engine_script(dir: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("fixture-strata");
-    std::fs::write(&path, "#!/bin/sh\nsleep 30\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
-}
-
-/// An engine that refuses to stay up: the "start cannot succeed" case.
-fn failing_engine_script(dir: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("fixture-broken");
-    std::fs::write(&path, "#!/bin/sh\necho 'the engine refused' >&2\nexit 3\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
+/// Child process for the scripted readiness probe. The generated Ollama start command
+/// selects this one test with `serve --exact --ignored`; the supervisor owns its lifetime.
+#[test]
+#[ignore = "child process launched by the recovery scenarios"]
+fn serve() {
+    std::thread::sleep(std::time::Duration::from_secs(30));
 }
 
 struct Fixture {
     _profile: tempfile::TempDir,
-    _scripts: tempfile::TempDir,
+    _workspace: tempfile::TempDir,
     model: Model,
     record: Arc<Mutex<Recorder>>,
     refuse: Arc<Mutex<Vec<String>>>,
@@ -265,11 +255,7 @@ struct Fixture {
 }
 
 /// Which providers the fixture's catalogue contains, in the order the owner ranked them.
-fn catalogue(
-    preferred: ProviderKind,
-    preferred_program: Option<std::path::PathBuf>,
-    automatic: bool,
-) -> ModelCatalog {
+fn catalogue(preferred: ProviderKind, automatic: bool) -> ModelCatalog {
     let (preferred_url, fallback_url) = match preferred {
         ProviderKind::Strata => ("http://127.0.0.1:18434", "http://127.0.0.1:18435"),
         _ => ("http://127.0.0.1:18436", "http://127.0.0.1:18437"),
@@ -278,23 +264,35 @@ fn catalogue(
         ProviderKind::Strata => ProviderKind::Ollama,
         _ => ProviderKind::Ollama,
     };
-    let startup = preferred_program.map(|program| StartupConfig {
-        program: Some(program.to_string_lossy().into_owned()),
+    // The test executable stays alive for the Ollama fixture. Strata's profile query
+    // uses `--output`, which the test harness rejects with a nonzero exit.
+    let startup = StartupConfig {
+        program: Some(
+            std::env::current_exe()
+                .unwrap()
+                .into_os_string()
+                .into_string()
+                .expect("test executable path is representable in settings"),
+        ),
         run_configuration: None,
-        arguments: Vec::new(),
+        arguments: if preferred == ProviderKind::Ollama {
+            vec!["--exact".into(), "--ignored".into()]
+        } else {
+            Vec::new()
+        },
         automatic,
         // The reviewed command is filled in by the fixture that knows the derived plan; an approved
         // one is what "an unchanged configuration starts without asking" means.
         approved_command: String::new(),
         approved_at: 0,
-    });
+    };
     ModelCatalog {
         connections: vec![
             ProviderConnection {
                 id: "preferred".into(),
                 kind: preferred,
                 base_url: preferred_url.into(),
-                startup,
+                startup: Some(startup),
                 ..ProviderConnection::default()
             },
             ProviderConnection {
@@ -340,7 +338,7 @@ fn fixture(catalog: ModelCatalog, preferred_ready: bool) -> Fixture {
 /// `dead` names the catalogue models whose connection can never serve, whatever its state says.
 fn fixture_with_dead(catalog: ModelCatalog, everyone_ready: bool, dead: &[&str]) -> Fixture {
     let profile = tempfile::tempdir().unwrap();
-    let scripts = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
     let refused: Vec<String> = dead.iter().map(|id| (*id).to_string()).collect();
     let settings = Settings {
         agent: rc_core::config::Agent {
@@ -351,8 +349,8 @@ fn fixture_with_dead(catalog: ModelCatalog, everyone_ready: bool, dead: &[&str])
     };
     let mut model = Model::for_test(
         settings,
-        Location::local(scripts.path()),
-        Location::local(scripts.path()),
+        Location::local(workspace.path()),
+        Location::local(workspace.path()),
     );
     model.config_dir_override = Some(profile.path().to_path_buf());
     let record = Arc::new(Mutex::new(Recorder::default()));
@@ -374,7 +372,7 @@ fn fixture_with_dead(catalog: ModelCatalog, everyone_ready: bool, dead: &[&str])
     }));
     Fixture {
         _profile: profile,
-        _scripts: scripts,
+        _workspace: workspace,
         model,
         record,
         refuse,
@@ -475,7 +473,7 @@ impl Fixture {
 }
 
 /// Approve the command the fixture's own configuration derives, so an automatic start is authorized.
-fn authorize(mut catalog: ModelCatalog, dir: &std::path::Path, automatic: bool) -> ModelCatalog {
+fn authorize(mut catalog: ModelCatalog, automatic: bool) -> ModelCatalog {
     let connection = catalog
         .connections
         .iter()
@@ -488,17 +486,13 @@ fn authorize(mut catalog: ModelCatalog, dir: &std::path::Path, automatic: bool) 
         .filter(|model| model.connection_id == "preferred")
         .map(|model| model.model_id.clone())
         .collect();
-    let Ok(plan) = rc_runtime::local_service::start_plan(
+    let plan = rc_runtime::local_service::start_plan(
         &connection,
         &models,
         &rc_core::system_info::SystemHost,
         &rc_runtime::local_service::CliProfiles::default(),
-    ) else {
-        // Strata needs a run configuration this fixture does not install; the start is refused at
-        // planning time, which is itself one of the cases under test.
-        return catalog;
-    };
-    let _ = dir;
+    )
+    .expect("the Ollama fixture has a reviewed start plan");
     if let Some(startup) = catalog
         .connections
         .iter_mut()
@@ -520,10 +514,8 @@ fn a_stopped_provider_is_started_for_the_question_and_answers_it_once() {
     // The engine here is Ollama because its documented `serve` takes no run configuration: the
     // fixture can authorize a real, derived start command without installing a Strata profile on
     // whatever machine runs the suite. The recovery path is the same one Strata uses.
-    let scripts = tempfile::tempdir().unwrap();
-    let program = engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Ollama, Some(program), true);
-    let catalog = authorize(catalog, scripts.path(), true);
+    let catalog = catalogue(ProviderKind::Ollama, true);
+    let catalog = authorize(catalog, true);
     let mut fixing = fixture(catalog, false);
     // Nothing answers the first read; the service comes up for the reads after the start.
     fixing.model.service_probe_override = Some(Arc::new(ComeUpProbes {
@@ -557,11 +549,9 @@ fn a_stopped_provider_is_started_for_the_question_and_answers_it_once() {
 
 #[test]
 fn a_provider_that_cannot_be_started_falls_back_to_the_other_local_one() {
-    // The preferred provider is Strata with a program that exits at once, so its start cannot work.
+    // The preferred Strata program declines the required profile query, so planning stops.
     // The fallback provider is already reachable, so the question is answered there.
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     // The fallback provider is already running, and the application knows it from an observation.
     fixing.observe_ready("fallback");
@@ -598,9 +588,7 @@ fn a_provider_that_cannot_be_started_falls_back_to_the_other_local_one() {
 
 #[test]
 fn a_strict_choice_never_falls_back_to_another_model() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     assert_eq!(
         fixing
@@ -620,9 +608,7 @@ fn a_strict_choice_never_falls_back_to_another_model() {
 
 #[test]
 fn a_preferred_choice_still_answers_when_that_model_cannot() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     fixing.observe_ready("fallback");
     assert_eq!(
@@ -642,9 +628,7 @@ fn a_preferred_choice_still_answers_when_that_model_cannot() {
 
 #[test]
 fn a_draft_typed_during_recovery_does_not_replace_the_question() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     fixing.observe_ready("fallback");
     fixing.model.chat_session.input = "the original question".to_string();
@@ -667,9 +651,7 @@ fn a_draft_typed_during_recovery_does_not_replace_the_question() {
 
 #[test]
 fn a_stop_retires_the_recovery_and_a_late_ready_does_not_revive_it() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     fixing.model.chat_session.input = "withdraw this".to_string();
     let _ = fixing.model.chat_send();
@@ -691,9 +673,7 @@ fn a_stop_retires_the_recovery_and_a_late_ready_does_not_revive_it() {
 
 #[test]
 fn a_temporary_failure_does_not_disable_the_provider_for_the_next_question() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     fixing.observe_ready("fallback");
     fixing.ask("first question");
@@ -713,9 +693,7 @@ fn a_temporary_failure_does_not_disable_the_provider_for_the_next_question() {
 fn a_remote_provider_is_never_used_as_an_automatic_fallback() {
     // The route lists a cloud model after the local ones. A private turn refuses the remote binding,
     // and the recovery must not try it anyway.
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let mut catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let mut catalog = catalogue(ProviderKind::Strata, true);
     catalog.connections[1].base_url = "https://api.example.com".into();
     catalog.connections[1].kind = ProviderKind::DeepSeek;
     let mut fixing = fixture_with_dead(catalog, false, &["preferred-model"]);
@@ -739,9 +717,7 @@ fn an_answer_that_had_already_started_is_not_replayed_anywhere() {
     // The provider streamed an opening sentence and then lost the connection. Sending the whole
     // question to the other provider would repeat the work that already happened, so nothing is
     // retried and the owner is told why.
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), false);
+    let catalog = catalogue(ProviderKind::Strata, false);
     let mut fixing = fixture_with_dead(catalog, false, &[]);
     fixing.mark_up("preferred");
     let partial = "The folder contains".to_string();
@@ -780,10 +756,8 @@ fn an_answer_that_had_already_started_is_not_replayed_anywhere() {
 fn declining_the_start_falls_back_instead_of_abandoning_the_question() {
     // The owner approved this exact command but not automatic startup, so the first question opens the
     // review. Answering "no" must not throw the question away: another local provider may still run it.
-    let scripts = tempfile::tempdir().unwrap();
-    let program = engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Ollama, Some(program), false);
-    let catalog = authorize(catalog, scripts.path(), false);
+    let catalog = catalogue(ProviderKind::Ollama, false);
+    let catalog = authorize(catalog, false);
     let mut fixing = fixture_with_dead(catalog, false, &[]);
     fixing.observe_ready("fallback");
     fixing.model.chat_session.input = "answer this please".to_string();
@@ -814,9 +788,7 @@ fn declining_the_start_falls_back_instead_of_abandoning_the_question() {
 
 #[test]
 fn a_disabled_model_is_never_brought_back_by_a_fallback() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let mut catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let mut catalog = catalogue(ProviderKind::Strata, true);
     // The only other local model is switched off. A fallback must not switch it on.
     for model in &mut catalog.models {
         if model.id == "fallback-model" {
@@ -856,9 +828,7 @@ fn a_disabled_model_is_never_brought_back_by_a_fallback() {
 
 #[test]
 fn the_fallback_answer_keeps_the_conversation_and_names_the_model_that_answered() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     fixing.observe_ready("fallback");
     fixing.ask("first question");
@@ -885,9 +855,7 @@ fn the_fallback_answer_keeps_the_conversation_and_names_the_model_that_answered(
 
 #[test]
 fn the_model_selector_lists_the_route_with_its_providers_and_localities() {
-    let scripts = tempfile::tempdir().unwrap();
-    let broken = failing_engine_script(scripts.path());
-    let catalog = catalogue(ProviderKind::Strata, Some(broken), true);
+    let catalog = catalogue(ProviderKind::Strata, true);
     let mut fixing = fixture(catalog, false);
     let listed = fixing.model.selectable_models();
     let labels: Vec<&str> = listed.iter().map(|entry| entry.label.as_str()).collect();

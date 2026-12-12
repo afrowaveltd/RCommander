@@ -129,6 +129,8 @@ jobs:
           New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
           cargo test --locked -p rcommander --lib model::chat::tests
           if ($LASTEXITCODE -ne 0) { throw 'Windows chat model tests failed' }
+          cargo test --locked -p rcommander --test provider_recovery
+          if ($LASTEXITCODE -ne 0) { throw 'Windows provider recovery tests failed' }
           cargo test --locked -p rcommander --lib ui::viewer_window::document_tests::office_f3
           if ($LASTEXITCODE -ne 0) { throw 'Windows Office preview tests failed' }
           cargo test --locked -p rcommander --lib system_open::tests::background_helper_has_no_console
