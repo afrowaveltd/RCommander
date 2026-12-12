@@ -133,6 +133,8 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_OpenWorkspace", "toolbar.open_workspace"),
             ("cm_DiscardWorkspace", "toolbar.discard_workspace"),
             ("cm_McpTools", "toolbar.mcp_tools"),
+            ("cm_AgentProject", "dev.scope.grant"),
+            ("cm_RevokeAgentProject", "dev.scope.revoke"),
         ],
     ),
     (

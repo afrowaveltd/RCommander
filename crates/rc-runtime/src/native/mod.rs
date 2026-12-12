@@ -16,15 +16,20 @@
 //! A native tool declares its own typed schema and description, and the registry is the only
 //! place that decides what a model is offered.
 
+mod developer;
 mod discovery;
 mod system_info;
 
+pub use developer::{
+    DeveloperTools, FIND_TOOL as PROJECT_FIND_TOOL, PATCH_TOOL as PROJECT_PATCH_TOOL,
+    READ_TOOL as PROJECT_READ_TOOL, SEARCH_TOOL as PROJECT_SEARCH_TOOL,
+};
 pub use discovery::{DESCRIBE_TOOL, DescribeCapability, SEARCH_TOOL, SearchCapabilities};
 pub use system_info::{SYSTEM_INFO_TOOL, Section, SystemInfoTool};
 
 pub use crate::broker::ToolTransport;
-use crate::broker::{PreparedToolCall, ToolCallRequest};
-use rc_core::mcptools::ToolDefinition;
+use crate::broker::{DeclaredEffect, PreparedToolCall, ToolCallRequest};
+use rc_core::mcptools::{Danger, ToolDefinition};
 use rc_core::policy::Denial;
 use serde_json::Value;
 use std::sync::Arc;
@@ -48,6 +53,24 @@ pub trait NativeTool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
     /// Run one allowed call. The arguments are exactly what the model produced.
     fn call(&self, arguments: &Value) -> Result<Value, String>;
+
+    /// What the catalogue should assume this tool may do.
+    ///
+    /// Read-only by default, because that is what every tool that shipped before this question
+    /// existed actually does. A tool that changes something says so here, and the broker then
+    /// treats its calls accordingly.
+    fn danger(&self) -> Danger {
+        Danger::ReadOnly
+    }
+
+    /// The effect one exact call declares, when this tool can name its resource precisely.
+    ///
+    /// A tool that edits one named file can say "write this path", so the policy checks the grant
+    /// that covers that path rather than treating the call as an unnamed execution. A tool that
+    /// cannot say stays silent, and the broker keeps its conservative mapping.
+    fn declared_effect(&self, _arguments: &Value) -> Option<crate::broker::DeclaredEffect> {
+        None
+    }
 }
 
 /// The tools the application ships, in the order a model is offered them.
@@ -85,6 +108,15 @@ impl NativeTools {
         NativeTools::new(tools)
     }
 
+    /// The same registry with more tools appended.
+    ///
+    /// Used to add a family that only exists for some turns — the developer tools of an approved
+    /// project, for instance — without a second registry or a second transport.
+    pub fn with_tools(mut self, tools: Vec<Arc<dyn NativeTool>>) -> Self {
+        self.tools.extend(tools);
+        self
+    }
+
     /// The tool with this name, if this registry has it.
     pub fn tool(&self, name: &str) -> Option<&Arc<dyn NativeTool>> {
         self.tools.iter().find(|tool| tool.name() == name)
@@ -112,6 +144,18 @@ impl std::fmt::Debug for NativeTools {
 }
 
 impl ToolTransport for NativeTools {
+    fn declared_effect(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<DeclaredEffect> {
+        if server != BUILTIN_SERVER {
+            return None;
+        }
+        self.tool(tool)?.declared_effect(arguments)
+    }
+
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
         if server != BUILTIN_SERVER {
             return Err(format!(
@@ -183,6 +227,27 @@ impl std::fmt::Debug for Multiplexed {
 }
 
 impl ToolTransport for Multiplexed {
+    fn declared_effect(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<DeclaredEffect> {
+        // Ask the route first and the fallback second: a route may answer for a family without
+        // being the transport that ends up running the call.
+        let routed = self.transport_for(server);
+        if let Some(effect) = routed.declared_effect(server, tool, arguments) {
+            return Some(effect);
+        }
+        if std::ptr::eq(
+            std::sync::Arc::as_ptr(routed),
+            std::sync::Arc::as_ptr(&self.fallback),
+        ) {
+            return None;
+        }
+        self.fallback.declared_effect(server, tool, arguments)
+    }
+
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
         self.transport_for(server).call(server, tool, arguments)
     }
@@ -386,5 +451,58 @@ mod tests {
             assert!(schema.get("properties").is_some());
             assert!(!definition.fingerprint.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod declared_effect_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A shared transport must forward every method, including the ones added later.
+    #[test]
+    fn a_shared_transport_forwards_a_declared_effect() {
+        let scope = std::sync::Arc::new(
+            rc_core::developer::ProjectScope::new("t", [std::env::temp_dir()]).unwrap(),
+        );
+        let file = std::env::temp_dir().join("probe-declared-effect.txt");
+        std::fs::write(&file, "x").unwrap();
+        let native = NativeTools::new(
+            DeveloperTools::new(scope, std::env::temp_dir().join("backups")).tools(),
+        );
+        let direct: Arc<dyn ToolTransport> = Arc::new(native);
+        let shared: Arc<dyn ToolTransport> = Arc::new(direct);
+        let effect = shared
+            .declared_effect(
+                BUILTIN_SERVER,
+                crate::native::developer::PATCH_TOOL,
+                &json!({ "path": file.file_name().unwrap().to_string_lossy() }),
+            )
+            .expect("the shared transport still declares the write");
+        assert_eq!(effect.operation, rc_core::policy::Operation::Write);
+    }
+
+    #[test]
+    fn a_multiplexer_forwards_a_declared_effect_to_its_route() {
+        let scope = std::sync::Arc::new(
+            rc_core::developer::ProjectScope::new("t", [std::env::temp_dir()]).unwrap(),
+        );
+        let file = std::env::temp_dir().join("probe-declared-effect.txt");
+        std::fs::write(&file, "x").unwrap();
+        let native = NativeTools::new(
+            DeveloperTools::new(scope, std::env::temp_dir().join("backups")).tools(),
+        );
+        let fallback = NativeTools::new(Vec::new());
+        let multiplexed =
+            Multiplexed::new(Arc::new(fallback)).route(BUILTIN_SERVER, Arc::new(native));
+        let transport: Arc<dyn ToolTransport> = Arc::new(multiplexed);
+        let effect = transport
+            .declared_effect(
+                BUILTIN_SERVER,
+                crate::native::developer::PATCH_TOOL,
+                &json!({ "path": file.file_name().unwrap().to_string_lossy() }),
+            )
+            .expect("the routed tool declares its write");
+        assert_eq!(effect.operation, rc_core::policy::Operation::Write);
     }
 }

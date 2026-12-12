@@ -748,6 +748,9 @@ impl Model {
             // "Process with agent": the file-to-agent handoff (Phase 16.10a).
             "cm_analyzewithagent" => self.analyze_original(),
             "cm_processwithagent" | "cm_agentworkspace" => self.process_with_agent(),
+            // The project a task may work in (TR.2): one explicit grant, one revoke.
+            "cm_agentproject" => self.grant_developer_scope(),
+            "cm_revokeagentproject" => self.revoke_developer_scope(),
             "cm_discardworkspace" => self.discard_workspace(),
             "cm_reviewworkspace" | "cm_applyworkspace" => {
                 if self.agent_workspace.is_none() {

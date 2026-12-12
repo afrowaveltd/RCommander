@@ -61,9 +61,11 @@ impl Model {
                     native.name(),
                     native.description(),
                 ]),
-                danger: Danger::ReadOnly,
-                // A built-in tool is the application's own, read-only, and already offered under the
-                // owner's standing allowance; it is still a policy request and still audited.
+                // The tool's own answer, so a built-in that changes something is not described as
+                // a read.
+                danger: native.danger(),
+                // A built-in tool is the application's own and already offered under the owner's
+                // standing allowance; it is still a policy request and still audited.
                 trust: ToolTrust::Allow,
                 locality: Locality::Local,
                 readiness: Readiness::Ready,

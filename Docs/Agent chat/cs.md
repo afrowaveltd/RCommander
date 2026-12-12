@@ -307,6 +307,21 @@ kolik chtěl rozsah nést, kolik místa skutečně zbylo, jaké minimum rozsah
 potřebuje a kolik místa zbylo ve schváleném přenosu, pokud se použil.
 Odmítnutý pokus nic neodešle.
 
+## Práce v projektu
+
+Volba **Nechat asistenta pracovat v této složce** v nabídce agenta u panelu
+soubory předá aktuálnímu úkolu jednu složku. Je to jedno rozhodnutí: uvnitř té
+složky smí asistent číst, hledat a měnit soubory, a to bez dalšího dotazu u
+každé úpravy. Vše ostatní zůstává mimo grant — nemůže spustit program, smazat
+soubor ani cokoli poslat z tohoto počítače, a cesta mimo složku se odmítne dřív,
+než se cokoli zapíše.
+
+Každá změna je ukotvená: asistent pojmenuje přesný text, který nahrazuje, ten
+musí být v souboru právě jednou a soubor musí být stále tou revizí, kterou
+přečetl. Před zápisem vznikne ověřená záloha a odpověď obsahuje diff i novou
+revizi. Volba **Vzít projekt zpět** ve stejné nabídce grant okamžitě odebere;
+restart ho nedědí.
+
 ## Nástroje MCP v chatu
 
 Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.

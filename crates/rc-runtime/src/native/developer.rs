@@ -1,0 +1,426 @@
+//! The developer tools a scoped task may call (TR.2).
+//!
+//! These four tools are the model-facing half of [`rc_core::developer`]: find a file, search the
+//! project's text, read a range of lines, and apply anchored edits. They hold the *confinement* —
+//! the canonical roots the owner approved — and nothing else. Whether a call may happen is decided
+//! for every call by the ordinary policy and broker, which is why `apply_project_patch` declares
+//! its exact write and path: a task-scoped grant can cover that path, and a call outside it is not
+//! magically inside because the model asked twice.
+//!
+//! Nothing here runs a program, writes outside the roots, or removes anything. A patch that would
+//! change a file the caller has not read at that revision is refused, and every refusal is a
+//! sentence a model can act on.
+
+use super::NativeTool;
+use crate::broker::DeclaredEffect;
+use rc_core::developer::{
+    DevError, Edit, ProjectScope, apply_patch, find_files, read_lines, search_content,
+};
+use rc_core::mcptools::{Danger, ToolDefinition};
+use rc_core::policy::Operation;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Find files by name.
+pub const FIND_TOOL: &str = "find_project_files";
+/// Search the project's text.
+pub const SEARCH_TOOL: &str = "search_project";
+/// Read a bounded range of lines.
+pub const READ_TOOL: &str = "read_project_lines";
+/// Apply anchored edits to one file.
+pub const PATCH_TOOL: &str = "apply_project_patch";
+
+/// The developer tools for one approved project scope.
+#[derive(Clone, Debug)]
+pub struct DeveloperTools {
+    scope: Arc<ProjectScope>,
+    /// Where the transaction keeps its verified backups.
+    backups: PathBuf,
+}
+
+impl DeveloperTools {
+    pub fn new(scope: Arc<ProjectScope>, backups: impl Into<PathBuf>) -> DeveloperTools {
+        DeveloperTools {
+            scope,
+            backups: backups.into(),
+        }
+    }
+
+    /// The scope these tools are confined to, for the report and the audit line.
+    pub fn scope(&self) -> &ProjectScope {
+        &self.scope
+    }
+
+    /// The tools, in the order the catalogue offers them.
+    pub fn tools(&self) -> Vec<Arc<dyn NativeTool>> {
+        let shared = Arc::new(self.clone());
+        vec![
+            Arc::new(FindFiles {
+                tools: shared.clone(),
+            }),
+            Arc::new(SearchProject {
+                tools: shared.clone(),
+            }),
+            Arc::new(ReadLines {
+                tools: shared.clone(),
+            }),
+            Arc::new(ApplyPatch { tools: shared }),
+        ]
+    }
+}
+
+/// The exact file a patch argument names, resolved inside the scope.
+///
+/// The declared resource is the canonical path the policy will check, not the portable spelling the
+/// model wrote: a grant is expressed in canonical roots, and a relative path resolved against the
+/// process directory would name a different file — or none at all. When it cannot be resolved, the
+/// declaration is withheld and the broker falls back to its conservative mapping.
+fn patch_effect(scope: &ProjectScope, arguments: &Value) -> Option<DeclaredEffect> {
+    let path = arguments.get("path")?.as_str()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let resolved = scope.resolve_existing(path).ok()?;
+    Some(DeclaredEffect {
+        operation: Operation::Write,
+        resource: resolved,
+    })
+}
+
+/// Refuse arguments the schema does not describe.
+fn reject_unknown(arguments: &Value, tool: &str, allowed: &[&str]) -> Result<Value, String> {
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| format!("Expected an object for {tool}."))?;
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("Unsupported {tool} argument “{key}”."));
+    }
+    Ok(arguments.clone())
+}
+
+/// The sentence a refusal becomes, without the internal enum leaking into the transcript.
+fn refused(error: DevError) -> String {
+    error.message()
+}
+
+/// Find files by name in the project.
+struct FindFiles {
+    tools: Arc<DeveloperTools>,
+}
+
+impl NativeTool for FindFiles {
+    fn name(&self) -> &'static str {
+        FIND_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "Find files in the project this task was given, by a case-insensitive part of the ",
+            "file name. An empty pattern lists what is there. Returns portable relative paths and ",
+            "sizes, and says when the answer was cut short. Read-only."
+        )
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Part of a file name, case-insensitive. Omit to list the project."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "How many files to return at most."
+                    }
+                },
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-find-project-files-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        let object = reject_unknown(arguments, self.name(), &["pattern", "limit"])?;
+        let pattern = object
+            .get("pattern")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let limit = object
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(50);
+        let found = find_files(&self.tools.scope, pattern, limit).map_err(refused)?;
+        Ok(json!({
+            "root": self.tools.scope.id(),
+            "files": found
+                .files
+                .iter()
+                .map(|file| json!({ "path": file.path, "bytes": file.bytes }))
+                .collect::<Vec<_>>(),
+            "truncated": found.truncated,
+        }))
+    }
+}
+
+/// Search the project's text.
+struct SearchProject {
+    tools: Arc<DeveloperTools>,
+}
+
+impl NativeTool for SearchProject {
+    fn name(&self) -> &'static str {
+        SEARCH_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "Search the text of the files in this project for an exact string. Returns the file, ",
+            "the 1-based line and the line itself, and says when a ceiling stopped the search. ",
+            "Binary files are skipped. Read-only."
+        )
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "The exact text to look for, case-sensitive."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "How many matches to return at most."
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-search-project-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        let object = reject_unknown(arguments, self.name(), &["query", "limit"])?;
+        let query = object
+            .get("query")
+            .and_then(Value::as_str)
+            .ok_or("“query” is required: the exact text to look for.")?;
+        let limit = object
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(50);
+        let found = search_content(&self.tools.scope, query, limit).map_err(refused)?;
+        Ok(json!({
+            "hits": found
+                .hits
+                .iter()
+                .map(|hit| json!({ "path": hit.path, "line": hit.line, "text": hit.text }))
+                .collect::<Vec<_>>(),
+            "scanned": found.scanned,
+            "truncated": found.truncated,
+        }))
+    }
+}
+
+/// Read a bounded range of lines.
+struct ReadLines {
+    tools: Arc<DeveloperTools>,
+}
+
+impl NativeTool for ReadLines {
+    fn name(&self) -> &'static str {
+        READ_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "Read a range of lines from one file in this project. Lines are 1-based and inclusive; ",
+            "the answer gives the range actually returned, where to continue, how the file is ",
+            "written and the revision an edit must name back. Read-only."
+        )
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path relative to the project root, for example src/main.rs."
+                    },
+                    "first_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "First line to return, 1-based. Defaults to 1."
+                    },
+                    "lines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "How many lines to return. Defaults to 120."
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-read-project-lines-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        let object = reject_unknown(arguments, self.name(), &["path", "first_line", "lines"])?;
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("“path” is required: the file to read.")?;
+        let first_line = object
+            .get("first_line")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(1);
+        let lines = object
+            .get("lines")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(120);
+        let read = read_lines(&self.tools.scope, path, first_line, lines).map_err(refused)?;
+        Ok(json!({
+            "path": read.path,
+            "first_line": read.first_line,
+            "last_line": read.last_line,
+            "total_lines": read.total_lines,
+            "text": read.text,
+            "next_line": read.next,
+            "encoding": read.encoding,
+            "newline": read.newline,
+            "revision": read.revision,
+        }))
+    }
+}
+
+/// Apply anchored edits to one file.
+struct ApplyPatch {
+    tools: Arc<DeveloperTools>,
+}
+
+impl NativeTool for ApplyPatch {
+    fn name(&self) -> &'static str {
+        PATCH_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "Replace exact text in one file of this project. Every edit names the text it replaces, ",
+            "which must appear exactly once; the file must still be the revision read_project_lines ",
+            "returned. Nothing is written if any edit does not match, a verified backup is taken ",
+            "first, and the answer includes the diff and the new revision. Cannot create, delete ",
+            "or run anything."
+        )
+    }
+
+    fn danger(&self) -> Danger {
+        Danger::Mutating
+    }
+
+    fn declared_effect(&self, arguments: &Value) -> Option<DeclaredEffect> {
+        patch_effect(&self.tools.scope, arguments)
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path relative to the project root."
+                    },
+                    "revision": {
+                        "type": "string",
+                        "description": "The revision read_project_lines returned for this file."
+                    },
+                    "edits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "find": {
+                                    "type": "string",
+                                    "description": "The exact text to replace; it must appear once."
+                                },
+                                "replace": {
+                                    "type": "string",
+                                    "description": "What replaces it."
+                                }
+                            },
+                            "required": ["find", "replace"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["path", "revision", "edits"],
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-apply-project-patch-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        let object = reject_unknown(arguments, self.name(), &["path", "revision", "edits"])?;
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("“path” is required: the file to edit.")?;
+        let revision = object
+            .get("revision")
+            .and_then(Value::as_str)
+            .ok_or("“revision” is required: the revision the file was read at.")?;
+        let edits: Vec<Edit> = object
+            .get("edits")
+            .and_then(Value::as_array)
+            .ok_or("“edits” is required: what to replace.")?
+            .iter()
+            .map(|edit| {
+                let find = edit.get("find").and_then(Value::as_str).ok_or_else(|| {
+                    "Every edit needs “find”: the exact text to replace.".to_string()
+                })?;
+                let replace = edit
+                    .get("replace")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Every edit needs “replace”: what replaces it.".to_string())?;
+                Ok(Edit::new(find, replace))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let outcome = apply_patch(
+            &self.tools.scope,
+            &self.tools.backups,
+            path,
+            revision,
+            &edits,
+        )
+        .map_err(refused)?;
+        Ok(json!({
+            "path": outcome.path,
+            "revision": outcome.revision,
+            "applied": outcome.applied,
+            "diff": outcome.diff,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests;

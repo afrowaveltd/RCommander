@@ -606,7 +606,9 @@ impl Model {
                 server: rc_runtime::native::BUILTIN_SERVER.to_string(),
                 tool: native.name().to_string(),
                 trust: ToolTrust::Allow,
-                danger: Some(Danger::ReadOnly),
+                // What the tool says it does, not an assumption that everything built in is a
+                // read: a tool that edits a file must not be offered as one that cannot.
+                danger: Some(native.danger()),
                 // A built-in answer is produced on this machine and reaches no network.
                 reaches_network: false,
                 description: native.description().to_string(),
@@ -622,12 +624,22 @@ impl Model {
     /// can find are the tools this installation actually has — the same records the round was built
     /// from, not a second list.
     pub(crate) fn native_tool_registry(&self) -> rc_runtime::native::NativeTools {
-        match &self.native_tools {
-            Some(injected) => injected.clone(),
-            None => rc_runtime::native::NativeTools::with_discovery(std::sync::Arc::new(
-                self.capability_index(),
-            )),
-        }
+        let Some(injected) = &self.native_tools else {
+            let mut registry = rc_runtime::native::NativeTools::with_discovery(
+                std::sync::Arc::new(self.capability_index()),
+            );
+            // The developer tools exist only inside a project the owner granted, so they join the
+            // registry only then. Each call they carry is still checked by the same broker.
+            if let Some(state) = &self.developer_scope {
+                let tools = rc_runtime::native::DeveloperTools::new(
+                    state.scope.clone(),
+                    state.backups.clone(),
+                );
+                registry = registry.with_tools(tools.tools());
+            }
+            return registry;
+        };
+        injected.clone()
     }
 
     /// The transport tool calls use: the injected one in tests, otherwise built-in tools and the

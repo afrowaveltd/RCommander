@@ -1214,6 +1214,25 @@ fn row_menu_items(model: &Model, side: Side, entry: &Entry) -> Vec<MenuItem> {
         (model.t("workspace.process"), "cm_ProcessWithAgent")
     };
     push(workspace_label, workspace_command, Some(Icon::Robot), true);
+    // The project a task may work in: one grant, and the same menu item revokes it.
+    if model.has_developer_scope() {
+        push(
+            model.t("dev.scope.revoke"),
+            "cm_RevokeAgentProject",
+            Some(Icon::Robot),
+            false,
+        );
+    } else if matches!(
+        model.panel(side).location(),
+        rc_core::location::Location::Local(_)
+    ) {
+        push(
+            model.t("dev.scope.grant"),
+            "cm_AgentProject",
+            Some(Icon::Robot),
+            false,
+        );
+    }
     if model.has_workspace() {
         push(
             model.t("workspace.show"),

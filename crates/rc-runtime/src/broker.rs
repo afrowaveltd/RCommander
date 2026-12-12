@@ -124,9 +124,37 @@ impl AuditSink for AuditLog {
 
 /// The only thing the broker needs from an MCP client, so the whole authorization path is testable
 /// without a server, a socket or a child process.
+/// What a call will do, when the transport can say so precisely.
+///
+/// A tool that acts on one named path knows both the operation and the resource, and saying so lets
+/// the policy check *that* path instead of guessing an execution from a danger estimate. A transport
+/// that cannot classify a call precisely says nothing, and the broker keeps its conservative
+/// mapping — an undeclared call is never treated as narrower than it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredEffect {
+    /// The operation the call performs on the resource.
+    pub operation: rc_core::policy::Operation,
+    /// The path the operation acts on.
+    pub resource: std::path::PathBuf,
+}
+
 pub trait ToolTransport: Send + Sync {
     /// Run one tool. The broker calls this **only** after it has allowed the call.
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String>;
+
+    /// The effect this exact call declares, when the transport can resolve one.
+    ///
+    /// This is a declaration by the host's own adapter, not a claim by a remote server: it is what
+    /// lets a task-scoped grant cover a path a tool names, instead of every mutating call looking
+    /// like an execution. Returning `None` keeps the danger-based mapping.
+    fn declared_effect(
+        &self,
+        _server: &str,
+        _tool: &str,
+        _arguments: &Value,
+    ) -> Option<DeclaredEffect> {
+        None
+    }
 
     /// Verify and prepare a call after policy allows it, without invoking the tool. The
     /// returned operation can own the same connection used for verification.
@@ -250,9 +278,22 @@ fn profile_label(profile: rc_core::policy::Profile) -> &'static str {
 }
 
 /// A transport shared between an app and its workers.
+///
+/// Every method is forwarded, including the ones added later: a forwarding impl that forgets one
+/// answers the trait's default instead, which is how a declared effect silently became "nothing
+/// declared" for every call the application made.
 impl ToolTransport for std::sync::Arc<dyn ToolTransport> {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
         (**self).call(server, tool, arguments)
+    }
+
+    fn declared_effect(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<DeclaredEffect> {
+        (**self).declared_effect(server, tool, arguments)
     }
 
     fn prepare<'a>(&'a self, request: &'a ToolCallRequest) -> Result<PreparedToolCall<'a>, Denial> {
@@ -342,7 +383,19 @@ impl<T: ToolTransport> ToolBroker<T> {
         admit: impl FnOnce() -> Result<(), Denial>,
     ) -> ToolOutcome {
         let now = clock();
-        let operations = operations_for(request.danger, request.reaches_network);
+        let declared =
+            self.transport
+                .declared_effect(&request.server, &request.tool, &request.arguments);
+        let operations = match &declared {
+            Some(effect) => {
+                let mut operations = vec![effect.operation];
+                if request.reaches_network && !operations.contains(&Operation::Network) {
+                    operations.push(Operation::Network);
+                }
+                operations
+            }
+            None => operations_for(request.danger, request.reaches_network),
+        };
         let label = request.label();
         let mut receipt = ToolReceipt {
             request_id: request.request_id.clone(),
@@ -376,7 +429,8 @@ impl<T: ToolTransport> ToolBroker<T> {
         }
         // 2. The profile ceiling and hard policy denials cannot be overridden by
         // a tool answer. Check them before offering any approval dialog.
-        let check_policy = |now| Self::check_policy(policy, request, &label, &operations, now);
+        let check_policy =
+            |now| Self::check_policy(policy, request, &label, &operations, declared.as_ref(), now);
         let grant = match check_policy(now) {
             Ok(grant) => grant,
             Err(denial) => {
@@ -447,6 +501,7 @@ impl<T: ToolTransport> ToolBroker<T> {
         request: &ToolCallRequest,
         label: &str,
         operations: &[Operation],
+        declared: Option<&DeclaredEffect>,
         now: i64,
     ) -> Result<Option<String>, Denial> {
         let mut grant = None;
@@ -462,9 +517,16 @@ impl<T: ToolTransport> ToolBroker<T> {
                     ),
                 });
             }
+            // A declared effect names the resource it acts on, so the grant that must cover this
+            // call is the one for that path. Everything else keeps the previous behaviour: an
+            // undeclared call is checked against its label, which no path grant can cover.
+            let resource = match declared {
+                Some(effect) if effect.operation == operation => effect.resource.clone(),
+                _ => std::path::PathBuf::from(label),
+            };
             let policy_request = Request {
                 operation,
-                resource: Some(std::path::PathBuf::from(label)),
+                resource: Some(resource),
                 destination: None,
                 origin: request.origin(),
             };

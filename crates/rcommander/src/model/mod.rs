@@ -12,6 +12,7 @@ pub mod ai_diagnostics;
 pub mod ai_wizard;
 /// Re-export of the sound kinds, so the model can name one without importing the whole desktop
 /// module at every call site.
+pub mod developer;
 pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
@@ -783,6 +784,8 @@ pub struct Model {
     pub alert: Option<Alert>,
     /// The open "process with agent" workspace (Phase 16.10a).
     pub agent_workspace: Option<AgentWorkspaceState>,
+    /// The project a task may work in, when the owner granted one (TR.2).
+    pub developer_scope: Option<developer::DeveloperScopeState>,
     /// Plugin-provided panel sources (Phase 18.2a). One location variant, many sources.
     pub sources: sources::SourceRegistry,
     /// Every installed plugin, switched on or off, from the last scan.
@@ -1025,6 +1028,7 @@ impl Model {
             prompt_editor: prompts::PromptEditor::default(),
             alert: None,
             agent_workspace: None,
+            developer_scope: None,
             sources: sources::SourceRegistry::new(),
             plugins_loaded: Vec::new(),
             plugin_strings: std::collections::BTreeMap::new(),

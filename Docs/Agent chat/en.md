@@ -317,6 +317,21 @@ the bytes the instructions already take, the bytes the range wanted to carry,
 the room that was actually left, the minimum a range needs, and the reviewed
 transport room when one applies. A refusal sends nothing.
 
+## Working in a project
+
+**Let the assistant work in this folder** in the file panel's agent menu gives
+one folder to the current task. It is one decision, made once: inside that
+folder the assistant may read, search and change files, and it does so without
+asking again for each edit. Everything else stays outside the grant — it cannot
+run a program, delete a file, or send anything off this machine, and a path
+outside the folder is refused before anything is written.
+
+Every change is anchored: the assistant names the exact text it replaces, the
+text must appear exactly once, and the file must still be the revision it read.
+A verified backup is taken before the write, and the answer includes the diff
+and the new revision. **Take the project back** in the same menu revokes the
+grant at once; a restart does not inherit it.
+
 ## MCP tools in chat
 
 A model that supports tool calling can request tools from the MCP catalogue.
