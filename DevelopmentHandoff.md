@@ -54,6 +54,11 @@ credit beside the tools.
 Local gates: workspace 3,669 passed, all-targets 3,646 passed, 22 opt-in ignores,
 formatting, strict Clippy, release build and the Windows GNU all-targets check clean.
 
+Hosted verification passed on `e216113`
+([run 49032270878](https://github.com/afrowaveltd/RCommander/actions/runs/49032270878)):
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded, and the optional SFTP and snapshot jobs were skipped by design.
+
 **Next.** TR.3's remaining acceptance: per-operation validation of a generic command tool
 (the app's own command catalogue, not just the tool's danger estimate), then a live
 opt-in Craft app for a real describe→review→call, and resource confinement for paths a

@@ -89,6 +89,12 @@ isolated profile. The 22 ignored entries are opt-in fixtures and the provider re
 child helper. `agent.tool.craft_nested` was added in EN, CS and AR in both locale trees,
 which are byte-identical here.
 
+Hosted verification passed on `e216113`
+([run 49032270878](https://github.com/afrowaveltd/RCommander/actions/runs/49032270878)):
+the Linux workspace job, the Windows authentication guard and the Windows test build all
+succeeded; the optional real-SFTP and headless-snapshot jobs were skipped by design. That
+is hosted compilation and testing of this source, not a run of a real Craft gateway.
+
 ---
 
 ## 2026-12-12 — TR.3 Craft lookup approval (partial)
