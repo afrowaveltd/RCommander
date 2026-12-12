@@ -16,6 +16,7 @@ picks the best representation:
 | INI / CFG / CONF | section and key/value tree for the common `key=value` dialect; duplicates retained |
 | XML | expandable element/attribute/text tree; DTD and custom entities not supported |
 | HTML / SVG | source or XML structure only; visual rendering is not yet available |
+| DOCX/ODT, XLSX/ODS, PPTX/ODP | extracted text by section, named cell range or slide |
 | archives, executables, database files, media | described in the status bar; bytes available in hex |
 | SQL scripts / dumps | source text; structured passive SQL preview planned |
 | SQL database connections | provider-specific schema and row browser planned (SQLite, PostgreSQL, MySQL/MariaDB, SQL Server) |
@@ -183,6 +184,16 @@ Moving it preserves the open document and editor buffer. Click the other
 panel to use it. A separate OS window and embedded terminal are not included
 in this slice.
 
+## Office and OpenDocument text
+
+F3 **Preview** and **Source** show the text that document analysis reads.
+Use **Previous** and **Next** to move through sections, named sheet ranges or
+slides. You can select text and toggle line wrapping. **Refresh** reads the
+current file version, and **Hex** shows the container bytes. Extraction runs
+locally with the built-in reader. The preview presents text and source
+locations. Office layout, embedded objects and animation need their own
+viewers.
+
 ## PDF preview (optional system renderer)
 
 F3 Preview opens local PDFs as actual rasterized pages when `pdfinfo` and
@@ -191,4 +202,5 @@ Page navigation, zoom and fit are available; Hex remains available. No
 Poppler binary is bundled or linked. The external process has a deadline and
 is cancelled on viewer close/reload; only one page is rasterized per request.
 This is not a sandbox. Keep Poppler updated. Encrypted/invalid PDFs show a
-failure; text selection, remote PDFs and quick view are not supported yet.
+failure. In the PDF preview choose **Text** to read and select the extracted
+page text using `pdftotext`. Remote PDFs and quick view remain open work.

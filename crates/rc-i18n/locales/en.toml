@@ -2407,6 +2407,11 @@ authors = ["RCommander contributors"]
 "viewer.pdf.rendered" = "Page"
 "viewer.pdf.as_text" = "Text"
 "viewer.document.no_text_page" = "This page has no text layer, so it carries no text to read. Its content may be a picture of a page; reading it would need optical character recognition."
+"viewer.document.loading" = "Reading document…"
+"viewer.document.previous" = "Previous"
+"viewer.document.next" = "Next"
+"viewer.document.position" = "{unit} {number} of {total}"
+"viewer.document.no_text_unit" = "This part of the document has no text."
 "viewer.gap.message" = "Reading this document needs {component}, which is not available on this computer."
 
 "cmd.parent_row.permanent" = "The parent row is shown wherever a parent directory is available."

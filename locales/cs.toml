@@ -2404,6 +2404,11 @@ authors = ["RCommander contributors"]
 "viewer.pdf.rendered" = "Strana"
 "viewer.pdf.as_text" = "Text"
 "viewer.document.no_text_page" = "Tato strana nemá textovou vrstvu, takže nenese žádný text ke čtení. Její obsah může být obrázek strany; ke čtení by bylo potřeba optické rozpoznávání znaků."
+"viewer.document.loading" = "Čtení dokumentu…"
+"viewer.document.previous" = "Předchozí"
+"viewer.document.next" = "Další"
+"viewer.document.position" = "{unit} {number} z {total}"
+"viewer.document.no_text_unit" = "Tato část dokumentu neobsahuje text."
 "viewer.gap.message" = "Ke čtení tohoto dokumentu je potřeba {component}, což v tomto počítači není k dispozici."
 
 "cmd.parent_row.permanent" = "Řádek nadřazeného adresáře se zobrazuje všude, kde je nadřazený adresář dostupný."

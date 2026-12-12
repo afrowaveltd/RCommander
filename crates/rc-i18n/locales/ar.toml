@@ -2351,6 +2351,11 @@ authors = ["RCommander contributors"]
 "viewer.pdf.rendered" = "صفحة"
 "viewer.pdf.as_text" = "نص"
 "viewer.document.no_text_page" = "لا تحتوي هذه الصفحة على طبقة نصية، لذا لا تحمل نصًا يُقرأ. قد يكون محتواها صورةً لصفحة، وتتطلّب قراءتها التعرّف الضوئي على الحروف."
+"viewer.document.loading" = "جارٍ قراءة المستند…"
+"viewer.document.previous" = "السابق"
+"viewer.document.next" = "التالي"
+"viewer.document.position" = "{unit} {number} من {total}"
+"viewer.document.no_text_unit" = "هذا الجزء من المستند لا يحتوي على نص."
 "viewer.gap.message" = "تتطلّب قراءة هذا المستند {component}، وهو غير متوفّر على هذا الحاسوب."
 
 "cmd.parent_row.permanent" = "يظهر صف المجلد الأعلى حيثما يتوفر مجلد أعلى."

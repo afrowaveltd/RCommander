@@ -1,0 +1,228 @@
+//! Text for the F3 document views, loaded one unit at a time through the shared reader.
+
+use crate::model::Model;
+use egui::{Context, RichText, TextStyle, Ui};
+use rc_viewer::{
+    Block, CapabilityGap, Content, Document, DocumentError, DocumentFormat, LogicalLocation,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+struct ReadUnit {
+    document: Arc<Document>,
+    block: Result<Block, DocumentError>,
+}
+
+struct Reading {
+    number: u32,
+    result: Receiver<Result<ReadUnit, DocumentError>>,
+}
+
+pub(super) struct DocumentText {
+    path: PathBuf,
+    format: DocumentFormat,
+    cancel: Arc<AtomicBool>,
+    document: Option<Arc<Document>>,
+    reading: Option<Reading>,
+    displayed: Option<(u32, Result<Block, DocumentError>)>,
+}
+
+impl Drop for DocumentText {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl DocumentText {
+    pub fn new(path: PathBuf, format: DocumentFormat) -> Self {
+        Self {
+            path,
+            format,
+            cancel: Arc::new(AtomicBool::new(false)),
+            document: None,
+            reading: None,
+            displayed: None,
+        }
+    }
+
+    pub fn units(&self) -> Option<u32> {
+        self.document.as_ref().map(|document| document.units())
+    }
+
+    fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    fn request(&mut self, number: u32) {
+        let path = self.path.clone();
+        let format = self.format;
+        let cancel = self.cancel.clone();
+        let current = self.document.clone();
+        let (sender, result) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("document-preview-text".into())
+            .spawn(move || {
+                let read = || {
+                    let document = match current {
+                        Some(document) => document,
+                        None => Arc::new(Document::open(&path, format, &cancel)?),
+                    };
+                    let block = document.unit_at(number, &cancel);
+                    Ok(ReadUnit { document, block })
+                };
+                let _ = sender.send(read());
+            });
+        if spawned.is_ok() {
+            self.reading = Some(Reading { number, result });
+        } else {
+            self.displayed = Some((number, Err(DocumentError::Input)));
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &Context) {
+        let Some(reading) = &self.reading else {
+            return;
+        };
+        let number = reading.number;
+        let result = match reading.result.try_recv() {
+            Ok(Ok(ReadUnit { document, block })) => {
+                self.document = Some(document);
+                block
+            }
+            Ok(Err(error)) => Err(error),
+            Err(TryRecvError::Disconnected) => Err(DocumentError::Input),
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+                return;
+            }
+        };
+        self.reading = None;
+        self.displayed = Some((number, result));
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, model: &Model, number: u32, wraps: bool) {
+        let has_requested_unit = self
+            .displayed
+            .as_ref()
+            .is_some_and(|(loaded, _)| *loaded == number);
+        if !has_requested_unit && !self.is_reading() {
+            self.request(number);
+        }
+        let Some((loaded, result)) = &self.displayed else {
+            self.show_loading(ui, model);
+            return;
+        };
+        if *loaded != number || self.is_reading() {
+            self.show_loading(ui, model);
+            return;
+        }
+
+        let block = match result {
+            Ok(block) => block,
+            Err(error) => {
+                show_error(ui, model, error);
+                return;
+            }
+        };
+        if matches!(block.location, LogicalLocation::SheetRange { .. }) {
+            ui.label(block.location.id());
+        }
+        if block.content != Content::Text {
+            ui.label(model.t(if self.format == DocumentFormat::Pdf {
+                "viewer.document.no_text_page"
+            } else {
+                "viewer.document.no_text_unit"
+            }));
+            return;
+        }
+        egui::ScrollArea::both()
+            .id_salt(("document-text-scroll", number))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let label = egui::Label::new(
+                    RichText::new(&block.text)
+                        .monospace()
+                        .text_style(TextStyle::Small),
+                )
+                .selectable(true);
+                ui.add(if wraps { label.wrap() } else { label.extend() });
+            });
+    }
+
+    fn show_loading(&self, ui: &mut Ui, model: &Model) {
+        ui.spinner();
+        ui.label(model.t(if self.format == DocumentFormat::Pdf {
+            "viewer.pdf.loading"
+        } else {
+            "viewer.document.loading"
+        }));
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
+    }
+}
+
+pub(super) struct OfficePreview {
+    text: DocumentText,
+    number: u32,
+}
+
+impl OfficePreview {
+    pub fn new(path: PathBuf, format: DocumentFormat) -> Self {
+        Self {
+            text: DocumentText::new(path, format),
+            number: 1,
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, model: &Model, wraps: &mut bool) {
+        self.text.poll(ui.ctx());
+        if let Some(document) = &self.text.document {
+            let count = document.units();
+            let busy = self.text.is_reading();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !busy && self.number > 1,
+                        egui::Button::new(model.t("viewer.document.previous")),
+                    )
+                    .clicked()
+                {
+                    self.number -= 1;
+                }
+                ui.label(model.tf(
+                    "viewer.document.position",
+                    &[
+                        ("unit", &model.t(document.unit().key())),
+                        ("number", &self.number.to_string()),
+                        ("total", &count.to_string()),
+                    ],
+                ));
+                if ui
+                    .add_enabled(
+                        !busy && self.number < count,
+                        egui::Button::new(model.t("viewer.document.next")),
+                    )
+                    .clicked()
+                {
+                    self.number += 1;
+                }
+                ui.checkbox(wraps, model.t("viewer.wrap"));
+            });
+        }
+        self.text.show(ui, model, self.number, *wraps);
+    }
+}
+
+fn show_error(ui: &mut Ui, model: &Model, error: &DocumentError) {
+    if let Some(gap) = CapabilityGap::of(error) {
+        ui.label(model.tf(
+            "viewer.gap.message",
+            &[("component", &model.t(gap.component.key()))],
+        ));
+        ui.label(model.t(gap.component.obtain()));
+    } else {
+        ui.label(model.t(error.key()));
+    }
+}

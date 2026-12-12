@@ -1,3 +1,17 @@
+## 2026-12-12 — STAB.4 F3 Office and OpenDocument preview
+
+F3 now displays native Office and OpenDocument text in its own sections,
+sheet ranges and slides. PDF text uses the same preview worker. The new
+headless fixtures cover preview navigation and refresh, ODS source mode,
+malformed ODS with Hex access and the PDF text toggle. The Linux release
+application showed real Writer, Calc and Impress files under Xvfb.
+[Verification results](ImplementationStatus.md#2026-12-12--stab4-f3-displays-office-and-opendocument-text-partial)
+
+Both workspace test suites, formatting, strict Clippy, release build and
+Windows GNU cross-check passed. The native Windows workflow now includes
+the three Office preview fixtures. Optional OCR, native Windows PDF
+runtime acceptance and live inference remain separate.
+
 ## 2026-12-12 — STAB.4 workspace document analysis and restart
 
 The read-only workspace reader now uses PDF, OOXML and OpenDocument units

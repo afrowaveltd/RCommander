@@ -1,8 +1,8 @@
 # Office and OpenDocument extraction — design for STAB.4's next slices
 
 Status: **t1–t5 implemented for original-document analysis.** The workspace
-journal supports resumed document analysis on Linux and Windows. OCR and
-Office text in F3 remain open. See
+journal supports resumed document analysis on Linux and Windows, and F3
+uses the shared text reader. OCR remains open. See
 [ImplementationStatus.md](../ImplementationStatus.md) for per-slice evidence
 and platform coverage.
 
@@ -159,7 +159,8 @@ objects, layout fidelity and rendered appearance are outside this text slice.
 The workspace journal records a document's unit and range along with the copy
 revision. It restores confirmed coverage and report continuity after checking
 the full revision. Chat sends extracted text through the existing disclosure
-review. F3 text needs separate integration.
+review. F3 displays extracted text with the same section, cell-range and
+slide anchors through a cancellable preview worker.
 
 The ODF 1.3 package and schema standards (OASIS, 27 April 2021, consulted
 2026-12-12) specify the manifest encryption metadata, element namespaces and
