@@ -131,6 +131,21 @@ impl NativeTool for SearchCapabilities {
                 "No tool in this catalogue matches. Try other words, search without a category, ",
                 "or continue with the tools already offered."
             ));
+            // A catalogue does not have to be guessed at: the families it actually has are the
+            // vocabulary that works, and they cost a dozen short words to say.
+            let categories = self.index.categories();
+            if !categories.is_empty() {
+                wire["known_categories"] = json!(
+                    categories
+                        .iter()
+                        .map(|entry| entry.name.clone())
+                        .collect::<Vec<_>>()
+                );
+            }
+        } else if query.text.trim().is_empty() && query.category.is_none() {
+            // Browsing, which is the question "what is there at all": the families are the useful
+            // answer, and the page itself stays as bounded as any other.
+            wire["categories"] = to_json(&self.index.categories());
         }
         Ok(wire)
     }
@@ -245,6 +260,21 @@ impl NativeTool for DescribeCapability {
         }
         Ok(wire)
     }
+}
+
+/// The category summaries as the compact JSON a caller sees.
+///
+/// Bounded to what a list can hold: an installation with a hundred families is still offering the
+/// most populated ones first, and the rest stay available through a category filter.
+fn to_json(categories: &[rc_core::capabilities::CategorySummary]) -> Value {
+    let mut sorted = categories.to_vec();
+    sorted.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    serde_json::to_value(&sorted).unwrap_or(Value::Null)
 }
 
 /// What to tell the model about a definition it may not bind.

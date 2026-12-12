@@ -326,7 +326,9 @@ definici. Hledání nic nespouští, neodhaluje obsah souborů a nemění žádn
 odpověď; popsaná definice jde zavolat v dalším kole a platí pro ni stejná
 důvěra a pravidla jako pro každé jiné volání. Nástroj, který vlastník zakázal,
 se takto nikdy nenabídne a definice, která se od popsání změnila, se odmítne
-místo aby se nahradila jinou. Instalace, kde se všechny nástroje vejdou, za to
+místo aby se nahradila jinou. Hledání bez slov vypíše rodiny, které katalog
+skutečně má, a hledání bez výsledku je pojmenuje, takže užitečná slovní zásoba
+nikdy není hádáním. Instalace, kde se všechny nástroje vejdou, za to
 neplatí nic: dvojice se nabízí jen tehdy, když je něco nedostupné.
 
 Při směrování má každé kolo modelu vlastní rezervaci tokenů. Další kolo dostane

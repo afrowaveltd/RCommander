@@ -195,3 +195,37 @@ fn the_two_discovery_tools_have_tiny_schemas_worth_offering() {
         assert!(serde_json::from_str::<Value>(&definition.input_schema).is_ok());
     }
 }
+
+#[test]
+fn browsing_lists_the_families_a_catalogue_actually_has() {
+    let mut document = record("files", "read_text");
+    document.categories = vec!["documents".to_string()];
+    let tools = SearchCapabilities::new(index(vec![
+        record("craft", "render_icon"),
+        record("craft", "resize_image"),
+        document,
+    ]));
+    let answer = tools.call(&json!({})).unwrap();
+    let categories: Vec<(String, u64)> = answer["categories"]
+        .as_array()
+        .expect("the families")
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap().to_string(),
+                entry["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    // Most populated first, then by name: a list a reader can use rather than a dump.
+    assert_eq!(categories[0], ("images".to_string(), 2));
+    assert!(categories.contains(&("documents".to_string(), 1)));
+}
+
+#[test]
+fn a_search_that_matches_nothing_names_the_families_that_exist() {
+    let tools = SearchCapabilities::new(index(vec![record("craft", "render_icon")]));
+    let answer = tools.call(&json!({ "query": "transcribe audio" })).unwrap();
+    assert_eq!(answer["total"], 0);
+    assert_eq!(answer["known_categories"], json!(["images"]));
+}

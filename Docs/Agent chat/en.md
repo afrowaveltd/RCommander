@@ -336,7 +336,9 @@ exact definition. Searching runs nothing, reveals no file contents and changes
 no answer; a described definition becomes callable in the next round and still
 needs the same trust and policy as any other call. A tool the owner denied is
 never offered that way, and a definition that changed since it was described is
-refused instead of substituted. An installation whose tools all fit pays nothing
+refused instead of substituted. Searching with no words lists the families the
+catalogue actually has, and a search that matches nothing names them, so the
+useful vocabulary is never a guess. An installation whose tools all fit pays nothing
 for this: the pair is only offered when something is out of reach.
 
 In routed chat, each model round has its own token reservation. The follow-up
