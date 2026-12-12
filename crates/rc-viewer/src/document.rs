@@ -390,6 +390,8 @@ pub enum Document {
     Xlsx(crate::XlsxText),
     /// A `.pptx`, read slide by slide.
     Pptx(crate::PptxText),
+    /// A native OpenDocument text, spreadsheet or presentation.
+    Odf(crate::OdfText),
 }
 
 impl Document {
@@ -404,12 +406,8 @@ impl Document {
             DocumentFormat::Docx => crate::DocxText::open(path, cancel).map(Self::Docx),
             DocumentFormat::Xlsx => crate::XlsxText::open(path, cancel).map(Self::Xlsx),
             DocumentFormat::Pptx => crate::PptxText::open(path, cancel).map(Self::Pptx),
-            // Recognised as a document, but nothing in this build reads its structure yet. Said as
-            // a gap in the installation the owner can act on, rather than as a failure of the file.
             DocumentFormat::Odt | DocumentFormat::Ods | DocumentFormat::Odp => {
-                Err(DocumentError::MissingTool {
-                    component: crate::Component::OfficeExtractor,
-                })
+                crate::OdfText::open(path, format, cancel).map(Self::Odf)
             }
         }
     }
@@ -422,6 +420,9 @@ impl Document {
                 | DocumentFormat::Docx
                 | DocumentFormat::Xlsx
                 | DocumentFormat::Pptx
+                | DocumentFormat::Odt
+                | DocumentFormat::Ods
+                | DocumentFormat::Odp
         )
     }
 
@@ -432,6 +433,7 @@ impl Document {
             Self::Docx(document) => document.source(),
             Self::Xlsx(document) => document.source(),
             Self::Pptx(document) => document.source(),
+            Self::Odf(document) => document.source(),
         }
     }
 
@@ -442,6 +444,7 @@ impl Document {
             Self::Docx(_) => LocationUnit::Section,
             Self::Xlsx(_) => LocationUnit::SheetRange,
             Self::Pptx(_) => LocationUnit::Slide,
+            Self::Odf(document) => document.unit(),
         }
     }
 
@@ -452,6 +455,7 @@ impl Document {
             Self::Docx(document) => document.sections(),
             Self::Xlsx(document) => document.units(),
             Self::Pptx(document) => document.slides(),
+            Self::Odf(document) => document.units(),
         }
     }
 
@@ -462,6 +466,7 @@ impl Document {
             Self::Docx(document) => document.section(number, cancel),
             Self::Xlsx(document) => document.unit(number, cancel),
             Self::Pptx(document) => document.slide(number, cancel),
+            Self::Odf(document) => document.unit_at(number, cancel),
         }
     }
 
@@ -477,6 +482,7 @@ impl Document {
             Self::Docx(document) => document.extract(first, last, cancel),
             Self::Xlsx(document) => document.extract(first, last, cancel),
             Self::Pptx(document) => document.extract(first, last, cancel),
+            Self::Odf(document) => document.extract(first, last, cancel),
         }
     }
 }
@@ -653,8 +659,7 @@ pub enum Component {
     /// Poppler's text extractor and page lister, shipped together as `poppler-utils` on most
     /// distributions. It is optional: RCommander deliberately does not ship or link it.
     Poppler,
-    /// The Office and OpenDocument extractors. Recognised as documents, not yet readable: a gap
-    /// this build has, rather than one this machine has.
+    /// An Office extraction capability gap reported by a caller.
     OfficeExtractor,
     /// Optical character recognition, needed only for documents with no text layer.
     Ocr,

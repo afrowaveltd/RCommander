@@ -1014,3 +1014,67 @@ fn a_selected_presentation_is_read_in_slides() {
         "the range must be named in slides: {transcript}"
     );
 }
+
+#[test]
+fn selected_opendocuments_use_their_own_units_in_progressive_analysis() {
+    use std::io::Write;
+
+    let cases = [
+        (
+            "report.odt",
+            "text",
+            r#"<t:h>Findings</t:h><t:p>Document marker</t:p>"#,
+            "sections",
+            AnalysisUnit::Sections,
+            rc_runtime::analysis_sources::SourceUnit::Sections,
+        ),
+        (
+            "figures.ods",
+            "spreadsheet",
+            r#"<s:table s:name="Results"><s:table-row><s:table-cell><t:p>Document marker</t:p></s:table-cell></s:table-row></s:table>"#,
+            "sheet ranges",
+            AnalysisUnit::SheetRanges,
+            rc_runtime::analysis_sources::SourceUnit::SheetRanges,
+        ),
+        (
+            "deck.odp",
+            "presentation",
+            r#"<d:page><d:frame><d:text-box><t:p>Document marker</t:p></d:text-box></d:frame></d:page>"#,
+            "slides",
+            AnalysisUnit::Slides,
+            rc_runtime::analysis_sources::SourceUnit::Slides,
+        ),
+    ];
+    for (name, family, body, noun, unit, source_unit) in cases {
+        let (mut model, calls, dir) = page_model();
+        let package = std::fs::File::create(dir.path().join(name)).unwrap();
+        let mut zip = zip::ZipWriter::new(package);
+        zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r#"<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                 xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+                 xmlns:s="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+                 xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">
+                 <o:body><o:{family}>{body}</o:{family}></o:body></o:document-content>"#
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        mark(&mut model, dir.path(), name);
+        analyse(&mut model, "Summarize the document");
+
+        let requests = calls.lock().unwrap().join("\n");
+        assert!(
+            requests.contains(&format!("Document {noun}: 1")),
+            "{name}: {requests}"
+        );
+        assert!(requests.contains("Document marker"), "{name}: {requests}");
+        assert!(!requests.contains("content.xml"), "{name}: {requests}");
+        let progress = progress_of(&model).expect(name);
+        assert_eq!((progress.1, progress.2, progress.3), (1, 1, unit));
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert_eq!(coverage.document_unit, Some(source_unit));
+        assert!(coverage.complete, "{name}");
+    }
+}

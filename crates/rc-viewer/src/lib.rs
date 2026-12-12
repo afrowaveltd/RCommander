@@ -44,6 +44,7 @@ mod hex;
 mod img;
 mod load;
 mod media;
+mod odf;
 mod options;
 mod pdf;
 mod pdf_text;
@@ -70,6 +71,7 @@ pub use document::{
     Extraction, LocationUnit, LogicalLocation, MAX_UNIT_TEXT_BYTES, Source, Unsupported,
 };
 pub use docx::{DocxText, MAX_PART_BYTES, MAX_SECTION_TEXT_BYTES};
+pub use odf::OdfText;
 pub use pdf_text::{MAX_DOCUMENT_BYTES, MAX_PAGE_TEXT_BYTES, PdfText};
 pub use pptx::PptxText;
 pub use xlsx::XlsxText;

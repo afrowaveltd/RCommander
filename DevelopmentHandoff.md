@@ -1,3 +1,24 @@
+## 2026-12-12 — STAB.4-t5 OpenDocument originals
+
+Continued the approved Office sequence on
+`development/saturday-workspace-followup` from `3594080`. Selected ODT, ODS
+and ODP originals now reach the same progressive reader as PDF and OOXML.
+The native extractor uses heading sections, sheet ranges with cached values
+and formula source, and slides. It shares the existing source revision,
+document locations, and cancellation and disclosure paths.
+
+The five new viewer tests cover alternate prefixes, heading and slide order,
+sparse and repeated rows and cells, encryption, malformed XML, input limits
+and pinned revision. The application test checks all three formats through
+original selection and mock inference. Real Writer, Calc, Impress and
+password-protected Writer files produced locally with LibreOffice 26.8.3.1
+passed independent fixture checks through the public extraction API.
+[Commands, test counts and limitations](ImplementationStatus.md#2026-12-12--stab4-t5-opendocument-analysis-partial-stab4)
+
+The next implementation step is document-aware workspace journal persistence
+using the current revision and unit contracts. F3 Office text, optional OCR
+and native Windows PDF acceptance remain open.
+
 ## 2026-12-11 — a racy copy-collision test, and two findings it exposed
 
 The hosted Linux job on `506689d` failed in the plain file manager's collision

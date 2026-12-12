@@ -13,6 +13,66 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — STAB.4-t5 OpenDocument analysis (partial STAB.4)
+
+Continued `development/saturday-workspace-followup` from `3594080`.
+Selected ODT, ODS and ODP originals now use `rc_viewer::Document` and the
+existing progressive analysis schedule. ODT uses heading-based sections.
+ODS preserves named cell ranges, sparse row and column coordinates, stored
+values and formula expressions. ODP preserves slide order and includes empty
+slides in coverage. The existing document access and disclosure checks also
+apply to the new formats.
+
+The native reader parses `content.xml` from the revision-pinned copy and checks
+the manifest for encryption, including LibreOffice's `encrypted-package`.
+Parsing uses namespace URIs, rejects DTDs and unknown entities, checks
+cancellation, and bounds compressed input, inflated XML, text, units and
+spreadsheet repeats. It reads no external resources and evaluates no formulas.
+The dependency and toolchain minimum declarations are unchanged.
+[Design and format references](Docs/OfficeExtractionDesign-2026-12-11.md#opendocument-implementation-and-acceptance)
+
+On Linux x86_64 with Rust/Cargo 1.97.1, the five new viewer tests failed on
+`3594080` with the missing extractor and passed after implementation. The
+nested-heading case first failed against the new reader and then passed.
+The chat acceptance test exercises the selected original through the real
+application dispatch with an isolated mock provider for all three formats.
+The first workspace run caught a tool regression test that still expected a
+missing extractor for a damaged ODT. The test now requires the malformed-file
+diagnostic. The distinct missing-component diagnostic remains covered by the
+Poppler fixture.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 193 passed, plus 5 doctests, 0 failed or ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 18 passed, 0 failed or ignored |
+| `cargo test --locked -p rcommander --lib model::toolchat::document::tests` | 11 passed, 0 failed or ignored |
+| `cargo test --locked --workspace` | 3,553 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,530 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+The release build, Windows GNU cross-check and hosted workflow are pending.
+
+**Real local files.** With an isolated LibreOffice 26.8.3.1 profile on Linux,
+Writer saved an ODT with a Heading 1 paragraph and a Unicode body paragraph.
+Calc saved an ODS with values in A1/C1, formula `=C1*2` in C2, a marker at
+B401 and a second empty sheet. Impress saved an ODP with a text shape and a
+second empty slide. A standalone Rust harness called the public document API
+and verified the expected locations, values, cached formula and source, slide
+order and empty units. A password-protected Writer export returned
+`DocumentError::Encrypted`. All four real-file checks passed. The fixtures
+were created in a temporary directory. The author ran the checks.
+
+**Remaining acceptance.** F3 Office text, workspace document persistence,
+OCR and native Windows PDF acceptance remain open. The real OpenDocument files
+were read on Linux at the library boundary. Chat was exercised with mock
+inference and synthetic files. Comments, tracked-change data, speaker notes,
+charts, embedded objects and rendered fidelity are outside this text slice.
+The next ready slice should reuse the workspace journal and verify
+source-versioned document unit checkpoints through cancellation and restart.
+
+---
+
 ## 2026-12-11 — a racy copy-collision test made deterministic
 
 The hosted Linux job failed on `506689d` in

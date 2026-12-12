@@ -118,6 +118,11 @@ vyřadí uložené pokrytí a zjištění z probíhající analýzy. Analýza os
 vybraných zdrojů může pokračovat. Chcete-li zahrnout novou verzi PDF, vyberte
 ji a spusťte novou analýzu.
 
+U vybraných souborů DOCX a ODT chat uvádí pokrytí po sekcích vymezených
+nadpisy. U XLSX a ODS uvádí rozsahy buněk a u PPTX a ODP čísla snímků.
+RCommander získává jejich text místně. Analýza ODS může citovat uložené
+hodnoty buněk i vzorce. Vzorce se při čtení nevyhodnocují.
+
 Dokud zbývá nepřečtený obsah, volba **Shrnout dosud přečtené** sloučí
 potvrzená zjištění a označí odpověď ověřeným rozsahem. Po částečné
 odpovědi lze pokračovat ve čtení. Dřívější odpověď zůstane v chatu se svým

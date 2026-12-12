@@ -1,19 +1,18 @@
 # Office and OpenDocument extraction — design for STAB.4's next slices
 
-Status: **design, mostly implemented.** Slices t1 (the unit schedule), t2 (Word
-processing), t3 (workbooks) and t4 (presentations) are implemented and verified;
-the OpenDocument extractor (ODT/ODS/ODP) is not written, and neither is OCR.
-Their status entries record the evidence. Everything below about the
-unimplemented slices is still design.
+Status: **t1–t5 implemented for original-document analysis.** OCR, workspace
+document persistence and Office text in F3 remain open. See
+[ImplementationStatus.md](../ImplementationStatus.md) for per-slice evidence
+and platform coverage.
 
 Written 2026-12-11 on `development/saturday-workspace-followup` after the
 PDF extraction slice `e8d9ebd`. It records what was investigated, the
 decision the investigation supports, and how the work should be sliced, so
 the next session starts from evidence rather than from a guess.
 
-## Where STAB.4 stands
+## Baseline for the Office slices
 
-| Requirement (ImplementationPlan.md, STAB.4) | State 2026-12-11 |
+| Requirement (ImplementationPlan.md, STAB.4) | State before t5 |
 | --- | --- |
 | PDF text with page anchors and coverage | verified for real Poppler on Linux, synthetic documents |
 | Source-versioned ranges (a change invalidates) | verified at extraction, request and composition boundaries |
@@ -23,13 +22,10 @@ the next session starts from evidence rather than from a guess.
 | Optional OCR for scanned pages | not started |
 | Windows PDF acceptance | unverified; needs a Windows machine |
 
-`document_format_from_header` in `crates/rcommander/src/model/toolchat/document.rs`
-already classifies a ZIP container by extension into `DocumentFormat::{Docx,
-Xlsx, Pptx, Odt, Ods, Odp}`. Every one of them currently reports the
-`Component::OfficeExtractor` gap (`viewer.gap.office`) — a gap in *this
-build*, not in the owner's installation. The document contract they would
-produce (`Source`, `Block`, `LogicalLocation`, `Coverage`, `Unsupported`)
-already exists and is format-independent.
+The earlier PDF slice introduced the format-independent document contract.
+The application classifies ZIP containers by suffix and delegates validation to
+the reader. The document source, blocks, locations, coverage and refusals pass
+through the same contract for PDF, OOXML and OpenDocument.
 
 ## What was checked, and where the facts come from
 
@@ -109,18 +105,15 @@ counted in its own unit, `Unsupported::OcrRequired` never claimed (a container
 with no text layer is a *malformed or empty* document, not a scan), and
 `DocumentError` vocabulary shared with the PDF path.
 
-The extractor slices below are **not implemented**, except t2
-(`rc_viewer::DocxText`), t3 (`rc_viewer::XlsxText`) and t4
-(`rc_viewer::PptxText`), which are done end to end. t5 (ODT/ODS/ODP) remains
-design: its parts are `content.xml` in the same three units, and it is the one
-family this build still refuses with the office-extractor gap.
+The extractors use the shared `Document` entry point and the pinned source
+revision. OpenDocument stores the three body types in `content.xml`.
 
 | Slice | Format | Unit | Where the text is | Notes |
 | --- | --- | --- | --- | --- |
 | t2 | DOCX | section (heading-delimited) | `word/document.xml`: `<w:p>` with `<w:r>/<w:t>`, heading style in `<w:pPr><w:pStyle w:val="Heading1">`, tables as `<w:tbl>/<w:tr>/<w:tc>` | **implemented**: `rc_viewer::DocxText`; paragraph and table text is reliable, "section" is this build's own division by heading, and track-changes, footnotes, comments and hyperlinks are not extracted |
 | t3 | XLSX | sheet range | `xl/workbook.xml` (sheet names and order), `xl/sharedStrings.xml`, `xl/worksheets/sheetN.xml` (`<c>`/`<v>`/`<is>`) | **implemented**: `rc_viewer::XlsxText`, one unit per block of rows of one sheet named `Sheet2!A1:F200`; cached values only, gaps keep their columns, hidden sheets included and named |
 | t4 | PPTX | slide | `ppt/slides/slideN.xml`: `<a:t>` runs, in slide order from `ppt/presentation.xml` and its relationships | **implemented**: `rc_viewer::PptxText`; the presentation's order is followed rather than the member names, a slide's title is its first paragraph, and notes, charts and embedded objects are not extracted |
-| t5 | ODT/ODS/ODP | section / sheet range / slide | `content.xml`: `<text:h>`, `<text:p>`, `<table:table>`, `<draw:page>` | Same units as the OOXML family; ODF keeps text and tables in one member |
+| t5 | ODT/ODS/ODP | section / sheet range / slide | `content.xml`: `<text:h>`, `<text:p>`, `<table:table>`, `<draw:page>` | **Implemented** with `rc_viewer::OdfText`: heading-based sections, cell ranges with stored values and formula source, and slides in document order |
 
 ## Bounds and refusals the extractors must keep
 
@@ -144,17 +137,45 @@ family this build still refuses with the office-extractor gap.
 * Cancellation is checked between members and between units; the deadline
   discipline is the one the PDF path already uses.
 
+## OpenDocument implementation and acceptance
+
+The reader matches ODF namespace URIs through the pinned `quick-xml` 0.41.0
+`NsReader`. It validates the document-content root and the expected body,
+checks the manifest for content encryption, and then reads the selected
+package's visible text. The 256 MiB snapshot limit, 64 MiB uncompressed
+content limit, 2 MiB manifest limit, 1 MiB per unit, 64 MiB retained text and
+labels, 16,384 units, XML depth and event limits, and 30-second extraction
+deadline bound the work. Cancellation is checked during inflation, XML parsing
+and repeated row expansion. Empty spreadsheet rows advance the coordinates
+without expansion when they fall outside a populated range. A workbook
+retains a unit for each empty sheet.
+
+ODT includes ordinary headings and paragraphs and text inside supported lists
+and tables. ODS includes cached values and stored formula expressions without
+calculation. ODP includes shape and table text and preserves empty slide
+positions. Comments, tracked-change data, speaker notes, charts, embedded
+objects, layout fidelity and rendered appearance are outside this text slice.
+The workspace journal and F3 text view need separate integration.
+
+The ODF 1.3 package and schema standards (OASIS, 27 April 2021, consulted
+2026-12-12) specify the manifest encryption metadata, element namespaces and
+repeated spreadsheet cells/rows. Live local acceptance additionally checked
+LibreOffice 26.8.3.1 output, including its whole-package encryption entry, on
+Linux. The namespace resolver API was checked against the locally installed
+0.41.0 crate and compiled. [ODF 1.3 packages](https://docs.oasis-open.org/office/OpenDocument/v1.3/OpenDocument-v1.3-part2-packages.html)
+[ODF 1.3 schema](https://docs.oasis-open.org/office/OpenDocument/v1.3/OpenDocument-v1.3-part3-schema.html)
+
 ## Test strategy
 
-Fixtures are written by the tests themselves — a small ZIP writer produces a
-`[Content_Types].xml` and the one member each format needs — so a reader can
-see exactly what is being parsed, and no binary fixture is committed. Real
-owner documents, LibreOffice-produced files and files with tracked changes,
-footnotes, comments or embedded objects are **unverified** by such tests and
-must be listed as unverified until someone reads one. The three-pack locale
-copy needs one new sentence per unit and per refusal.
+Synthetic ZIP fixtures cover normal reading, alternate namespace prefixes,
+empty units, sparse coordinates, coverage, revision binding, cancellation,
+malformed XML, entity refusal and oversized expansion. A chat integration
+fixture exercises each ODF family through the existing progressive schedule
+and mock inference. Real Linux files saved through LibreOffice Writer, Calc
+and Impress supplement the synthetic fixtures. See the status for the
+remaining platform and UI acceptance.
 
-## A shared fragility the three readers have
+## Namespace-prefix limitation in the OOXML readers
 
 The Word, workbook and presentation readers match the element names the producing
 applications write — `w:p` and `w:pStyle`, `row` and `c`, `p:sp` and `a:p`, and

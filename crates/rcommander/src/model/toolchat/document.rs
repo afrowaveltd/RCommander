@@ -48,9 +48,8 @@ pub(super) const MAX_CALL_BYTES: usize = 8 * 1024;
 
 /// What a path's own bytes say it is, which is the only reliable answer.
 ///
-/// The extension is consulted only to name a container the application recognizes but cannot yet
-/// read: "this is a Word document and there is no extractor yet" is honest, while handing it to the
-/// text reader is not. Magic wins over the name for the formats that do have an extractor.
+/// The ZIP signature alone cannot distinguish the Office families. The extension selects a
+/// candidate and the reader checks that the package holds the expected document content.
 pub(crate) fn document_format(path: &Path) -> Option<DocumentFormat> {
     let mut head = [0u8; 8];
     let read = {
@@ -74,23 +73,9 @@ fn document_format_from_header(path: &Path, head: &[u8]) -> Option<DocumentForma
     if head.starts_with(b"%PDF-") {
         return Some(DocumentFormat::Pdf);
     }
-    // A zip container: the Office and OpenDocument families. Their structure needs the extractor
-    // that does not exist yet, so the extension names the format and the gap is reported honestly.
     if head.starts_with(b"PK\x03\x04") {
-        return match path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("docx") => Some(DocumentFormat::Docx),
-            Some("xlsx") => Some(DocumentFormat::Xlsx),
-            Some("pptx") => Some(DocumentFormat::Pptx),
-            Some("odt") => Some(DocumentFormat::Odt),
-            Some("ods") => Some(DocumentFormat::Ods),
-            Some("odp") => Some(DocumentFormat::Odp),
-            _ => None,
-        };
+        let format = DocumentFormat::from_suffix(path.extension()?.to_str()?)?;
+        return (format != DocumentFormat::Pdf).then_some(format);
     }
     None
 }
@@ -1318,9 +1303,8 @@ mod tests {
         // A presentation this build does read, damaged: the damage is the document's problem.
         let damaged_deck = dir.path().join("deck.pptx");
         std::fs::write(&damaged_deck, b"PK\x03\x04 zipped").unwrap();
-        // The one family this build recognises but does not read yet.
-        let odt = dir.path().join("notes.odt");
-        std::fs::write(&odt, b"PK\x03\x04 zipped").unwrap();
+        let damaged_odt = dir.path().join("notes.odt");
+        std::fs::write(&damaged_odt, b"PK\x03\x04 zipped").unwrap();
         let targets = vec![
             (broken.to_string_lossy().into_owned(), broken.clone()),
             (
@@ -1335,7 +1319,10 @@ mod tests {
                 damaged_deck.to_string_lossy().into_owned(),
                 damaged_deck.clone(),
             ),
-            (odt.to_string_lossy().into_owned(), odt.clone()),
+            (
+                damaged_odt.to_string_lossy().into_owned(),
+                damaged_odt.clone(),
+            ),
         ];
         let documents = ApprovedDocuments::classify(&targets);
         assert!(!documents.is_empty());
@@ -1382,9 +1369,12 @@ mod tests {
             "{deck_error}"
         );
         let odt_error = documents
-            .call(TOOL, &json!({"path": odt.to_string_lossy()}))
-            .expect_err("a format this build does not read cannot be read");
-        assert!(odt_error.contains("viewer.gap.office"), "{odt_error}");
+            .call(TOOL, &json!({"path": damaged_odt.to_string_lossy()}))
+            .expect_err("a damaged OpenDocument text file cannot be read");
+        assert!(
+            odt_error.contains("viewer.document.malformed"),
+            "{odt_error}"
+        );
     }
 
     /// A Word document with no text is empty, not a scan: the reader never asks for OCR.

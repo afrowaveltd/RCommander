@@ -49,7 +49,7 @@ pub const MAX_WORKBOOK_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// A spreadsheet can be tall; the schedule reads it in contiguous blocks of this many rows so a
 /// finding is attributed to a range a person can find. The text bound still decides the real size —
 /// this is only the granularity.
-pub const ROWS_PER_UNIT: u32 = 200;
+pub(crate) const ROWS_PER_UNIT: u32 = 200;
 
 /// An open workbook, divided into sheet ranges.
 #[derive(Debug)]
@@ -575,7 +575,7 @@ fn column_index(reference: &str) -> Option<u32> {
 }
 
 /// The letters of a column number, the way a spreadsheet names it.
-fn column_letters(mut column: u32) -> String {
+pub(crate) fn column_letters(mut column: u32) -> String {
     let mut letters = Vec::new();
     while column > 0 {
         let remainder = ((column - 1) % 26) as u8;
