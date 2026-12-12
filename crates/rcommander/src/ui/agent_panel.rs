@@ -290,12 +290,25 @@ pub fn show(ctx: &Context, model: &mut Model, ui_state: &mut AgentUi, palette: &
                             ))
                             .id_salt(("mcp_trust", server_index))
                             .show(ui, |ui| {
+                                if catalogue.tools.iter().any(|tool| {
+                                    rc_core::mcptools::craft::GatewayTool::from_name(&tool.name)
+                                        .is_some()
+                                }) {
+                                    ui.hyperlink_to(
+                                        RichText::new(model.t("mcp.craft.credit")).small(),
+                                        rc_core::mcptools::craft::PROJECT_URL,
+                                    );
+                                }
                                 for tool in &catalogue.tools {
                                     ui.horizontal(|ui| {
+                                        use rc_core::mcptools::{ToolTrust, craft::GatewayTool};
+                                        let (danger, effective_trust) =
+                                            tool.dispatch_policy(catalogue.trust);
+                                        let gateway_tool = GatewayTool::from_name(&tool.name);
                                         ui.label(RichText::new(&tool.name).monospace());
                                         // The danger estimate is explained, not just coloured: the
                                         // reason is the whole argument for asking.
-                                        let (colour, label) = match tool.danger {
+                                        let (colour, label) = match danger {
                                             rc_core::mcptools::Danger::ReadOnly => {
                                                 (palette.archive, model.t("mcp.danger.read"))
                                             }
@@ -310,16 +323,21 @@ pub fn show(ctx: &Context, model: &mut Model, ui_state: &mut AgentUi, palette: &
                                             }
                                         };
                                         ui.label(RichText::new(label).small().color(colour))
-                                            .on_hover_text(&tool.reason);
+                                            .on_hover_text(tool.dispatch_reason());
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 for trust in [
-                                                    rc_core::mcptools::ToolTrust::Deny,
-                                                    rc_core::mcptools::ToolTrust::Ask,
-                                                    rc_core::mcptools::ToolTrust::Allow,
+                                                    ToolTrust::Deny,
+                                                    ToolTrust::Ask,
+                                                    ToolTrust::Allow,
                                                 ] {
-                                                    let chosen = tool.trust == trust;
+                                                    if gateway_tool.is_some_and(|gateway| {
+                                                        !gateway.supports_standing_trust(trust)
+                                                    }) {
+                                                        continue;
+                                                    }
+                                                    let chosen = effective_trust == trust;
                                                     let label = match trust {
                                                         rc_core::mcptools::ToolTrust::Allow => {
                                                             model.t("mcp.trust.allow")

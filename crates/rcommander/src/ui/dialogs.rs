@@ -3045,17 +3045,32 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                         .small()
                         .color(palette.hidden),
                 );
+                if server.tools.iter().any(|tool| {
+                    rc_core::mcptools::craft::GatewayTool::from_name(&tool.name).is_some()
+                }) {
+                    ui.hyperlink_to(
+                        egui::RichText::new(model.t("mcp.craft.credit")).small(),
+                        rc_core::mcptools::craft::PROJECT_URL,
+                    );
+                }
                 for tool in &server.tools {
                     ui.horizontal(|ui| {
+                        use rc_core::mcptools::{ToolTrust, craft::GatewayTool};
+                        let (danger, effective_trust) = tool.dispatch_policy(server.trust);
+                        let gateway_tool = GatewayTool::from_name(&tool.name);
                         ui.label(egui::RichText::new(&tool.name).monospace().small());
                         ui.label(
-                            egui::RichText::new(model.mcp_danger_label(tool.danger))
+                            egui::RichText::new(model.mcp_danger_label(danger))
                                 .small()
                                 .color(palette.hidden),
-                        );
+                        )
+                        .on_hover_text(tool.dispatch_reason());
                         // Why the estimate came out the way it did, so an unrecognised tool is
                         // described honestly instead of being presented as harmless.
-                        if tool.danger.needs_confirmation() && !tool.reason.is_empty() {
+                        if gateway_tool.is_none()
+                            && danger.needs_confirmation()
+                            && !tool.reason.is_empty()
+                        {
                             ui.label(
                                 egui::RichText::new(format!("({})", tool.reason))
                                     .small()
@@ -3063,18 +3078,19 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                             );
                         }
                         for (trust, label) in [
-                            (
-                                rc_core::mcptools::ToolTrust::Allow,
-                                model.t("mcp.trust.allow"),
-                            ),
-                            (rc_core::mcptools::ToolTrust::Ask, model.t("mcp.trust.ask")),
-                            (
-                                rc_core::mcptools::ToolTrust::Deny,
-                                model.t("mcp.trust.deny"),
-                            ),
+                            (ToolTrust::Allow, model.t("mcp.trust.allow")),
+                            (ToolTrust::Ask, model.t("mcp.trust.ask")),
+                            (ToolTrust::Deny, model.t("mcp.trust.deny")),
                         ] {
-                            if ui.selectable_label(tool.trust == trust, label).clicked()
-                                && tool.trust != trust
+                            if gateway_tool
+                                .is_some_and(|gateway| !gateway.supports_standing_trust(trust))
+                            {
+                                continue;
+                            }
+                            if ui
+                                .selectable_label(effective_trust == trust, label)
+                                .clicked()
+                                && effective_trust != trust
                             {
                                 tool_change =
                                     Some((server.server.clone(), tool.name.clone(), trust));
@@ -5272,15 +5288,16 @@ fn agent_approval(
             action = DialogAction::Close;
         }
         // The permanent answer is the red one: it is the only click that changes the settings.
-        if ui
-            .add(
-                egui::Button::new(
-                    egui::RichText::new(model.t("agent.approval.allow_always"))
-                        .color(palette.warning),
+        if state.allow_always
+            && ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(model.t("agent.approval.allow_always"))
+                            .color(palette.warning),
+                    )
+                    .fill(palette.status_background),
                 )
-                .fill(palette.status_background),
-            )
-            .clicked()
+                .clicked()
         {
             state.confirming_always = true;
             state.typed.clear();

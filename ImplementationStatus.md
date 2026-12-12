@@ -13,6 +13,67 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.3 Craft lookup approval (partial)
+
+Continued from `7455859` on `development/saturday-workspace-followup`.
+Broker-routed `craft_find_tools` and `craft_describe_tool` count as
+execution and each requires one-time approval. Search selects one named app.
+The approval shows the requested app, or app and tool for a description.
+The broker applies the profile ceiling and explicit denies, and correlates
+approval and denial records with a hash of the lookup target. The hash omits
+the search query and other arguments.
+The host recognizes these wire names even under a different configured server
+alias. The MCP transport still checks the exact live gateway definition
+before forwarding an approved lookup.
+
+The MCP catalogue and chat offer use this rule for existing saved definitions,
+including old records with standing approval. The chat can offer a lookup
+with a one-time decision, and the MCP trust views display the effective
+settings and link to the Craft gateway project. The broker denies the raw
+`craft_call_tool` dispatch while the application cannot bind the reviewed
+nested definition to the call.
+
+**Upstream contract, reviewed 2026-12-12.** At revision `145a4f1c9c6b`, a
+tool lookup can start an app server. An unscoped search can start every
+configured app. The gateway normalizes the app ID, and the registry
+specifies the ID alphabet and length. Nested execution checks the app's tool
+list for a name even if the app restarts between lookup and dispatch.
+[Gateway implementation](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/mod.rs)
+[Gateway tool definitions](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/tools.rs)
+[Craft app registry](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-agents/src/lib.rs)
+[MCP tool names](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool-names)
+
+**Test-first evidence.** Both broker tests failed on the original code.
+A standing allowance reached the transport as a read, and a search without
+an app reached it too. The broker tests now cover approval, the execution
+ceiling, explicit denial, fan-out and raw nested dispatch. A real, isolated
+stdio fixture with inert responses exercises chat, the catalogue and the
+live definition check. After three questions on one gateway, only the one
+approved lookup appears in the peer's call log. The other app is declined
+and a standing answer to a later lookup gives no approval.
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 13 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 20 passed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 71 passed |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked --workspace` | 3,651 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,628 passed, 0 failed, 22 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+
+The implementation author ran the local checks on Linux x86-64 with Rust
+and Cargo 1.97.1 and isolated profiles. The 22 ignored entries are opt-in
+fixtures and the provider recovery child helper. Remaining gates are
+tracked against this source revision.
+
+The fixture runs the MCP protocol against a local test peer. TR.3 still
+needs a nested execution route with revision binding, resource checks and
+real Craft acceptance. The human-operated MCP panel has a direct Run action
+outside the chat broker.
+
+---
+
 ## 2026-12-12 — Windows provider recovery fixtures compile again
 
 The Windows GNU all-targets check at `7d14b6f` reproduced errors E0433 and

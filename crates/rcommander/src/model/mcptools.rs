@@ -20,15 +20,30 @@ impl Model {
     /// The tools the model may be offered from a server: everything not denied.
     pub fn mcp_available_tools(&self, server: &str) -> Vec<ToolRecord> {
         self.mcp_catalogue(server)
-            .map(|record| record.available().into_iter().cloned().collect())
+            .map(|record| {
+                record
+                    .available()
+                    .into_iter()
+                    .cloned()
+                    .map(|mut tool| {
+                        (tool.danger, tool.trust) = tool.dispatch_policy(record.trust);
+                        tool
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     /// True when the catalogue allows the model to call this tool without asking.
     pub fn mcp_tool_allowed(&self, server: &str, tool: &str) -> bool {
         self.mcp_catalogue(server)
-            .and_then(|record| record.tools.iter().find(|entry| entry.name == tool))
-            .map(|entry| entry.trust == ToolTrust::Allow)
+            .and_then(|record| {
+                record
+                    .tools
+                    .iter()
+                    .find(|entry| entry.name == tool)
+                    .map(|entry| entry.dispatch_policy(record.trust).1 == ToolTrust::Allow)
+            })
             .unwrap_or(false)
     }
 
@@ -38,8 +53,13 @@ impl Model {
     /// in an upgrade cannot widen what the model can do without a human clicking.
     pub fn mcp_tool_asks(&self, server: &str, tool: &str) -> bool {
         self.mcp_catalogue(server)
-            .and_then(|record| record.tools.iter().find(|entry| entry.name == tool))
-            .map(|entry| entry.trust.asks())
+            .and_then(|record| {
+                record
+                    .tools
+                    .iter()
+                    .find(|entry| entry.name == tool)
+                    .map(|entry| entry.dispatch_policy(record.trust).1.asks())
+            })
             .unwrap_or(true)
     }
 
@@ -120,9 +140,13 @@ impl Model {
 
     /// The danger the catalogue estimated for a tool.
     pub fn mcp_tool_danger(&self, server: &str, tool: &str) -> Option<Danger> {
-        self.mcp_catalogue(server)
-            .and_then(|record| record.tools.iter().find(|entry| entry.name == tool))
-            .map(|entry| entry.danger)
+        self.mcp_catalogue(server).and_then(|record| {
+            record
+                .tools
+                .iter()
+                .find(|entry| entry.name == tool)
+                .map(|entry| entry.dispatch_policy(record.trust).0)
+        })
     }
 }
 

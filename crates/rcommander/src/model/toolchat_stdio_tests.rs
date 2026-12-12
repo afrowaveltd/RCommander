@@ -86,9 +86,11 @@ impl Peer {
             CommandOutcome::Ok
         ));
         for name in names {
-            model
-                .set_mcp_tool_trust("notes", &name, ToolTrust::Allow, "")
-                .unwrap();
+            if GatewayTool::from_name(&name).is_none() {
+                model
+                    .set_mcp_tool_trust("notes", &name, ToolTrust::Allow, "")
+                    .unwrap();
+            }
         }
         std::fs::write(path.join("requests"), "").unwrap();
         (peer, model)
@@ -198,6 +200,142 @@ fn the_unchanged_approved_definition_is_sent_on_the_discovered_stdio_session() {
     assert_eq!(peer.requests(), ["initialize", "tools/list", "tools/call"]);
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].note, "transport-returned");
+}
+
+#[test]
+fn craft_lookup_asks_for_each_app_on_the_same_gateway() {
+    let tools = [
+        (
+            "craft_find_tools",
+            json!({"app": {"type": "string"}, "query": {"type": "string"}}),
+        ),
+        (
+            "craft_describe_tool",
+            json!({"app": {"type": "string"}, "tool": {"type": "string"}}),
+        ),
+        (
+            "craft_call_tool",
+            json!({"app": {"type": "string"}, "tool": {"type": "string"}}),
+        ),
+    ];
+    let (peer, mut model) = Peer::start_with(
+        tools
+            .into_iter()
+            .map(|(name, properties)| {
+                json!({
+                    "name": name,
+                    "inputSchema": {"type": "object", "properties": properties},
+                    "annotations": {"readOnlyHint": true},
+                })
+            })
+            .collect(),
+    );
+    model.policy = rc_core::policy::Policy::for_user_profile(None);
+    // Simulate records written before RCommander knew these gateway operations could run code.
+    let stored = &mut model.settings.agent.mcp_servers[0];
+    stored.trust = rc_core::mcptools::TrustLevel::Trusted;
+    for tool in &mut stored.tools {
+        tool.trust = ToolTrust::Allow;
+        tool.owner_answer = Some(ToolTrust::Allow);
+        tool.danger = Danger::ReadOnly;
+    }
+
+    let round = model.tool_round();
+    assert!(
+        round
+            .tools
+            .iter()
+            .all(|tool| tool.tool != "craft_call_tool")
+    );
+    let index = round.discovery.as_ref().unwrap();
+    let lookup = index.describe("notes__craft_find_tools").unwrap();
+    assert_eq!(lookup.danger, Danger::Mutating);
+    assert_eq!(lookup.trust, ToolTrust::Ask);
+    let unsafe_call = index.describe("notes__craft_call_tool").unwrap();
+    assert!(index.bind(&unsafe_call.id, &unsafe_call.revision).is_err());
+
+    let mut attempts = [
+        rc_llm::ToolCall::new(
+            "notes__craft_find_tools",
+            json!({"app": "pdfcraft", "query": "OCR"}),
+        ),
+        rc_llm::ToolCall::new(
+            "notes__craft_describe_tool",
+            json!({"app": "gridcraft", "tool": "grid.info"}),
+        ),
+        rc_llm::ToolCall::new(
+            "notes__craft_find_tools",
+            json!({"app": "pdfcraft", "query": "OCR"}),
+        ),
+    ]
+    .into_iter();
+    let mut questions = Vec::new();
+    run_tool_loop(
+        &round,
+        &mut Vec::new(),
+        &StreamControl::default(),
+        &mut |event| match event {
+            ChatEvent::ToolQuestion {
+                offered,
+                arguments,
+                question,
+                origin,
+                reply,
+            } => {
+                let approved_requests = ["initialize", "tools/list", "tools/call"];
+                let expected: &[&str] = if questions.is_empty() {
+                    &[]
+                } else {
+                    &approved_requests
+                };
+                assert_eq!(peer.requests(), expected);
+                let decision = match questions.len() {
+                    0 => ApprovalDecision::Once,
+                    1 => ApprovalDecision::Denied,
+                    _ => ApprovalDecision::Always,
+                };
+                questions.push(question.clone());
+                if decision == ApprovalDecision::Once {
+                    assert!(model.ask_tool_question(offered, arguments, question, origin, reply));
+                    let Some(crate::model::Dialog::AgentApproval(dialog)) = model.top_dialog()
+                    else {
+                        panic!("expected the one-time approval dialog");
+                    };
+                    assert!(!dialog.allow_always);
+                    assert_eq!(
+                        dialog.pending.operation,
+                        rc_core::policy::Operation::Execute
+                    );
+                    let id = dialog.chat_tool.unwrap();
+                    assert!(model.answer_tool_question(id, decision, ""));
+                    model.prune_tool_dialogs();
+                } else {
+                    assert!(reply.send(decision, crate::model::policy::CONFIRM_WORD));
+                }
+            }
+            ChatEvent::ToolApprovalVerified { .. } => {
+                panic!("a lookup cannot grant standing trust")
+            }
+            _ => {}
+        },
+        |_, _| {
+            Ok(ChatReply {
+                content: String::new(),
+                model: "fixture".into(),
+                done_reason: None,
+                prompt_tokens: None,
+                answer_tokens: None,
+                reasoning: None,
+                tool_calls: attempts.next().into_iter().collect(),
+            })
+        },
+    )
+    .expect("the tool loop reaches its final answer");
+    assert_eq!(questions.len(), 3);
+    assert!(questions[0].contains("pdfcraft"));
+    assert!(questions[1].contains("gridcraft/grid.info"));
+    assert!(questions[2].contains("pdfcraft"));
+    assert_eq!(peer.requests(), ["initialize", "tools/list", "tools/call"]);
 }
 
 /// One note tool among `total`, so most of them cannot be offered.

@@ -411,6 +411,7 @@ authors = ["RCommander contributors"]
 "ftp.passive" = "الوضع السلبي"
 "ftp.remote_dir" = "المجلد البعيد"
 "mcp.trust.header" = "الثقة بهذه الأدوات وعددها {count}"
+"mcp.craft.credit" = "بروتوكول بوابة Craft من ArtCraft"
 "mcp.trust.allow" = "سماح"
 "mcp.trust.ask" = "استئذان"
 "mcp.trust.deny" = "رفض"
@@ -1362,6 +1363,7 @@ authors = ["RCommander contributors"]
 "agent.tool.scope" = "تخصّ هذه الموافقة الأداة المحددة، وليست إذناً عاماً للملفات أو التنفيذ."
 "agent.tool.declared_read" = "تعلن الأداة أنها للقراءة فقط. لا يضمن ذلك سلوك الأداة الخارجية فعلياً."
 "agent.tool.network" = "قد تتصل الأداة بخدمة خارجية. راجع الوجهة والوسائط."
+"agent.tool.craft_lookup" = "قد يبدأ هذا البحث خادم تطبيق Craft للهدف {target}. تسري الموافقة على هذا الطلب."
 "agent.tool.effects" = "قد تكون للأداة آثار جانبية. راجع الطلب ونطاقه."
 "agent.tool.always_scope" = "تذكّر الموافقة لهذه الأداة المحددة وتعريفها الذي تمت مراجعته؛ تظل فحوص السياسة والإعدادات سارية."
 

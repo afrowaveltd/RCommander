@@ -1,3 +1,19 @@
+## 2026-12-12 — TR.3 approves a Craft tool lookup for one app
+
+Continued from `7455859` on `development/saturday-workspace-followup`.
+In agent chat, asking Craft for a live tool or its definition can start an
+app server. The broker now requires the app ID and a fresh approval for that
+lookup. The existing MCP settings, capability catalogue and approval dialog
+show the effective decision even when a profile previously saved an
+allowance. A local stdio peer records one call after approval and zero calls
+for two later requests on that same gateway.
+
+**Next.** Bind the reviewed nested schema through dispatch before enabling
+`craft_call_tool`. The current gateway validates presence by name after
+restart. Continue with a version-bound call path and existing resource and
+execution policy, then test refusal for an app or schema change on the same
+gateway. See the [Craft lookup verification record](ImplementationStatus.md#2026-12-12--tr3-craft-lookup-approval-partial).
+
 ## 2026-12-12 — TR.3 begins with a PDF OCR offer
 
 Resumed from DeepSeek's `8a74702` on

@@ -442,6 +442,7 @@ authors = ["RCommander contributors"]
 
 # Agent (vestavěný asistent) ------------------------------------------------
 "mcp.trust.header" = "Důvěra pro {count} nástrojů"
+"mcp.craft.credit" = "Protokol brány Craft od ArtCraftu"
 "mcp.trust.allow" = "povolit"
 "mcp.trust.ask" = "zeptat se"
 "mcp.trust.deny" = "zakázat"
@@ -1415,6 +1416,7 @@ authors = ["RCommander contributors"]
 "agent.tool.scope" = "Povolujete uvedený nástroj, nikoli obecný přístup k souborům nebo spouštění programů."
 "agent.tool.declared_read" = "Nástroj deklaruje pouze čtení. U externího nástroje to není záruka jeho skutečného chování."
 "agent.tool.network" = "Nástroj může kontaktovat externí službu. Zkontrolujte cíl a argumenty."
+"agent.tool.craft_lookup" = "Toto vyhledání může spustit server aplikace Craft pro {target}. Schválení platí pro tento požadavek."
 "agent.tool.effects" = "Nástroj může mít vedlejší účinky. Zkontrolujte požadavek a jeho rozsah."
 "agent.tool.always_scope" = "Zapamatovat povolení tohoto konkrétního nástroje a jeho ověřené definice; kontroly politiky a konfigurace nadále platí."
 

@@ -72,6 +72,111 @@ fn mutating_call() -> ToolCallRequest {
 }
 
 #[test]
+fn craft_discovery_with_standing_trust_still_asks_to_start_the_named_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let request = ToolCallRequest {
+        danger: Some(Danger::ReadOnly),
+        trust: ToolTrust::Allow,
+        ..ToolCallRequest::new(
+            "craft-lookup",
+            "craft",
+            "craft_find_tools",
+            serde_json::json!({"app": "pdfcraft", "query": "OCR"}),
+        )
+    };
+    let outcome = broker.call(&permissive(), &mut log, &request, 1_795_780_800);
+    let ToolOutcome::NeedsApproval { question, receipt } = outcome else {
+        panic!("Craft discovery may launch an app, got {outcome:?}");
+    };
+    assert!(question.contains("pdfcraft"), "{question}");
+    assert_eq!(receipt.checked, [Operation::Execute]);
+    assert_eq!(broker.transport().call_count(), 0);
+
+    let approved = ToolCallRequest {
+        approved_once: true,
+        ..request
+    };
+    assert!(
+        broker
+            .call(&permissive(), &mut log, &approved, 1_795_780_800)
+            .called()
+    );
+    assert_eq!(broker.transport().call_count(), 1);
+    assert_eq!(
+        broker.transport().calls.lock().unwrap()[0].2,
+        approved.arguments
+    );
+    let events = log.read();
+    let scope = rc_core::transaction::hash_bytes(b"pdfcraft");
+    assert!(events[0].note.contains(&scope));
+    assert!(events[1].note.contains(&scope));
+    assert_eq!(events[2].note, "transport-returned");
+}
+
+#[test]
+fn craft_fanout_and_unbound_nested_dispatch_are_denied_before_the_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    for (tool, arguments) in [
+        ("craft_find_tools", serde_json::json!({"query": "OCR"})),
+        (
+            "craft_describe_tool",
+            serde_json::json!({"app": "  ", "tool": "recognize"}),
+        ),
+        (
+            "craft_call_tool",
+            serde_json::json!({"app": "pdfcraft", "tool": "recognize", "arguments": {}}),
+        ),
+    ] {
+        let request = ToolCallRequest {
+            danger: Some(Danger::ReadOnly),
+            trust: ToolTrust::Allow,
+            approved_once: true,
+            ..ToolCallRequest::new("craft-unresolved", "craft", tool, arguments)
+        };
+        assert!(
+            matches!(
+                broker.call(&permissive(), &mut log, &request, 1_795_780_800),
+                ToolOutcome::Denied { .. }
+            ),
+            "{tool}"
+        );
+    }
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn craft_lookup_with_once_approval_still_obeys_policy_and_an_explicit_deny() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let mut request = ToolCallRequest {
+        danger: Some(Danger::ReadOnly),
+        trust: ToolTrust::Allow,
+        approved_once: true,
+        ..ToolCallRequest::new(
+            "craft-lookup",
+            "craft",
+            "craft_describe_tool",
+            serde_json::json!({"app": "pdfcraft", "tool": "pdf.info"}),
+        )
+    };
+    assert!(matches!(
+        broker.call(&Policy::restrictive(), &mut log, &request, 1_795_780_800),
+        ToolOutcome::Denied { .. }
+    ));
+    request.trust = ToolTrust::Deny;
+    assert!(matches!(
+        broker.call(&permissive(), &mut log, &request, 1_795_780_800),
+        ToolOutcome::Denied { .. }
+    ));
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
 fn a_permitted_read_tool_runs_and_returns_a_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = audit(&dir);

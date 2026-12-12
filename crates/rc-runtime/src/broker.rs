@@ -21,6 +21,7 @@
 //! "why did the model not do that?" after the fact.
 
 use rc_core::audit::{AuditLog, Verdict};
+use rc_core::mcptools::craft::GatewayTool;
 use rc_core::mcptools::{Danger, ToolTrust};
 use rc_core::policy::{Decision as PolicyDecision, Denial, Operation, Policy, Request};
 use serde_json::Value;
@@ -41,6 +42,8 @@ pub struct ToolCallRequest {
     pub reaches_network: bool,
     /// The owner's standing answer for this tool, including the implicit "ask" of an unknown one.
     pub trust: ToolTrust,
+    /// The host received the owner's one-time approval for these exact arguments.
+    pub approved_once: bool,
     /// Which model proposed the call.
     pub model: String,
     /// Provider connection resolved by the dispatcher, when the call came from routed chat.
@@ -63,6 +66,7 @@ impl ToolCallRequest {
             danger: None,
             reaches_network: false,
             trust: ToolTrust::Ask,
+            approved_once: false,
             model: "model".to_string(),
             connection_id: None,
         }
@@ -383,9 +387,13 @@ impl<T: ToolTransport> ToolBroker<T> {
         admit: impl FnOnce() -> Result<(), Denial>,
     ) -> ToolOutcome {
         let now = clock();
-        let declared =
+        let gateway_tool = GatewayTool::from_name(&request.tool);
+        let declared = if gateway_tool.is_some() {
+            None
+        } else {
             self.transport
-                .declared_effect(&request.server, &request.tool, &request.arguments);
+                .declared_effect(&request.server, &request.tool, &request.arguments)
+        };
         let operations = match &declared {
             Some(effect) => {
                 let mut operations = vec![effect.operation];
@@ -394,7 +402,10 @@ impl<T: ToolTransport> ToolBroker<T> {
                 }
                 operations
             }
-            None => operations_for(request.danger, request.reaches_network),
+            None => operations_for(
+                gateway_tool.map(GatewayTool::danger).or(request.danger),
+                request.reaches_network,
+            ),
         };
         let label = request.label();
         let mut receipt = ToolReceipt {
@@ -427,6 +438,20 @@ impl<T: ToolTransport> ToolBroker<T> {
             }
             ToolTrust::Ask | ToolTrust::Allow => {}
         }
+        let gateway_target = match gateway_tool
+            .map(|tool| tool.lookup_target(&request.arguments))
+            .transpose()
+        {
+            Ok(target) => target,
+            Err(message) => {
+                let denial = Denial {
+                    reason: rc_core::policy::DenialReason::Denied,
+                    message: message.into(),
+                };
+                Self::record(audit, request, "tool", Verdict::Denied, message);
+                return ToolOutcome::Denied { denial, receipt };
+            }
+        };
         // 2. The profile ceiling and hard policy denials cannot be overridden by
         // a tool answer. Check them before offering any approval dialog.
         let check_policy =
@@ -438,12 +463,17 @@ impl<T: ToolTransport> ToolBroker<T> {
                 return ToolOutcome::Denied { denial, receipt };
             }
         };
-        if request.trust == ToolTrust::Ask {
-            let question = format!(
+        if !request.approved_once && (request.trust == ToolTrust::Ask || gateway_target.is_some()) {
+            let mut question = format!(
                 "May {} run “{label}” on “{}”?",
                 request.origin(),
                 request.server
             );
+            if let Some(target) = &gateway_target {
+                question.push_str(&format!(
+                    " This lookup may start the Craft app server for “{target}”."
+                ));
+            }
             receipt.verdict = Verdict::NeedsApproval;
             Self::record(
                 audit,
@@ -480,6 +510,7 @@ impl<T: ToolTransport> ToolBroker<T> {
         receipt.verdict = verdict;
         receipt.called = true;
         let note = match &receipt.grant {
+            _ if request.approved_once => "the owner approved this request once".to_string(),
             Some(grant) => format!("permitted by grant {grant}"),
             None => "permitted by the owner's tool permission".to_string(),
         };
@@ -547,13 +578,21 @@ impl<T: ToolTransport> ToolBroker<T> {
         verdict: Verdict,
         note: &str,
     ) {
+        let scoped_note = (operation == "tool")
+            .then(|| GatewayTool::from_name(&request.tool))
+            .flatten()
+            .and_then(|tool| tool.lookup_target(&request.arguments).ok())
+            .map(|target| {
+                let fingerprint = rc_core::transaction::hash_bytes(target.as_bytes());
+                format!("{note} (Craft lookup target {fingerprint})")
+            });
         audit.record(
             &request.origin(),
             &format!("{operation}:{}", request.tool),
             &request.request_id,
             &format!("mcp:{}", request.server),
             verdict,
-            note,
+            scoped_note.as_deref().unwrap_or(note),
         );
     }
 }

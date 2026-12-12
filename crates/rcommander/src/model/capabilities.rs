@@ -22,6 +22,7 @@
 //! Nothing here offers, authorizes or runs anything: it is the index the discovery tools read.
 
 use rc_core::capabilities::{CapabilityIndex, CapabilityRecord, Locality, Readiness};
+use rc_core::mcptools::craft::GatewayTool;
 use rc_core::mcptools::{Danger, ToolTrust};
 
 use super::Model;
@@ -113,6 +114,7 @@ impl Model {
                 continue;
             }
             for tool in &record.tools {
+                let (danger, trust) = tool.dispatch_policy(record.trust);
                 let (readiness, readiness_reason) = match (&tool.definition, &record.error) {
                     (Some(_), _) => (Readiness::Ready, String::new()),
                     (None, Some(error)) => (Readiness::Unreachable, error.clone()),
@@ -128,14 +130,17 @@ impl Model {
                 records.push(CapabilityRecord {
                     server: record.server.clone(),
                     tool: tool.name.clone(),
-                    summary: mcp_summary(&tool.name, &record.server, &tool.description),
+                    summary: GatewayTool::from_name(&tool.name).map_or_else(
+                        || mcp_summary(&tool.name, &record.server, &tool.description),
+                        |tool| tool.summary().into(),
+                    ),
                     keywords: rc_core::capabilities::search_words(&tool.name, &tool.description),
                     categories: rc_core::capabilities::infer_categories(&[
                         &tool.name,
                         &tool.description,
                     ]),
-                    danger: tool.danger,
-                    trust: tool.trust,
+                    danger,
+                    trust,
                     locality: if reaches_network {
                         Locality::Remote
                     } else {

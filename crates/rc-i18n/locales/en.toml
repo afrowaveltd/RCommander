@@ -446,6 +446,7 @@ authors = ["RCommander contributors"]
 
 # Agent (built-in assistant) ------------------------------------------------
 "mcp.trust.header" = "Trust these {count} tool(s)"
+"mcp.craft.credit" = "Craft gateway protocol by ArtCraft"
 "mcp.trust.allow" = "allow"
 "mcp.trust.ask" = "ask"
 "mcp.trust.deny" = "deny"
@@ -1419,6 +1420,7 @@ authors = ["RCommander contributors"]
 "agent.tool.scope" = "This approval is for the named tool, not a general file or execution permission."
 "agent.tool.declared_read" = "The tool declares a read-only effect. This is not a guarantee of how an external tool behaves."
 "agent.tool.network" = "The tool can contact an external service. Review the destination and arguments."
+"agent.tool.craft_lookup" = "This lookup may start the Craft app server for {target}. Approval covers this request."
 "agent.tool.effects" = "The tool can have side effects. Review the request and its scope."
 "agent.tool.always_scope" = "Remember approval for this specific tool and its reviewed definition; the policy and configuration checks still apply."
 

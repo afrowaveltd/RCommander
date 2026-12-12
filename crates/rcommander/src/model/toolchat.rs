@@ -42,6 +42,7 @@ use super::chat::ChatEvent;
 use super::mcpservers::ClientConnector;
 use crate::model::policy::ApprovalDecision;
 use rc_core::audit::Verdict;
+use rc_core::mcptools::craft::GatewayTool;
 use rc_core::mcptools::{Danger, PublishedTool, ServerRecord, ToolDefinition, ToolTrust};
 use rc_core::policy::{Denial, DenialReason};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
@@ -133,9 +134,14 @@ impl OfferedTool {
             trust: binding.trust,
             danger: Some(binding.danger),
             reaches_network: binding.locality == rc_core::capabilities::Locality::Remote,
-            description: format!(
-                "The tool “{}” of the server “{}”",
-                binding.tool, binding.server
+            description: GatewayTool::from_name(&binding.tool).map_or_else(
+                || {
+                    format!(
+                        "The tool “{}” of the server “{}”",
+                        binding.tool, binding.server
+                    )
+                },
+                |tool| tool.summary().into(),
             ),
             definition: ToolDefinition {
                 input_schema: binding.schema.clone(),
@@ -538,26 +544,30 @@ impl Model {
             let mut tools: Vec<_> = record
                 .tools
                 .iter()
-                .filter(|tool| tool.trust != ToolTrust::Deny)
-                .filter_map(|tool| {
-                    tool.definition
-                        .as_ref()
-                        .map(|definition| (tool, definition))
+                .filter_map(|recorded| {
+                    let (danger, trust) = recorded.dispatch_policy(record.trust);
+                    let definition = recorded.definition.as_ref()?;
+                    (trust != ToolTrust::Deny).then_some((recorded, definition, danger, trust))
                 })
                 .collect();
-            tools.sort_by(|(left, _), (right, _)| left.name.cmp(&right.name));
+            tools.sort_by(|left, right| left.0.name.cmp(&right.0.name));
             let reaches_network = configured_server_reaches_network(&connector, &record.server);
-            for (tool, definition) in tools {
+            for (tool, definition, danger, trust) in tools {
                 offered.push(OfferedTool {
                     offered_name: format!("{}{SERVER_TOOL_SEPARATOR}{}", record.server, tool.name),
                     server: record.server.clone(),
                     tool: tool.name.clone(),
-                    trust: tool.trust,
-                    danger: Some(tool.danger),
+                    trust,
+                    danger: Some(danger),
                     reaches_network,
-                    description: format!(
-                        "The tool “{}” of the MCP server “{}”",
-                        tool.name, record.server
+                    description: GatewayTool::from_name(&tool.name).map_or_else(
+                        || {
+                            format!(
+                                "The tool “{}” of the MCP server “{}”",
+                                tool.name, record.server
+                            )
+                        },
+                        |tool| tool.summary().into(),
                     ),
                     definition: definition.clone(),
                     configuration: record.configuration.clone(),
@@ -724,12 +734,18 @@ impl Model {
         } else {
             rc_core::policy::Operation::Execute
         };
+        let gateway_tool = GatewayTool::from_name(&offered.tool);
+        let explanation = gateway_tool
+            .and_then(|tool| tool.lookup_target(&arguments).ok())
+            .map_or(question, |target| {
+                self.tf("agent.tool.craft_lookup", &[("target", &target)])
+            });
         let pending = crate::model::policy::PendingApproval {
             operation,
             target: offered.label(),
             destination: String::new(),
             origin,
-            explanation: format!("{question}\n{}", arguments),
+            explanation: format!("{explanation}\n{arguments}"),
             irreversible: matches!(
                 offered.danger,
                 Some(Danger::Destructive | Danger::Unknown) | None
@@ -751,6 +767,7 @@ impl Model {
                 status: String::new(),
                 bridge_id: None,
                 chat_tool: Some(id),
+                allow_always: gateway_tool.is_none(),
             },
         ));
         true
@@ -1133,6 +1150,7 @@ where
             };
             check_chat_authorization(round, &mut audit, &origin)?;
             let mut outcome = call_tool(&mut audit, &request);
+            let craft_lookup = GatewayTool::from_name(&request.tool).is_some();
             let mut permanent_confirmation = None;
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
                 // A human answer authorizes this request. The UI handles permanent tool trust.
@@ -1148,11 +1166,15 @@ where
                 let answer = wait_for_answer(&receiver, control, deadline, emit);
                 check_chat_authorization(round, &mut audit, &origin)?;
                 match answer {
-                    Some(answer) if answer.approves() => {
+                    Some(answer)
+                        if answer.approves()
+                            && (!craft_lookup || answer.decision == ApprovalDecision::Once) =>
+                    {
                         if control.is_cancelled() {
                             return Err(RoundError::Message("request cancelled".to_string()));
                         }
                         request.trust = ToolTrust::Allow;
+                        request.approved_once = craft_lookup;
                         outcome = call_tool(&mut audit, &request);
                         if answer.decision == ApprovalDecision::Always
                             && called.server != original::SERVER

@@ -308,6 +308,8 @@ pub struct AgentApprovalState {
     pub bridge_id: Option<u64>,
     /// Set when the question came from a chat worker waiting for a tool call (Phase 16.32).
     pub chat_tool: Option<u64>,
+    /// Whether this action supports storing a standing approval.
+    pub allow_always: bool,
 }
 
 /// The New Workload dialog: the owner's objective, the proposal and the decision.

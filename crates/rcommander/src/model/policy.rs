@@ -281,6 +281,7 @@ impl Model {
                 status: String::new(),
                 bridge_id: Some(id),
                 chat_tool: None,
+                allow_always: true,
             },
         ));
     }
@@ -340,6 +341,7 @@ impl Model {
                         status: String::new(),
                         bridge_id: None,
                         chat_tool: None,
+                        allow_always: true,
                     },
                 ));
                 CommandOutcome::Ok

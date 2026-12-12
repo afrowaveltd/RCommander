@@ -399,7 +399,7 @@ impl Model {
             record
                 .tools
                 .iter()
-                .filter(|tool| tool.danger == danger)
+                .filter(|tool| tool.dispatch_policy(record.trust).0 == danger)
                 .count()
                 .to_string()
         };
