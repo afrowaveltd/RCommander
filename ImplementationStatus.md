@@ -13,6 +13,76 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.1 compact capability discovery (partial)
+
+Continued from `5c9e069` on `development/saturday-workspace-followup`.
+`rc_core::capabilities` is a deterministic index over the catalogue the
+application already remembers. It answers two questions separately —
+readiness (`ready`, `unverified`, `unreachable`) and authorization (`allow`,
+`ask`, `deny`) — ranks an exact identity first, then an exact tool name, then
+accumulated word matches, and breaks ties by identity. Payloads are bounded in
+one place: at most 20 candidates per page, summaries at most 160 characters, a
+schema larger than 16 KiB refused rather than truncated, and a cursor issued
+for another catalogue refused rather than answered wrong.
+
+`rc_runtime::native` exposes the index as two built-in tools,
+`find_capabilities` and `describe_capability`. `rcommander::model::capabilities`
+builds the records from the application's own tools and the remembered MCP
+catalogue; the offered list uses the same source, so what a model can find and
+what it was given cannot disagree. The pair is offered only when the catalogue
+hides something — a tool past the 32-tool offer limit, or one whose definition
+or server is unavailable — so an installation whose tools all fit pays nothing.
+That rule was forced by evidence: offering both unconditionally pushed a
+520-token working context over its budget in
+`generation_preferences_reach_both_workers_and_reserve_the_real_output`.
+
+Binding is the part with teeth. The describe tool's result is data; the
+round's own index re-checks the exact revision, the owner's answer and
+readiness before the tool joins the next round, so a transport's text is never
+authority for what a tool means. A denied tool is never bound, a withdrawn
+external catalogue stays withdrawn, and a bound tool is only *offered*: its
+call still passes the same policy, question and audit. One answer may add at
+most four this way (`MAX_BOUND_TOOLS`), because the limit that made the search
+necessary must not also refuse what it found.
+
+Tests were written before the implementation: 13 of the 17 first index tests
+failed against a stub (empty pages, unknown binding). They now cover exact
+identity precedence, deterministic ordering across insertion orders, tie-breaks,
+keyword/category matching, readiness versus authorization, stale revisions,
+stale cursors, paging without repeats, bounded pages, refused oversized
+schemas, and immutability of search. The measurement test compares a compact
+page with full-schema injection at 100 and 1,000 synthetic records.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core capabilities` | 20 passed, 0 failed |
+| `cargo test --locked -p rc-runtime native` | 22 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 69 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 9 passed, 0 failed, real stdio peer |
+| `cargo test --locked --workspace` | 3,605 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,582 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+**Real peer.** `toolchat_stdio_tests::a_tool_past_the_offer_limit_is_found_described_and_called_on_a_real_stdio_server`
+starts the existing isolated stdio peer with forty tools, so eleven cannot be
+offered, then drives find → describe → call. The peer's own request log ends
+with `tools/call`. That path did not exist before this slice: the tool was
+never offered and nothing on the machine could name it.
+
+**What this does not show.** No live model and no paid inference were used; the
+"model" is a scripted reply sequence. Text-search ranking was validated on
+synthetic catalogues and the recorded fixtures, not measured against a real
+installation's tool names. Browsing is covered: a search with no words returns
+the families the catalogue has, and a search that matches nothing names them, so
+the vocabulary is never a guess. Still open in TR.1: the readiness evidence a
+live server provides after a failed discovery, and the fuller capability record
+the design note describes (modalities, effects, artifact outputs).
+
+---
+
 ## 2026-12-12 — STAB.4 F3 displays Office and OpenDocument text (partial)
 
 Continued from `7182f70` on `development/saturday-workspace-followup`.
@@ -52,9 +122,12 @@ Czech and Arabic and added a failing-then-passing heading check to the
 viewer fixture. The fixture files and captures stayed outside the
 repository.
 
-Hosted verification of this combined revision is pending. Optional OCR,
-native Windows PDF runtime acceptance and live-provider acceptance remain
-open. Office preview acceptance covers extracted text and source positions.
+Hosted verification of this combined revision passed afterwards:
+[run 48964115255](https://github.com/afrowaveltd/RCommander/actions/runs/48964115255)
+on `5c9e069`, including the Windows test build with the three Office preview
+fixtures. Optional OCR, native Windows PDF runtime acceptance and
+live-provider acceptance remain open. Office preview acceptance covers
+extracted text and source positions.
 
 ---
 

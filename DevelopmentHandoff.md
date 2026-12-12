@@ -1,3 +1,77 @@
+## 2026-12-12 — TR.1: a model can find a tool without carrying every schema
+
+Continued the approved sequence on `development/saturday-workspace-followup`
+from `5c9e069`, which the hosted gates had just verified. UX.3d document
+extraction is at a coherent stopping point, so the next increment in the
+plan's own ordering is TR.1 — compact capability discovery — because TR.2,
+TR.3 and TR.4 all need something to discover their capabilities through.
+
+**The gap was real, not theoretical.** `chat_tools()` stopped at 32 offered
+tools. Past that, a configured tool did not exist for the model and nothing
+on the machine could name it; the comment above the constant even said the
+list "is capped", without saying what the cap cost.
+
+**What a slice of TR.1 now does.** `rc_core::capabilities` is a deterministic
+index over the catalogue the application already remembers — its own tools and
+the MCP catalogue — keeping readiness (`ready`/`unverified`/`unreachable`)
+apart from authorization (`allow`/`ask`/`deny`), ranking an exact identity
+first and then word matches, breaking ties by identity so a retried search
+cannot answer differently, and bounding every payload in one place: 20
+candidates, 160-character summaries, a 16 KiB schema ceiling refused rather
+than truncated, and a cursor from another catalogue refused rather than
+answered wrong. `rc_runtime::native` exposes it as `find_capabilities` and
+`describe_capability`; the model asks, gets short candidates, asks again for
+one exact definition, and that definition joins the next round.
+
+[Evidence and measurements](ImplementationStatus.md#2026-12-12--tr1-compact-capability-discovery-partial)
+
+**Three decisions worth handing over.**
+
+* *Discovery is offered only when something is hidden.* My first version
+  offered the pair always. An existing test —
+  `generation_preferences_reach_both_workers_and_reserve_the_real_output` —
+  failed, because ~1.5 KB of extra schemas pushed a 520-token working context
+  over its budget. That failure was the point of the whole exercise in
+  miniature: the test is right, and the rule is now "offer discovery when a
+  tool past the limit or an unavailable definition exists, otherwise pay
+  nothing". An installation whose tools all fit behaves exactly as before.
+* *The index decides what is offered, not the tool result.* The describe
+  result is data in a data block; `bind_described` re-asks the round's own
+  index for the exact revision, the owner's answer and readiness. A transport
+  that invents a tool, a description of a denied tool, and a definition that
+  changed under the answer all add nothing. `withdraw_external_tools` narrows
+  the index as well as the offered list, so a privacy turn cannot be undone
+  through discovery.
+* *The limit that made the search necessary must not refuse what it found.*
+  Bindings get `MAX_BOUND_TOOLS = 4` on top of the offer limit. Without it the
+  first end-to-end test failed exactly as designed: the describe call arrived
+  at a full list and was dropped.
+
+**Tests first, and what went red.** The index was written against 17 tests,
+13 of which failed against a stub (empty pages, unknown binding). The
+end-to-end case was then added on the existing isolated stdio peer: forty
+tools, eleven unofferable, then find → describe → call, with the peer's own
+request log ending in `tools/call`. That call was unreachable before this
+slice.
+
+Local gates at this revision: workspace 3,605 passed, all-targets 3,582
+passed, 21 opt-in ignores in each, formatting and strict Clippy clean, release
+build and Windows GNU cross-check exit 0. Hosted gates were dispatched on
+`7148ad2`.
+
+**Honest gaps.** No live model or paid inference: the "model" is a scripted
+reply sequence. Ranking was exercised on synthetic catalogues and the recorded
+fixtures, not against a real installation's naming. Category browsing is
+covered — a search with no words lists the families the catalogue has, and one
+that matches nothing names them — but the fuller capability record the design
+note sketches (modalities, effects, artifact outputs) and any readiness evidence
+a server gives after a failed discovery are still open in TR.1.
+
+**Next.** Finish TR.1's small remainders if useful, then TR.2 (the native
+developer toolkit: bounded find/read/diff and a revision-checked patch) with
+its task-scoped authorization, which is where the plan puts the next
+dependency-ready slice.
+
 ## 2026-12-12 — STAB.4 F3 Office and OpenDocument preview
 
 F3 now displays native Office and OpenDocument text in its own sections,
