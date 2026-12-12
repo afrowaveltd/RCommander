@@ -329,7 +329,15 @@ outside the folder is refused before anything is written.
 Every change is anchored: the assistant names the exact text it replaces, the
 text must appear exactly once, and the file must still be the revision it read.
 A verified backup is taken before the write, and the answer includes the diff
-and the new revision. **Take the project back** in the same menu revokes the
+and the new revision.
+
+Running the project is a **separate** decision. When the project declares a
+build or test command in its own manifest (`Cargo.toml`, `Makefile`,
+`package.json`, `pyproject.toml`, `go.mod`), the assistant can ask to run
+exactly that command — at the project root, without a shell and without extra
+arguments — and the ordinary approval dialog names the command line first.
+Allowing a folder for reading and editing does not allow execution, the sandbox
+profile never offers it, and the output is bounded with a deadline. **Take the project back** in the same menu revokes the
 grant at once; a restart does not inherit it.
 
 ## MCP tools in chat

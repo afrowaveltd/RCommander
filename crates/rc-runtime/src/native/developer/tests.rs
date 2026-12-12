@@ -29,6 +29,8 @@ fn tool(tools: &Arc<DeveloperTools>, name: &str) -> Arc<dyn NativeTool> {
 #[test]
 fn the_four_tools_are_offered_with_the_effects_they_have() {
     let (_dir, tools) = project();
+    // The fixture declares no build or test command, so the runner is not offered at all: a tool
+    // that could only answer "nothing here" is worse than its absence.
     let names: Vec<&str> = tools.tools().iter().map(|t| t.name()).collect();
     assert_eq!(
         names,
@@ -39,9 +41,30 @@ fn the_four_tools_are_offered_with_the_effects_they_have() {
             "apply_project_patch"
         ]
     );
-    // Only the patch may change something, and it says so.
+    // Only the patch may change something, and only the runner may run something.
     let patch = tool(&tools, PATCH_TOOL);
     assert_eq!(patch.danger(), Danger::Mutating);
+    // Running a project's code is the most consequential of them, and it says so.
+    let runner = DeveloperTools::new(
+        Arc::new(ProjectScope::new("task", [std::env::temp_dir()]).unwrap()),
+        std::env::temp_dir().join("backups"),
+    );
+    let declarer = tempfile::tempdir().unwrap();
+    std::fs::write(declarer.path().join("Cargo.toml"), "[package]\n").unwrap();
+    let with_commands = DeveloperTools::new(
+        Arc::new(ProjectScope::new("task", [declarer.path()]).unwrap()),
+        declarer.path().join("backups"),
+    );
+    assert_eq!(
+        with_commands
+            .tools()
+            .iter()
+            .find(|tool| tool.name() == RUN_TOOL)
+            .expect("the runner is offered")
+            .danger(),
+        Danger::Destructive
+    );
+    drop(runner);
     for read_only in [FIND_TOOL, SEARCH_TOOL, READ_TOOL] {
         assert_eq!(tool(&tools, read_only).danger(), Danger::ReadOnly);
     }
@@ -189,5 +212,60 @@ fn arguments_the_schema_does_not_describe_are_refused() {
             .call(&json!({ "path": "src/main.rs" }))
             .unwrap_err()
             .contains("required")
+    );
+}
+
+#[test]
+fn the_runner_offers_only_what_the_project_declares() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let backups = dir.path().join("backups");
+
+    // Nothing declared: there is no runner to offer.
+    let bare = Arc::new(DeveloperTools::new(
+        Arc::new(ProjectScope::new("task", [&root]).unwrap()),
+        backups.clone(),
+    ));
+    assert!(bare.commands().is_empty());
+    assert!(bare.tools().iter().all(|entry| entry.name() != RUN_TOOL));
+
+    // A Cargo.toml declares exactly two, and the schema offers exactly those identities.
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let cargo = Arc::new(DeveloperTools::new(
+        Arc::new(ProjectScope::new("task", [&root]).unwrap()),
+        backups,
+    ));
+    let runner = tool(&cargo, RUN_TOOL);
+    let schema: Value = serde_json::from_str(&runner.definition().input_schema).unwrap();
+    assert_eq!(
+        schema["properties"]["command"]["enum"],
+        json!(["cargo-test", "cargo-build"])
+    );
+
+    // It declares an execution, with the exact command line, so the policy sees what would run.
+    let declared = runner
+        .declared_effect(&json!({ "command": "cargo-test" }))
+        .expect("a declared effect");
+    assert_eq!(declared.operation, Operation::Execute);
+    assert_eq!(declared.resource, PathBuf::from("cargo test --quiet"));
+    assert!(
+        runner
+            .declared_effect(&json!({ "command": "make-test" }))
+            .is_none()
+    );
+
+    // A command this project does not declare is refused, and so is an argument the schema omits.
+    assert!(
+        runner
+            .call(&json!({ "command": "make-test" }))
+            .unwrap_err()
+            .contains("not a command this project declares")
+    );
+    assert!(
+        runner
+            .call(&json!({ "command": "cargo-test", "args": ["--all"] }))
+            .unwrap_err()
+            .contains("Unsupported")
     );
 }

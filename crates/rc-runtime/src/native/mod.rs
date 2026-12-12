@@ -22,7 +22,8 @@ mod system_info;
 
 pub use developer::{
     DeveloperTools, FIND_TOOL as PROJECT_FIND_TOOL, PATCH_TOOL as PROJECT_PATCH_TOOL,
-    READ_TOOL as PROJECT_READ_TOOL, SEARCH_TOOL as PROJECT_SEARCH_TOOL,
+    READ_TOOL as PROJECT_READ_TOOL, RUN_TOOL as PROJECT_RUN_TOOL,
+    SEARCH_TOOL as PROJECT_SEARCH_TOOL,
 };
 pub use discovery::{DESCRIBE_TOOL, DescribeCapability, SEARCH_TOOL, SearchCapabilities};
 pub use system_info::{SYSTEM_INFO_TOOL, Section, SystemInfoTool};

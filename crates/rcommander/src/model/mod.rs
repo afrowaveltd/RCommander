@@ -786,6 +786,9 @@ pub struct Model {
     pub agent_workspace: Option<AgentWorkspaceState>,
     /// The project a task may work in, when the owner granted one (TR.2).
     pub developer_scope: Option<developer::DeveloperScopeState>,
+    /// A reviewed command list for a test, instead of the one the project's manifests declare.
+    #[cfg(test)]
+    pub developer_commands: Option<Vec<rc_core::developer::ProjectCommand>>,
     /// Plugin-provided panel sources (Phase 18.2a). One location variant, many sources.
     pub sources: sources::SourceRegistry,
     /// Every installed plugin, switched on or off, from the last scan.
@@ -1029,6 +1032,8 @@ impl Model {
             alert: None,
             agent_workspace: None,
             developer_scope: None,
+            #[cfg(test)]
+            developer_commands: None,
             sources: sources::SourceRegistry::new(),
             plugins_loaded: Vec::new(),
             plugin_strings: std::collections::BTreeMap::new(),

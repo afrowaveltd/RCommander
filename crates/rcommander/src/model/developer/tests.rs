@@ -72,6 +72,10 @@ fn drive(
         &StreamControl::default(),
         &mut |event| match event {
             ChatEvent::ToolQuestion { .. } => events.push("question".to_string()),
+            // A run's result is the data the model reads; a refusal is its own sentence.
+            ChatEvent::Tool(crate::model::toolchat::ToolNote::Ran { label, text }) => {
+                events.push(format!("{label}: {text}"))
+            }
             ChatEvent::Tool(note) => events.push(note.summary()),
             ChatEvent::ToolDefinitionStale(offered) => {
                 events.push(format!("stale {}", offered.label()))
@@ -322,5 +326,108 @@ fn a_denied_tool_stays_denied_even_inside_a_granted_project() {
             .chat_tools()
             .iter()
             .all(|tool| tool.tool != "apply_project_patch" || tool.trust != ToolTrust::Deny)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn running_a_project_command_is_its_own_effect_and_executes_project_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = model_in(&root, dir.path());
+    // The default test profile is the sandbox, which offers no execution at all; the owner's own
+    // profile is what makes a project command possible in the first place.
+    model.policy.profile = rc_core::policy::Profile::User;
+    model.grant_developer_scope();
+    // Reading and writing the folder does not grant execution: it is a separate decision, and the
+    // owner makes it for this run. A real project gets its command list from its own manifests;
+    // this fixture supplies a reviewed one, so the test needs no toolchain installed.
+    assert!(!model.policy.is_approved_this_session(Operation::Execute));
+    model.policy.approve_for_session(Operation::Execute);
+    model.developer_commands = Some(vec![rc_core::developer::ProjectCommand {
+        id: "fixture-test",
+        program: "/bin/sh",
+        args: &["-c", "printf 'ran' > ran.txt; printf 'all good'"],
+        declared_by: "fixture",
+    }]);
+
+    let mut round = model.tool_round();
+    round.approval_timeout = std::time::Duration::from_millis(50);
+    let runner = round
+        .tools
+        .iter()
+        .find(|tool| tool.tool == rc_runtime::native::PROJECT_RUN_TOOL)
+        .expect("a declared command means the runner is offered");
+    assert_eq!(runner.danger, Some(rc_core::mcptools::Danger::Destructive));
+    assert!(!runner.reaches_network);
+
+    let mut events = Vec::new();
+    let reply = drive(
+        &round,
+        vec![
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__run_project_command",
+                json!({ "command": "fixture-test" }),
+            )]),
+            reply(Vec::new()),
+        ],
+        &mut events,
+    )
+    .expect("the answer completes");
+    assert!(reply.tool_calls.is_empty());
+    assert!(
+        !events.iter().any(|event| event == "question"),
+        "an approved execution asked again: {events:?}"
+    );
+    // The project's own code ran, at the project root: its file is there and its output came back.
+    let listing: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(
+        std::fs::read_to_string(root.join("ran.txt")).unwrap(),
+        "ran",
+        "{events:?} listing={listing:?}"
+    );
+    assert!(
+        events.iter().any(|event| event.contains("all good")),
+        "{events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sandbox_profile_cannot_run_a_project_command_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    std::fs::write(root.join("Makefile"), "test:\n\t@printf 'ran' > ran.txt\n").unwrap();
+    let mut model = model_in(&root, dir.path());
+    // The default test profile is the sandbox: it shares a folder and offers no execution.
+    assert_eq!(model.policy.profile, rc_core::policy::Profile::Sandbox);
+    model.grant_developer_scope();
+    let mut round = model.tool_round();
+    round.approval_timeout = std::time::Duration::from_millis(50);
+    let mut events = Vec::new();
+    drive(
+        &round,
+        vec![
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__run_project_command",
+                json!({ "command": "make-test" }),
+            )]),
+            reply(Vec::new()),
+        ],
+        &mut events,
+    )
+    .expect("the answer completes");
+    // Refused before anything ran: the profile is the ceiling, and a project grant is not a way
+    // around it.
+    assert!(!root.join("ran.txt").exists(), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.contains("does not offer") || event.contains("not run")),
+        "{events:?}"
     );
 }

@@ -50,6 +50,15 @@ pub const MAX_READ_BYTES: usize = 64 * 1024;
 /// How many anchored edits one patch may contain.
 pub const MAX_PATCH_EDITS: usize = 20;
 
+/// How much of a command's output is quoted back.
+pub const MAX_OUTPUT_BYTES: usize = 8 * 1024;
+
+/// The longest a project command may run before it is stopped.
+pub const MAX_COMMAND_SECONDS: u64 = 600;
+
+/// The default deadline for one project command.
+pub const DEFAULT_COMMAND_SECONDS: u64 = 120;
+
 /// How deep a tree walk goes before it stops.
 pub const MAX_DEPTH: usize = 16;
 
@@ -352,6 +361,251 @@ pub struct PatchOutcome {
     pub diff: String,
     /// How many edits were applied.
     pub applied: usize,
+}
+
+/// One build or test command this project itself declares, with a stable identity.
+///
+/// The list is detected from the project's own manifests, not proposed by a model: a task may run
+/// what the project already says it runs, and nothing else. `id` is what a caller names; the
+/// program and its arguments are fixed here so no argument can be invented at call time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectCommand {
+    /// Stable identity, for example `cargo-test`.
+    pub id: &'static str,
+    /// The program, found on `PATH`, never a shell.
+    pub program: &'static str,
+    /// The fixed arguments.
+    pub args: &'static [&'static str],
+    /// What a person reads: the manifest that declares it.
+    pub declared_by: &'static str,
+}
+
+impl ProjectCommand {
+    /// The command line, for the transcript, the approval question and the audit.
+    pub fn line(&self) -> String {
+        if self.args.is_empty() {
+            return self.program.to_string();
+        }
+        format!("{} {}", self.program, self.args.join(" "))
+    }
+}
+
+/// The projects this build knows how to build and test, in a fixed order.
+///
+/// Deliberately small and conventional: each entry is a command the project's own manifest already
+/// describes, run without a shell and with no argument a caller supplies. A project whose manifests
+/// are not here is not silently guessable — it simply has no known command, and the caller is told.
+const KNOWN_COMMANDS: [ProjectCommand; 6] = [
+    ProjectCommand {
+        id: "cargo-test",
+        program: "cargo",
+        args: &["test", "--quiet"],
+        declared_by: "Cargo.toml",
+    },
+    ProjectCommand {
+        id: "cargo-build",
+        program: "cargo",
+        args: &["build", "--quiet"],
+        declared_by: "Cargo.toml",
+    },
+    ProjectCommand {
+        id: "make-test",
+        program: "make",
+        args: &["test"],
+        declared_by: "Makefile",
+    },
+    ProjectCommand {
+        id: "npm-test",
+        program: "npm",
+        args: &["test", "--silent"],
+        declared_by: "package.json",
+    },
+    ProjectCommand {
+        id: "pytest",
+        program: "python3",
+        args: &["-m", "pytest", "-q"],
+        declared_by: "pyproject.toml",
+    },
+    ProjectCommand {
+        id: "go-test",
+        program: "go",
+        args: &["test", "./..."],
+        declared_by: "go.mod",
+    },
+];
+
+/// The build and test commands this project declares, in a stable order.
+///
+/// A manifest at the root of a scope is evidence; a manifest deeper down is not, because running a
+/// command in a subdirectory is a different decision than running it at the root the owner approved.
+pub fn detect_commands(scope: &ProjectScope) -> Vec<ProjectCommand> {
+    let mut commands: Vec<ProjectCommand> = Vec::new();
+    for root in scope.roots() {
+        for command in KNOWN_COMMANDS {
+            if !root.join(command.declared_by).is_file() {
+                continue;
+            }
+            if commands.iter().any(|known| known.id == command.id) {
+                continue;
+            }
+            commands.push(command);
+        }
+    }
+    commands
+}
+
+/// What one project command did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOutcome {
+    /// The command line that ran.
+    pub command: String,
+    /// The exit code, when the program exited by itself.
+    pub exit_code: Option<i32>,
+    /// True when the deadline stopped it.
+    pub timed_out: bool,
+    /// How long it ran, in milliseconds.
+    pub elapsed_ms: u64,
+    /// The beginning of standard output.
+    pub stdout: String,
+    /// The beginning of standard error.
+    pub stderr: String,
+    /// True when more output arrived than is quoted here.
+    pub output_truncated: bool,
+}
+
+impl RunOutcome {
+    /// True when the command finished by itself and reported success.
+    pub fn succeeded(&self) -> bool {
+        !self.timed_out && self.exit_code == Some(0)
+    }
+}
+
+/// Run one of the project's own commands at the scope root.
+///
+/// No shell is involved: the program and its arguments are the ones [`detect_commands`] fixed, and
+/// the working directory is the root the owner approved. Output is bounded, the run has a deadline,
+/// and the answer says plainly which of those stopped it. Running a project's tests executes that
+/// project's code — this function performs the effect; whether it may happen is the caller's policy
+/// question, not this module's.
+pub fn run_command(
+    scope: &ProjectScope,
+    commands: &[ProjectCommand],
+    command: &str,
+    timeout: std::time::Duration,
+) -> Result<RunOutcome, DevError> {
+    let Some(entry) = commands.iter().find(|known| known.id == command) else {
+        let known: Vec<&str> = commands.iter().map(|known| known.id).collect();
+        return Err(DevError::Invalid(format!(
+            "“{command}” is not a command this project declares. Known: {}.",
+            if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            }
+        )));
+    };
+    let root = scope.roots().first().cloned().ok_or_else(|| {
+        DevError::Invalid("A project scope needs at least one folder.".to_string())
+    })?;
+    let timeout = timeout.clamp(
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(MAX_COMMAND_SECONDS),
+    );
+    run_program(entry, &root, timeout)
+}
+
+/// Spawn, read both pipes in their own threads, enforce the deadline, and bound the answer.
+fn run_program(
+    entry: &ProjectCommand,
+    root: &Path,
+    timeout: std::time::Duration,
+) -> Result<RunOutcome, DevError> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(entry.program)
+        .args(entry.args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            DevError::Invalid(format!("“{}” could not be started: {error}", entry.program))
+        })?;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let mut truncated = false;
+            if let Some(mut pipe) = pipe {
+                // Drain the pipe even after the cap, so a program that prints a flood is not left
+                // blocked on a full pipe and waiting for a deadline it did not cause.
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            let room = (MAX_OUTPUT_BYTES + 1).saturating_sub(kept.len());
+                            if room > 0 {
+                                kept.extend_from_slice(&chunk[..read.min(room)]);
+                            }
+                            if read > room {
+                                truncated = true;
+                            }
+                        }
+                    }
+                }
+            }
+            (kept, truncated)
+        })
+    };
+    let stdout_reader = read(
+        stdout
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
+    let stderr_reader = read(
+        stderr
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
+
+    let started = std::time::Instant::now();
+    let mut timed_out = false;
+    let exit = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(error) => return Err(DevError::Io(error.to_string())),
+        }
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let collect = |reader: std::thread::JoinHandle<(Vec<u8>, bool)>| {
+        let (bytes, truncated) = reader.join().unwrap_or_default();
+        let too_long = bytes.len() > MAX_OUTPUT_BYTES;
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_OUTPUT_BYTES)]).to_string();
+        (text, truncated || too_long)
+    };
+    let (stdout, stdout_truncated) = collect(stdout_reader);
+    let (stderr, stderr_truncated) = collect(stderr_reader);
+    Ok(RunOutcome {
+        command: entry.line(),
+        exit_code: exit.and_then(|status| status.code()),
+        timed_out,
+        elapsed_ms,
+        stdout,
+        stderr,
+        output_truncated: stdout_truncated || stderr_truncated,
+    })
 }
 
 /// The fingerprint of a file's current bytes, which a patch must name back.

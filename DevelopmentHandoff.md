@@ -1,3 +1,53 @@
+## 2026-12-12 — execution, so a task can actually test what it changed
+
+Continued on `development/saturday-workspace-followup` from `45856d0`. TR.2's
+last named piece: a task may run the project's own build or test command, with
+execution as an effect of its own.
+
+**What is run, and why only that.** The command list comes from the project's
+own manifests, detected by the host: `Cargo.toml`, `Makefile`, `package.json`,
+`pyproject.toml` or `go.mod` at the scope root contribute fixed entries from a
+closed table. A model names an identity (`cargo-test`), never a program line, so
+no argument is invented at call time; no shell is involved; the working
+directory is the scope root. Output is bounded to 8 KiB per stream and the run
+is stopped at its deadline. A project that declares nothing gets **no runner at
+all** rather than one that can only say "nothing here".
+
+**Why it is a separate decision.** The tool declares `Operation::Execute`, which
+is the operation the profile ceiling and the owner's approval gate — so a
+sandbox profile is refused before anything is spawned, and granting a folder for
+reading and writing does not grant execution. The tool is offered as
+`Destructive`, and it declares the exact command line into the question and the
+audit.
+
+**The defect this slice found in its own first draft.** The original reader took
+one read up to the cap and dropped the pipe. A program that prints more than the
+cap then blocks on a full pipe and waits for a deadline it never caused — the
+suite went from 1 s to 30 s because of exactly that. The reader now drains fully
+while keeping only the capped prefix, and collection uses a deadline instead of
+joining, so a killed program whose grandchild still holds the pipe cannot hang
+the call. Worth remembering: bounds on what you *keep* and bounds on what you
+*read* are different things.
+
+[Evidence](ImplementationStatus.md#2026-12-12--tr2-execution-is-its-own-effect-partial)
+
+**What is honestly still open.** No run of a real third-party project's suite is
+recorded: the acceptance test uses a reviewed fixture command on Unix, and the
+engine tests use `sh`. Creation, deletion and renaming stay outside the scope.
+The command table is six conventional entries, so a project whose toolchain is
+not listed has no runner — that is a limit, not a bug, and the next slice would
+widen it with a reviewed acquisition path (TR.3) rather than a free-text command.
+The Windows execution path is unverified.
+
+Local gates: workspace 3,643 passed, all-targets 3,620 passed, 21 opt-in
+ignores, formatting and strict Clippy clean, release build and Windows GNU
+cross-check exit 0. Hosted gates dispatched on the tip.
+
+**Next.** TR.2 is now complete against its own exit gate except for real-project
+and Windows acceptance. TR.3 (capability acquisition and Craft) is the next
+increment in the plan's order; STAB.2's interactive trust and
+keyboard-interactive items remain the other open thread.
+
 ## 2026-12-12 — TR.2's vertical: one folder, one decision, no per-edit prompts
 
 Continued on `development/saturday-workspace-followup` from `e621c59`. The

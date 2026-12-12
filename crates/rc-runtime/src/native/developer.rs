@@ -14,7 +14,8 @@
 use super::NativeTool;
 use crate::broker::DeclaredEffect;
 use rc_core::developer::{
-    DevError, Edit, ProjectScope, apply_patch, find_files, read_lines, search_content,
+    DevError, Edit, MAX_COMMAND_SECONDS, ProjectCommand, ProjectScope, RunOutcome, apply_patch,
+    find_files, read_lines, run_command, search_content,
 };
 use rc_core::mcptools::{Danger, ToolDefinition};
 use rc_core::policy::Operation;
@@ -30,6 +31,8 @@ pub const SEARCH_TOOL: &str = "search_project";
 pub const READ_TOOL: &str = "read_project_lines";
 /// Apply anchored edits to one file.
 pub const PATCH_TOOL: &str = "apply_project_patch";
+/// Run one of the project's own build or test commands.
+pub const RUN_TOOL: &str = "run_project_command";
 
 /// The developer tools for one approved project scope.
 #[derive(Clone, Debug)]
@@ -37,14 +40,42 @@ pub struct DeveloperTools {
     scope: Arc<ProjectScope>,
     /// Where the transaction keeps its verified backups.
     backups: PathBuf,
+    /// The build and test commands the project's own manifests declare.
+    ///
+    /// Detected by the host from the project, never proposed by a model: a task may run what the
+    /// project already says it runs.
+    commands: Arc<Vec<ProjectCommand>>,
 }
 
 impl DeveloperTools {
     pub fn new(scope: Arc<ProjectScope>, backups: impl Into<PathBuf>) -> DeveloperTools {
+        let commands = Arc::new(rc_core::developer::detect_commands(&scope));
         DeveloperTools {
             scope,
             backups: backups.into(),
+            commands,
         }
+    }
+
+    /// The same tools over an explicit command list.
+    ///
+    /// For a host that already decided which commands this task may run — a reviewed list, or a
+    /// test — instead of the ones the project's manifests declare.
+    pub fn with_commands(
+        scope: Arc<ProjectScope>,
+        backups: impl Into<PathBuf>,
+        commands: Vec<ProjectCommand>,
+    ) -> DeveloperTools {
+        DeveloperTools {
+            scope,
+            backups: backups.into(),
+            commands: Arc::new(commands),
+        }
+    }
+
+    /// The commands this project declares, for the report and the tool schema.
+    pub fn commands(&self) -> &[ProjectCommand] {
+        &self.commands
     }
 
     /// The scope these tools are confined to, for the report and the audit line.
@@ -55,7 +86,7 @@ impl DeveloperTools {
     /// The tools, in the order the catalogue offers them.
     pub fn tools(&self) -> Vec<Arc<dyn NativeTool>> {
         let shared = Arc::new(self.clone());
-        vec![
+        let mut tools: Vec<Arc<dyn NativeTool>> = vec![
             Arc::new(FindFiles {
                 tools: shared.clone(),
             }),
@@ -65,8 +96,16 @@ impl DeveloperTools {
             Arc::new(ReadLines {
                 tools: shared.clone(),
             }),
-            Arc::new(ApplyPatch { tools: shared }),
-        ]
+            Arc::new(ApplyPatch {
+                tools: shared.clone(),
+            }),
+        ];
+        // A project that declares no command has nothing to run, so the runner that could do
+        // nothing is not offered: an empty capability is worse than an absent one.
+        if !self.commands.is_empty() {
+            tools.push(Arc::new(RunCommand { tools: shared }));
+        }
+        tools
     }
 }
 
@@ -418,6 +457,105 @@ impl NativeTool for ApplyPatch {
             "revision": outcome.revision,
             "applied": outcome.applied,
             "diff": outcome.diff,
+        }))
+    }
+}
+
+/// Run one of the project's own build or test commands.
+struct RunCommand {
+    tools: Arc<DeveloperTools>,
+}
+
+impl NativeTool for RunCommand {
+    fn name(&self) -> &'static str {
+        RUN_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "Run one build or test command this project declares, by its identity, at the project ",
+            "root. The command line is fixed by the project's own manifest — no shell, no extra ",
+            "arguments. Running a project's tests executes that project's code, so this needs the ",
+            "owner's separate approval for execution; reading and writing files never grants it. ",
+            "Output is bounded and a deadline stops a command that overruns."
+        )
+    }
+
+    fn danger(&self) -> Danger {
+        // It runs the project's own code, which can do anything that code can do.
+        Danger::Destructive
+    }
+
+    fn declared_effect(&self, arguments: &Value) -> Option<DeclaredEffect> {
+        let command = arguments.get("command")?.as_str()?.trim();
+        let known = self
+            .tools
+            .commands
+            .iter()
+            .find(|known| known.id == command)?;
+        Some(DeclaredEffect {
+            operation: Operation::Execute,
+            resource: PathBuf::from(known.line()),
+        })
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        let mut properties = serde_json::Map::new();
+        properties.insert(
+            "command".to_string(),
+            json!({
+                "type": "string",
+                "enum": self.tools.commands.iter().map(|command| command.id).collect::<Vec<_>>(),
+                "description": "The identity of a command this project declares."
+            }),
+        );
+        properties.insert(
+            "timeout_seconds".to_string(),
+            json!({
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_COMMAND_SECONDS,
+                "description": "How long it may run before it is stopped. Defaults to 120."
+            }),
+        );
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": properties,
+                "required": ["command"],
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-run-project-command-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        let object = reject_unknown(arguments, self.name(), &["command", "timeout_seconds"])?;
+        let command = object
+            .get("command")
+            .and_then(Value::as_str)
+            .ok_or("“command” is required: one of this project's command identities.")?;
+        let seconds = object
+            .get("timeout_seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(rc_core::developer::DEFAULT_COMMAND_SECONDS);
+        let outcome: RunOutcome = run_command(
+            &self.tools.scope,
+            &self.tools.commands,
+            command,
+            std::time::Duration::from_secs(seconds),
+        )
+        .map_err(refused)?;
+        Ok(json!({
+            "command": outcome.command,
+            "exit_code": outcome.exit_code,
+            "timed_out": outcome.timed_out,
+            "succeeded": outcome.succeeded(),
+            "elapsed_ms": outcome.elapsed_ms,
+            "stdout": outcome.stdout,
+            "stderr": outcome.stderr,
+            "output_truncated": outcome.output_truncated,
         }))
     }
 }

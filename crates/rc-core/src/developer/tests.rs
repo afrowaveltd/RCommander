@@ -388,3 +388,153 @@ fn the_scope_is_a_confinement_and_never_an_authorization() {
     }
     assert!(seen.contains_key("found"));
 }
+
+#[test]
+fn only_the_manifests_a_project_actually_has_command_it() {
+    let (dir, _scope) = project();
+    let root = dir.path().join("project");
+    let scope = ProjectScope::new("task", [&root]).unwrap();
+    // The fixture is plain files: nothing declares a build or test command.
+    assert!(detect_commands(&scope).is_empty());
+
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let commands = detect_commands(&scope);
+    let ids: Vec<&str> = commands.iter().map(|command| command.id).collect();
+    assert_eq!(ids, ["cargo-test", "cargo-build"]);
+    assert_eq!(commands[0].line(), "cargo test --quiet");
+    assert_eq!(commands[0].declared_by, "Cargo.toml");
+
+    // A manifest below the root is not evidence: the command would run somewhere else.
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::write(root.join("nested").join("package.json"), "{}").unwrap();
+    let ids: Vec<&str> = detect_commands(&scope)
+        .iter()
+        .map(|command| command.id)
+        .collect();
+    assert!(!ids.contains(&"npm-test"), "{ids:?}");
+}
+
+#[test]
+fn a_command_that_is_not_declared_is_refused_before_anything_starts() {
+    let (_dir, scope) = project();
+    let root = root_of(&scope);
+    // Nothing declares `make test`, so it is not known even though the tool exists.
+    std::fs::write(root.join("Makefile"), "test:\n\t@true\n").unwrap();
+    let commands = detect_commands(&scope);
+    let refused = run_command(
+        &scope,
+        &commands,
+        "cargo-test",
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("not a command this project declares"),
+        "{}",
+        refused.message()
+    );
+    // An empty list is refused with the same sentence rather than spawning a default program.
+    let refused =
+        run_command(&scope, &[], "cargo-test", std::time::Duration::from_secs(1)).unwrap_err();
+    assert!(
+        refused.message().contains("Known: none"),
+        "{}",
+        refused.message()
+    );
+    // Detection itself costs nothing and runs nothing.
+    std::fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
+    let ids: Vec<&str> = detect_commands(&scope)
+        .iter()
+        .map(|command| command.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["cargo-test", "cargo-build", "make-test"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_declared_command_runs_without_a_shell_and_reports_what_it_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    // `make` may not exist on every machine that runs this suite, but `sh` does on Unix; the
+    // engine is given the command it was handed, so the fixture uses the program that is there.
+    let scope = ProjectScope::new("task", [&root]).unwrap();
+    let commands = vec![ProjectCommand {
+        id: "fixture",
+        program: "/bin/sh",
+        args: &["-c", "printf 'built'; printf 'warn' >&2; exit 3"],
+        declared_by: "fixture",
+    }];
+    let outcome = run_command(
+        &scope,
+        &commands,
+        "fixture",
+        std::time::Duration::from_secs(20),
+    )
+    .unwrap();
+    assert_eq!(outcome.stdout, "built");
+    assert_eq!(outcome.stderr, "warn");
+    assert_eq!(outcome.exit_code, Some(3));
+    assert!(!outcome.timed_out);
+    assert!(!outcome.succeeded());
+    // The working directory is the scope root, which is what makes a project command a project one.
+    let commands = vec![ProjectCommand {
+        id: "pwd",
+        program: "/bin/sh",
+        args: &["-c", "pwd"],
+        declared_by: "fixture",
+    }];
+    let outcome =
+        run_command(&scope, &commands, "pwd", std::time::Duration::from_secs(20)).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(outcome.stdout.trim()).unwrap(),
+        scope.roots()[0]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_overruns_its_deadline_is_stopped_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let scope = ProjectScope::new("task", [&root]).unwrap();
+    let commands = vec![ProjectCommand {
+        id: "slow",
+        program: "sleep",
+        args: &["30"],
+        declared_by: "fixture",
+    }];
+    let outcome =
+        run_command(&scope, &commands, "slow", std::time::Duration::from_secs(1)).unwrap();
+    assert!(outcome.timed_out);
+    assert!(!outcome.succeeded());
+    assert_eq!(outcome.exit_code, None);
+    assert!(outcome.elapsed_ms < 5_000, "{}ms", outcome.elapsed_ms);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_prints_a_flood_is_quoted_up_to_the_bound_and_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let scope = ProjectScope::new("task", [&root]).unwrap();
+    let commands = vec![ProjectCommand {
+        id: "flood",
+        program: "/bin/sh",
+        args: &["-c", "head -c 200000 /dev/zero"],
+        declared_by: "fixture",
+    }];
+    let outcome = run_command(
+        &scope,
+        &commands,
+        "flood",
+        std::time::Duration::from_secs(20),
+    )
+    .unwrap();
+    assert!(outcome.output_truncated);
+    assert!(outcome.stdout.len() <= MAX_OUTPUT_BYTES);
+}

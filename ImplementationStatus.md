@@ -13,6 +13,60 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.2 execution is its own effect (partial)
+
+Continued from `45856d0` on `development/saturday-workspace-followup`. A task
+can now run the project's own build or test command, and only that.
+
+The command list is **detected from the project's own manifests** — `Cargo.toml`,
+`Makefile`, `package.json`, `pyproject.toml`, `go.mod` at the scope root — and
+fixed: six entries in a closed table, each a program and its exact arguments.
+A model names an identity (`cargo-test`), never a program line, so no argument
+can be invented at call time. No shell is involved, the working directory is the
+scope root, output is bounded to 8 KiB per stream with the flood drained so a
+chatty child is not left blocked, and the run is stopped at its deadline
+(default 120 s, ceiling 600 s). A project that declares nothing has **no
+runner offered at all**, rather than a tool that could only answer "nothing
+here".
+
+Authorization is separate from the folder grant, as the plan requires: the run
+tool declares `Operation::Execute`, so it goes through the profile ceiling and
+the owner's approval for execution. A sandbox profile is refused before anything
+is spawned; the owner's own profile plus one approval for this run is what makes
+a command possible, and granting a folder for reading and writing does not
+supply it. The tool is offered as `Destructive`, and it declares the exact
+command line so the question and the audit name what would run.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core developer` | 18 passed, 0 failed |
+| `cargo test --locked -p rc-runtime native` | 32 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::developer` | 8 passed, 0 failed |
+| `cargo test --locked --workspace` | 3,643 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,620 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+**A hang this slice fixed in its own code.** The first implementation read each
+pipe once and stopped at the cap, which left a program that prints more than the
+cap blocked on a full pipe and waiting for a deadline it did not cause — the
+suite took 30 s because of it. The reader now drains while keeping only the
+capped prefix, and output is collected with a deadline instead of by joining, so
+a killed program that left a grandchild holding the pipe cannot turn a bounded
+call into a hang. The focused suite went from 30 s to 1 s.
+
+**Still open in TR.2.** The exit gate's "tested" is now real for a project whose
+toolchain is installed, but no run of a *real* project's suite is recorded here:
+the acceptance uses a reviewed fixture command on Unix, and the engine tests use
+`sh`. Creation, deletion and renaming remain outside the scope; a Windows
+execution path (where `make`, `npm` and friends resolve differently) is
+unverified; and the command table is deliberately six entries long — a project
+whose toolchain is not listed has no runner.
+
+---
+
 ## 2026-12-12 — TR.2 the developer vertical reaches the model (partial)
 
 Continued from `e621c59` on `development/saturday-workspace-followup`. The

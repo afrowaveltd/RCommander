@@ -631,15 +631,34 @@ impl Model {
             // The developer tools exist only inside a project the owner granted, so they join the
             // registry only then. Each call they carry is still checked by the same broker.
             if let Some(state) = &self.developer_scope {
-                let tools = rc_runtime::native::DeveloperTools::new(
-                    state.scope.clone(),
-                    state.backups.clone(),
-                );
+                let tools = match &self.developer_scope_commands() {
+                    Some(commands) => rc_runtime::native::DeveloperTools::with_commands(
+                        state.scope.clone(),
+                        state.backups.clone(),
+                        commands.clone(),
+                    ),
+                    None => rc_runtime::native::DeveloperTools::new(
+                        state.scope.clone(),
+                        state.backups.clone(),
+                    ),
+                };
                 registry = registry.with_tools(tools.tools());
             }
             return registry;
         };
         injected.clone()
+    }
+
+    /// A reviewed command list injected by a test, when there is one.
+    #[cfg(test)]
+    fn developer_scope_commands(&self) -> Option<Vec<rc_core::developer::ProjectCommand>> {
+        self.developer_commands.clone()
+    }
+
+    /// A released build has no injected list: the project's own manifests are the source.
+    #[cfg(not(test))]
+    fn developer_scope_commands(&self) -> Option<Vec<rc_core::developer::ProjectCommand>> {
+        None
     }
 
     /// The transport tool calls use: the injected one in tests, otherwise built-in tools and the

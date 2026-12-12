@@ -319,7 +319,15 @@ než se cokoli zapíše.
 Každá změna je ukotvená: asistent pojmenuje přesný text, který nahrazuje, ten
 musí být v souboru právě jednou a soubor musí být stále tou revizí, kterou
 přečetl. Před zápisem vznikne ověřená záloha a odpověď obsahuje diff i novou
-revizi. Volba **Vzít projekt zpět** ve stejné nabídce grant okamžitě odebere;
+revizi.
+
+Spuštění projektu je **samostatné** rozhodnutí. Když projekt deklaruje příkaz
+pro build nebo test ve svém manifestu (`Cargo.toml`, `Makefile`, `package.json`,
+`pyproject.toml`, `go.mod`), může asistent požádat o spuštění právě toho
+příkazu — v kořeni projektu, bez shellu a bez dalších argumentů — a obyčejný
+schvalovací dialog nejdřív pojmenuje celý příkaz. Povolení složky pro čtení a
+úpravy nespouští provádění, sandbox profil ho nikdy nenabídne a výstup je
+ohraničený s časovým limitem. Volba **Vzít projekt zpět** ve stejné nabídce grant okamžitě odebere;
 restart ho nedědí.
 
 ## Nástroje MCP v chatu
