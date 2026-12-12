@@ -40,7 +40,15 @@ The Windows authentication job now runs the integration target with native MSVC.
 
 These are author-run local checks on Linux x86-64 with Rust and Cargo
 1.97.1 and separate temporary profiles. The extra ignored entry is the
-child-only fixture. The native Windows run is tracked separately.
+child-only fixture.
+
+Hosted verification succeeded on `a5fc1cb32262e039bb82a98992d179688ee0dae7`.
+The Windows authentication job reported 13 recovery scenarios passed and one
+child-only fixture ignored. The Windows test build and Linux workspace also
+passed. The optional live SFTP and UI snapshot jobs were skipped. The earlier
+dispatch for `7d14b6f` was superseded by this run.
+[Quality gates 49020617227](https://github.com/afrowaveltd/RCommander/actions/runs/49020617227)
+[Native Windows job](https://github.com/afrowaveltd/RCommander/actions/runs/49020617227/job/150781199610)
 
 ---
 
@@ -71,9 +79,12 @@ was published 2026-12-02 and points to
 `1955e5635f37405e001a086eb00f06762d3296a7`. The
 [release metadata](https://api.github.com/repos/storytold/pdfcraft/releases/tags/v0.23.2)
 reports 151,304,696 bytes for the Linux x86-64 AppImage and 165,738,879 bytes
-for the Windows x64 portable ZIP. This establishes the published packages and
-documented operation. Extracted disk usage, platform dependencies, local
-readiness and OCR execution were not measured.
+for the Windows x64 portable ZIP. The pinned README lists glibc 2.35 or later
+for Linux x86-64 and explains that the Windows portable build keeps its
+settings beside the executable. Extracted disk usage, local readiness and
+OCR execution were not measured.
+[Linux requirements](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#linux)
+[Windows portable behavior](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#windows)
 
 **Test-first evidence.** The discovery test initially rejected `goal`, F3
 timed out waiting for **OCR options**, and the approved document read returned
@@ -100,7 +111,8 @@ Local checks use Linux x86-64, Rust and Cargo 1.97.1, and isolated
 
 The workspace counts include 21 opt-in integration and snapshot tests
 ignored by default. The Windows GNU all-targets check at `7d14b6f` found the
-provider recovery test build error documented above.
+provider recovery test build error documented above. The combined code at
+`a5fc1cb` includes the fixture repair and passed the hosted gates.
 
 **Native Linux acceptance.** The release executable at `7d14b6f` used an
 isolated Xvfb profile and a Ghostscript-generated PDF containing one image

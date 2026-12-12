@@ -20,6 +20,12 @@ temporary Xvfb session. The Windows GNU all-targets gate caught the
 uses the native test executable as its child, and the hosted Windows gate
 includes the 13 recovery scenarios.
 
+The offer is in `7d14b6f` and the test portability repair is in `a5fc1cb`.
+The Linux workspace, native Windows job and Windows test build passed on
+`a5fc1cb`. All 13 recovery scenarios passed natively on Windows. The
+optional live SFTP and UI snapshot jobs were skipped.
+[Hosted evidence](https://github.com/afrowaveltd/RCommander/actions/runs/49020617227)
+
 **Next in TR.3.** At upstream revision `145a4f1c9c6b`, a nested tool lookup can
 start an app server. Searching without an app can start multiple servers.
 Treat discovery as its actual effect when mapping it to the broker.

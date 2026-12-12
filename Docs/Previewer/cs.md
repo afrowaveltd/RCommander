@@ -101,4 +101,10 @@ Volba **Teď ne** nabídku zavře. Pro rozpoznání textu otevřete kopii PDF
 v PdfCraftu a použijte nabídku Scan & OCR.
 [Dokumentace k PdfCraftu v0.23.2](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md)
 
+PdfCraft v0.23.2 pro Linux na x86-64 vyžaduje glibc 2.35 nebo novější.
+Ve Windows můžete doporučený ZIP rozbalit do složky a aplikace ukládá
+přenosné nastavení vedle svého spustitelného souboru.
+[Balíčky pro Linux](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#linux)
+[Balíčky pro Windows](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#windows)
+
 Vzdálené PDF, zadávání hesel a rychlý náhled zůstávají otevřené.

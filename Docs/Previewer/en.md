@@ -209,4 +209,10 @@ see the reviewed PdfCraft download, or **Not now** to dismiss the offer.
 To recognize text, open a copy of the PDF in PdfCraft and use its Scan & OCR
 menu. [PdfCraft v0.23.2 documentation](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md)
 
+PdfCraft v0.23.2 lists glibc 2.35 or later for the Linux x86-64 download.
+On Windows, the suggested ZIP runs from an extracted folder and keeps
+portable settings alongside the application.
+[Linux downloads](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#linux)
+[Windows downloads](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#windows)
+
 Remote PDFs and quick view remain open work.
