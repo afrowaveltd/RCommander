@@ -605,3 +605,91 @@ fn live_craft_checks_a_real_dispatcher_command_against_the_apps_own_list() {
             .unwrap_or(0)
     );
 }
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_reports_an_app_that_will_not_start_and_keeps_the_answer_going() {
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    // WordCraft refuses to run an agent's tools unless it is told both automation roots; that is a
+    // configuration problem a person has to fix, and the chat has to report it without dying.
+    let gateway = match gateway_path() {
+        Some(gateway) => gateway,
+        None => return,
+    };
+    let Some(wordcraft) = app_cli("wordcraft") else {
+        eprintln!("skipped: wordcraft-cli is not installed");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mcp_dir = dir.path().join("mcp");
+    std::fs::create_dir_all(&mcp_dir).expect("mcp directory");
+    std::fs::write(
+        mcp_dir.join("apps.json"),
+        serde_json::json!({
+            "version": 1,
+            "apps": [{
+                "id": "wordcraft",
+                "name": "WordCraft",
+                "command": wordcraft.to_string_lossy(),
+                "args": ["mcp"],
+            }],
+        })
+        .to_string(),
+    )
+    .expect("the app list");
+    let mut settings = Settings::default();
+    settings
+        .agent
+        .clients
+        .push(rc_core::config::McpServerConfig {
+            name: "craft".into(),
+            transport: "stdio".into(),
+            command: gateway.to_string_lossy().into_owned(),
+            args: vec!["--stdio".into()],
+            env: std::collections::BTreeMap::from([(
+                "CRAFT_MCP_DIR".to_string(),
+                mcp_dir.to_string_lossy().into_owned(),
+            )]),
+            ..Default::default()
+        });
+    let mut model = Model::for_test(
+        settings,
+        Location::local(dir.path()),
+        Location::local(dir.path()),
+    );
+    model.set_audit(rc_core::audit::AuditLog::new(
+        dir.path().join("audit.log"),
+        true,
+    ));
+    model.policy = rc_core::policy::Policy::for_user_profile(None);
+    assert!(matches!(
+        model.discover_mcp_server("craft"),
+        CommandOutcome::Ok
+    ));
+    let run = run_live(
+        &mut model,
+        vec![
+            vec![describe("wordcraft", "list_commands")],
+            vec![call("wordcraft", "list_commands", serde_json::json!({}))],
+        ],
+    );
+    let failures: Vec<String> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Failed { error, .. }) => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        failures.iter().any(|error| error.contains("WordCraft")),
+        "the app's own words reach the person: {failures:?}"
+    );
+    eprintln!(
+        "live evidence: app-unavailable failure surfaced as {}",
+        failures.join(" | ")
+    );
+}
