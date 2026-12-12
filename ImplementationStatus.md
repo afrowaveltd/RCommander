@@ -60,6 +60,7 @@ descriptions and per-tool answers.
 | GridCraft: a command the list does not publish (`sheet.deleteEverything`) | Refused before any request; the app never saw it |
 | PdfCraft: real text extraction through the reviewed route | 51 characters, 4 questions |
 | PdfCraft: real OCR of an image-only page, saved and read back by poppler | 29 characters, verified by a different program |
+| WordCraft started without its automation roots (a real configuration fault) | The app's own words reach the transcript — `WordCraft did not start its MCP server: the app closed its MCP connection` — and the answer continues instead of failing |
 
 | Command | Local result |
 | --- | --- |
