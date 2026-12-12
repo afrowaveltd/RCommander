@@ -72,6 +72,13 @@ descriptions and per-tool answers.
 | `cargo test --locked --workspace --all-targets` | 3,663 passed, 0 failed, 26 ignored |
 | `cargo fmt --all --check`, `cargo clippy … -D warnings`, release build, Windows GNU all-targets check | exit 0 |
 
+Hosted verification passed on `02fa558`
+([run 49039133005](https://github.com/afrowaveltd/RCommander/actions/runs/49039133005)): the Linux
+workspace job, the Windows authentication guard and the Windows test build all succeeded, and the
+optional real-SFTP and headless-snapshot jobs were skipped by design. The live Craft tests are not
+part of CI — they need the installed suite — so CI proves compilation, the fixture suite and the
+Windows build, not a run of a real app.
+
 **Honest gaps.** The catalogue gives parameter *prose* (`{cell, input}`, `{path}`), not a schema, so
 the command id and its availability are validated while the parameter object is not. A dispatcher
 call whose list this answer never read is not refused: it asks, and the question says the command is
