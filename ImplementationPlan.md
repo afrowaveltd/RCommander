@@ -7546,6 +7546,91 @@ universal panels rather than introduce another plugin system. The agent
 should search for missing capabilities in RC and connected harnesses, then
 propose a new tool in the ecosystem best suited to it if none exists.
 
+### Unified Capability Explorer and reusable tool knowledge (owner direction, 2026-12-13)
+
+Provide a first-class, searchable in-app catalogue for humans, agents and
+plugin developers. Extend the existing rc-core capability index and
+find_capabilities/describe_capability discovery path (TR.1), tool trust
+catalogue (16.37), help index (6), plugin manager/Workshop (18/27) and
+installation discovery. Do not create a competing registry, permission
+store or second documentation database. Expose one canonical metadata
+contract with projections for UI, headless lookup and MCP, with separately
+scoped availability, verification and authority. The purpose is to make
+existing capabilities easy to find, understand, use, compose and extend
+without requiring knowledge of their implementation or repeated research.
+
+* **CAT.0 — Canonical capability records.** Stable namespaced IDs, aliases,
+  categories, human-readable purpose, supported inputs/outputs and formats,
+  typed argument/result schemas, effect classes, provider/plugin identity,
+  versions/compatibility, platform, prerequisites, dependencies, official
+  documentation and linked author/license attribution. Include native
+  commands, agent tools, MCP tools, plugin capabilities, reusable workflows
+  and supported UI actions, not just remote MCP tools. Reuse existing
+  schemas/registries as authoritative sources; avoid duplicated hand-written
+  definitions. Separate shipped/implemented, planned, available for install,
+  installed, stopped, ready, disabled, missing, failed, incompatible and
+  unknown states. Planned records are explicitly informational and cannot
+  be bound or invoked. Keep current authorization and actual runtime
+  readiness distinct from catalogue presence. No speculative tool names
+  presented as executable.
+* **CAT.1 — Human-facing Explorer.** Accessible from main menu and Help,
+  usable without an AI model or a network connection. Search by name,
+  stable ID, category, natural-language keywords, task intent, format and
+  localized aliases (EN/CS/AR and RTL), with deterministic search first.
+  Browse/filter native/external, installed/available/planned, capability
+  family, platform, effect, provider and verification status. List/detail
+  view can occupy either panel, a full workspace or detached window using
+  the existing layout system. Details explain what the capability does,
+  prerequisites, limitations, invocation through UI/command/agent/MCP
+  where supported, exact documented argument examples, expected results,
+  permissions and related capabilities. Copy sample prompts and commands,
+  open matching Help/official upstream documentation, or explicitly
+  choose the relevant action through the existing broker. Browsing and
+  copying are inert: no implicit execution, provider activation, install,
+  AI inference, spending or external disclosure. Unavailable capability
+  links to reviewed setup instructions or a request for assistance.
+* **CAT.2 — Developer and agent reuse.** Use the same indexed records and
+  stable IDs for compact search/describe, exact live schema binding,
+  dependency discovery, plugin development, workflow composition and
+  compatibility/conformance fixtures. Export a reviewed machine-readable
+  capability contract and a human-readable reference index with examples
+  and related-tool links. Public export is explicitly scoped to public
+  metadata; never include private paths, endpoints, account identifiers,
+  credentials, permission grants, private results or local history.
+  Support easy navigation from a capability to its documented contract,
+  implementation/extension point and conformance tests where maintained.
+  Document how to extend a family without changing shared UI/agent
+  prompts. Agents retrieve only relevant summaries and exact schemas
+  on demand; do not dump the whole catalogue into context.
+* **CAT.3 — Persistent local operational knowledge.** Record discovered
+  installed tool identity/version, verified interfaces, known limitations,
+  last successful validation, evidence and reusable sanitized procedures.
+  Share this local knowledge across authorized agents/models, without
+  confusing discovery, successful tests and current permission. Mark
+  knowledge stale on version, schema, location or configuration change;
+  check current availability before binding/executing. Missing or removed
+  tools remain discoverable as unavailable, with alternatives or an
+  explicit installation offer; respect declined installation. No
+  automatic activation, reinstall, scanning or remote disclosure. Do
+  not retain raw private documents, credentials or sensitive tool output
+  as shared knowledge. Allow user correction, refresh and removal.
+* **CAT.4 — Acceptance and maintenance.** Test-first fixtures for searchable
+  native and external records, aliases and localized search, missing
+  dependencies, duplicate IDs, malicious descriptions, stale version/schema,
+  restart persistence, unavailable/planned tools, permission denial with
+  zero effects, no AI/network during offline browsing, bounded on-demand
+  lookup, redacted export and shared agent reuse. Verify real installed
+  tools opt-in on each platform; distinguish reported from tested features.
+  Require new native capability/plugin/workflow slices to update the
+  canonical metadata, examples, help and conformance evidence as applicable,
+  in the same logical change. Reuse CI checks to detect orphaned commands,
+  broken references and mismatched documented schemas.
+
+Keep existing TR/STAB work uninterrupted. CAT is an incremental extension
+of the current discovery and documentation systems, not a prerequisite
+for ordinary file management, mail integration or every future plugin.
+Unused capabilities need not launch processes or consume model context.
+
 ### Afrowave Community Compute — voluntary plugin-development inference (owner proposal, 2026-12-03)
 
 Optional community service: a contributor may donate a bounded amount of
