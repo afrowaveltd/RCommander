@@ -13,6 +13,67 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.2 the developer vertical reaches the model (partial)
+
+Continued from `e621c59` on `development/saturday-workspace-followup`. The
+owner can now hand one folder to a task and the model can work in it.
+
+`Model::grant_developer_scope` (menu: *Let the assistant work in this folder*)
+builds a `ProjectScope` from the folder the panel shows and records a **task
+grant** — read, create and write, rooted at that folder, for this run — rather
+than the any-root session approval the ordinary dialog leaves behind.
+`revoke_developer_scope` (*Take the project back*) revokes it and removes the
+tools. The four tools (`find_project_files`, `search_project`,
+`read_project_lines`, `apply_project_patch`) appear in the offered list only
+while a scope exists; every call still passes the same policy, question and
+audit path as any other tool, and the patch tool is offered as `Mutating`.
+
+A transport can now declare the effect of one call (`DeclaredEffect`: operation
+plus canonical resource), so a task grant covers the path a tool names instead
+of every mutation looking like an unnamed execution. A call that declares
+nothing keeps the previous danger-based mapping.
+
+**A defect the tests caught.** The shared `Arc<dyn ToolTransport>` forwarding
+impl forwarded only the three methods that existed when it was written, so the
+new declaration silently resolved to `None` for every call the application
+made — the feature was inert while its unit tests passed against the inner
+transport. The impl now forwards `declared_effect`, and a test pins that a
+shared transport still declares what its inner one does.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core developer` | 13 passed, 0 failed |
+| `cargo test --locked -p rc-runtime native` | 32 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::developer` | 6 passed, 0 failed |
+| `cargo test --locked -p rcommander --test i18n_keys --test command_inventory` | 5 + 5 passed |
+| `cargo test --locked --workspace` | 3,635 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,612 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Hosted verification passed on `a42bc95`:
+[run 48994845947](https://github.com/afrowaveltd/RCommander/actions/runs/48994845947) —
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded, with the optional live-SFTP and UI-snapshot jobs skipped by design.
+
+The acceptance the exit gate names is covered as far as this slice goes: the
+fixture project is found, searched, read, patched and diffed, the other file in
+it is byte-identical afterwards, a patch outside the scope is refused with the
+file untouched, and the whole thing happens after **one** owner decision with
+no further question inside the scope. Localisation is in EN/CS/AR in both
+locale trees.
+
+**Still open in TR.2.** Execution as its own effect (a scoped build/test with a
+named toolchain) is deliberately absent, so "tested" in the exit gate is not
+yet met; creation, deletion and renaming are outside the scope; renaming and
+the multi-file patch case are untested; and no real model has driven this
+end-to-end — the loop is exercised by a scripted reply sequence. A native
+Windows run of the menu and scope is likewise unverified.
+
+---
+
 ## 2026-12-12 — TR.2 the developer operations exist and are bounded (partial)
 
 Continued from `63a9163` on `development/saturday-workspace-followup`.

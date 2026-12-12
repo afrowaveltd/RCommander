@@ -1,3 +1,64 @@
+## 2026-12-12 — TR.2's vertical: one folder, one decision, no per-edit prompts
+
+Continued on `development/saturday-workspace-followup` from `e621c59`. The
+headless operations from the previous commit are now reachable by a model, and
+the owner's side of TR.2 exists.
+
+**What the owner does.** *Let the assistant work in this folder* in the file
+panel's agent menu. That is the single decision: a `ProjectScope` is built from
+the folder the panel shows and a *task* grant — read, create, write, rooted at
+that folder — is recorded, instead of the any-root session approval the
+ordinary approval dialog leaves behind. The transcript says plainly what was
+allowed and, in the same breath, what was not: no programs, no deletion, no
+network. *Take the project back* revokes it; a restart does not inherit it.
+
+**What the model gets.** Four tools — `find_project_files`, `search_project`,
+`read_project_lines`, `apply_project_patch` — offered only while a scope
+exists, each confined to the scope's canonical roots, each still passing the
+same policy, question and audit path as any other tool. The patch tool is
+offered as `Mutating`, not as a read, and a patch carries the exact file it
+will write.
+
+**The design decision worth handing over.** Authorising a scoped patch needed
+one small extension to the existing broker: a transport may now *declare* the
+effect of a call (`DeclaredEffect` — operation plus canonical resource), so the
+policy checks the grant that covers the path the tool names. A call that
+declares nothing keeps the previous danger-based mapping, which is what keeps
+MCP tools behaving exactly as before.
+
+**And the defect that decision exposed.** The shared `Arc<dyn ToolTransport>`
+forwarding impl forwarded only `call`, `prepare` and `prepare_controlled`. Every
+declaration therefore resolved to the trait's default — `None` — for every call
+the application made: the feature was completely inert while the tools' own
+unit tests passed against the inner transport. Only the application test, which
+went through the real round, noticed. The impl now forwards `declared_effect`,
+and `a_shared_transport_forwards_a_declared_effect` pins it. This is the general
+lesson: a forwarding impl is a list you have to maintain, and adding a trait
+method is not done when it compiles.
+
+[Evidence](ImplementationStatus.md#2026-12-12--tr2-the-developer-vertical-reaches-the-model-partial)
+
+**What is honestly not done.** Execution stays out: there is no scoped
+build/test tool yet, so "tested" in the exit gate is not met and no test run
+happened inside a project. Creation, deletion and renaming are outside the
+scope by design. No real model drove the loop — the replies are scripted — and
+the menu, the scope lifetime and the tools are unverified on native Windows.
+
+Local gates: workspace 3,635 passed, all-targets 3,612 passed, 21 opt-in
+ignores, formatting and strict Clippy clean, release build and Windows GNU
+cross-check exit 0.
+
+Hosted verification passed on `a42bc95`,
+[run 48994845947](https://github.com/afrowaveltd/RCommander/actions/runs/48994845947):
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded; the optional live-SFTP and UI-snapshot jobs were skipped by design.
+
+**Next.** Either the execution effect (a scoped, named-toolchain build/test
+tool, so the exit gate's "tested" becomes real), or TR.3's capability
+acquisition, or the interactive-trust and keyboard-interactive items STAB.2
+still lists. Execution is the one that finishes TR.2 rather than starting
+another slice.
+
 ## 2026-12-12 — TR.2 begins: the developer operations, bounded and headless
 
 Continued on `development/saturday-workspace-followup` from `63a9163`, whose
