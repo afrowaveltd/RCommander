@@ -119,6 +119,7 @@ fn office_f3_sheet_source_mode_shows_the_named_range_and_values() {
     wait_for(&mut ui, "Sheet marker");
     assert!(contains(&ui, "42.5"));
     assert!(contains(&ui, "Sales!A1:B1"));
+    assert!(contains(&ui, "Sheet range 1 of 1"));
 }
 
 #[test]
