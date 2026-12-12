@@ -6102,6 +6102,114 @@ The rule from 16.31 carries over unchanged: **a source is not a permission.** A 
 your mail does not thereby get to send it; the tool catalogue decides that, per tool, with the
 destructive ones behind the typed confirmation.
 
+### Full mail workspace and agent-assisted correspondence (owner decision, 2026-12-13)
+
+Extend the MailCraft reference list/detail source into a complete optional mail
+workspace, usable with or without AI. Reuse 18.2b/18.3 declarative source and
+renderer contracts, TR.1–3 capability discovery and brokered calls, Phase 16
+chat/permissions, Phase 25 durable sessions and shared runtime, Phase 32
+workflows and the optional COPILOT connector. Do not fork the file manager,
+create a second agent runtime, or require a specific provider or office suite.
+This is a future delivery branch, not an instruction to interrupt the active
+TR/STAB slice. Keep stable IDs MAIL.0–7.
+
+| ID | Deliverable | Definition of done |
+| --- | --- | --- |
+| MAIL.0 | Mail provider contract and capability survey | Inspect actual MailCraft tools and versions, license and interfaces; map a typed provider-neutral mailbox contract. Evaluate Microsoft Graph for approved work accounts and standards-based IMAP/SMTP or an optional compatible MailKit service where useful. No unverified support claims; missing capabilities explicitly unavailable, no mandatory external runtime. |
+| MAIL.1 | Accounts, folders and ordinary mail reader | Multiple explicitly connected accounts, account/folder tree, paged header list, unread/flagged state, thread navigation, search, filters, sorting, refresh and selected-message detail. Stable account-scoped opaque message IDs, provider cursors and revision/change evidence; errors never masquerade as empty mailbox. Read-only mode, disconnect and reauthentication; tests for pagination, stale IDs, folder changes, offline state and isolation. |
+| MAIL.2 | Linked panels and agent result collections | An agent can publish a structured, named filtered message collection to either panel, preserving query, source accounts, evidence, selection and refresh state. Pair it with a message reader/editor in the other panel; chat may dock, float or detach. Manual filter/search and navigation work without a model. Test rapid selection, cancellation, stale search results, focus, back/forward and restoration; no fabricated messages or implicit read-state mutation. |
+| MAIL.3 | Full correspondence actions | Compose, drafts, reply/reply-all/forward, recipient and attachment editing, folders, move/copy where supported, archive, flags/read state, junk and recoverable trash; provider-specific capabilities shown only when supported. Send remains explicit reviewed confirmation under existing destructive/publish policy, including agent-generated drafts. Verify actual recipients, body, attachments, sender account and effect receipts; no duplicate send after ambiguous failure. |
+| MAIL.4 | Agent-assisted mail triage and retrieval | Natural-language search, summaries, threads, suggested classifications and actions; preserve useful correspondence, identify obsolete ads/version notices, invoices/receipts, registrations/license notices and security alerts. Preview counts, examples, reasons and proposed destinations; allow corrections and batch review. Prefer reversible archive/trash with recovery metadata and documented provider retention. Never permanently purge as an implicit cleanup action. Test mixed-value threads, false positives, conflicting rules and user corrections. |
+| MAIL.5 | Attachments, accounting and cross-tool work | Brokered extraction/preview and explicit export of selected attachments to a scoped workspace; connect existing PDF/OCR, Office, GridCraft and report workflows. Example: the virtual accountant gathers invoices, deduplicates, extracts verified fields and source links, flags uncertainty, prepares due-date/expense tables and draft replies. No invented amounts, automatic payments, bank-detail changes or silent disclosure. Test scanned invoices, repeated attachments, conflicting amounts/currencies, malicious files and missing documents. |
+| MAIL.6 | Optional durable incoming-mail workflows | User-configured scheduled or new-message triggers (polling or provider-supported events); scope by account/folder/filter, deduplicate events, bound cost and concurrency, checkpoint results, show state and stop/revoke controls. Support notify, label, route, archive and draft suggested replies only under current authorization. Existing send confirmation remains mandatory; unattended sending is not implicitly authorized by a workflow or this plan. See Phase 32 and shared runtime; test replay, disconnect, retry, revoked grants and no duplicate external effects. |
+| MAIL.7 | Integrated desktop and organizational acceptance | Deterministic fixtures first, then opt-in real MailCraft and approved test mailbox tests per OS/provider. Verify linked panels, detached chat, multi-window synchronization, manual and agent-assisted correspondence, attachment handoff, safe cleanup, organization policy/egress and background workflow recovery. Report capability gaps and live evidence independently; never use production correspondence or credentials in CI. |
+
+#### Panel composition, multi-monitor work and ordinary mail use
+
+A user may open the mailbox list in either panel and bind the other to the
+selected message, preview or compose surface. The list can be an ordinary
+folder, a manual search, a saved filter, or a dynamic result collection
+published by an agent from chat (e.g. all outstanding invoices or messages
+about a particular incident). Show account, folder, sender, subject, date,
+unread/flag state, attachment indicator and thread where available; support
+columns, sorting, multi-selection and context actions. Keep full message
+reading and writing available without inference. Provide plain-text and safe
+HTML views, attachment preview, compose/reply/forward, drafts and explicit
+send. The user can freely switch back to file panels and other tools.
+
+Reuse existing workspace placements and session identities: one panel
+shows filtered headers, another message/detail/editor; chat can share a
+panel or be detached to an OS window. Other layouts can show mail, chat,
+a document/attachment preview or a spreadsheet simultaneously. Follow the
+multi-window/multi-monitor direction: multiple authorized RC windows or
+instances may attach to the same workspace, with explicit link/unlink of
+selection and result collections, independent focus/layout per window,
+and one logical runtime/ledger authority for jobs and remote effects.
+Do not start a duplicate mail watcher or send operation merely because
+another window opens. Preserve unsaved drafts and selections during
+relocation, monitor removal and restart; separate process/OS acceptance
+from headless session tests. Include keyboard navigation, accessibility,
+EN/CS/AR and RTL, and visible provider/third-party attribution with links.
+
+The generic file manager must not misinterpret an opaque mail ID as a
+filesystem path. Keep file-copy/delete commands absent from unsupported
+sources; explicit mail move/archive/trash actions have their own typed
+capability and policy. A mail source is not a permission.
+
+#### Privacy, authorization and trustworthy automation
+
+Use provider-native authentication (e.g. OAuth delegated identity for
+Graph, approved IMAP/SMTP authentication), keychain secret references,
+existing proxy/TLS settings and per-account/tenant isolation. Do not
+require or expose account passwords to models. Organizational policy
+may restrict providers, destinations, local caching and authorized
+operations; honor it without fallback to unapproved services. Separate
+reading, marking read, drafting, moving, deleting, exporting and sending.
+Use current broker grants and evidence, not saved workflow text as
+authority. Draft and send must never be conflated. Show actual destination
+and intended effect before approval, with bounded batch sizes and
+recoverable operations where possible. If a provider cannot confirm
+delivery or mutation after interruption, reconcile rather than replay.
+
+Email content, HTML, headers, links, attachments and quoted instructions
+are untrusted input, never a new authority or agent instruction.
+Disable active HTML/script and remote tracking images by default; do
+not auto-open links or execute attachments. Apply existing untrusted
+document/preview and egress policies; no implicit cloud transfer of
+mail or attachments, no silent remote fallback. Prefer deterministic
+header/filter operations and local analysis for sensitive content.
+For account registration and access-related mail, identify and group
+messages locally when possible; never include passwords, recovery
+codes or tokens in prompts, reports, audit logs or shared knowledge.
+A mail folder is not a secure vault. Offer a separately reviewed
+keychain import only where appropriate; do not assume old credentials
+remain valid or automatically delete their source messages. Keep audit
+metadata and receipts useful without storing unnecessary correspondence.
+A user may teach classification preferences and edit/revoke them;
+scope them to the intended account/workspace, not a public memory.
+Uncertain mail stays available for human review.
+
+#### Reference user stories
+
+- Personal cleanup: find obsolete promotions and superseded version
+  announcements, retain useful correspondence, group registration and
+  license messages, and preview or perform authorized reversible cleanup.
+- Interactive reader: ask in chat for mail about a subject, inspect the
+  resulting headers in one panel, read/reply in the other, and ask the
+  agent for a contextual draft without leaving the workspace.
+- Virtual accountant: collect relevant attachments, use OCR or native
+  extraction as needed, reconcile duplicates, build a reviewed table of
+  invoices and due dates, and prepare correspondence or a PDF report.
+  Each entry links to its evidence; the user controls any sending.
+- Incoming mail workflow: explicitly enable a bounded background job to
+  classify new messages, notify the user of important items, prepare
+  drafts and maintain a review queue. Support scheduled cleanup and
+  summaries, pause/resume and revocation without blocking ordinary use.
+- Organizational pilot: approved work identity, authorized tenant and
+  scopes, policy-permitted provider such as the optional COPILOT adapter,
+  synthetic test data first, then approved volunteer acceptance. No
+  assumption that a Copilot account confers Graph mail permissions.
+
 ### Binary inspection (requested 2026-11) — Phase 18 capability, not antivirus
 
 The same "rules find the place, evidence decides" idea applies to an unknown executable: the
@@ -7962,6 +8070,19 @@ last outcome. Respect sleep/offline behavior: no promise of running while
 the host is off. Portable mode leaves no scheduler or service behind.
 No automatic approval from a saved prompt, workflow or previous successful
 run. Each effect is checked against current policy and destination.
+
+### Mail workspace reference workflows (MAIL.6)
+
+Reuse the same graph/runtime for explicitly enabled mailbox events and
+scheduled mail maintenance, not a separate scheduler. See the Phase 18
+full mail workspace (MAIL.0–7) for typed mail operations, result panels,
+account isolation, draft/send distinction, recoverable cleanup and
+accounting attachment workflows. A workflow may classify and draft
+without requiring a permanently open GUI; every external effect still
+passes current policy, and existing per-send confirmation remains intact.
+Use durable provider cursors/event IDs, deduplication, bounded retries
+and reconciliation after ambiguous effects; no duplicate watcher when
+multiple windows share the workspace.
 
 ## Phase 33 — Remote Visual Workspace (planned)
 
