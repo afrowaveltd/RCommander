@@ -116,6 +116,45 @@ fn craft_discovery_with_standing_trust_still_asks_to_start_the_named_app() {
 }
 
 #[test]
+fn a_description_says_that_what_it_describes_needs_its_own_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let describe = ToolCallRequest::new(
+        "craft-describe",
+        "craft",
+        "craft_describe_tool",
+        serde_json::json!({"app": "pdfcraft", "tool": "recognize"}),
+    );
+    let ToolOutcome::NeedsApproval { question, .. } =
+        broker.call(&permissive(), &mut log, &describe, 0)
+    else {
+        panic!("a description asks");
+    };
+    // A person approving a description has to know that it makes a call possible.
+    assert!(question.contains("pdfcraft/recognize"), "{question}");
+    assert!(question.contains("needs its own approval"), "{question}");
+
+    let find = ToolCallRequest::new(
+        "craft-find",
+        "craft",
+        "craft_find_tools",
+        serde_json::json!({"app": "pdfcraft", "query": "OCR"}),
+    );
+    let ToolOutcome::NeedsApproval { question, .. } =
+        broker.call(&permissive(), &mut log, &find, 0)
+    else {
+        panic!("a search asks");
+    };
+    assert!(question.contains("pdfcraft"), "{question}");
+    assert!(
+        !question.contains("needs its own approval"),
+        "a search describes nothing that could run: {question}"
+    );
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
 fn craft_fanout_and_unbound_nested_dispatch_are_denied_before_the_transport() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = audit(&dir);
@@ -633,4 +672,212 @@ fn every_decision_is_audited_even_the_ones_that_did_nothing() {
     assert_eq!(events[3].note, "transport-returned");
     // The chain is intact, so the log is evidence and not just text.
     assert!(rc_core::audit::verify(log.path()).is_intact());
+}
+
+/// One app tool definition, reviewed the way the chat records it after `craft_describe_tool`.
+fn nested_target(tool: &str, schema: serde_json::Value) -> rc_core::mcptools::craft::NestedTarget {
+    rc_core::mcptools::craft::NestedTarget::review(
+        "pdfcraft",
+        tool,
+        &serde_json::json!({"name": tool, "description": "an app tool", "inputSchema": schema}),
+    )
+    .expect("a reviewable definition")
+}
+
+fn nested_call(
+    nested: Option<rc_core::mcptools::craft::NestedTarget>,
+    arguments: serde_json::Value,
+) -> ToolCallRequest {
+    ToolCallRequest {
+        nested,
+        ..ToolCallRequest::new("craft-call", "craft", "craft_call_tool", arguments)
+    }
+}
+
+#[test]
+fn a_nested_call_asks_once_for_the_exact_app_tool_and_then_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(
+        serde_json::json!({"ok": true}),
+    ));
+    let target = nested_target("recognize", serde_json::json!({"type": "object"}));
+    let request = nested_call(
+        Some(target.clone()),
+        serde_json::json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+    );
+
+    let ToolOutcome::NeedsApproval { question, receipt } =
+        broker.call(&permissive(), &mut log, &request, 1_795_780_800)
+    else {
+        panic!("a nested call always asks first");
+    };
+    // The question has to say what runs and how far the answer reaches; a person approving the
+    // gateway has not approved an app tool.
+    assert!(question.contains("pdfcraft"), "{question}");
+    assert!(question.contains("recognize"), "{question}");
+    assert!(question.contains("this call only"), "{question}");
+    assert_eq!(receipt.checked, [Operation::Execute]);
+    assert_eq!(broker.transport().call_count(), 0);
+
+    let approved = ToolCallRequest {
+        approved_once: true,
+        ..request.clone()
+    };
+    let ToolOutcome::Ran { receipt, .. } = broker.call(&permissive(), &mut log, &approved, 0)
+    else {
+        panic!("an approved nested call runs");
+    };
+    assert_eq!(receipt.checked, [Operation::Execute]);
+    let calls = broker.transport().calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].2,
+        serde_json::json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+        "the transport receives the app tool's own arguments, not a rewritten call"
+    );
+}
+
+#[test]
+fn a_standing_allowance_for_the_gateway_never_authorizes_a_nested_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    // The owner allowed the gateway tool earlier, or a profile stored it: neither answers the
+    // question of what the app tool will do.
+    let request = ToolCallRequest {
+        trust: ToolTrust::Allow,
+        danger: Some(Danger::ReadOnly),
+        ..nested_call(
+            Some(nested_target(
+                "search_notes",
+                serde_json::json!({"type": "object"}),
+            )),
+            serde_json::json!({"app": "pdfcraft", "tool": "search_notes", "arguments": {}}),
+        )
+    };
+    assert!(matches!(
+        broker.call(&permissive(), &mut log, &request, 0),
+        ToolOutcome::NeedsApproval { .. }
+    ));
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn the_sandbox_profile_refuses_a_nested_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    // A nested call runs another application's tool: execution, which the sandbox profile does not
+    // offer, whatever the app's own definition claims about itself.
+    let request = ToolCallRequest {
+        approved_once: true,
+        ..nested_call(
+            Some(nested_target(
+                "search_notes",
+                serde_json::json!({"type": "object"}),
+            )),
+            serde_json::json!({"app": "pdfcraft", "tool": "search_notes", "arguments": {}}),
+        )
+    };
+    let ToolOutcome::Denied { denial, receipt } =
+        broker.call(&Policy::restrictive(), &mut log, &request, 0)
+    else {
+        panic!("the sandbox denies instead of asking");
+    };
+    assert_eq!(denial.reason, rc_core::policy::DenialReason::ProfileTooLow);
+    assert!(!receipt.called);
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn a_nested_call_without_its_reviewed_definition_is_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    for (label, request) in [
+        (
+            "nothing described",
+            nested_call(
+                None,
+                serde_json::json!({"app": "pdfcraft", "tool": "recognize", "arguments": {}}),
+            ),
+        ),
+        (
+            "a different app tool than the reviewed one",
+            nested_call(
+                Some(nested_target(
+                    "recognize",
+                    serde_json::json!({"type": "object"}),
+                )),
+                serde_json::json!({"app": "gridcraft", "tool": "export", "arguments": {}}),
+            ),
+        ),
+    ] {
+        let request = ToolCallRequest {
+            approved_once: true,
+            ..request
+        };
+        let ToolOutcome::Denied { denial, receipt } =
+            broker.call(&permissive(), &mut log, &request, 0)
+        else {
+            panic!("{label}: a nested call has to name the reviewed definition");
+        };
+        assert!(!receipt.called, "{label}");
+        assert!(!denial.message.is_empty(), "{label}");
+    }
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn a_nested_call_that_asks_for_a_timeout_is_refused_before_the_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    // The gateway stops the app's server when a call reaches its deadline, losing unsaved work in
+    // a session without a window; that is not a decision this call may take on its own.
+    let request = ToolCallRequest {
+        approved_once: true,
+        ..nested_call(
+            Some(nested_target(
+                "recognize",
+                serde_json::json!({"type": "object"}),
+            )),
+            serde_json::json!({
+                "app": "pdfcraft",
+                "tool": "recognize",
+                "arguments": {},
+                "timeoutSeconds": 30
+            }),
+        )
+    };
+    let ToolOutcome::Denied { denial, .. } = broker.call(&permissive(), &mut log, &request, 0)
+    else {
+        panic!("a timeout is not forwarded");
+    };
+    assert!(denial.message.contains("timeout"), "{}", denial.message);
+    assert_eq!(broker.transport().call_count(), 0);
+}
+
+#[test]
+fn nested_decisions_are_correlated_with_the_reviewed_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let target = nested_target("recognize", serde_json::json!({"type": "object"}));
+    let scope = rc_core::transaction::hash_bytes(target.scope().as_bytes());
+    let request = nested_call(
+        Some(target),
+        serde_json::json!({"app": "pdfcraft", "tool": "recognize", "arguments": {}}),
+    );
+    broker.call(&permissive(), &mut log, &request, 0);
+    let approved = ToolCallRequest {
+        approved_once: true,
+        ..request
+    };
+    broker.call(&permissive(), &mut log, &approved, 0);
+    let events = log.read();
+    assert!(events[0].note.contains(&scope), "{}", events[0].note);
+    assert!(events[1].note.contains(&scope), "{}", events[1].note);
+    assert!(events[0].note.contains("nested"), "{}", events[0].note);
 }

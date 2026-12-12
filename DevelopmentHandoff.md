@@ -1,3 +1,62 @@
+## 2026-12-12 — TR.3 runs one Craft app tool, bound to the definition that was reviewed
+
+Continued from `39c9ebf` on `development/saturday-workspace-followup`. The gateway's
+generic dispatcher `craft_call_tool` now runs, and the sentence worth remembering is:
+**the gateway dispatches by name, so the definition has to travel with the call.**
+
+Reviewed upstream at `145a4f1c9c6b`, `Hub::call_tool` checks that the app still
+publishes a tool *by name* and then runs it. An app that restarts between a description
+and a call can therefore answer with a different definition than the one a model — or a
+person — saw. Approving the gateway is not approving what it runs.
+
+**What carries the definition.** A successful `craft_describe_tool` in the same answer is
+reviewed by this application (`craft::NestedTarget::review`): shape-checked, bounded to
+16 KiB, fingerprinted with the catalogue's own hash, danger estimated from the name and
+schema rather than from the app's own description. The review lives in the tool loop for
+that answer only, at most eight of them. A dispatcher call reaches the broker with that
+review attached; without it, or if it names a different app tool, the call is denied
+before a request is made.
+
+**What the owner sees.** One question per nested call, never a standing answer: the
+catalogue refuses `allow` for the dispatcher and a read-only server trust still denies
+it. The question names the app, the tool and what the app's definition looks like
+(destructive, mutating, or "nothing says what it does"), and says the answer covers that
+call only. The localized explanation names the same app/tool; the audit line records
+`Craft nested target <hash of app/tool@revision>` so a later "was this approved?" does
+not depend on the arguments.
+
+**What the transport does.** Validates the app's arguments against the reviewed schema,
+opens one connection, asks the gateway to describe that tool again *on the same
+connection*, refuses with `StaleNestedDefinition` unless the fingerprint is identical,
+then sends `{app, tool, arguments}` from the reviewed definition. The model contributes
+only the argument object. A `timeoutSeconds` member is refused rather than forwarded: the
+upstream description says a call that passes a timeout stops the app's server and loses
+unsaved work.
+
+**Honest gaps.** The protocol has no revision, so the re-check narrows the race to two
+consecutive requests of one client session; it cannot remove it, and nothing here claims
+it does. A generic command tool (`run_command`-style) is estimated as destructive and
+asks, but its inner command is not validated per operation — the plan's "validate each
+nested operation" is the next piece of TR.3. No live gateway with a real app was
+exercised, and the Windows path is a cross-check only.
+
+**Test-first.** With the review type in place but the decision unwired, five of six new
+broker tests failed (denied instead of asking, a standing `allow` still ran it, the wrong
+sandbox reason, no timeout refusal, no audit scope). The stdio fixture reproduces the
+rest without a real app: its peer answers `craft_describe_tool` from a queue, so the
+model's description and the transport's re-check can disagree on one gateway.
+
+Local gates: workspace 3,668 passed, all-targets 3,645 passed, 22 opt-in ignores,
+formatting, strict Clippy, release build and the Windows GNU all-targets check clean.
+
+**Next.** TR.3's remaining acceptance: per-operation validation of a generic command tool
+(the app's own command catalogue, not just the tool's danger estimate), then a live
+opt-in Craft app for a real describe→review→call, and resource confinement for paths a
+nested tool names. The interactive SSH trust and keyboard-interactive items of STAB.2
+remain the other open thread.
+
+See the [nested execution verification record](ImplementationStatus.md#2026-12-12--tr3-nested-craft-execution-bound-to-a-reviewed-definition-partial).
+
 ## 2026-12-12 — TR.3 approves a Craft tool lookup for one app
 
 Continued from `7455859` on `development/saturday-workspace-followup`.

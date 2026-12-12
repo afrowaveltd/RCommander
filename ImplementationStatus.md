@@ -13,6 +13,77 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.3 nested Craft execution, bound to a reviewed definition (partial)
+
+Continued from `39c9ebf` on `development/saturday-workspace-followup`. The gateway's
+generic dispatcher `craft_call_tool` now runs one app tool — and only the definition a
+person reviewed in the same request.
+
+**Why the binding is the work, not a formality.** Reviewed upstream at `145a4f1c9c6b`:
+`Hub::call_tool` checks that the app still publishes a tool *by name* and then dispatches
+(`crates/app/ai-mcp/src/apps/mod.rs`). An app that restarts between a description and a
+call may answer with a different definition, and the gateway would run it. Approving the
+gateway therefore says nothing about what it would run, so the reviewed definition now
+travels from the description to the dispatch:
+
+- **The catalogue.** `craft_call_tool` is offered as a question. `GatewayTool::Call`
+  refuses a standing `allow` (so no profile can authorize every app tool the gateway
+  publishes with one click) and a `ReadOnly` server trust still denies all three gateway
+  operations.
+- **The review.** A successful `craft_describe_tool` in the same answer is reviewed by
+  `craft::NestedTarget::review`: the app's own JSON is shape-checked, bounded to 16 KiB,
+  fingerprinted with the catalogue's own definition hash, and its danger is estimated
+  from the name and schema, never from the app's description. At most eight reviews are
+  held per answer, and they do not survive the request.
+- **The decision.** A dispatcher call with no review for the app tool it names is denied
+  before any request is sent; a review naming a different app tool is denied; a
+  `timeoutSeconds` member is refused, because upstream stops the app's server when one
+  expires and loses unsaved work. Every nested call needs `ApprovalDecision::Once`,
+  implies `Operation::Execute` (the sandbox profile refuses it), and is audited as
+  `Craft nested target <hash of app/tool@revision>`.
+- **The dispatch.** The transport validates the app's arguments against the *reviewed*
+  schema, opens one connection, asks the gateway to describe that tool again, refuses
+  with `DenialReason::StaleNestedDefinition` unless the fingerprint is identical, and
+  sends `{app, tool, arguments}` taken from the reviewed definition. The model supplies
+  only the argument object.
+
+**What this does not close.** The gateway protocol carries no revision, so the check
+narrows the window to two consecutive requests of one client session; it cannot remove
+it. A generic command tool (PhotoCraft's `run_command` style) is estimated as destructive
+and asks, but its inner command is not validated per operation — the plan's "validate
+each nested operation" stays open. Real Craft acceptance was not run, and nothing here is
+verified on Windows.
+
+**Test-first evidence.** With the review type in place and the decision not yet wired,
+five of the six new broker tests failed: a reviewed nested call returned `Denied` instead
+of `NeedsApproval`, a standing `allow` still let it run, the sandbox profile denied with
+the wrong reason, the timeout was not refused, and no audit scope was recorded. The
+isolated stdio fixture then reproduced the rest without a real app: its peer answers
+`craft_describe_tool` from a queue, so the model's description and the transport's
+re-check can disagree on one gateway. Three fixture tests failed against that state (the
+dispatch ran, and the changed definition did not exist yet).
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 19 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 27 passed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 14 passed |
+| `cargo test --locked -p rc-i18n` | 68 + 5 + 10 passed |
+| `rcommander --test i18n_keys` | 5 passed |
+| `cargo test --locked --workspace` | 3,668 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,645 passed, 0 failed, 22 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets` | exit 0, cross-check only |
+
+The implementation author ran these on Linux x86-64 with Rust and Cargo 1.97.1 and an
+isolated profile. The 22 ignored entries are opt-in fixtures and the provider recovery
+child helper. `agent.tool.craft_nested` was added in EN, CS and AR in both locale trees,
+which are byte-identical here.
+
+---
+
 ## 2026-12-12 — TR.3 Craft lookup approval (partial)
 
 Continued from `7455859` on `development/saturday-workspace-followup`.
@@ -61,11 +132,24 @@ and a standing answer to a later lookup gives no approval.
 | `cargo test --locked --workspace` | 3,651 passed, 0 failed, 22 ignored |
 | `cargo test --locked --workspace --all-targets` | 3,628 passed, 0 failed, 22 ignored |
 | `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | exit 0, cross-check |
 
 The implementation author ran the local checks on Linux x86-64 with Rust
 and Cargo 1.97.1 and isolated profiles. The 22 ignored entries are opt-in
-fixtures and the provider recovery child helper. Remaining gates are
-tracked against this source revision.
+fixtures and the provider recovery child helper.
+
+**Native Linux UI.** The release binary at `39c9ebf` opened Czech MCP
+settings in an isolated Xvfb session. A seeded legacy catalogue marked
+all three gateway tools read-only and allowed. The settings displayed
+search and description as asking and the raw dispatcher as denied. The
+Craft project credit was visible. The test used saved records and a
+local profile with no configured gateway process.
+An additional desktop chat smoke with an inert loopback provider stopped
+at the verified-local-model gate. It recorded zero inference requests and
+zero MCP tool calls. The approval dialog state is verified by the stdio
+fixture above.
 
 The fixture runs the MCP protocol against a local test peer. TR.3 still
 needs a nested execution route with revision binding, resource checks and

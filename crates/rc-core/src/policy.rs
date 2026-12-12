@@ -272,6 +272,12 @@ pub enum DenialReason {
     Unresolvable,
     /// The approved MCP tool definition or its configured server changed.
     StaleToolDefinition,
+    /// The nested app tool a reviewed gateway call named changed, or stopped being published.
+    ///
+    /// Distinct from [`DenialReason::StaleToolDefinition`] because the two ask for different work:
+    /// the gateway itself has not changed, so the description a person reviewed has to be read
+    /// again while the gateway's own approval stands.
+    StaleNestedDefinition,
 }
 
 impl DenialReason {
@@ -283,7 +289,9 @@ impl DenialReason {
             DenialReason::OutsideRoot => "agent.deny.outside_root",
             DenialReason::ProfileTooLow => "agent.deny.profile",
             DenialReason::Unresolvable => "agent.deny.unresolvable",
-            DenialReason::StaleToolDefinition => "agent.deny.denied",
+            DenialReason::StaleToolDefinition | DenialReason::StaleNestedDefinition => {
+                "agent.deny.denied"
+            }
         }
     }
 }

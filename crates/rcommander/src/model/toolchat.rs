@@ -42,7 +42,7 @@ use super::chat::ChatEvent;
 use super::mcpservers::ClientConnector;
 use crate::model::policy::ApprovalDecision;
 use rc_core::audit::Verdict;
-use rc_core::mcptools::craft::GatewayTool;
+use rc_core::mcptools::craft::{self, GatewayTool};
 use rc_core::mcptools::{Danger, PublishedTool, ServerRecord, ToolDefinition, ToolTrust};
 use rc_core::policy::{Denial, DenialReason};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
@@ -408,8 +408,36 @@ impl ToolTransport for McpToolTransport {
             ));
         }
         validate_mcp_arguments(&live.definition, &request.arguments)?;
+        // A generic gateway dispatches another application's tool by name, so the definition the
+        // owner reviewed is what the call is bound to. It is validated against the reviewed schema
+        // here and checked against the live app on this same connection, immediately before the
+        // one dispatch that follows.
+        let nested = match (&request.nested, GatewayTool::from_name(&request.tool)) {
+            (Some(nested), Some(GatewayTool::Call)) => Some(nested.clone()),
+            (None, Some(GatewayTool::Call)) => {
+                return Err(mcp_denial(
+                    DenialReason::StaleNestedDefinition,
+                    "Craft nested execution requires a described and reviewed app tool definition",
+                ));
+            }
+            _ => None,
+        };
+        if let Some(nested) = &nested {
+            let app_arguments = nested
+                .app_arguments(&request.arguments)
+                .map_err(|message| mcp_denial(DenialReason::Denied, message))?;
+            validate_arguments(
+                &nested.definition,
+                &app_arguments,
+                "the reviewed Craft app tool",
+            )?;
+            verify_nested(&mut client, nested)?;
+        }
 
-        Ok(Box::new(move || invoke_mcp_tool(&mut client, request)))
+        Ok(Box::new(move || match &nested {
+            Some(nested) => invoke_nested_tool(&mut client, nested, &request.arguments),
+            None => invoke_mcp_tool(&mut client, request),
+        }))
     }
 }
 
@@ -420,11 +448,94 @@ fn mcp_denial(reason: DenialReason, message: &str) -> Denial {
     }
 }
 
+/// Check a reviewed nested definition against the live app, on the connection that will run it.
+///
+/// The gateway's own dispatch checks the tool by name only, so a restarted app could answer with a
+/// different definition than the one a person approved. Asking the gateway to describe the tool
+/// again on the same connection narrows that window to the interval between two consecutive
+/// requests of one client session; it does not remove it, because the protocol carries no revision
+/// the gateway would compare. A changed or missing definition refuses the call outright rather
+/// than running something nobody reviewed.
+fn verify_nested(
+    client: &mut rc_agent::McpClient,
+    reviewed: &craft::NestedTarget,
+) -> Result<(), Denial> {
+    let result = client
+        .call_tool(
+            craft::DESCRIBE_TOOL,
+            serde_json::json!({"app": reviewed.app, "tool": reviewed.tool}),
+        )
+        .map_err(|error| {
+            mcp_denial(
+                DenialReason::Unresolvable,
+                &format!("Craft app tool verification failed: {error}"),
+            )
+        })?;
+    if result.is_error {
+        return Err(mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway could not describe the reviewed app tool; nothing was run",
+        ));
+    }
+    let published = serde_json::from_str::<Value>(&result.text).map_err(|_| {
+        mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway described the app tool in a form this application cannot review",
+        )
+    })?;
+    let live = craft::NestedTarget::review(&reviewed.app, &reviewed.tool, &published)
+        .map_err(|message| mcp_denial(DenialReason::StaleNestedDefinition, message))?;
+    if live != *reviewed {
+        return Err(mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft app's tool definition changed; describe it again and review the new one",
+        ));
+    }
+    Ok(())
+}
+
+/// Run exactly the reviewed app tool, with the app's own arguments.
+///
+/// The app and tool sent are taken from the reviewed definition, not from the model's JSON: the
+/// only part of a nested call a model contributes is the argument object, which was validated
+/// against the reviewed schema. No timeout is forwarded — see [`craft::NestedTarget::app_arguments`].
+fn invoke_nested_tool(
+    client: &mut rc_agent::McpClient,
+    reviewed: &craft::NestedTarget,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let app_arguments = reviewed.app_arguments(arguments).map_err(str::to_string)?;
+    let label = format!("craft/{}/{}", reviewed.app, reviewed.tool);
+    let result = client
+        .call_tool(
+            craft::CALL_TOOL,
+            serde_json::json!({
+                "app": reviewed.app,
+                "tool": reviewed.tool,
+                "arguments": app_arguments,
+            }),
+        )
+        .map_err(|error| format!("“{label}” failed: {error}"))?;
+    if result.is_error {
+        return Err(format!("“{label}” reported an error: {}", result.text));
+    }
+    Ok(serde_json::from_str::<Value>(&result.text).unwrap_or(Value::String(result.text)))
+}
+
 fn validate_mcp_arguments(definition: &ToolDefinition, arguments: &Value) -> Result<(), Denial> {
+    validate_arguments(definition, arguments, "MCP tool")
+}
+
+/// Validate a call's arguments against the definition it was approved under.
+fn validate_arguments(
+    definition: &ToolDefinition,
+    arguments: &Value,
+    what: &str,
+) -> Result<(), Denial> {
     let invalid_schema = || {
         mcp_denial(
             DenialReason::Denied,
-            "MCP tool input schema is invalid or unsupported",
+            &format!("{what} input schema is invalid or unsupported"),
         )
     };
     let schema =
@@ -735,11 +846,24 @@ impl Model {
             rc_core::policy::Operation::Execute
         };
         let gateway_tool = GatewayTool::from_name(&offered.tool);
-        let explanation = gateway_tool
-            .and_then(|tool| tool.lookup_target(&arguments).ok())
-            .map_or(question, |target| {
-                self.tf("agent.tool.craft_lookup", &[("target", &target)])
-            });
+        // A lookup names an app; a nested call names the app tool it would run. Both say what the
+        // answer reaches, because approving the gateway is not approving what it runs.
+        let explanation = match gateway_tool {
+            Some(GatewayTool::Call) => craft::nested_target_from(&arguments)
+                .ok()
+                .map(|(app, tool)| {
+                    self.tf(
+                        "agent.tool.craft_nested",
+                        &[("target", &format!("{app}/{tool}"))],
+                    )
+                })
+                .unwrap_or_else(|| question.clone()),
+            Some(_) => gateway_tool
+                .and_then(|tool| tool.lookup_target(&arguments).ok())
+                .map(|target| self.tf("agent.tool.craft_lookup", &[("target", &target)]))
+                .unwrap_or_else(|| question.clone()),
+            None => question.clone(),
+        };
         let pending = crate::model::policy::PendingApproval {
             operation,
             target: offered.label(),
@@ -1024,6 +1148,10 @@ where
     // round: a definition the model asked about may be bound for the next one. Everything else about
     // the loop — the broker, the questions, the audit — is unchanged by that growth.
     let mut all_offered: Vec<OfferedTool> = round.tools.clone();
+    // The app tools this answer may run through a generic gateway, each bound to the exact
+    // definition that was described. Held here rather than in the model: a review authorizes one
+    // answer, and nothing about it survives the request that produced it.
+    let mut nested_reviews: Vec<(String, craft::NestedTarget)> = Vec::new();
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
@@ -1136,6 +1264,10 @@ where
                 trust: called.trust,
                 model: model.to_string(),
                 connection_id: connection.map(str::to_string),
+                // A nested gateway call is bound to the exact definition that was described and
+                // reviewed earlier in this answer. Without one the broker refuses it, so a model
+                // cannot reach an app tool by naming it.
+                nested: reviewed_nested(&nested_reviews, &called, &call.arguments),
                 ..ToolCallRequest::new(
                     format!(
                         "chat-{}-{}-{}",
@@ -1224,6 +1356,10 @@ where
                     // description came from confirms it exactly. The result text is data; the
                     // round's own index decides what is offered.
                     bind_described(round, &mut all_offered, &called, &result);
+                    // An app tool the gateway described may be run through the gateway next, but
+                    // only as exactly the definition that was described and, if it runs, only
+                    // after its own per-call approval.
+                    review_described(&mut nested_reviews, &called, &call.arguments, &result);
                 }
                 ToolOutcome::Denied { denial, .. } => {
                     let note = ToolNote::Refused {
@@ -1232,11 +1368,21 @@ where
                     };
                     emit(ChatEvent::Tool(note.clone()));
                     messages.push(Message::tool(note.summary()).for_tool_call(call));
-                    if denial.reason == DenialReason::StaleToolDefinition {
-                        round
-                            .authorization_invalidated
-                            .store(true, Ordering::Release);
-                        emit(ChatEvent::ToolDefinitionStale(called));
+                    match denial.reason {
+                        DenialReason::StaleNestedDefinition => {
+                            // The app's tool changed under a definition a person approved. That
+                            // is a review to repeat, not a reason to distrust the gateway: the
+                            // model may describe it again and ask again, and the gateway's own
+                            // catalogue record stays as it is.
+                            forget_nested(&mut nested_reviews, &called, &call.arguments);
+                        }
+                        DenialReason::StaleToolDefinition => {
+                            round
+                                .authorization_invalidated
+                                .store(true, Ordering::Release);
+                            emit(ChatEvent::ToolDefinitionStale(called));
+                        }
+                        _ => {}
                     }
                 }
                 ToolOutcome::NeedsApproval { question, .. } => {
@@ -1260,6 +1406,76 @@ where
             }
         }
     }
+}
+
+/// How many app tools one answer may hold a reviewed definition for.
+///
+/// A review is small but it is another application's data, and a model that keeps describing tools
+/// must not be able to fill memory with them.
+pub const MAX_NESTED_REVIEWS: usize = 8;
+
+/// Remember the exact definition a gateway description produced.
+///
+/// This is the only way a nested call becomes callable: the definition is the app's own data, so it
+/// is fingerprinted and bounded ([`craft::NestedTarget::review`]) instead of being trusted, and it
+/// is held per server because two configured gateways are two peers. Nothing is authorized here —
+/// the call that follows asks the owner and is checked by the broker, and the transport compares
+/// this definition with the app's live one immediately before running it.
+fn review_described(
+    reviews: &mut Vec<(String, craft::NestedTarget)>,
+    called: &OfferedTool,
+    arguments: &Value,
+    result: &Value,
+) {
+    if GatewayTool::from_name(&called.tool) != Some(GatewayTool::Describe) {
+        return;
+    }
+    let Ok((app, tool)) = craft::nested_target_from(arguments) else {
+        return;
+    };
+    let Ok(reviewed) = craft::NestedTarget::review(&app, &tool, result) else {
+        return;
+    };
+    reviews.retain(|(server, held)| !(server == &called.server && held.names(&app, &tool)));
+    if reviews.len() >= MAX_NESTED_REVIEWS {
+        reviews.remove(0);
+    }
+    reviews.push((called.server.clone(), reviewed));
+}
+
+/// Forget the review for the app tool this call named, so a changed definition has to be described
+/// and approved again. When the arguments cannot be read, every review of that server goes: a
+/// refusal must never leave a definition behind that someone might approve blindly.
+fn forget_nested(
+    reviews: &mut Vec<(String, craft::NestedTarget)>,
+    called: &OfferedTool,
+    arguments: &Value,
+) {
+    match craft::nested_target_from(arguments) {
+        Ok((app, tool)) => {
+            reviews.retain(|(server, held)| !(server == &called.server && held.names(&app, &tool)))
+        }
+        Err(_) => reviews.retain(|(server, _)| server != &called.server),
+    }
+}
+
+/// The review a nested call must be bound to, when this call names one this answer reviewed.
+///
+/// `None` is not "no route needed": the broker refuses a nested call without a review, so a model
+/// that names an app tool it never described learns why instead of reaching it.
+fn reviewed_nested(
+    reviews: &[(String, craft::NestedTarget)],
+    called: &OfferedTool,
+    arguments: &Value,
+) -> Option<craft::NestedTarget> {
+    if GatewayTool::from_name(&called.tool) != Some(GatewayTool::Call) {
+        return None;
+    }
+    let (app, tool) = craft::nested_target_from(arguments).ok()?;
+    reviews
+        .iter()
+        .find(|(server, reviewed)| server == &called.server && reviewed.names(&app, &tool))
+        .map(|(_, reviewed)| reviewed.clone())
 }
 
 /// Offer a definition the model just asked about, if the catalogue still says the same thing.

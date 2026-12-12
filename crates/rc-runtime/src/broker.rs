@@ -48,6 +48,12 @@ pub struct ToolCallRequest {
     pub model: String,
     /// Provider connection resolved by the dispatcher, when the call came from routed chat.
     pub connection_id: Option<String>,
+    /// The reviewed nested operation a generic gateway call may dispatch.
+    ///
+    /// A gateway such as the Craft one runs another application's tool by name, so its arguments
+    /// alone cannot say what will run. This carries the exact definition a person reviewed, from
+    /// the review to the dispatch; a nested call that does not name one is refused.
+    pub nested: Option<rc_core::mcptools::craft::NestedTarget>,
 }
 
 impl ToolCallRequest {
@@ -69,6 +75,7 @@ impl ToolCallRequest {
             approved_once: false,
             model: "model".to_string(),
             connection_id: None,
+            nested: None,
         }
     }
 
@@ -79,6 +86,34 @@ impl ToolCallRequest {
 
     pub fn origin(&self) -> String {
         agent_origin(&self.model, self.connection_id.as_deref())
+    }
+
+    /// The exact scope of a gateway operation, when this call can name one.
+    ///
+    /// A lookup names one app, or one app and tool. A nested call names the reviewed definition it
+    /// may run — which its own arguments cannot express, because the gateway dispatches by name and
+    /// the definition a person approved is held by this application, not by the model. `Err` means
+    /// the call cannot say what it would run, so nothing may be sent.
+    pub fn gateway_scope(&self) -> Result<Option<String>, &'static str> {
+        let Some(tool) = GatewayTool::from_name(&self.tool) else {
+            return Ok(None);
+        };
+        if tool != GatewayTool::Call {
+            return tool.lookup_target(&self.arguments).map(Some);
+        }
+        let Some(nested) = &self.nested else {
+            return Err(
+                "Craft nested execution requires the described definition of the app tool it names; call craft_describe_tool for that app and tool first",
+            );
+        };
+        let (app, name) = rc_core::mcptools::craft::nested_target_from(&self.arguments)?;
+        if !nested.names(&app, &name) {
+            return Err(
+                "Craft nested execution names a different app tool than the reviewed definition",
+            );
+        }
+        nested.app_arguments(&self.arguments)?;
+        Ok(Some(nested.scope()))
     }
 }
 
@@ -402,6 +437,13 @@ impl<T: ToolTransport> ToolBroker<T> {
                 }
                 operations
             }
+            // A nested call runs another application's tool, which is execution: the profile
+            // ceiling and the owner's approval gate have to cover it whatever the app's own
+            // definition claims about being a read. The app's own danger estimate is reported with
+            // the question instead of widening or narrowing what is checked.
+            None if request.nested.is_some() && gateway_tool == Some(GatewayTool::Call) => {
+                operations_for(Some(Danger::Mutating), request.reaches_network)
+            }
             None => operations_for(
                 gateway_tool.map(GatewayTool::danger).or(request.danger),
                 request.reaches_network,
@@ -438,10 +480,9 @@ impl<T: ToolTransport> ToolBroker<T> {
             }
             ToolTrust::Ask | ToolTrust::Allow => {}
         }
-        let gateway_target = match gateway_tool
-            .map(|tool| tool.lookup_target(&request.arguments))
-            .transpose()
-        {
+        // The exact scope of a gateway operation, which its own arguments cannot always express.
+        // A gateway tool that cannot name what it would run is refused before anything moves.
+        let gateway_target = match request.gateway_scope() {
             Ok(target) => target,
             Err(message) => {
                 let denial = Denial {
@@ -470,9 +511,21 @@ impl<T: ToolTransport> ToolBroker<T> {
                 request.server
             );
             if let Some(target) = &gateway_target {
-                question.push_str(&format!(
-                    " This lookup may start the Craft app server for “{target}”."
-                ));
+                match &request.nested {
+                    Some(nested) => question.push_str(&nested.question()),
+                    // A description is not an execution, but it is what makes one callable: say so
+                    // now, so nobody approves a definition believing nothing can follow it.
+                    None if GatewayTool::from_name(&request.tool)
+                        == Some(GatewayTool::Describe) =>
+                    {
+                        question.push_str(&format!(
+                            " This lookup may start the Craft app server for “{target}”. Running what it describes needs its own approval."
+                        ));
+                    }
+                    None => question.push_str(&format!(
+                        " This lookup may start the Craft app server for “{target}”."
+                    )),
+                }
             }
             receipt.verdict = Verdict::NeedsApproval;
             Self::record(
@@ -578,13 +631,19 @@ impl<T: ToolTransport> ToolBroker<T> {
         verdict: Verdict,
         note: &str,
     ) {
+        // A gateway decision is correlated with the exact target it was about — one app for a
+        // lookup, and the reviewed definition for a nested call — so a later "was this approved?"
+        // can be answered from the log without the arguments in it.
         let scoped_note = (operation == "tool")
-            .then(|| GatewayTool::from_name(&request.tool))
+            .then(|| request.gateway_scope().ok().flatten())
             .flatten()
-            .and_then(|tool| tool.lookup_target(&request.arguments).ok())
             .map(|target| {
                 let fingerprint = rc_core::transaction::hash_bytes(target.as_bytes());
-                format!("{note} (Craft lookup target {fingerprint})")
+                let kind = match request.nested {
+                    Some(_) => "Craft nested target",
+                    None => "Craft lookup target",
+                };
+                format!("{note} ({kind} {fingerprint})")
             });
         audit.record(
             &request.origin(),

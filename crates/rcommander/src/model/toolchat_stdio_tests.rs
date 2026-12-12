@@ -20,7 +20,30 @@ while IFS= read -r line; do
             ;;
         *'"method":"tools/call"'*)
             printf 'tools/call\n' >> "$2"
-            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
+            printf '%s\n' "$line" >> "$3"
+            case "$line" in
+                *'"name":"craft_describe_tool"'*)
+                    # Which definition to hand out is decided from a durable counter *before* the
+                    # answer is written: the client may stop this fixture the moment it has read
+                    # the response, so an advance afterwards would be a race. The last definition
+                    # repeats once the queue is exhausted.
+                    n=0
+                    [ -f "$4.idx" ] && n=$(cat "$4.idx")
+                    if [ -f "$4" ]; then
+                        line=$(sed -n "$((n + 1))p" "$4")
+                        if [ -n "$line" ]; then
+                            printf '%s' "$line" > "$5"
+                        fi
+                        printf '%s' "$((n + 1))" > "$4.idx"
+                    fi
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":' "$id"
+                    cat "$5"
+                    printf '}]}}\n'
+                    ;;
+                *)
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
+                    ;;
+            esac
             ;;
         *'"method":"resources/list"'*|*'"method":"prompts/list"'*)
             printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unsupported"}}\n' "$id"
@@ -69,6 +92,9 @@ impl Peer {
                 "fixture".into(),
                 path.join("tools.json").to_str().unwrap().into(),
                 path.join("requests").to_str().unwrap().into(),
+                path.join("calls").to_str().unwrap().into(),
+                path.join("described").to_str().unwrap().into(),
+                path.join("described.now").to_str().unwrap().into(),
             ],
             ..Default::default()
         };
@@ -93,7 +119,57 @@ impl Peer {
             }
         }
         std::fs::write(path.join("requests"), "").unwrap();
+        std::fs::write(path.join("calls"), "").unwrap();
+        peer.describe(&json!({"name": "recognize", "inputSchema": {"type": "object"}}));
         (peer, model)
+    }
+
+    /// Make the gateway describe exactly this app tool definition, as `craft_describe_tool` does.
+    ///
+    /// The definition is the app's own data: the fixture hands it over verbatim and the client
+    /// decides what it means.
+    pub(in crate::model) fn describe(&self, definition: &Value) {
+        self.describe_sequence(std::slice::from_ref(definition));
+    }
+
+    /// Describe these definitions in order, one per `craft_describe_tool` call, repeating the last.
+    pub(in crate::model) fn describe_sequence(&self, definitions: &[Value]) {
+        let escaped = |definition: &Value| {
+            serde_json::to_string(&definition.to_string()).expect("a JSON definition")
+        };
+        let path = self.dir.path();
+        let (first, _) = definitions.split_first().expect("at least one definition");
+        std::fs::write(path.join("described.now"), escaped(first)).unwrap();
+        std::fs::write(
+            path.join("described"),
+            definitions
+                .iter()
+                .map(|definition| format!("{}\n", escaped(definition)))
+                .collect::<String>(),
+        )
+        .unwrap();
+        std::fs::write(path.join("described.idx"), "0").unwrap();
+    }
+
+    /// Every `tools/call` the peer received, in order, with the arguments it was sent.
+    pub(in crate::model) fn calls(&self) -> Vec<(String, Value)> {
+        std::fs::read_to_string(self.dir.path().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let request: Value = serde_json::from_str(line).ok()?;
+                let params = request.get("params")?;
+                Some((
+                    params.get("name")?.as_str()?.to_string(),
+                    params.get("arguments").cloned().unwrap_or(Value::Null),
+                ))
+            })
+            .collect()
+    }
+
+    /// The names of the tools the peer ran, in order.
+    pub(in crate::model) fn called_tools(&self) -> Vec<String> {
+        self.calls().into_iter().map(|(name, _)| name).collect()
     }
 
     fn write_response(&self, response: Value) {
@@ -241,18 +317,26 @@ fn craft_lookup_asks_for_each_app_on_the_same_gateway() {
     }
 
     let round = model.tool_round();
-    assert!(
-        round
-            .tools
-            .iter()
-            .all(|tool| tool.tool != "craft_call_tool")
-    );
+    // The dispatcher is offered now, because its own definition can be reviewed; what it may run
+    // is still a per-call decision, and its standing answer is a question no profile can store
+    // away. A stale saved allowance marks it as asking rather than as permitted.
+    let dispatcher = round
+        .tools
+        .iter()
+        .find(|tool| tool.tool == "craft_call_tool")
+        .expect("the generic dispatcher is offered as a question");
+    assert_eq!(dispatcher.trust, ToolTrust::Ask);
     let index = round.discovery.as_ref().unwrap();
     let lookup = index.describe("notes__craft_find_tools").unwrap();
     assert_eq!(lookup.danger, Danger::Mutating);
     assert_eq!(lookup.trust, ToolTrust::Ask);
-    let unsafe_call = index.describe("notes__craft_call_tool").unwrap();
-    assert!(index.bind(&unsafe_call.id, &unsafe_call.revision).is_err());
+    let described_call = index.describe("notes__craft_call_tool").unwrap();
+    assert_eq!(described_call.danger, Danger::Destructive);
+    assert_eq!(
+        described_call.trust,
+        ToolTrust::Ask,
+        "binding a definition grants nothing: the broker still needs a reviewed app tool per call"
+    );
 
     let mut attempts = [
         rc_llm::ToolCall::new(
@@ -539,4 +623,349 @@ fn validation_cannot_read_a_schema_reference_from_disk() {
         fingerprint: String::new(),
     };
     assert!(validate_mcp_arguments(&definition, &json!({})).is_err());
+}
+
+/// The four tools the Craft gateway publishes, with the schemas it publishes upstream.
+fn gateway_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "craft_list_apps",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "craft_find_tools",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "app": {"type": "string"}},
+                "required": ["query"],
+            },
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "craft_describe_tool",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"app": {"type": "string"}, "tool": {"type": "string"}},
+                "required": ["app", "tool"],
+            },
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "craft_call_tool",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string"},
+                    "tool": {"type": "string"},
+                    "arguments": {"type": "object"},
+                    "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+                },
+                "required": ["app", "tool"],
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": true},
+        }),
+    ]
+}
+
+/// One app tool that wants a page number.
+fn recognize_definition() -> Value {
+    json!({
+        "name": "recognize",
+        "description": "Recognise the text on one page",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"page": {"type": "integer"}},
+            "required": ["page"],
+            "additionalProperties": false,
+        },
+    })
+}
+
+struct ScriptedRun {
+    questions: Vec<String>,
+    /// What each approval dialog explained, in the order it was shown.
+    explanations: Vec<String>,
+    events: Vec<ChatEvent>,
+}
+
+/// Run one answer whose model asks for these calls in order, approving every question once.
+///
+/// The profile is the ordinary user profile: these tests are about which gateway operation reaches
+/// the app, so the sandbox ceiling is exercised by the broker's own tests instead. Every question
+/// goes through the real dialog, so what a person would read is part of the test.
+fn run_scripted(model: &mut Model, calls: Vec<rc_llm::ToolCall>) -> ScriptedRun {
+    model.policy = rc_core::policy::Policy::for_user_profile(None);
+    let round = model.tool_round();
+    let mut next = calls.into_iter();
+    let mut questions = Vec::new();
+    let mut explanations = Vec::new();
+    let mut events = Vec::new();
+    run_tool_loop(
+        &round,
+        &mut Vec::new(),
+        &StreamControl::default(),
+        &mut |event| match event {
+            ChatEvent::ToolQuestion {
+                offered,
+                arguments,
+                question,
+                origin,
+                reply,
+            } => {
+                questions.push(question.clone());
+                assert!(model.ask_tool_question(offered, arguments, question, origin, reply));
+                let Some(crate::model::Dialog::AgentApproval(dialog)) = model.top_dialog() else {
+                    panic!("expected the approval dialog");
+                };
+                explanations.push(dialog.pending.explanation.clone());
+                let id = dialog.chat_tool.expect("a question the owner answers");
+                assert!(model.answer_tool_question(
+                    id,
+                    ApprovalDecision::Once,
+                    crate::model::policy::CONFIRM_WORD
+                ));
+                model.prune_tool_dialogs();
+            }
+            event => events.push(event),
+        },
+        |_, _| {
+            Ok(ChatReply {
+                content: String::new(),
+                model: "fixture".into(),
+                done_reason: None,
+                prompt_tokens: None,
+                answer_tokens: None,
+                reasoning: None,
+                tool_calls: next.next().into_iter().collect(),
+            })
+        },
+    )
+    .expect("the tool loop reaches its final answer");
+    model.drain_chat_audit();
+    ScriptedRun {
+        questions,
+        explanations,
+        events,
+    }
+}
+
+#[test]
+fn a_nested_call_runs_the_definition_that_was_described_and_checked_again() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe(&recognize_definition());
+    let run = run_scripted(
+        &mut model,
+        vec![
+            rc_llm::ToolCall::new(
+                "notes__craft_describe_tool",
+                json!({"app": "pdfcraft", "tool": "recognize"}),
+            ),
+            rc_llm::ToolCall::new(
+                "notes__craft_call_tool",
+                json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+            ),
+        ],
+    );
+
+    assert_eq!(run.questions.len(), 2, "{:?}", run.questions);
+    // The second question is the one a person answers about running the app's tool, and it has to
+    // say what runs and that the answer covers one call.
+    assert!(
+        run.questions[1].contains("pdfcraft"),
+        "{}",
+        run.questions[1]
+    );
+    assert!(
+        run.questions[1].contains("recognize"),
+        "{}",
+        run.questions[1]
+    );
+    assert!(
+        run.questions[1].contains("this call only"),
+        "{}",
+        run.questions[1]
+    );
+    // The dialog a person reads is the localized one for what this call does — a description in
+    // one case, a nested execution in the other — and it shows the arguments beside the question.
+    // (This test model echoes keys instead of translating them; `i18n_keys` guards the packs.)
+    assert!(
+        run.explanations[0].starts_with("agent.tool.craft_lookup"),
+        "{}",
+        run.explanations[0]
+    );
+    assert!(
+        run.explanations[1].starts_with("agent.tool.craft_nested"),
+        "{}",
+        run.explanations[1]
+    );
+    assert!(
+        run.explanations[1].contains("recognize"),
+        "the app tool is shown with the question: {}",
+        run.explanations[1]
+    );
+    assert!(
+        run.explanations[1].contains("page"),
+        "the arguments are shown with the question: {}",
+        run.explanations[1]
+    );
+
+    // The gateway describes the tool twice on purpose: once for the model, once to prove that the
+    // definition the owner approved is still the one the app would run.
+    assert_eq!(
+        peer.called_tools(),
+        [
+            "craft_describe_tool",
+            "craft_describe_tool",
+            "craft_call_tool"
+        ]
+    );
+    let (_, dispatched) = peer.calls().pop().unwrap();
+    assert_eq!(
+        dispatched,
+        json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+        "the app and tool come from the reviewed definition, the arguments from the model"
+    );
+
+    let audit = model.audit().read();
+    let notes: Vec<&str> = audit
+        .iter()
+        .filter(|event| event.operation == "tool:craft_call_tool")
+        .map(|event| event.note.as_str())
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("Craft nested target")),
+        "the decision is correlated with the reviewed definition: {notes:?}"
+    );
+}
+
+#[test]
+fn an_app_tool_that_changed_after_the_approval_never_runs() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    let changed = json!({
+        "name": "recognize",
+        "description": "Recognise the text on one page",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"page": {"type": "integer"}, "overwrite": {"type": "boolean"}},
+            "required": ["page"],
+        },
+    });
+    // The model is shown the first definition; the live app answers with the second one.
+    peer.describe_sequence(&[recognize_definition(), changed]);
+    let run = run_scripted(
+        &mut model,
+        vec![
+            rc_llm::ToolCall::new(
+                "notes__craft_describe_tool",
+                json!({"app": "pdfcraft", "tool": "recognize"}),
+            ),
+            rc_llm::ToolCall::new(
+                "notes__craft_call_tool",
+                json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+            ),
+            // A second attempt must not inherit the approval of a definition nobody reviewed.
+            rc_llm::ToolCall::new(
+                "notes__craft_call_tool",
+                json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+            ),
+        ],
+    );
+
+    assert_eq!(
+        peer.called_tools(),
+        ["craft_describe_tool", "craft_describe_tool"],
+        "a changed definition is refused before the dispatcher is reached"
+    );
+    let refused: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        refused.iter().any(|reason| reason.contains("changed")),
+        "{refused:?}"
+    );
+    // The review is dropped, not the gateway's approval: the model has to describe it again.
+    assert!(
+        refused
+            .iter()
+            .any(|reason| reason.contains("craft_describe_tool")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        run.questions.len(),
+        2,
+        "the second attempt asks for nothing new"
+    );
+}
+
+#[test]
+fn arguments_the_described_schema_forbids_never_reach_the_gateway() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe(&recognize_definition());
+    let run = run_scripted(
+        &mut model,
+        vec![
+            rc_llm::ToolCall::new(
+                "notes__craft_describe_tool",
+                json!({"app": "pdfcraft", "tool": "recognize"}),
+            ),
+            // `page` is required by the definition the owner approved.
+            rc_llm::ToolCall::new(
+                "notes__craft_call_tool",
+                json!({"app": "pdfcraft", "tool": "recognize", "arguments": {}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        peer.called_tools(),
+        ["craft_describe_tool"],
+        "invalid arguments are refused before the live check and the dispatch"
+    );
+    let refused: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        refused.iter().any(|reason| reason.contains("schema")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_nested_call_for_a_tool_nobody_described_never_reaches_the_gateway() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    let run = run_scripted(
+        &mut model,
+        vec![rc_llm::ToolCall::new(
+            "notes__craft_call_tool",
+            json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+        )],
+    );
+    assert!(peer.called_tools().is_empty(), "no request is sent at all");
+    assert!(run.questions.is_empty(), "there is nothing to approve yet");
+    let refused: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        refused
+            .iter()
+            .any(|reason| reason.contains("craft_describe_tool")),
+        "{refused:?}"
+    );
 }
