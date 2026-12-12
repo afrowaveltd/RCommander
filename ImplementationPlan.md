@@ -5003,6 +5003,57 @@ preserving the last accepted snapshot, manual review/rollback, no unintended
 egress or spending, and integration with existing provider-fit/accounting
 without claiming that published rates are guaranteed charges.
 
+### Optional Microsoft 365 Copilot connector (owner direction, 2026-12-12)
+
+Add an independent, opt-in organizational provider through the existing
+provider connector ecosystem (16.2 / 16.12 / 18 / 27). The first deliverable
+is a small experimental chat adapter, not a complete enterprise deployment
+or a requirement for ordinary RCommander use. Continue the active TR/STAB
+work without interruption; schedule this independent slice when the shared
+transport and provider contracts are ready. Keep stable IDs COPILOT.0–2.
+
+* **COPILOT.0 — Research and admission contract.** Verify the current official
+  Microsoft 365 Copilot Chat API, preview terms, licensing, tenant app
+  registration, delegated consent requirements and supported capabilities.
+  As of 2026-12-12 the documented Chat API is beta, requires a Copilot add-on
+  license and all documented delegated scopes; personal accounts and app-only
+  authentication are not supported. An existing work account does not prove
+  license, consent or organizational approval. Show the real requested scopes
+  before sign-in; do not imply they are narrowly chat-only. No production
+  readiness claim while the API is unsupported for production. References:
+  [Chat API overview](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/ai-services/chat/overview),
+  [chat endpoint and permissions](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/ai-services/chat/copilotconversation-chat),
+  [authentication](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/copilot-apis-security-authentication).
+* **COPILOT.1 — Experimental desktop connector.** Use a properly registered
+  public client and system-browser OAuth authorization code with PKCE, work
+  account identity, MFA and Conditional Access as enforced by the tenant.
+  Never ask for a Microsoft password, embed a client secret, extract browser
+  cookies or work around consent/proxy policies. Use existing keychain and
+  shared network transport; separate token/session state by tenant and user,
+  support sign-out, expiration and reauthentication. Implement conversation
+  creation, multi-turn chat, synchronous and SSE replies, cancellation and
+  honest error handling (consent, license, 401/403/429, timeout, malformed
+  stream). Preserve source links and sensitivity labels; show provider credit
+  with Microsoft documentation link, experimental status, account and tenant.
+  Explicitly disable web grounding on each turn by default where supported;
+  respect organizational settings. No hidden remote fallback, cross-tenant
+  sharing, background sign-in or paid enrollment. Treat all returned content
+  as untrusted data. Advertise only supported capabilities: textual answers,
+  not native tool execution, arbitrary model choice, token accounting or long
+  jobs; unknown usage/cost remains unknown. Do not send organizational data
+  to another provider or tool without applicable policy and authorization.
+* **COPILOT.2 — Acceptance and later organizational extension.** Test first
+  with deterministic OAuth/Graph/SSE fixtures and no real credentials in CI;
+  then an explicitly authorized, opt-in live test on a permitted test tenant
+  or approved work account using harmless synthetic data. Report Linux and
+  Windows results independently. Verify tenant separation, denied consent,
+  missing license, expired tokens, stream interruption and no secret leakage.
+  Owner has a work account potentially available for a later approved pilot;
+  do not assume its tenant permits the integration. MailCraft/Graph mail
+  changes and other organizational tools are separate capability contracts
+  with their own scopes, review, audit and reversible operations. Broader
+  organizational rollout is a later decision, not part of this connector DoD.
+
 ### Desktop-first platform scope
 
 The advanced two-way agent workspace is primarily a **Linux/Windows desktop**
