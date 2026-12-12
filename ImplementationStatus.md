@@ -66,6 +66,13 @@ page with full-schema injection at 100 and 1,000 synthetic records.
 | `cargo build --locked --workspace --release` | exit 0 |
 | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
 
+Hosted verification passed on the final tip `63a9163`:
+[run 48968520368](https://github.com/afrowaveltd/RCommander/actions/runs/48968520368) —
+Linux workspace, the Windows authentication guard (13 steps) and the Windows
+test build all succeeded; the optional live-SFTP and UI-snapshot jobs were
+skipped by design. Two earlier dispatches on `ddb6471` and `7148ad2` were
+cancelled by the workflow's own concurrency group and are not counted.
+
 **Real peer.** `toolchat_stdio_tests::a_tool_past_the_offer_limit_is_found_described_and_called_on_a_real_stdio_server`
 starts the existing isolated stdio peer with forty tools, so eleven cannot be
 offered, then drives find → describe → call. The peer's own request log ends

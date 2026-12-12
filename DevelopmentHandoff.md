@@ -56,10 +56,14 @@ slice.
 
 Local gates at this revision: workspace 3,608 passed, all-targets 3,585
 passed, 21 opt-in ignores in each, formatting and strict Clippy clean, release
-build and Windows GNU cross-check exit 0. Hosted gates were dispatched on the
-final tip `5a10185`; the earlier dispatches on `ddb6471` and `7148ad2` were
-cancelled by the newer one through the workflow's own concurrency group, so
-they prove nothing and are not cited.
+build and Windows GNU cross-check exit 0.
+
+Hosted gates passed on the final tip `63a9163`,
+[run 48968520368](https://github.com/afrowaveltd/RCommander/actions/runs/48968520368):
+Linux workspace, the Windows authentication guard and the Windows test build
+all succeeded, with the optional live-SFTP and UI-snapshot jobs skipped by
+design. Two earlier dispatches on `ddb6471` and `7148ad2` were cancelled by the
+workflow's own concurrency group, so they prove nothing and are not cited.
 
 **Honest gaps.** No live model or paid inference: the "model" is a scripted
 reply sequence. Ranking was exercised on synthetic catalogues and the recorded
