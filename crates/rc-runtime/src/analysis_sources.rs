@@ -36,7 +36,8 @@ use std::sync::Arc;
 /// sentence that says "4 of 10 bytes" about a document is wrong in the way that matters — it tells
 /// the owner the reader stopped almost immediately when it read four whole pages. The unit travels
 /// with the numbers so no surface has to guess it from the reader that produced them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SourceUnit {
     #[default]
     Bytes,

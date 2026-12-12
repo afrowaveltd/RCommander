@@ -1071,6 +1071,49 @@ pub enum AnalysisUnit {
     Sources,
 }
 
+impl From<rc_runtime::analysis_sources::SourceUnit> for AnalysisUnit {
+    fn from(unit: rc_runtime::analysis_sources::SourceUnit) -> Self {
+        use rc_runtime::analysis_sources::SourceUnit;
+        match unit {
+            SourceUnit::Bytes => Self::Bytes,
+            SourceUnit::Pages => Self::Pages,
+            SourceUnit::Sections => Self::Sections,
+            SourceUnit::SheetRanges => Self::SheetRanges,
+            SourceUnit::Slides => Self::Slides,
+        }
+    }
+}
+
+impl AnalysisUnit {
+    pub(crate) fn coverage_key(self) -> &'static str {
+        match self {
+            Self::Bytes => "ai.chat.analysis_coverage",
+            Self::Pages => "ai.chat.analysis_coverage_pages",
+            Self::Sections => "ai.chat.analysis_coverage_sections",
+            Self::SheetRanges => "ai.chat.analysis_coverage_sheet_ranges",
+            Self::Slides => "ai.chat.analysis_coverage_slides",
+            Self::Sources => "ai.chat.analysis_sources_coverage",
+        }
+    }
+
+    pub(crate) fn detail_key(self, complete: bool) -> &'static str {
+        match (self, complete) {
+            (Self::Bytes, false) => "workspace.read_progress",
+            (Self::Bytes, true) => "workspace.read_complete",
+            (Self::Pages, false) => "workspace.read_progress_pages",
+            (Self::Pages, true) => "workspace.read_complete_pages",
+            (Self::Sections, false) => "workspace.read_progress_sections",
+            (Self::Sections, true) => "workspace.read_complete_sections",
+            (Self::SheetRanges, false) => "workspace.read_progress_sheet_ranges",
+            (Self::SheetRanges, true) => "workspace.read_complete_sheet_ranges",
+            (Self::Slides, false) => "workspace.read_progress_slides",
+            (Self::Slides, true) => "workspace.read_complete_slides",
+            (Self::Sources, false) => "workspace.read_progress_sources",
+            (Self::Sources, true) => "workspace.read_complete_sources",
+        }
+    }
+}
+
 /// How far a running analysis has read, with the unit its numbers count in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AnalysisProgress<'a> {
@@ -2222,17 +2265,7 @@ impl Model {
                         .iter()
                         .all(|source| source.unit() == Some(shared)) =>
                 {
-                    match shared {
-                        rc_runtime::analysis_sources::SourceUnit::Bytes => AnalysisUnit::Bytes,
-                        rc_runtime::analysis_sources::SourceUnit::Pages => AnalysisUnit::Pages,
-                        rc_runtime::analysis_sources::SourceUnit::Sections => {
-                            AnalysisUnit::Sections
-                        }
-                        rc_runtime::analysis_sources::SourceUnit::SheetRanges => {
-                            AnalysisUnit::SheetRanges
-                        }
-                        rc_runtime::analysis_sources::SourceUnit::Slides => AnalysisUnit::Slides,
-                    }
+                    shared.into()
                 }
                 // A document nobody has opened yet has no measured unit, so the set's progress is
                 // counted in sources rather than in a noun this application would have guessed.

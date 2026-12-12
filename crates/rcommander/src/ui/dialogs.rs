@@ -198,7 +198,7 @@ fn workspace_recovery(
                 } else {
                     ui.label(model.t(entry.state_key));
                     ui.label(model.tf(
-                        "ai.chat.analysis_coverage",
+                        entry.unit.coverage_key(),
                         &[
                             ("processed", &entry.confirmed.to_string()),
                             ("total", &entry.total.to_string()),

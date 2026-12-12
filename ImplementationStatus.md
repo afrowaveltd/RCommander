@@ -13,6 +13,42 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — STAB.4 workspace journal distinguishes document units (partial)
+
+Continued from `8b2ed37` on `development/saturday-workspace-followup`.
+The journal accepts a version 2 source measure with a document unit and an
+optional measured layout. Source size and fingerprint still identify the
+container. Findings and pending requests use contiguous half-open spans
+within the declared unit count. An unopened document cannot claim a finding.
+Version 1 byte records retain their original format and recovery path.
+
+The recovery picker and inspector share the chat's localized unit labels.
+A mixed journal summarizes complete sources and shows each source's own
+coverage in the inspector. An uncertain document request names the same
+one-based range as the chat. The running workspace still writes version 1
+records in this slice. Wiring the reader and restart procedure to the new
+format is the next increment.
+
+On Linux x86_64 with Rust/Cargo 1.97.1 and isolated profiles, the new
+document journal and inspection tests failed against the byte-only loader.
+All five passed after validation and UI wiring. The first workspace runs
+also detected the duplicate locale packs, which were synchronized and
+checked together.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::workspace_checkpoint::tests` | 5 passed, 0 failed or ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed including integration tests and doctests, 0 failed or ignored |
+| `cargo test --locked --workspace` | 3,558 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,535 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+Release and Windows GNU checks are running. Native hosted verification is
+pending for this increment. The author ran the local checks.
+
+---
+
 ## 2026-12-12 — STAB.4-t5 OpenDocument analysis (partial STAB.4)
 
 Continued `development/saturday-workspace-followup` from `3594080`.

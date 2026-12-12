@@ -1,20 +1,25 @@
 //! Durable payload for the progressive workspace analysis. The file contains
 //! confirmed evidence and task scope. Provider credentials and grants stay with their owners.
 
-use super::{Model, Pin, ProgressiveSession};
+#[cfg(test)]
+mod tests;
+
+use super::{AnalysisUnit, Model, Pin, ProgressiveSession};
 use rc_core::checksum::{Algorithm, hash_bytes};
 use rc_core::original_text::TextTarget;
 use rc_core::policy::Policy;
 use rc_core::staged_output::{Directory, join_within};
 use rc_core::workload::{contains_secret, scrub};
 use rc_core::workspace::Workspace;
+use rc_runtime::analysis_sources::SourceUnit;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const VERSION: u32 = 1;
+const BYTE_VERSION: u32 = 1;
+const DOCUMENT_VERSION: u32 = 2;
 const MAX_RECORD_BYTES: u64 = 128 * 1024 * 1024;
 const DIRECTORY: &str = "workspace-analysis";
 
@@ -42,11 +47,46 @@ struct Finding {
 #[derive(Serialize, Deserialize)]
 struct Source {
     relative: String,
+    /// Size and fingerprint identify the original bytes. Coverage is measured separately.
     size: u64,
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Measure::is_bytes")]
+    measure: Measure,
     encoding: Option<String>,
     changed: bool,
     findings: Vec<Finding>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Measure {
+    #[default]
+    Bytes,
+    Document {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<DocumentLayout>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DocumentLayout {
+    unit: SourceUnit,
+    total: u32,
+}
+
+impl Measure {
+    fn is_bytes(&self) -> bool {
+        matches!(self, Self::Bytes)
+    }
+
+    fn coverage(self, size: u64) -> Option<(SourceUnit, u64)> {
+        match self {
+            Self::Bytes => Some((SourceUnit::Bytes, size)),
+            Self::Document { layout } => {
+                layout.map(|layout| (layout.unit, u64::from(layout.total)))
+            }
+        }
+    }
 }
 
 impl Source {
@@ -55,7 +95,21 @@ impl Source {
     }
 
     fn complete(&self) -> bool {
-        !self.changed && !self.findings.is_empty() && self.confirmed() == self.size
+        !self.changed
+            && !self.findings.is_empty()
+            && self
+                .measure
+                .coverage(self.size)
+                .is_some_and(|(_, total)| self.confirmed() == total)
+    }
+
+    fn valid_span(&self, start: u64, end: u64) -> bool {
+        self.measure
+            .coverage(self.size)
+            .is_some_and(|(unit, total)| {
+                end <= total
+                    && (end > start || (unit == SourceUnit::Bytes && start == 0 && total == 0))
+            })
     }
 
     fn valid(&self) -> bool {
@@ -63,11 +117,18 @@ impl Source {
         {
             return false;
         }
+        if let Measure::Document { layout } = self.measure
+            && (self.encoding.is_some()
+                || layout
+                    .is_some_and(|layout| layout.unit == SourceUnit::Bytes || layout.total == 0))
+        {
+            return false;
+        }
         let mut next = 0;
-        for range in &self.findings {
+        for (index, range) in self.findings.iter().enumerate() {
             if range.start != next
-                || range.end > self.size
-                || (self.size != 0 && range.end <= next)
+                || !self.valid_span(range.start, range.end)
+                || (range.end == 0 && index != 0)
                 || range.text.is_empty()
                 || range.text.len() > 3 * 4096
             {
@@ -75,7 +136,19 @@ impl Source {
             }
             next = range.end;
         }
-        !(self.size == 0 && self.findings.len() > 1) && (!self.changed || self.findings.is_empty())
+        !self.changed || self.findings.is_empty()
+    }
+
+    /// The journal stores half-open spans. A document label uses its 1-based inclusive positions.
+    fn document_range_label(&self, model: &Model, start: u64, end: u64) -> Option<String> {
+        let Measure::Document {
+            layout: Some(layout),
+        } = self.measure
+        else {
+            return None;
+        };
+        let first = u32::try_from(start).ok()?.checked_add(1)?;
+        Some(model.range_unit_label(layout.unit, first, u32::try_from(end).ok()?))
     }
 }
 
@@ -539,6 +612,7 @@ impl LiveCheckpoint {
                     relative: source.name.clone(),
                     size: source.target.total_bytes(),
                     fingerprint,
+                    measure: Measure::Bytes,
                     encoding: None,
                     changed: false,
                     findings: Vec::new(),
@@ -549,7 +623,7 @@ impl LiveCheckpoint {
             return Err("The workspace analysis must account for every selected copy.".into());
         }
         let record = Record {
-            version: VERSION,
+            version: BYTE_VERSION,
             workspace_id: id.into(),
             manifest: manifest_digest(workspace)?,
             objective: progress.objective.clone(),
@@ -753,10 +827,17 @@ impl Model {
 
     fn pending_range_notice(&self, record: &Record) -> Option<String> {
         let pending = record.pending.as_ref()?;
+        let source = &record.sources[pending.source];
+        if let Some(range) = source.document_range_label(self, pending.start, pending.end) {
+            return Some(self.tf(
+                "workspace.checkpoint.uncertain_document",
+                &[("source", &source.relative), ("range", &range)],
+            ));
+        }
         Some(self.tf(
             "workspace.checkpoint.uncertain",
             &[
-                ("source", &record.sources[pending.source].relative),
+                ("source", &source.relative),
                 ("start", &pending.start.to_string()),
                 ("end", &pending.end.to_string()),
             ],
@@ -881,7 +962,7 @@ impl Model {
 impl Record {
     fn load(path: &Path, id: &str) -> io::Result<Self> {
         let record: Self = serde_json::from_slice(&read_bytes(path)?).map_err(io::Error::other)?;
-        if record.version != VERSION {
+        if !matches!(record.version, BYTE_VERSION | DOCUMENT_VERSION) {
             return Err(invalid("Unsupported workspace checkpoint version."));
         }
         if record.workspace_id != id
@@ -891,20 +972,57 @@ impl Record {
             || record.sources.is_empty()
             || record.cursor >= record.sources.len()
             || !record.sources.iter().all(Source::valid)
+            || (record.version == BYTE_VERSION
+                && record
+                    .sources
+                    .iter()
+                    .any(|source| !source.measure.is_bytes()))
             || (record.state == State::Complete && !record.sources.iter().all(Source::complete))
             || record.pending.as_ref().is_some_and(|range| {
                 !record.sources.get(range.source).is_some_and(|source| {
                     !source.changed
                         && !source.complete()
                         && range.start == source.confirmed()
-                        && range.end <= source.size
-                        && (range.end > range.start || source.size == 0)
+                        && source.valid_span(range.start, range.end)
                 })
             })
         {
             return Err(invalid("The workspace checkpoint is inconsistent."));
         }
         Ok(record)
+    }
+
+    fn progress(&self) -> (AnalysisUnit, u64, u64) {
+        let shared = self
+            .sources
+            .first()
+            .and_then(|source| source.measure.coverage(source.size))
+            .map(|(unit, _)| unit);
+        if let Some(unit) = shared {
+            let counts =
+                self.sources
+                    .iter()
+                    .try_fold((0u64, 0u64), |(confirmed, total), source| {
+                        let (source_unit, limit) = source.measure.coverage(source.size)?;
+                        (source_unit == unit).then(|| {
+                            (
+                                confirmed.saturating_add(source.confirmed()),
+                                total.saturating_add(limit),
+                            )
+                        })
+                    });
+            if let Some((confirmed, total)) = counts {
+                return (unit.into(), confirmed, total);
+            }
+        }
+        (
+            AnalysisUnit::Sources,
+            self.sources
+                .iter()
+                .filter(|source| source.complete())
+                .count() as u64,
+            self.sources.len() as u64,
+        )
     }
 }
 
@@ -915,6 +1033,7 @@ pub(crate) struct WorkspaceRecoveryInfo {
     pub objective: String,
     pub confirmed: u64,
     pub total: u64,
+    pub unit: AnalysisUnit,
     pub state_key: &'static str,
     pub error: Option<String>,
     pub pending_notice: Option<String>,
@@ -946,32 +1065,31 @@ impl Model {
                 continue;
             };
             records.push(match Record::load(&path, id) {
-                Ok(record) => WorkspaceRecoveryInfo {
-                    id: id.into(),
-                    pending_notice: self.pending_range_notice(&record),
-                    objective: record.objective,
-                    confirmed: record
-                        .sources
-                        .iter()
-                        .map(Source::confirmed)
-                        .fold(0, u64::saturating_add),
-                    total: record
-                        .sources
-                        .iter()
-                        .map(|source| source.size)
-                        .fold(0, u64::saturating_add),
-                    state_key: match record.state {
-                        State::Paused => "workspace.checkpoint.paused",
-                        State::Running | State::Interrupted => "workspace.checkpoint.interrupted",
-                        State::Complete => "workspace.checkpoint.complete",
-                    },
-                    error: None,
-                },
+                Ok(record) => {
+                    let (unit, confirmed, total) = record.progress();
+                    WorkspaceRecoveryInfo {
+                        id: id.into(),
+                        pending_notice: self.pending_range_notice(&record),
+                        objective: record.objective,
+                        confirmed,
+                        total,
+                        unit,
+                        state_key: match record.state {
+                            State::Paused => "workspace.checkpoint.paused",
+                            State::Running | State::Interrupted => {
+                                "workspace.checkpoint.interrupted"
+                            }
+                            State::Complete => "workspace.checkpoint.complete",
+                        },
+                        error: None,
+                    }
+                }
                 Err(error) => WorkspaceRecoveryInfo {
                     id: id.into(),
                     objective: id.into(),
                     confirmed: 0,
                     total: 0,
+                    unit: AnalysisUnit::Sources,
                     state_key: "workspace.checkpoint.error",
                     error: Some(error.to_string()),
                     pending_notice: None,
@@ -1001,26 +1119,29 @@ impl Model {
             ));
         }
         for source in record.sources {
-            let coverage = self.tf(
-                if source.complete() {
-                    "workspace.read_complete"
-                } else {
-                    "workspace.read_progress"
-                },
-                &[
-                    ("processed", &source.confirmed().to_string()),
-                    ("total", &source.size.to_string()),
-                ],
-            );
-            lines.push(format!("{}\n{}", source.relative, coverage));
-            for finding in source.findings {
-                let range = self.tf(
-                    "workspace.read_range",
+            let coverage = match source.measure.coverage(source.size) {
+                Some((unit, total)) => self.tf(
+                    AnalysisUnit::from(unit).detail_key(source.complete()),
                     &[
-                        ("start", &finding.start.to_string()),
-                        ("end", &finding.end.to_string()),
+                        ("processed", &source.confirmed().to_string()),
+                        ("total", &total.to_string()),
                     ],
-                );
+                ),
+                None => self.t("ai.chat.analysis_starting"),
+            };
+            lines.push(format!("{}\n{}", source.relative, coverage));
+            for finding in &source.findings {
+                let range = source
+                    .document_range_label(self, finding.start, finding.end)
+                    .unwrap_or_else(|| {
+                        self.tf(
+                            "workspace.read_range",
+                            &[
+                                ("start", &finding.start.to_string()),
+                                ("end", &finding.end.to_string()),
+                            ],
+                        )
+                    });
                 lines.push(format!("{range}\n{}", finding.text));
             }
         }
@@ -1063,6 +1184,13 @@ impl Model {
         let profile = self.config_dir();
         let store = Store::open(&profile, id).map_err(|error| error.to_string())?;
         let mut record = Record::load(&store.path(), id).map_err(|error| error.to_string())?;
+        if record
+            .sources
+            .iter()
+            .any(|source| !source.measure.is_bytes())
+        {
+            return Err(self.t(super::progressive::WORKSPACE_DOCUMENT.key));
+        }
         let directory = profile.join("agent-workspaces").join(id);
         let _directory = Directory::open(&directory).map_err(|error| error.to_string())?;
         if !regular_entry(&directory.join("workspace.toml")).map_err(|error| error.to_string())? {

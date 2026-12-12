@@ -1,3 +1,17 @@
+## 2026-12-12 — STAB.4 document units in the workspace journal
+
+The existing journal can validate and inspect version 2 records using document
+units, alongside version 1 byte records. Mixed records summarize sources and
+preserve each source's own report ranges. The five journal and inspection
+fixtures and both local workspace test suites passed. The release build and
+Windows GNU check are running.
+[Implementation status](ImplementationStatus.md#2026-12-12--stab4-workspace-journal-distinguishes-document-units-partial)
+
+Next, connect the progressive worker's existing document ranges to the journal
+before dispatch and after a confirmed response. Restore the next unit only
+after comparing the working copy's full revision. Protect the text-only edit
+workflow and keep its existing journal format.
+
 ## 2026-12-12 — STAB.4-t5 OpenDocument originals
 
 Continued the approved Office sequence on

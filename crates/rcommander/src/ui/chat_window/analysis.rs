@@ -101,16 +101,8 @@ pub(super) fn controls(
         // an empty source is the other case: it has a real total of zero and says so.
         model.t("ai.chat.analysis_starting")
     } else {
-        let key = match measured.unit {
-            AnalysisUnit::Bytes => "ai.chat.analysis_coverage",
-            AnalysisUnit::Pages => "ai.chat.analysis_coverage_pages",
-            AnalysisUnit::Sections => "ai.chat.analysis_coverage_sections",
-            AnalysisUnit::SheetRanges => "ai.chat.analysis_coverage_sheet_ranges",
-            AnalysisUnit::Slides => "ai.chat.analysis_coverage_slides",
-            AnalysisUnit::Sources => "ai.chat.analysis_sources_coverage",
-        };
         model.tf(
-            key,
+            measured.unit.coverage_key(),
             &[
                 ("processed", &processed.to_string()),
                 ("total", &total.to_string()),
@@ -122,16 +114,10 @@ pub(super) fn controls(
     // one the numbers are counted in, so a page range is never described as bytes.
     let percent = measured.percent();
     let description = match (complete, percent.is_some()) {
-        (true, _) => {
-            let key = match measured.unit {
-                AnalysisUnit::Pages => "workspace.read_complete_pages",
-                AnalysisUnit::Sections => "workspace.read_complete_sections",
-                AnalysisUnit::SheetRanges => "workspace.read_complete_sheet_ranges",
-                AnalysisUnit::Slides => "workspace.read_complete_slides",
-                _ => "workspace.read_complete",
-            };
-            model.tf(key, &[("total", &total.to_string())])
-        }
+        (true, _) => model.tf(
+            measured.unit.detail_key(true),
+            &[("total", &total.to_string())],
+        ),
         (false, true) => {
             let key = match measured.unit {
                 AnalysisUnit::Bytes => "workspace.read_percent",
@@ -326,18 +312,8 @@ pub(super) fn details(
                 let complete = model
                     .chat_analysis_coverage()
                     .is_some_and(|coverage| coverage.complete);
-                let key = match (complete, measured.unit) {
-                    (true, AnalysisUnit::Pages) => "workspace.read_complete_pages",
-                    (true, _) => "workspace.read_complete",
-                    (false, AnalysisUnit::Pages) => "workspace.read_progress_pages",
-                    (false, AnalysisUnit::Sections) => "workspace.read_progress_sections",
-                    (false, AnalysisUnit::SheetRanges) => "workspace.read_progress_sheet_ranges",
-                    (false, AnalysisUnit::Slides) => "workspace.read_progress_slides",
-                    (false, AnalysisUnit::Sources) => "workspace.read_progress_sources",
-                    (false, AnalysisUnit::Bytes) => "workspace.read_progress",
-                };
                 ui.label(model.tf(
-                    key,
+                    measured.unit.detail_key(complete),
                     &[
                         ("processed", &measured.processed.to_string()),
                         ("total", &measured.total.to_string()),
