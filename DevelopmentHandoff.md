@@ -54,10 +54,12 @@ tools, eleven unofferable, then find → describe → call, with the peer's own
 request log ending in `tools/call`. That call was unreachable before this
 slice.
 
-Local gates at this revision: workspace 3,605 passed, all-targets 3,582
+Local gates at this revision: workspace 3,608 passed, all-targets 3,585
 passed, 21 opt-in ignores in each, formatting and strict Clippy clean, release
-build and Windows GNU cross-check exit 0. Hosted gates were dispatched on
-`7148ad2`.
+build and Windows GNU cross-check exit 0. Hosted gates were dispatched on the
+final tip `5a10185`; the earlier dispatches on `ddb6471` and `7148ad2` were
+cancelled by the newer one through the workflow's own concurrency group, so
+they prove nothing and are not cited.
 
 **Honest gaps.** No live model or paid inference: the "model" is a scripted
 reply sequence. Ranking was exercised on synthetic catalogues and the recorded

@@ -56,11 +56,11 @@ page with full-schema injection at 100 and 1,000 synthetic records.
 | Command | Result |
 | --- | --- |
 | `cargo test --locked -p rc-core capabilities` | 20 passed, 0 failed |
-| `cargo test --locked -p rc-runtime native` | 22 passed, 0 failed |
+| `cargo test --locked -p rc-runtime native` | 24 passed, 0 failed |
 | `cargo test --locked -p rcommander --lib model::toolchat` | 69 passed, 0 failed |
 | `cargo test --locked -p rcommander --lib stdio_tests` | 9 passed, 0 failed, real stdio peer |
-| `cargo test --locked --workspace` | 3,605 passed, 0 failed, 21 ignored |
-| `cargo test --locked --workspace --all-targets` | 3,582 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace` | 3,608 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,585 passed, 0 failed, 21 ignored |
 | `cargo fmt --all --check` | exit 0 |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
