@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::mcptools::{Danger, ToolTrust};
 
+pub mod acquisition;
+
 /// The separator between a server and a tool in a capability identity.
 ///
 /// The same spelling the model already sees in a tool name, so there is one identity rather than

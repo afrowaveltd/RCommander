@@ -1,3 +1,25 @@
+## 2026-12-12 — TR.3 begins with a PDF OCR offer
+
+Resumed from DeepSeek's `8a74702` on
+`development/saturday-workspace-followup`. In F3 PDF Text, **OCR options**
+appears for a page without a text layer on x86-64 Linux and Windows.
+**Not now** dismisses it. The offer links directly to the PdfCraft project
+and its reviewed v0.23.2 release, with credit to the ArtCraft Team. Its data
+comes from the same headless record used in approved document reads and
+`find_capabilities({"goal":"pdf.ocr"})`.
+
+The chosen first step is manual desktop acquisition. PdfCraft's published
+OCR and packages were reviewed at this version. Running it, installing it
+and handing it a document require separate user actions. The tests exercise
+real local Poppler and capture egui's URL requests without opening a browser.
+See the [TR.3 verification record](ImplementationStatus.md#2026-12-12--tr3-manual-pdf-ocr-offer-partial).
+
+**Next.** Verify the current Craft gateway's nested schemas and map each
+supported operation to the existing broker before offering it. Exercise
+approval and denial against the same approved gateway and check its actual
+side effects. The audited dependency and SFTP interaction work in STAB.2
+remain open separately.
+
 ## 2026-12-12 — execution, so a task can actually test what it changed
 
 Continued on `development/saturday-workspace-followup` from `45856d0`. TR.2's

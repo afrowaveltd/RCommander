@@ -13,6 +13,70 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — TR.3 manual PDF OCR offer (partial)
+
+Continued after DeepSeek's TR.2 handoff at `8a74702` on
+`development/saturday-workspace-followup`. For an x86-64 Linux or Windows
+PDF page without a text layer, F3 Text offers **OCR options** with the pinned
+release, package, download size, license and linked author credit. The
+decline button closes the offer. An explicitly activated link emits only its
+fixed project or release URL. The approved document reader includes the same
+reference for a PDF range without text. In tool discovery,
+`find_capabilities({"goal":"pdf.ocr"})` returns the reference as manual
+acquisition with `callable: false`. An unsupported target gets
+`no_reviewed_offer`. Ordinary searches and the chat offer limit retain their
+existing contracts.
+
+The shared `rc-core::capabilities::acquisition` record holds release metadata.
+F3 uses the existing text reader and explicit hyperlinks. The decline test
+observes zero URL requests, byte-identical input and identical settings.
+
+**Upstream evidence, reviewed 2026-12-12.** The
+[pinned PdfCraft README](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md)
+describes built-in desktop Scan & OCR and credits the ArtCraft Team and
+contributors under MIT OR Apache-2.0. The official
+[release v0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2)
+was published 2026-12-02 and points to
+`1955e5635f37405e001a086eb00f06762d3296a7`. The
+[release metadata](https://api.github.com/repos/storytold/pdfcraft/releases/tags/v0.23.2)
+reports 151,304,696 bytes for the Linux x86-64 AppImage and 165,738,879 bytes
+for the Windows x64 portable ZIP. This establishes the published packages and
+documented operation. Extracted disk usage, platform dependencies, local
+readiness and OCR execution were not measured.
+
+**Test-first evidence.** The discovery test initially rejected `goal`, F3
+timed out waiting for **OCR options**, and the approved document read returned
+no acquisition record. Each passed after its production change. The F3 harness
+uses Poppler 25.03.0 on Linux and compares the fixture bytes, settings and
+egress grants. It also checks the browser commands and exact targets for
+explicit clicks. Text-bearing PDFs retain their ordinary text path.
+
+Local checks use Linux x86-64, Rust and Cargo 1.97.1, and isolated
+`RCOMMANDER_CONFIG_DIR` profiles. The implementation author ran the checks.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib capabilities` | 21 passed |
+| `cargo test --locked -p rc-runtime --lib native::discovery` | 14 passed |
+| `cargo test --locked -p rcommander --lib ui::viewer_window` | 11 passed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 70 passed |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked --workspace` | 3,647 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,624 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+The workspace counts include 21 opt-in integration and snapshot tests
+ignored by default. Local release, Windows cross-check and hosted evidence
+are pending at the source commit.
+
+**Open.** TR.3's nested Craft MCP operations still need a separately verified
+broker decision for each operation. Installation and document disclosure
+remain independent effects. The OCR recommendation is a manual desktop option
+based on release metadata.
+
+---
+
 ## 2026-12-12 — TR.2 execution is its own effect (partial)
 
 Continued from `45856d0` on `development/saturday-workspace-followup`. A task

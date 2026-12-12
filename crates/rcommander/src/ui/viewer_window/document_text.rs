@@ -2,6 +2,7 @@
 
 use crate::model::Model;
 use egui::{Context, RichText, TextStyle, Ui};
+use rc_core::{capabilities::acquisition::CapabilityGoal, format::format_size_unit};
 use rc_viewer::{
     Block, CapabilityGap, Content, Document, DocumentError, DocumentFormat, LogicalLocation,
 };
@@ -28,6 +29,7 @@ pub(super) struct DocumentText {
     document: Option<Arc<Document>>,
     reading: Option<Reading>,
     displayed: Option<(u32, Result<Block, DocumentError>)>,
+    show_ocr_options: bool,
 }
 
 impl Drop for DocumentText {
@@ -45,6 +47,7 @@ impl DocumentText {
             document: None,
             reading: None,
             displayed: None,
+            show_ocr_options: false,
         }
     }
 
@@ -57,6 +60,7 @@ impl DocumentText {
     }
 
     fn request(&mut self, number: u32) {
+        self.show_ocr_options = false;
         let path = self.path.clone();
         let format = self.format;
         let cancel = self.cancel.clone();
@@ -131,11 +135,12 @@ impl DocumentText {
             ui.label(block.location.id());
         }
         if block.content != Content::Text {
-            ui.label(model.t(if self.format == DocumentFormat::Pdf {
-                "viewer.document.no_text_page"
+            if self.format == DocumentFormat::Pdf {
+                ui.label(model.t("viewer.document.no_text_page"));
+                self.ocr_options(ui, model);
             } else {
-                "viewer.document.no_text_unit"
-            }));
+                ui.label(model.t("viewer.document.no_text_unit"));
+            }
             return;
         }
         egui::ScrollArea::both()
@@ -150,6 +155,43 @@ impl DocumentText {
                 .selectable(true);
                 ui.add(if wraps { label.wrap() } else { label.extend() });
             });
+    }
+
+    fn ocr_options(&mut self, ui: &mut Ui, model: &Model) {
+        let Some(offer) = CapabilityGoal::PdfOcr.offer() else {
+            return;
+        };
+        if !self.show_ocr_options {
+            if ui.button(model.t("viewer.ocr.options")).clicked() {
+                self.show_ocr_options = true;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        ui.group(|ui| {
+            ui.label(model.tf("viewer.ocr.manual", &[("app", offer.name)]));
+            ui.hyperlink_to(
+                model.tf(
+                    "viewer.ocr.credit",
+                    &[("app", offer.name), ("author", offer.author)],
+                ),
+                offer.project_url,
+            );
+            ui.label(model.tf(
+                "viewer.ocr.package",
+                &[
+                    ("version", offer.version),
+                    ("license", offer.license),
+                    ("asset", offer.asset),
+                    ("size", &format_size_unit(offer.download_bytes)),
+                ],
+            ));
+            ui.hyperlink_to(model.t("viewer.ocr.release"), offer.release_url);
+            if ui.button(model.t("viewer.ocr.decline")).clicked() {
+                self.show_ocr_options = false;
+                ui.ctx().request_repaint();
+            }
+        });
     }
 
     fn show_loading(&self, ui: &mut Ui, model: &Model) {

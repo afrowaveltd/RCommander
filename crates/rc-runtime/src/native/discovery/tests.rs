@@ -229,3 +229,40 @@ fn a_search_that_matches_nothing_names_the_families_that_exist() {
     assert_eq!(answer["total"], 0);
     assert_eq!(answer["known_categories"], json!(["images"]));
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+fn pdf_ocr_discovery_returns_an_inert_release_offer() {
+    // A name in a remote tool list is not proof of an authorized OCR implementation.
+    let tools = SearchCapabilities::new(index(vec![record("unverified", "pdf_ocr")]));
+    let answer = tools.call(&json!({"goal": "pdf.ocr"})).unwrap();
+    assert_eq!(answer["goal"], "pdf.ocr");
+    assert_eq!(answer["status"], "manual_acquisition");
+    let app = &answer["application"];
+    assert_eq!(app["name"], "PdfCraft");
+    assert_eq!(app["author"], "ArtCraft Team");
+    assert_eq!(app["version"], "0.23.2");
+    assert_eq!(app["license"], "MIT OR Apache-2.0");
+    assert_eq!(app["project_url"], "https://github.com/storytold/pdfcraft");
+    assert_eq!(
+        app["release_url"],
+        "https://github.com/storytold/pdfcraft/releases/tag/v0.23.2"
+    );
+    assert_eq!(answer["callable"], false);
+    assert!(app.get("command").is_none());
+    assert!(answer.get("binding").is_none());
+    assert!(answer.get("matches").is_none());
+}
+
+#[test]
+fn acquisition_requires_a_recognized_goal_and_has_no_arguments_for_actions() {
+    let tools = SearchCapabilities::new(index(Vec::new()));
+    for request in [
+        json!({"goal": "https://outside.invalid/someone-elses-installer"}),
+        json!({"goal": "pdf.ocr", "approve": true}),
+        json!({"goal": "pdf.ocr", "query": "something else"}),
+        json!({"goal": 0}),
+    ] {
+        assert!(tools.call(&request).is_err(), "{request}");
+    }
+}

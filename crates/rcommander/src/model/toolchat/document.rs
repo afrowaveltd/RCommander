@@ -23,6 +23,7 @@
 //!   naming the package that provides it, never as an unexplained failure.
 
 use super::OfferedTool;
+use rc_core::capabilities::acquisition::CapabilityGoal;
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
 use rc_viewer::{Content, Document, DocumentError, DocumentFormat};
 use serde_json::{Value, json};
@@ -439,13 +440,13 @@ impl UnitRead {
         // OCR is advice about a *scan*: a page that is a picture of a page. A word-processing
         // document with no text is an empty document, and telling the owner to OCR it would send
         // them to install an engine for a problem they do not have.
-        let unsupported: Vec<&'static str> =
-            if self.no_text_layer && self.format == DocumentFormat::Pdf {
-                vec!["viewer.document.ocr_required"]
-            } else {
-                Vec::new()
-            };
-        json!({
+        let needs_ocr = self.no_text_layer && self.format == DocumentFormat::Pdf;
+        let unsupported: &[&str] = if needs_ocr {
+            &["viewer.document.ocr_required"]
+        } else {
+            &[]
+        };
+        let mut result = json!({
             "path": self.path,
             "format": self.format.suffix(),
             "unit": unit_noun(self.unit),
@@ -473,7 +474,11 @@ impl UnitRead {
             "eof": self.last >= self.total,
             "no_text_layer": self.no_text_layer,
             "unsupported": unsupported,
-        })
+        });
+        if needs_ocr && let Some(offer) = CapabilityGoal::PdfOcr.offer() {
+            result["manual_acquisition"] = json!(offer);
+        }
+        result
     }
 
     /// Read back from the tool's own JSON, for the application's broker-routed call.
@@ -1130,6 +1135,7 @@ mod tests {
             pages[0]["text"]
         );
         assert_eq!(result["no_text_layer"], false);
+        assert!(result.get("manual_acquisition").is_none());
     }
 
     /// A page with no text layer says so, and a range of only such pages says the document needs
@@ -1155,6 +1161,17 @@ mod tests {
         }
         assert_eq!(blank["no_text_layer"], true);
         assert_eq!(blank["unsupported"][0], "viewer.document.ocr_required");
+        #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+        {
+            let offer = &blank["manual_acquisition"];
+            assert_eq!(offer["name"], "PdfCraft");
+            assert_eq!(
+                offer["release_url"],
+                "https://github.com/storytold/pdfcraft/releases/tag/v0.23.2"
+            );
+            assert!(offer.get("command").is_none());
+            assert!(offer.get("path").is_none());
+        }
         // The pages still exist: the model knows how long the document is and which pages it
         // could not read as text.
         assert_eq!(blank["units_total"], 3);

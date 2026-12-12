@@ -12,6 +12,7 @@
 //! revision may be bound, and the tool loop re-asks the index before it offers anything.
 
 use super::NativeTool;
+use rc_core::capabilities::acquisition::CapabilityGoal;
 use rc_core::capabilities::{
     BindError, CapabilityIndex, CapabilityQuery, MAX_PAGE, Readiness, SearchError,
 };
@@ -46,7 +47,9 @@ impl NativeTool for SearchCapabilities {
             "Find a tool this application can use, by what it does. Returns short candidates ",
             "with an exact identity each. Follow with describe_capability to get its arguments ",
             "and make it callable. Searching runs nothing and reveals no file contents. ",
-            "Filters: category, limit (1-20), and cursor for the next page."
+            "Filters: category, limit (1-20), and cursor for the next page. ",
+            "If you lack PDF OCR, pass only goal='pdf.ocr' for a manual option. ",
+            "A release reference supplies no callable tool or permission."
         )
     }
 
@@ -55,6 +58,11 @@ impl NativeTool for SearchCapabilities {
             input_schema: json!({
                 "type": "object",
                 "properties": {
+                    "goal": {
+                        "type": "string",
+                        "enum": [CapabilityGoal::PDF_OCR_KEY],
+                        "description": "Manual options for a missing capability. Use by itself after looking for a usable tool."
+                    },
                     "query": {
                         "type": "string",
                         "description": "What the tool should do, in ordinary words. Omit to browse."
@@ -77,7 +85,7 @@ impl NativeTool for SearchCapabilities {
                 "additionalProperties": false
             })
             .to_string(),
-            fingerprint: "builtin-find-capabilities-v1".into(),
+            fingerprint: "builtin-find-capabilities-v2".into(),
         }
     }
 
@@ -85,6 +93,30 @@ impl NativeTool for SearchCapabilities {
         let object = arguments
             .as_object()
             .ok_or("Expected an object for find_capabilities.")?;
+        if let Some(key) = object.get("goal") {
+            if object.len() != 1 {
+                return Err("Use “goal” by itself for a manual acquisition option.".into());
+            }
+            let goal = key
+                .as_str()
+                .and_then(CapabilityGoal::from_key)
+                .ok_or("Unknown capability acquisition goal.")?;
+            return Ok(match goal.offer() {
+                Some(offer) => json!({
+                    "goal": key,
+                    "status": "manual_acquisition",
+                    "application": offer,
+                    "callable": false,
+                    "notice": "PdfCraft documents desktop Scan & OCR. Give the user the official release reference if useful. Local readiness and execution have not been verified."
+                }),
+                None => json!({
+                    "goal": key,
+                    "status": "no_reviewed_offer",
+                    "callable": false,
+                    "notice": "There is no reviewed manual release option for this platform. You can still search the tool catalogue."
+                }),
+            });
+        }
         if let Some(key) = object
             .keys()
             .find(|key| !matches!(key.as_str(), "query" | "category" | "limit" | "cursor"))

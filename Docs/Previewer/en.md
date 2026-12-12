@@ -203,4 +203,10 @@ Poppler binary is bundled or linked. The external process has a deadline and
 is cancelled on viewer close/reload; only one page is rasterized per request.
 This is not a sandbox. Keep Poppler updated. Encrypted/invalid PDFs show a
 failure. In the PDF preview choose **Text** to read and select the extracted
-page text using `pdftotext`. Remote PDFs and quick view remain open work.
+page text using `pdftotext`. On x86-64 Linux and Windows, a page without a
+text layer offers **OCR options**. Choose **Open official release page** to
+see the reviewed PdfCraft download, or **Not now** to dismiss the offer.
+To recognize text, open a copy of the PDF in PdfCraft and use its Scan & OCR
+menu. [PdfCraft v0.23.2 documentation](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md)
+
+Remote PDFs and quick view remain open work.

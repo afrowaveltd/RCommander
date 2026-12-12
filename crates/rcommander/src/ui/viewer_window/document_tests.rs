@@ -146,4 +146,75 @@ fn pdf_f3_text_mode_uses_the_shared_document_reader_when_poppler_is_available() 
     ui.get_by_label(&text).click();
     wait_for(&mut ui, "Preview PDF page one");
     assert!(!contains(&ui, "Preview PDF page two"));
+    assert!(!contains(&ui, "OCR options"));
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+fn declining_an_ocr_option_keeps_the_pdf_and_the_environment_unchanged() {
+    let available = ["pdfinfo", "pdftotext"].iter().all(|program| {
+        let filename = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|dir| dir.is_absolute() && dir.join(&filename).is_file())
+    });
+    if !available {
+        eprintln!("Skipping the PDF OCR offer UI fixture because Poppler is unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("no-text.pdf");
+    let pdf = crate::model::toolchat::synthetic_pdf_pages(&[""]);
+    std::fs::write(&path, &pdf).unwrap();
+    let mut ui = open(&path);
+    let text = ui.state().0.t("viewer.pdf.as_text");
+    ui.get_by_label(&text).click();
+    wait_for(&mut ui, "OCR options");
+    let attribution = "PdfCraft by ArtCraft Team";
+    assert!(!contains(&ui, attribution));
+
+    let before = serde_json::to_value(&ui.state().0.settings).unwrap();
+    ui.get_by_label("OCR options").click();
+    wait_for(&mut ui, attribution);
+    assert!(contains(&ui, "MIT OR Apache-2.0"));
+    assert!(
+        !ui.output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| { matches!(command, egui::OutputCommand::OpenUrl(_)) })
+    );
+    ui.get_by_label("Not now").click();
+    wait_for(&mut ui, "OCR options");
+
+    assert!(!contains(&ui, attribution));
+    assert!(contains(&ui, "OCR options"));
+    assert!(
+        !ui.output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| { matches!(command, egui::OutputCommand::OpenUrl(_)) })
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), pdf);
+    assert_eq!(
+        serde_json::to_value(&ui.state().0.settings).unwrap(),
+        before
+    );
+    assert!(ui.state().0.egress_broker().grants().is_empty());
+
+    ui.get_by_label("OCR options").click();
+    wait_for(&mut ui, attribution);
+    for (label, url) in [
+        (attribution, "https://github.com/storytold/pdfcraft"),
+        (
+            "Open official release page",
+            "https://github.com/storytold/pdfcraft/releases/tag/v0.23.2",
+        ),
+    ] {
+        ui.get_by_label(label).click();
+        ui.step();
+        assert!(ui.output().platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::OpenUrl(link) if link.url == url)
+        }));
+    }
 }
