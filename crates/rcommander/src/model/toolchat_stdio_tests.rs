@@ -50,6 +50,11 @@ pub(in crate::model) struct Peer {
 
 impl Peer {
     pub(in crate::model) fn start() -> (Self, Model) {
+        Self::start_with(vec![definition()])
+    }
+
+    /// A peer publishing exactly these tools, all trusted for reading.
+    pub(in crate::model) fn start_with(definitions: Vec<Value>) -> (Self, Model) {
         let peer = Self {
             dir: tempfile::tempdir().unwrap(),
         };
@@ -71,14 +76,20 @@ impl Peer {
         settings.agent.clients.push(entry);
         let mut model = Model::for_test(settings, Location::local(path), Location::local(path));
         model.set_audit(rc_core::audit::AuditLog::new(path.join("audit.log"), true));
-        peer.publish(vec![definition()]);
+        let names: Vec<String> = definitions
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+            .collect();
+        peer.publish(definitions);
         assert!(matches!(
             model.discover_mcp_server("notes"),
             CommandOutcome::Ok
         ));
-        model
-            .set_mcp_tool_trust("notes", "read_note", ToolTrust::Allow, "")
-            .unwrap();
+        for name in names {
+            model
+                .set_mcp_tool_trust("notes", &name, ToolTrust::Allow, "")
+                .unwrap();
+        }
         std::fs::write(path.join("requests"), "").unwrap();
         (peer, model)
     }
@@ -187,6 +198,90 @@ fn the_unchanged_approved_definition_is_sent_on_the_discovered_stdio_session() {
     assert_eq!(peer.requests(), ["initialize", "tools/list", "tools/call"]);
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].note, "transport-returned");
+}
+
+/// One note tool among `total`, so most of them cannot be offered.
+fn many_notes(total: usize) -> Vec<Value> {
+    (0..total)
+        .map(|index| {
+            let mut tool = definition();
+            tool["name"] = json!(format!("read_note_{index:02}"));
+            tool["description"] = json!(format!("Read note number {index}"));
+            tool
+        })
+        .collect()
+}
+
+#[test]
+fn a_tool_past_the_offer_limit_is_found_described_and_called_on_a_real_stdio_server() {
+    let (peer, model) = Peer::start_with(many_notes(40));
+    // The limit hides the last tools, and the pair that can find them is offered because of it.
+    let offered: Vec<String> = model
+        .chat_tools()
+        .into_iter()
+        .map(|tool| tool.offered_name)
+        .collect();
+    assert!(!offered.contains(&"notes__read_note_39".to_string()));
+    assert!(offered.contains(&"rcommander_builtin__find_capabilities".to_string()));
+    std::fs::write(peer.dir.path().join("requests"), "").unwrap();
+
+    let round = model.tool_round();
+    let mut events = Vec::new();
+    let mut round_number = 0;
+    let reply = run_tool_loop(
+        &round,
+        &mut Vec::new(),
+        &StreamControl::default(),
+        &mut |event| events.push(event),
+        |_, tools: &[rc_llm::ToolSpec]| {
+            round_number += 1;
+            Ok(ChatReply {
+                content: String::new(),
+                model: "fixture".into(),
+                done_reason: None,
+                prompt_tokens: None,
+                answer_tokens: None,
+                reasoning: None,
+                tool_calls: match round_number {
+                    1 => vec![rc_llm::ToolCall::new(
+                        "rcommander_builtin__find_capabilities",
+                        json!({ "query": "read_note_39" }),
+                    )],
+                    2 => vec![rc_llm::ToolCall::new(
+                        "rcommander_builtin__describe_capability",
+                        json!({ "id": "notes__read_note_39" }),
+                    )],
+                    3 => {
+                        // The definition is only callable because it was described: it is absent
+                        // from the list the first round was given.
+                        assert!(tools.iter().any(|spec| spec.name == "notes__read_note_39"));
+                        vec![rc_llm::ToolCall::new(
+                            "notes__read_note_39",
+                            json!({ "id": 39 }),
+                        )]
+                    }
+                    _ => Vec::new(),
+                },
+            })
+        },
+    )
+    .expect("the answer completes");
+    assert_eq!(reply.content, "");
+
+    // The real peer saw the call, and the audit recorded the brokered result.
+    let requests = peer.requests();
+    assert_eq!(requests.last().map(String::as_str), Some("tools/call"));
+    let notes: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(note) => Some(note.summary()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notes.iter().any(|note| note.contains("read_note_39")),
+        "{notes:?}"
+    );
 }
 
 #[test]
