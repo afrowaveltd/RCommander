@@ -62,11 +62,16 @@ fn rewrite_preserving_size_and_mtime(path: &std::path::Path, replacement: Vec<u8
 }
 
 #[test]
-fn a_small_workspace_pdf_reports_why_it_cannot_be_read_without_using_inference() {
+fn a_small_workspace_pdf_is_read_as_pages_even_with_a_text_extension() {
+    if !poppler() {
+        return;
+    }
     let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
     let pdf = report();
     assert!(pdf.len() < rc_core::original_text::MAX_TEXT_BYTES);
-    // The signature must win over the extension even in the bounded prompt.
     std::fs::write(dir.path().join("report.txt"), &pdf).unwrap();
     mark(&mut model, dir.path(), "report.txt");
     assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
@@ -74,27 +79,35 @@ fn a_small_workspace_pdf_reports_why_it_cannot_be_read_without_using_inference()
     assert_eq!(model.chat_send(), CommandOutcome::Ok);
     settle(&mut model);
 
+    let requests = calls.lock().unwrap();
     assert!(
-        calls.lock().unwrap().is_empty(),
-        "the PDF reached inference"
+        requests
+            .iter()
+            .any(|request| request.contains("PAGE ONE: the quarterly figures"))
     );
-    assert!(model.chat().lines.iter().any(|line| {
-        line.text.contains("report.txt") && line.text.contains("Select the original in the panel")
-    }));
+    assert!(requests.iter().all(|request| !request.contains("%PDF-")));
     let sources = model.chat_analysis_sources();
     assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].state, SourceState::Complete);
     assert_eq!(
-        sources[0].state,
-        SourceState::Unavailable(SourceProblem::Unsupported)
+        sources[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages)
     );
-    assert_eq!(sources[0].covered, 0);
+    assert_eq!(sources[0].covered, 3);
+    assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
     assert!(!model.chat_can_continue_analysis());
 }
 
 #[test]
-fn a_large_workspace_pdf_is_reported_and_only_the_text_copy_gets_coverage() {
+fn mixed_workspace_analysis_counts_pdf_pages_and_text_bytes_separately() {
+    if !poppler() {
+        return;
+    }
     let (mut model, calls, dir) = page_model();
-    let pdf = long_report("PDF CONTENT MUST STAY LOCAL");
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let pdf = long_report("DOCUMENT PAGE");
     assert!(pdf.len() > rc_core::original_text::MAX_TEXT_BYTES);
     let notes = "Text from the workspace notes.\n".repeat(900);
     std::fs::write(dir.path().join("a-report.pdf"), &pdf).unwrap();
@@ -104,64 +117,43 @@ fn a_large_workspace_pdf_is_reported_and_only_the_text_copy_gets_coverage() {
     assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
     model.chat().input = "Summarize the workspace".into();
     assert_eq!(model.chat_send(), CommandOutcome::Ok);
-    if model.workspace_recovery_supported() {
-        model.chat_pause_workspace();
-        settle(&mut model);
-        let covered = model.chat_analysis_coverage().unwrap().covered_bytes;
-        assert!((1..notes.len() as u64).contains(&covered));
-        assert!(model.chat_can_continue_analysis());
-        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
-    }
+    model.chat_pause_workspace();
     settle(&mut model);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.covered_bytes, 0);
+    assert!((1..20).contains(&coverage.covered_units));
+    assert!(model.chat_can_continue_analysis());
 
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    settle(&mut model);
     let requests = calls.lock().unwrap();
     assert!(
-        requests.len() > 1,
-        "the notes should need more than one range"
+        requests
+            .iter()
+            .any(|request| request.contains("Text from the workspace notes."))
     );
-    assert!(requests.iter().all(|request| {
-        request.contains("Text from the workspace notes.")
-            && !request.contains("%PDF-")
-            && !request.contains("PDF CONTENT MUST STAY LOCAL")
-    }));
-    drop(requests);
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("DOCUMENT PAGE 20"))
+    );
+    assert!(requests.iter().all(|request| !request.contains("%PDF-")));
     let sources = model.chat_analysis_sources();
-    assert_eq!(
-        sources[0].state,
-        SourceState::Unavailable(SourceProblem::Unsupported)
-    );
-    assert_eq!(sources[0].covered, 0);
+    assert_eq!(sources[0].state, SourceState::Complete);
+    assert_eq!(sources[0].covered, 20);
     assert_eq!(sources[1].state, SourceState::Complete);
     assert_eq!(sources[1].covered, notes.len() as u64);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
     assert_eq!(
-        model.chat_analysis_coverage().unwrap().covered_bytes,
-        notes.len() as u64
+        (coverage.covered_bytes, coverage.total_bytes),
+        (notes.len() as u64, notes.len() as u64)
     );
-    let (_, processed, total, unit) = progress_of(&model).unwrap();
-    assert_eq!(unit, AnalysisUnit::Bytes, "workspace progress labels bytes");
-    assert_eq!(processed, notes.len() as u64);
-    assert_eq!(total, (notes.len() + pdf.len()) as u64);
-    assert!(!model.chat_can_continue_analysis());
+    let entry = model.workspace_recoveries().unwrap().remove(0);
     assert_eq!(
-        model
-            .chat()
-            .lines
-            .iter()
-            .filter(|line| {
-                line.text.contains("a-report.pdf")
-                    && line.text.contains("Select the original in the panel")
-            })
-            .count(),
-        1
+        (entry.unit, entry.confirmed, entry.total),
+        (AnalysisUnit::Sources, 2, 2)
     );
-    if model.workspace_recovery_supported() {
-        let records = model.workspace_recoveries().unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].error, None);
-        assert_eq!(records[0].confirmed, notes.len() as u64);
-        assert_eq!(records[0].total, (notes.len() + pdf.len()) as u64);
-        assert_ne!(records[0].state_key, "workspace.checkpoint.complete");
-    }
 }
 
 #[test]
@@ -187,6 +179,12 @@ fn workspace_pdf_findings_from_an_older_byte_journal_cannot_be_resumed() {
         .join(format!("{id}.json"));
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["version"] = serde_json::json!(1);
+    record["state"] = serde_json::json!("paused");
+    record["sources"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("measure");
     record["sources"][0]["findings"] = serde_json::json!([{
         "start": 0, "end": pdf.len(), "text": "OBSOLETE BYTE REPORT", "model": "fixture"
     }]);
@@ -200,7 +198,7 @@ fn workspace_pdf_findings_from_an_older_byte_journal_cannot_be_resumed() {
     assert_eq!(reopened.workspace_recoveries().unwrap()[0].error, None);
     let outcome = reopened.recover_workspace_analysis(&id, false);
     assert!(matches!(outcome, CommandOutcome::Failed(ref reason)
-        if reason.contains("report.pdf") && reason.contains("Select the original in the panel")));
+        if reason.contains("report.pdf") && reason.contains("Restart the analysis")));
     assert!(!reopened.has_workspace());
     assert!(calls.lock().unwrap().is_empty());
     assert_eq!(std::fs::read(&path).unwrap(), old_record);
@@ -1077,4 +1075,251 @@ fn selected_opendocuments_use_their_own_units_in_progressive_analysis() {
         assert_eq!(coverage.document_unit, Some(source_unit));
         assert!(coverage.complete, "{name}");
     }
+}
+
+fn workspace_odt(marker: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    write!(
+        zip,
+        r#"<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+           xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><o:body><o:text>"#
+    )
+    .unwrap();
+    for number in 1..=24 {
+        write!(
+            zip,
+            "<t:h>Heading {number}</t:h><t:p>{marker} {number}: {}</t:p>",
+            "body ".repeat(70)
+        )
+        .unwrap();
+    }
+    write!(zip, "</o:text></o:body></o:document-content>").unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn workspace_document_resumes_at_the_next_confirmed_unit_after_reopening() {
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let bytes = workspace_odt("ORIGINAL DATA");
+    std::fs::write(dir.path().join("report.odt"), &bytes).unwrap();
+    mark(&mut model, dir.path(), "report.odt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review all sections in this workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.covered_bytes, 0);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections)
+    );
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert_eq!((entry.unit, entry.total), (AnalysisUnit::Sections, 24));
+    assert!((1..24).contains(&entry.confirmed));
+    assert!(entry.pending_notice.is_none());
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            dir.path()
+                .join("workspace-analysis")
+                .join(format!("{}.json", entry.id)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["sources"][0]["size"], bytes.len());
+    assert_eq!(saved["sources"][0]["measure"]["layout"]["unit"], "sections");
+    assert_eq!(saved["sources"][0]["findings"][0]["end"], entry.confirmed);
+    drop(model);
+
+    let (mut reopened, requests, _profile) = page_model();
+    reopened.config_dir_override = Some(dir.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    let inspect = reopened.inspect_workspace_checkpoint(&entry.id).unwrap();
+    assert!(inspect.contains("of 24 sections"), "{inspect}");
+    assert!(!inspect.contains("reviewed bytes"), "{inspect}");
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(
+        reopened.recover_workspace_analysis(&entry.id, false),
+        CommandOutcome::Ok
+    );
+    settle(&mut reopened);
+    let requests = requests.lock().unwrap();
+    let expected = format!("New sections start at section {}", entry.confirmed + 1);
+    assert!(
+        requests.first().unwrap().contains(&expected),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("ORIGINAL DATA 24"))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.contains("content.xml"))
+    );
+    let coverage = reopened.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!(coverage.covered_bytes, 0);
+    assert_eq!(reopened.workspace_recoveries().unwrap()[0].confirmed, 24);
+    assert!(reopened.egress_broker().grants().is_empty());
+}
+
+#[test]
+fn a_rewritten_workspace_document_requires_restart_before_inference() {
+    let (mut model, _, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let path = dir.path().join("report.odt");
+    std::fs::write(&path, workspace_odt("ORIGINAL DATA")).unwrap();
+    mark(&mut model, dir.path(), "report.odt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the sections".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert!((1..24).contains(&entry.confirmed));
+    let copy = model.workspace().unwrap().files[0].copy.clone();
+    drop(model);
+    rewrite_preserving_size_and_mtime(&copy, workspace_odt("REPLACED DATA"));
+
+    let (mut reopened, requests, _profile) = page_model();
+    reopened.config_dir_override = Some(dir.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    assert!(matches!(
+        reopened.recover_workspace_analysis(&entry.id, false),
+        CommandOutcome::Failed(_)
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(!reopened.has_workspace());
+    assert_eq!(
+        reopened.recover_workspace_analysis(&entry.id, true),
+        CommandOutcome::Ok
+    );
+    settle(&mut reopened);
+    let requests = requests.lock().unwrap();
+    let first = requests.first().unwrap();
+    assert!(first.contains("New sections start at section 1"), "{first}");
+    assert!(first.contains("REPLACED DATA 1"), "{first}");
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.contains("ORIGINAL DATA"))
+    );
+}
+
+#[test]
+fn an_unreadable_workspace_document_is_excluded_from_text_byte_totals() {
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let damaged = b"PK\x03\x04 incomplete OpenDocument package";
+    let notes = "Nearby working text";
+    std::fs::write(dir.path().join("bad.odt"), damaged).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), notes).unwrap();
+    mark(&mut model, dir.path(), "bad.odt");
+    model.left.selection.toggle("notes.txt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.total_bytes, notes.len() as u64);
+    assert_eq!(coverage.covered_bytes, notes.len() as u64);
+    assert_eq!(coverage.document_sources, 1);
+    assert_eq!(coverage.document_unit, None);
+    assert!(!coverage.complete);
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !request.contains("incomplete OpenDocument package"))
+    );
+    let sources = model.chat_analysis_sources();
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Unsupported)
+    );
+    assert_eq!(sources[1].state, SourceState::Complete);
+}
+
+#[test]
+fn stopping_an_in_flight_document_range_keeps_only_the_confirmed_sections() {
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let (entered, pending) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "Confirmed section report.".into(),
+        calls: calls.clone(),
+        second_call: Some((entered, Mutex::new(resume))),
+    }));
+    std::fs::write(
+        dir.path().join("report.odt"),
+        workspace_odt("LOCAL CONTENT"),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "report.odt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the document".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while pending.try_recv().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second document request did not start"
+        );
+        model.poll_chat();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let confirmed = model.chat_analysis_coverage().unwrap().covered_units;
+    let active = model.chat_workspace_active_range().unwrap();
+    assert_eq!(
+        active.unit,
+        rc_runtime::analysis_sources::SourceUnit::Sections
+    );
+    assert_eq!(active.span.start, confirmed);
+    assert!((1..24).contains(&confirmed));
+    assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+    release.send(()).unwrap();
+    settle(&mut model);
+
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert_eq!(entry.confirmed, confirmed);
+    let notice = entry
+        .pending_notice
+        .expect("the interrupted request's outcome is uncertain");
+    assert!(
+        notice.contains("section") && !notice.contains("bytes"),
+        "{notice}"
+    );
+    assert!(!model.workspace_edits_available());
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(
+        calls.lock().unwrap()[2]
+            .contains(&format!("New sections start at section {}", confirmed + 1))
+    );
+    assert!(model.chat_analysis_coverage().unwrap().complete);
 }

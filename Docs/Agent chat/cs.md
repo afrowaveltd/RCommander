@@ -160,15 +160,16 @@ souhlasu nebo novém spuštění RCommander se před dalším odesláním zeptá
 znovu. Volba **Zastavit** ukončí aktuální požadavek. Volba **Odebrat
 oprávnění ke vzdálené analýze** ukončí platnost souhlasu pro další požadavky.
 
-Analýza pracovního prostoru přeskakuje rozpoznané kopie dokumentů, například
-PDF, a uvede je v chatu. Vybrané textové kopie lze dál analyzovat. Chcete-li
-číst PDF po stránkách, vyberte originál v panelu a zvolte **Analyzovat agentem**.
+V Linuxu a Windows čte analýza pracovního prostoru kopie PDF, DOCX/ODT,
+XLSX/ODS a PPTX/ODP po stránkách, oddílech, rozsazích buněk nebo snímcích.
+U textových souborů uvádí pokrytí v bajtech. Když výběr kombinuje různé
+jednotky, počítá zdroje. Čtení textu z PDF vyžaduje Poppler. Potvrzení
+vzdálené analýzy se vztahuje i na získaný text. Dokumenty lze číst při
+analýze. Úpravy v pracovním prostoru pracují s textovými kopiemi.
 
-Velké pracovní prostory lze analyzovat ověřeným místním modelem nebo u
-potvrzeného vzdáleného poskytovatele. RCommander čte pracovní kopie po
-úsecích odpovídajících kapacitě modelu. V Linuxu
-a Windows postupuje automaticky a ukazuje počet potvrzených, právě
-zpracovávaných a nepotvrzených bajtů. Volba **Pozastavit** po dokončení uloží
+RCommander čte velké pracovní prostory po úsecích podle kapacity zvoleného
+místního nebo schváleného vzdáleného modelu. Postupuje automaticky a
+ukládá každý potvrzený úsek. Volba **Pozastavit** po dokončení uloží
 právě zpracovávaný úsek a počká před zahájením dalšího. Volba **Zastavit**
 zruší aktuální požadavek a zachová poslední potvrzený úsek. Volbou
 **Pokračovat v analýze** navážete po pozastavení, zastavení nebo přerušení

@@ -16,51 +16,71 @@ fn select_project(model: &mut Model, root: &std::path::Path) -> String {
 }
 
 #[test]
-fn a_reviewed_small_workspace_sends_text_and_never_its_pdf_container() {
+fn a_reviewed_workspace_sends_extracted_document_units_only_after_approval() {
     if !super::super::workspace_checkpoint::supported() {
         return;
     }
     let wire = ReviewedWire::start(Duration::ZERO);
     let (mut model, root) = reviewed_model(&wire);
     model.settings.agent.model = "tiny:cloud".into();
-    let pdf = crate::model::toolchat::synthetic_pdf_pages(&["DOCUMENT-ONLY LINE"]);
-    assert!(pdf.len() < rc_core::original_text::MAX_TEXT_BYTES);
-    std::fs::write(root.path().join("report.pdf"), pdf).unwrap();
+    let document =
+        crate::model::toolchat::synthetic_docx_sections(&[("Heading", "DOCUMENT-ONLY LINE")]);
+    std::fs::write(root.path().join("report.docx"), document).unwrap();
     marked_panel(
         &mut model,
         root.path(),
         &[("notes.txt", "APPROVED TEXT COPY")],
     );
-    model.left.selection.toggle("report.pdf");
+    model.left.selection.toggle("report.docx");
     assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
     model.chat().input = QUESTION.into();
     model.chat().remote_model_selected = true;
     assert_eq!(model.chat_send(), CommandOutcome::Ok);
     assert!(model.chat_remote_review().is_some());
     assert_eq!(wire.count(), 0);
+    model.chat_cancel_remote_review();
+    assert_eq!(wire.count(), 0);
+
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    assert_eq!(wire.count(), 0);
     assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
     settle(&mut model);
 
     let requests = wire.bodies();
-    assert!(!requests.is_empty());
-    assert!(requests.iter().all(|request| {
-        request.contains("APPROVED TEXT COPY")
-            && !request.contains("%PDF-")
-            && !request.contains("DOCUMENT-ONLY LINE")
-    }));
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("APPROVED TEXT COPY")),
+        "{requests:?}"
+    );
+    assert!(
+        requests.iter().any(|request| {
+            request.contains("Document sections: 1") && request.contains("DOCUMENT-ONLY LINE")
+        }),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.contains("word/document.xml"))
+    );
     let sources = model.chat_analysis_sources();
     assert_eq!(sources.len(), 2);
     let document = sources
         .iter()
-        .find(|source| source.name == "report.pdf")
+        .find(|source| source.name == "report.docx")
         .unwrap();
     assert_eq!(
         document.state,
-        rc_runtime::analysis_sources::SourceState::Unavailable(
-            rc_runtime::analysis_sources::SourceProblem::Unsupported
-        )
+        rc_runtime::analysis_sources::SourceState::Complete
     );
-    assert_eq!(document.covered, 0);
+    assert_eq!(
+        document.unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections)
+    );
+    assert_eq!(document.covered, 1);
+    assert!(model.chat_analysis_coverage().unwrap().complete);
 }
 
 #[test]

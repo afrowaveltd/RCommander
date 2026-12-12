@@ -1,7 +1,8 @@
 # Office and OpenDocument extraction — design for STAB.4's next slices
 
-Status: **t1–t5 implemented for original-document analysis.** OCR, workspace
-document persistence and Office text in F3 remain open. See
+Status: **t1–t5 implemented for original-document analysis.** The workspace
+journal supports resumed document analysis on Linux and Windows. OCR and
+Office text in F3 remain open. See
 [ImplementationStatus.md](../ImplementationStatus.md) for per-slice evidence
 and platform coverage.
 
@@ -155,7 +156,10 @@ and tables. ODS includes cached values and stored formula expressions without
 calculation. ODP includes shape and table text and preserves empty slide
 positions. Comments, tracked-change data, speaker notes, charts, embedded
 objects, layout fidelity and rendered appearance are outside this text slice.
-The workspace journal and F3 text view need separate integration.
+The workspace journal records a document's unit and range along with the copy
+revision. It restores confirmed coverage and report continuity after checking
+the full revision. Chat sends extracted text through the existing disclosure
+review. F3 text needs separate integration.
 
 The ODF 1.3 package and schema standards (OASIS, 27 April 2021, consulted
 2026-12-12) specify the manifest encryption metadata, element namespaces and
@@ -198,6 +202,3 @@ STAB.4 has used.
 * Whether a *table* inside a PDF is ever extracted (it is not reliable without
   layout analysis, and the plan says "where reliably available" — for PDF the
   honest answer today is "not").
-* Whether a workspace copy of an Office document may be analysed: the
-  workspace journal still counts bytes, so it refuses documents of any format
-  for the same reason.

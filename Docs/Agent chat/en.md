@@ -164,23 +164,22 @@ review. Resuming after the approval expires or after reopening RCommander
 also asks again before sending more. **Stop** cancels the running request.
 **Revoke remote analysis access** ends approval for further requests.
 
-Workspace analysis skips recognized document copies such as PDFs and names
-them in the chat. The selected text copies can still be analyzed. To read a
-PDF by page, select the original in the file panel and choose **Analyze
-with agent**.
+On Linux and Windows, workspace analysis reads PDF, DOCX/ODT, XLSX/ODS
+and PPTX/ODP working copies using their own pages, sections, sheet ranges or
+slides. It reports text-file coverage in bytes and counts sources when the
+selection has different units. PDF text requires Poppler. Remote review covers
+disclosure of the extracted text. Document reading is available in analysis.
+The workspace edit workflow accepts text copies.
 
-Large workspaces can be analyzed with a verified local model or a reviewed
-remote provider. RCommander reads the working copies in ranges sized for
-that model. On Linux and
-Windows it advances automatically and shows confirmed bytes, the range in
-progress and the bytes that remain unconfirmed. **Pause** saves the active range when
-it finishes and pauses before starting another. **Stop** cancels the active
+RCommander reads large workspaces in ranges sized for the selected local or
+reviewed remote model. It advances automatically and saves each confirmed
+range. **Pause** lets the active range finish and saves it before pausing. **Stop** cancels the active
 request and keeps the last confirmed range. Use **Continue analysis** to
 resume after a pause, stop or provider interruption. If a copy changes,
 restart the analysis to review the new version. **Create a document** brings
 findings from the workspace copies into one draft. It combines reports by
 file, checks relationships across files and prepares a project summary in
-requests sized for the local model. The draft lists confirmed byte ranges
+requests sized for the local model. The draft lists confirmed source ranges
 so you can check the model's findings and assumptions against the copies.
 Review the draft, its source coverage and the destination before saving it.
 

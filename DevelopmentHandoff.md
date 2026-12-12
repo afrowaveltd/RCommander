@@ -1,10 +1,26 @@
+## 2026-12-12 — STAB.4 workspace document analysis and restart
+
+The read-only workspace reader now uses PDF, OOXML and OpenDocument units
+through the existing broker. Its journal confirms only ranges tied to the
+copy revision. Recovery restores a confirmed position after checking the
+full digest, and mixed analysis shows per-source units. The earlier byte
+journal still serves text-only workspaces and edit proposals.
+
+Local verification on Linux passed 3,563 workspace tests and 3,540
+all-targets tests, with 21 opt-in ignores in each suite. New local and
+loopback tests check pause, stop, restart, changed copies and approved
+disclosure. [Verification and open acceptance](ImplementationStatus.md#2026-12-12--stab4-workspace-analysis-resumes-in-document-units-partial)
+
+Next in STAB.4, connect F3 Office text to the same document service. Optional
+OCR and native Windows PDF acceptance remain open.
+
 ## 2026-12-12 — STAB.4 document units in the workspace journal
 
 The existing journal can validate and inspect version 2 records using document
 units, alongside version 1 byte records. Mixed records summarize sources and
 preserve each source's own report ranges. The five journal and inspection
-fixtures and both local workspace test suites passed. The release build and
-Windows GNU check are running.
+fixtures, local workspace test suites, release build and Windows GNU
+cross-check passed.
 [Implementation status](ImplementationStatus.md#2026-12-12--stab4-workspace-journal-distinguishes-document-units-partial)
 
 Next, connect the progressive worker's existing document ranges to the journal

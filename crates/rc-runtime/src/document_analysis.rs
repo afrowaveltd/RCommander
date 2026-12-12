@@ -31,7 +31,7 @@
 //! turns what it read into [`UnitText`] and keeps the revision. That split is what lets the same
 //! schedule serve another container format without a second engine.
 
-use crate::analysis_budget::{AnalysisBudget, MIN_RANGE_BYTES};
+use crate::analysis_budget::{AnalysisBudget, DEFAULT_CONTINUITY_BYTES, MIN_RANGE_BYTES};
 use crate::analysis_sources::SourceUnit;
 use crate::original_analysis::{AnalysisError, AnalysisRangeBudget, RangeRefusal, SourceRef};
 use rc_llm::Message;
@@ -139,6 +139,25 @@ impl UnitCheckpoint {
             overlap_unit: None,
             summary: String::new(),
         }
+    }
+
+    /// Rebuild the next unit and continuity from a verified document checkpoint.
+    /// The caller validates the file revision and layout. The journal stores the last confirmed
+    /// report as continuity and does not store raw document overlap.
+    pub fn restored(
+        unit: SourceUnit,
+        covered: u32,
+        last_report: &str,
+    ) -> Result<Self, AnalysisError> {
+        if unit == SourceUnit::Bytes {
+            return Err(AnalysisError::InvalidRange);
+        }
+        let next = covered.checked_add(1).ok_or(AnalysisError::InvalidRange)?;
+        Ok(Self {
+            next,
+            summary: tail(last_report.trim(), DEFAULT_CONTINUITY_BYTES).to_owned(),
+            ..Self::new(unit)
+        })
     }
 
     /// What this document is divided into.

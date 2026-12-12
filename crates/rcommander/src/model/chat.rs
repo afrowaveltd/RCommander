@@ -881,8 +881,14 @@ struct ChatJob {
 
 #[derive(Default)]
 struct WorkspaceProcessing {
-    active_range: Option<(String, u64)>,
+    active_range: Option<WorkspaceActiveRange>,
     pause_requested: bool,
+}
+
+pub(crate) struct WorkspaceActiveRange {
+    pub name: String,
+    pub span: rc_runtime::workspace_synthesis::RangeSpan,
+    pub unit: rc_runtime::analysis_sources::SourceUnit,
 }
 
 pub(crate) enum RangeCommit {
@@ -1192,11 +1198,14 @@ pub(crate) enum ChatEvent {
     WorkspaceRangeStarted {
         source_index: usize,
         name: String,
-        start: u64,
-        end: u64,
+        span: rc_runtime::workspace_synthesis::RangeSpan,
+        document: Option<workspace_checkpoint::DocumentAttempt>,
         recorded: std::sync::mpsc::Sender<()>,
     },
-    /// Every byte of one source now has a committed report.
+    AnalysisDocumentClassified {
+        source: rc_runtime::analysis_sources::SourceId,
+    },
+    /// Every unit of one source now has a committed report.
     AnalysisSourceComplete {
         source: rc_runtime::analysis_sources::SourceId,
     },
@@ -1887,10 +1896,14 @@ impl Model {
             .is_some_and(|pass| pass.workspace.is_some())
     }
 
-    pub(crate) fn chat_workspace_active_range(&self) -> Option<(&str, u64)> {
-        let progress = self.chat_session.job.as_ref()?.workspace.as_ref()?;
-        let (source, bytes) = progress.active_range.as_ref()?;
-        Some((source, *bytes))
+    pub(crate) fn chat_workspace_active_range(&self) -> Option<&WorkspaceActiveRange> {
+        self.chat_session
+            .job
+            .as_ref()?
+            .workspace
+            .as_ref()?
+            .active_range
+            .as_ref()
     }
 
     pub(crate) fn chat_workspace_pause_pending(&self) -> Option<bool> {
@@ -2229,8 +2242,7 @@ impl Model {
     /// source when everything is done, so a single-source conversation reads exactly as
     /// it did before. Per-source numbers come from [`Self::chat_analysis_sources`].
     ///
-    /// Workspace analysis reports journal bytes. Original analysis reports bytes, pages, or the
-    /// number of sources if the selection mixes text files and documents.
+    /// A set with a shared unit is measured in that unit. Mixed sets are counted in sources.
     pub fn chat_original_progress(&self) -> Option<AnalysisProgress<'_>> {
         let progress = self.chat_session.progressive.as_ref()?;
         let pending = progress
@@ -2244,15 +2256,6 @@ impl Model {
                     .find(|source| !source.completed)
                     .or_else(|| progress.sources.first())
             })?;
-        if progress.workspace.is_some() {
-            let coverage = self.chat_session.sources.coverage();
-            return Some(AnalysisProgress {
-                path: pending.path.as_path(),
-                processed: coverage.covered_bytes,
-                total: coverage.total_bytes,
-                unit: AnalysisUnit::Bytes,
-            });
-        }
         let unit = {
             // The set is measured in one unit only when every source shares one. A set of two text
             // files is bytes; a set of one document is pages; a set that mixes them has no single
@@ -4521,8 +4524,8 @@ impl Model {
                 Ok(ChatEvent::WorkspaceRangeStarted {
                     source_index,
                     name,
-                    start,
-                    end,
+                    span,
+                    document,
                     recorded,
                 }) => {
                     if let Some(run) = self
@@ -4542,15 +4545,44 @@ impl Model {
                         .workspace_checkpoint
                         .as_mut()
                         .ok_or_else(|| "The saved workspace analysis is unavailable.".to_string())
-                        .and_then(|checkpoint| checkpoint.begin_range(source_index, start, end));
+                        .and_then(|checkpoint| {
+                            checkpoint.begin_range(source_index, span, document.as_ref())
+                        });
                     if let Err(reason) = result {
                         failure = Some(self.workspace_checkpoint_error(&reason));
                         finished = true;
                         job.control.cancel();
                         break;
                     }
+                    if let Some(document) = &document
+                        && let Some(entry) = self
+                            .chat_session
+                            .progressive
+                            .as_mut()
+                            .and_then(|pass| pass.sources.get_mut(source_index))
+                            .filter(|entry| entry.unit().is_none())
+                    {
+                        let checkpoint =
+                            rc_runtime::document_analysis::UnitCheckpoint::new(document.unit);
+                        if let Some(digest) = document.revision.strip_prefix("sha256:") {
+                            entry.restore_document_checkpoint(checkpoint, document.total, digest);
+                            self.chat_session.sources.record_document_progress(
+                                entry.id,
+                                document.unit,
+                                0,
+                                document.total,
+                            );
+                        }
+                    }
                     if let Some(progress) = &mut job.workspace {
-                        progress.active_range = Some((name, end - start));
+                        progress.active_range = Some(WorkspaceActiveRange {
+                            name,
+                            span,
+                            unit: document.as_ref().map_or(
+                                rc_runtime::analysis_sources::SourceUnit::Bytes,
+                                |document| document.unit,
+                            ),
+                        });
                         changed = true;
                     }
                     let _ = recorded.send(());
@@ -4571,14 +4603,11 @@ impl Model {
                     let report = finding.report.clone();
                     let model = finding.model.clone();
                     if let Some(commit) = commit {
-                        // Every range this branch commits is a byte range: the workspace journal
-                        // records byte coverage, and a page range never reaches it.
                         if let Err(reason) = self.confirm_workspace_range(
                             source,
                             source_index,
-                            end,
-                            &report,
-                            &model,
+                            &finding,
+                            &coverage,
                             output_tokens,
                         ) {
                             failure = Some(self.workspace_checkpoint_error(&reason));
@@ -4856,6 +4885,10 @@ impl Model {
                             partial: partial || incomplete,
                         };
                     }
+                    changed = true;
+                }
+                Ok(ChatEvent::AnalysisDocumentClassified { source }) => {
+                    self.chat_session.sources.mark_document(source);
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisSourceComplete { source }) => {
@@ -5322,14 +5355,16 @@ impl Model {
             } else if done {
                 self.release_sent_clipboard_draft(&job);
                 if self.chat_workspace_is_progressive()
-                    && let Some(coverage) = self.chat_analysis_coverage()
-                    && !coverage.complete
+                    && self
+                        .chat_analysis_coverage()
+                        .is_some_and(|coverage| !coverage.complete)
+                    && let Some(progress) = self.chat_original_progress()
                 {
                     self.report(self.tf(
-                        "workspace.read_progress",
+                        progress.unit.detail_key(false),
                         &[
-                            ("processed", &coverage.covered_bytes.to_string()),
-                            ("total", &coverage.total_bytes.to_string()),
+                            ("processed", &progress.processed.to_string()),
+                            ("total", &progress.total.to_string()),
                         ],
                     ));
                     return changed;
@@ -6282,8 +6317,9 @@ mod tests {
             }
             model.poll_chat();
             let confirmed = model.chat_analysis_coverage().unwrap().covered_bytes;
-            let (name, in_progress) = model.chat_workspace_active_range().unwrap();
-            assert_eq!(name, "selected.txt");
+            let active = model.chat_workspace_active_range().unwrap();
+            let in_progress = active.span.end - active.span.start;
+            assert_eq!(active.name, "selected.txt");
             assert!(in_progress > 0);
             assert!(confirmed + in_progress < body.len() as u64);
             if pause {

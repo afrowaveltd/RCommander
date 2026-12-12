@@ -79,8 +79,9 @@ pub(super) fn controls(
         .chat_analysis_coverage()
         .is_some_and(|coverage| coverage.complete);
     let active = model.chat_workspace_active_range();
-    let progress = if model.chat_workspace_is_progressive() {
-        let processing = active.map_or(0, |(_, bytes)| bytes);
+    let progress = if model.chat_workspace_is_progressive() && measured.unit == AnalysisUnit::Bytes
+    {
+        let processing = active.map_or(0, |range| range.span.end - range.span.start);
         model.tf(
             "workspace.checkpoint.progress",
             &[
@@ -138,9 +139,20 @@ pub(super) fn controls(
         }
         (false, false) => model.t("ai.chat.analysis_starting"),
     };
-    let detail = active.map_or(description.clone(), |(name, _)| {
-        format!("{name}\n{description}")
-    });
+    let detail = match active {
+        Some(range) if range.unit == rc_runtime::analysis_sources::SourceUnit::Bytes => {
+            format!("{}\n{description}", range.name)
+        }
+        Some(range) => {
+            let text = model.range_unit_label(
+                range.unit,
+                range.span.start as u32 + 1,
+                range.span.end as u32,
+            );
+            format!("{} · {text}\n{description}", range.name)
+        }
+        None => description,
+    };
     ui.label(RichText::new(progress).small())
         .on_hover_text(detail);
     if model.chat_analysis_synthesising() {

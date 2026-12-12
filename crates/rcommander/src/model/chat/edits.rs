@@ -65,7 +65,7 @@ impl Model {
             .is_some_and(|checkpoint| {
                 checkpoint.describes(workspace)
                     && checkpoint
-                        .findings()
+                        .byte_findings()
                         .iter()
                         .any(|source| !source.is_empty())
             })
@@ -90,7 +90,7 @@ impl Model {
             if let Some(mismatch) = checkpoint.mismatch(&workspace) {
                 return Err(format!("{}: {mismatch}", self.t("ai.remote.scope_changed")));
             }
-            checkpoint.findings()
+            checkpoint.byte_findings()
         };
         if !findings.iter().any(|source| !source.is_empty()) {
             return Err(self.t("workspace.edits.none").to_string());

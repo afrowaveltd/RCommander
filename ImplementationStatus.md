@@ -13,6 +13,53 @@ cargo test --workspace
 
 ---
 
+## 2026-12-12 — STAB.4 workspace analysis resumes in document units (partial)
+
+Continued from `0e0a2ec` on `development/saturday-workspace-followup`.
+On Linux and Windows the same progressive reader now accepts supported
+workspace copies, records the pending document range before model dispatch,
+and confirms it only after the response matches the range and revision.
+Restart recovery restores confirmed units and the last report's continuity
+after checking the copy's full digest. Style and text are read through the
+existing document service. The text-only edit path accepts byte findings.
+
+The journal keeps size and digest separate from coverage. Version 1 text
+records still round-trip. Recovery requires a fresh start for obsolete byte
+findings against a document. The inspector, active-range label and chat totals
+use the source's own unit. Mixed units summarize sources, and an unopened
+document contributes no bytes to the text total. Remote workspace document
+reading uses the existing reviewed-copy grant and broker.
+
+The new application fixtures were red against the previous journal-only
+slice. They now pass for pause and recovery, replaced content with unchanged
+size and mtime, cancellation with an uncertain pending request, and native
+read-only formats combined with text. The loopback fixture observed zero
+remote requests before approval and upon declining. After approval it
+received extracted sections rather than ZIP bytes. A separate mixed-document
+test reproduced and fixed an aggregate label that adopted the last document's
+unit after a mismatch.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib -- model::chat` | 238 passed, 0 failed, 1 opt-in ignore |
+| `cargo test --locked --workspace` | 3,563 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,540 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+Local verification used Linux x86_64, Rust/Cargo 1.97.1, isolated profiles,
+synthetic PDF and Office files, Poppler for real local PDF extraction, a
+recording local provider, and an approved loopback transport fixture. The
+author ran the checks. Release, Windows GNU and hosted gates are pending on
+this revision.
+
+**Remaining acceptance.** F3 Office text, optional OCR and native Windows PDF
+acceptance remain open. App cancellation was verified while a request was in
+flight. Cancellation during document opening and live-provider acceptance
+need separate evidence.
+
+---
+
 ## 2026-12-12 — STAB.4 workspace journal distinguishes document units (partial)
 
 Continued from `8b2ed37` on `development/saturday-workspace-followup`.
@@ -44,8 +91,9 @@ checked together.
 | `cargo fmt --all --check` | exit 0 |
 | `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 
-Release and Windows GNU checks are running. Native hosted verification is
-pending for this increment. The author ran the local checks.
+The local release build and the Windows GNU cross-check both exited 0.
+The combined workspace integration carries the hosted verification. The
+author ran the local checks.
 
 ---
 

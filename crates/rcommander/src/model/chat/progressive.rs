@@ -189,6 +189,26 @@ impl ProgressiveSource {
         self.reader.unit()
     }
 
+    pub(super) fn document_revision(&self) -> Option<&str> {
+        match &self.reader {
+            SourceReader::Document(document) => {
+                document.revision.as_deref()?.strip_prefix("sha256:")
+            }
+            SourceReader::Bytes(_) => None,
+        }
+    }
+
+    fn document_attempt(&self) -> Option<super::workspace_checkpoint::DocumentAttempt> {
+        let SourceReader::Document(document) = &self.reader else {
+            return None;
+        };
+        Some(super::workspace_checkpoint::DocumentAttempt {
+            unit: document.checkpoint.as_ref()?.unit(),
+            total: document.total?,
+            revision: document.revision.clone()?,
+        })
+    }
+
     /// How much of this source has a committed report, in its own unit.
     pub(super) fn covered_units(&self) -> u64 {
         match &self.reader {
@@ -338,13 +358,22 @@ impl ProgressiveSource {
         }
     }
 
-    /// Put a restored byte checkpoint back on a text source.
-    ///
-    /// A document has no byte checkpoint to restore: its progress is pages, and a workspace resume
-    /// never reaches this path because a container inside a workspace is refused rather than read.
     pub(super) fn restore_byte_checkpoint(&mut self, checkpoint: AnalysisCheckpoint) {
         if let SourceReader::Bytes(current) = &mut self.reader {
             *current = checkpoint;
+        }
+    }
+
+    pub(super) fn restore_document_checkpoint(
+        &mut self,
+        checkpoint: UnitCheckpoint,
+        total: u32,
+        digest: &str,
+    ) {
+        if let SourceReader::Document(document) = &mut self.reader {
+            document.checkpoint = Some(checkpoint);
+            document.total = Some(total);
+            document.revision = Some(Arc::from(format!("sha256:{digest}")));
         }
     }
 
@@ -739,13 +768,13 @@ impl ProgressivePass {
                 round
                     .admit(control)
                     .map_err(|denial| RoundError::Message(denial.message))?;
-                if automatic && let AttemptCommit::Bytes { range, .. } = &attempt.commit {
+                if automatic {
                     let (recorded, durable) = std::sync::mpsc::channel();
                     emit(ChatEvent::WorkspaceRangeStarted {
                         source_index: position,
                         name: name.clone(),
-                        start: range.start_offset,
-                        end: range.next_offset,
+                        span: attempt.commit.span(),
+                        document: source.document_attempt(),
                         recorded,
                     });
                     wait_for_checkpoint(durable, control)?;
@@ -935,9 +964,10 @@ impl ProgressivePass {
             if source.failed.is_some() || pages.document.is_some() || pages.unreadable.is_some() {
                 continue;
             }
-            if self.session.workspace.is_some() {
-                // The workspace journal can only confirm byte ranges. Leave this source in
-                // the manifest, but settle it without running an extractor or sending a range.
+            emit(ChatEvent::AnalysisDocumentClassified { source: source.id });
+            if self.session.workspace.is_some()
+                && (self.session.edits || !super::workspace_checkpoint::supported())
+            {
                 source.report_unreadable(WORKSPACE_DOCUMENT, emit);
                 continue;
             }
@@ -1263,12 +1293,31 @@ impl ProgressivePass {
                 SourceReader::Document(_) => None,
             };
             let Some(checkpoint) = checkpoint else {
-                if source.failed.is_none() && !source.findings.is_empty() {
+                if source.failed.is_none() && (expected.is_some() || !source.findings.is_empty()) {
                     round
                         .admit(control)
                         .map_err(|denial| RoundError::Message(denial.message))?;
-                    if !source.still_current(&round.policy, chrono::Utc::now().timestamp()) {
+                    let now = chrono::Utc::now().timestamp();
+                    let current = match expected {
+                        Some(expected) => {
+                            source
+                                .document_revision()
+                                .is_none_or(|revision| revision == expected)
+                                && source
+                                    .target
+                                    .checkpoint_identity(&round.policy, now, 0)
+                                    .is_ok_and(|(digest, _)| &digest == expected)
+                        }
+                        None => source.still_current(&round.policy, now),
+                    };
+                    if !current {
                         source.invalidate(emit);
+                        if let Some(run) = &self.session.remote
+                            && run.workspace_versions.is_some()
+                        {
+                            run.access.revoke();
+                            return Err(RoundError::Reported);
+                        }
                     }
                 }
                 continue;

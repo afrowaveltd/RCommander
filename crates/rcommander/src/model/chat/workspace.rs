@@ -129,7 +129,7 @@ impl Model {
     ///
     /// Two kinds of source answer one question — does what was recorded still describe what is on
     /// disk? — and both are asked before anything is built from the answer. A workspace copy is
-    /// verified through the checkpoint's own byte record. An ordinary selected original is verified
+    /// verified through the journal's source digest and committed range. An ordinary selected original is verified
     /// through the handle pinned for it: the delivered prefix of a text file, and the whole-document
     /// digest of a document, because a page number cannot establish the identity of a file that may
     /// have been replaced.
@@ -165,8 +165,7 @@ impl Model {
         {
             let verify = || {
                 source.target.validate(&policy, now)?;
-                // A workspace analysis is a byte reader: a container is refused at capture, so
-                // there is always a byte checkpoint here.
+                // Workspaces without a journal support the byte reader.
                 let checkpoint = source
                     .byte_checkpoint()
                     .ok_or_else(rc_core::content_identity::changed)?;
