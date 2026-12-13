@@ -30,6 +30,21 @@ rather than a habit), and the broader question of which other integrated third-p
 row. STAB.1 (the shared model capacity contract) and STAB.3/STAB.4 are the queue items ahead of any
 optional plugin work; STAB.2 still needs native Windows evidence from the owner's endpoint.
 
+**Recorded finding from the previous slice, not fixed here — a scope approval does not name the
+gateway.** `Policy.approved_scopes` is a set of strings and the broker answers with
+`is_scope_approved(scope)`, while the question that produced the approval names the server
+(`craft/craft_call_tool` on “craft”) and `reviewed_nested` states that “two configured gateways are
+two peers”. With two Craft gateways configured, approving `pdfcraft/recognize@fp` through one
+therefore stops the question for the other. What runs there is still re-described and verified on
+its own connection, so the *definition* is the one a person approved — but the *peer* is not, and a
+second peer publishing the same scope would also collide in `reviewed_targets`, which is keyed by
+scope alone. The fix is to key the approval and the held definition by `(server, scope)` and to carry
+the server in `ChatEvent::ScopeApproved`; it touches `Policy`, `broker::check_policy`, the security
+page's list and revoke, and their tests. It is recorded rather than rushed because it changes an
+owner-visible contract (the target strings the security page lists) and deserves its own verified
+slice with a two-gateway fixture — which is cheap to write: the stdio peer fixture already takes any
+server name.
+
 ## 2026-12-13 — The approved definition is reusable, and only while it is the app's own
 
 The functional gap the previous entry named is closed: a nested definition no longer has to be

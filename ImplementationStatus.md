@@ -99,8 +99,7 @@ again — the message says exactly that. Neither is a silent pass, and both are 
 
 * `rc-core::policy::tests::an_approved_definition_is_held_with_its_scope_and_revoked_with_it` — the
   definition is held under the scope, a neighbour holds nothing, and revoking the scope drops the
-  definition.
-* `::a_held_definition_travels_with_a_copy_but_not_a_rebuild_or_the_stop_button` — the round copy
+  definition.* `::a_held_definition_travels_with_a_copy_but_not_a_rebuild_or_the_stop_button` — the round copy
   carries it, a policy rebuilt from settings does not, and the stop button clears it with its scope.
 * `::a_newer_definition_of_the_same_app_tool_supersedes_the_older_definition`.
 * `rcommander::model::toolchat::stdio_tests::a_target_approved_for_the_task_is_bound_in_the_next_answer_without_a_description`
@@ -141,6 +140,16 @@ warnings` clean; `cargo test --locked --workspace` 3,718 passed / 0 failed / 31 
 --locked --workspace --all-targets` 3,695 / 0 / 31; `cargo build --locked --workspace --release` and
 `cargo check --locked --workspace --target x86_64-pc-windows-gnu` exit 0. The Windows check is
 compile-only, as before.
+
+**Recorded finding, not fixed here.** A scope approval names the *target* but not the *gateway*:
+`approved_scopes` is a set of strings and the broker answers with `is_scope_approved(scope)`, while
+the question names the server and the code treats two configured gateways as two peers. With two
+Craft gateways configured, approving `pdfcraft/recognize@fp` through one stops the question for the
+other, and the held definitions — keyed by scope alone — would collide if both peers published the
+same scope. What runs is still verified live on the connection that runs it, so the definition is the
+approved one; the peer is not. The fix is `(server, scope)` as the key of both the approval and
+`reviewed_targets`, with the server carried in `ChatEvent::ScopeApproved`, and it changes the target
+strings the security page lists — which is why it is recorded rather than folded into this slice.
 
 ## 2026-12-13 — Midnight Indigo palette (Phase 14.2 follow-up)
 
