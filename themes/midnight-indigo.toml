@@ -1,0 +1,35 @@
+# RCommander theme, complete semantic palette.
+# Visual inspiration: the Hermes Agent desktop UI, adapted from the owner's screenshot.
+# Original palette tuned for readable file lists and code, not copied application assets.
+
+[meta]
+name = "Midnight Indigo"
+base = "dark"
+author = "Afrowave"
+version = "1"
+description = "Hermes-inspired midnight indigo, violet accents and soft readable text"
+
+[colors]
+background = "#161527"
+foreground = "#e2e0f0"
+cursor_background = "#3931b8"
+cursor_foreground = "#ffffff"
+selected_background = "#613e78"
+selected_foreground = "#ffffff"
+directory = "#b5b1ff"
+hidden = "#a4a0b7"
+readonly = "#ffadba"
+archive = "#88d9ad"
+symlink = "#83d6df"
+header_background = "#1a192e"
+panel_border = "#54516e"
+status_background = "#1a192e"
+accent = "#a7a0ff"
+row_alternate = "#201e35"
+warning = "#ffb18e"
+code_keyword = "#b9a2ff"
+code_string = "#a0deb5"
+code_comment = "#a4a0b7"
+code_number = "#f3c58f"
+code_type = "#efb3e4"
+code_function = "#88cde9"
